@@ -902,7 +902,10 @@ def install(tag, commit, endpoint, name=None, upgrade=False,
                     digest = asset_sha256
                 elif local_archive is not None:
                     print("==> Reading the explicitly selected Legacy archive", flush=True)
-                    data = read_local_archive(local_archive)
+                    try:
+                        data = read_local_archive(local_archive)
+                    except OSError as error:
+                        raise ValueError("Cannot read local Legacy archive: missing, inaccessible or unsafe file") from error
                     digest = asset_sha256
                 else:
                     print("==> Downloading verified native Agent package", flush=True)
