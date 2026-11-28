@@ -106,6 +106,131 @@ class LinuxStageOnly(unittest.TestCase):
                 bootstrap.resolve_pinned(release_tag, COMMIT, TARGET)
             self.assertEqual(api.call_count, 4)
 
+    def test_legacy_local_archive_stages_reviewed_bytes_without_github(self):
+        data = b"reviewed legacy archive bytes" * 100
+        digest = hashlib.sha256(data).hexdigest()
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            source = root / "legacy.tar.gz"
+            source.write_bytes(data)
+            source.chmod(0o600)
+            home = root / "home"
+            home.mkdir(mode=0o700)
+            programs = root / "programs"
+            programs.mkdir(mode=0o700)
+            unpack = mock.Mock()
+            pair = mock.Mock(return_value={"status": "active"})
+            with (mock.patch.object(bootstrap, "preflight", return_value=bootstrap.LEGACY_TARGET),
+                  mock.patch.object(bootstrap, "program_home", return_value=programs),
+                  mock.patch.object(bootstrap, "account_home", return_value=home),
+                  mock.patch.object(bootstrap, "resolve_pinned", side_effect=AssertionError("no GitHub metadata")),
+                  mock.patch.object(bootstrap, "fetch", side_effect=AssertionError("no GitHub download")),
+                  mock.patch.object(bootstrap, "inspect_archive", return_value=[]),
+                  mock.patch.object(bootstrap, "unpack_verified", unpack),
+                  mock.patch.object(bootstrap, "confirm_owner", return_value=True),
+                  mock.patch.object(bootstrap, "native_pair_or_install", pair),
+                  contextlib.redirect_stdout(io.StringIO())):
+                with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+                    bootstrap.install("v0.1.64", COMMIT, ENDPOINT, native_install=True,
+                                      asset_sha256="0" * 64, local_archive=source, legacy=True)
+                unpack.assert_not_called()
+                pair.assert_not_called()
+                bootstrap.install("v0.1.64", COMMIT, ENDPOINT, native_install=True,
+                                  asset_sha256=digest, local_archive=source, legacy=True)
+            unpack.assert_called_once()
+            pair.assert_called_once_with(home, programs / "v0.1.64-linux-x64-legacy-glibc",
+                                         ENDPOINT, None, root_authorized=False)
+
+    def test_local_archive_reader_rejects_symlink(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            archive = root / "archive.tar.gz"
+            archive.write_bytes(b"reviewed archive bytes" * 100)
+            link = root / "linked-archive.tar.gz"
+            link.symlink_to(archive)
+            with self.assertRaises(OSError):
+                bootstrap.read_local_archive(link)
+
+    def test_cli_rejects_local_archive_without_legacy_before_install(self):
+        args = ["bootstrap-v2.py", "--local-archive", "/tmp/archive.tar.gz",
+                "--native-install", "--tag", "v0.1.64", "--commit", COMMIT,
+                "--asset-sha256", "b" * 64, "--endpoint", ENDPOINT]
+        with (mock.patch.object(bootstrap, "install") as install,
+              mock.patch.object(bootstrap.sys, "argv", args),
+              contextlib.redirect_stderr(io.StringIO())):
+            self.assertEqual(bootstrap.main(), 1)
+            install.assert_not_called()
+        with (mock.patch.object(bootstrap, "install") as install,
+              mock.patch.object(bootstrap.sys, "argv",
+                                ["bootstrap-v2.py", "--local-archive", "/tmp/archive.tar.gz", "--status"]),
+              contextlib.redirect_stderr(io.StringIO())):
+            self.assertEqual(bootstrap.main(), 1)
+            install.assert_not_called()
+
+    def test_local_archive_is_legacy_only_and_requires_attended_root_tty(self):
+        with (mock.patch.object(bootstrap, "root_opt_in"),
+              mock.patch.object(bootstrap.os, "geteuid", return_value=0),
+              mock.patch.object(bootstrap.sys.stdin, "isatty", return_value=True),
+              mock.patch.object(bootstrap.sys.stdout, "isatty", return_value=True),
+              mock.patch.object(bootstrap.platform, "machine", return_value="x86_64"),
+              mock.patch.object(bootstrap.platform, "release", return_value="4.18.0"),
+              mock.patch.object(bootstrap, "runtime_glibc", return_value=("glibc", "2.28"))):
+            self.assertEqual(bootstrap.preflight(TAG, COMMIT, ENDPOINT, legacy=True,
+                                                local_archive=True, native_install=True),
+                             bootstrap.LEGACY_TARGET)
+            with self.assertRaises(ValueError):
+                bootstrap.preflight(TAG, COMMIT, ENDPOINT, local_archive=True,
+                                    native_install=True)
+        with (mock.patch.object(bootstrap, "root_opt_in"),
+              mock.patch.object(bootstrap.os, "geteuid", return_value=0),
+              mock.patch.object(bootstrap.sys.stdin, "isatty", return_value=False),
+              mock.patch.object(bootstrap.sys.stdout, "isatty", return_value=False)):
+            with self.assertRaisesRegex(ValueError, "real interactive terminal"):
+                bootstrap.preflight(TAG, COMMIT, ENDPOINT, legacy=True,
+                                    local_archive=True, native_install=True)
+
+    def test_legacy_local_archive_upgrade_uses_existing_cutover_and_blocks_downgrade(self):
+        data = b"reviewed legacy archive bytes" * 100
+        digest = hashlib.sha256(data).hexdigest()
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            source = root / "legacy.tar.gz"
+            source.write_bytes(data)
+            source.chmod(0o600)
+            home = root / "home"
+            home.mkdir(mode=0o700)
+            programs = root / "programs"
+            programs.mkdir(mode=0o700)
+            old = root / "installed"
+            old.mkdir()
+            (old / "bundle.json").write_text(json.dumps({"version": "v0.1.63"}))
+            cutover = mock.Mock(return_value={"status": "switched"})
+            with (mock.patch.object(bootstrap, "preflight", return_value=bootstrap.LEGACY_TARGET),
+                  mock.patch.object(bootstrap, "program_home", return_value=programs),
+                  mock.patch.object(bootstrap, "account_home", return_value=home),
+                  mock.patch.object(bootstrap, "local_inventory", return_value=(None, [], None, "owned-unit", {})),
+                  mock.patch.object(bootstrap, "owned_unit_root", return_value=old),
+                  mock.patch.object(bootstrap, "resolve_pinned", side_effect=AssertionError("no GitHub metadata")),
+                  mock.patch.object(bootstrap, "fetch", side_effect=AssertionError("no GitHub download")),
+                  mock.patch.object(bootstrap, "inspect_archive", return_value=[]),
+                  mock.patch.object(bootstrap, "unpack_verified"),
+                  mock.patch.object(bootstrap, "confirm_owner", return_value=True),
+                  mock.patch.object(bootstrap, "native_cutover", cutover),
+                  mock.patch.object(bootstrap, "native_pair_or_install",
+                                    side_effect=AssertionError("upgrade must not pair")),
+                  contextlib.redirect_stdout(io.StringIO())):
+                bootstrap.install("v0.1.64", COMMIT, ENDPOINT, native_upgrade=True,
+                                  asset_sha256=digest, local_archive=source, legacy=True,
+                                  expected_binding=("existing-install",))
+                cutover.assert_called_once_with(
+                    home, programs / "v0.1.64-linux-x64-legacy-glibc", ENDPOINT,
+                    expected_binding=("existing-install",))
+                with self.assertRaisesRegex(ValueError, "downgrade"):
+                    bootstrap.install("v0.1.62", COMMIT, ENDPOINT, native_upgrade=True,
+                                      asset_sha256=digest, local_archive=source, legacy=True,
+                                      expected_binding=("existing-install",))
+                self.assertEqual(cutover.call_count, 1)
+
     def test_legacy_kernel_flag_requires_kernel_evidence(self):
         with tempfile.TemporaryDirectory() as folder:
             proc = pathlib.Path(folder) / "42"
