@@ -106,9 +106,9 @@ jobs:
           cp -- "$archive" legacy-candidate/
           (cd legacy-candidate; sha256sum "$(basename "$archive")" > SHA256SUMS.txt)
           git rev-parse HEAD > legacy-candidate/source-commit.txt
-          # The rollback baseline must itself admit 0550. The previously released
-          # Legacy binary does not. Use a second unpublished label over the same
-          # verified ELF inputs to exercise the real lifecycle without publication.
+          # Both fixture versions must admit 0550. Use a second unpublished
+          # label over the same verified ELF inputs to exercise the real
+          # lifecycle without depending on a published archive.
           next_version="${version%.*}.$((10#${version##*.}+1))"
           build_bundle "$next_version" "$RCA_TEST_TEMP/fixture"
           {

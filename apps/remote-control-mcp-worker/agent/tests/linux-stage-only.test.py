@@ -133,6 +133,9 @@ class LinuxStageOnly(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
                     bootstrap.install("v0.1.64", COMMIT, ENDPOINT, native_install=True,
                                       asset_sha256="0" * 64, local_archive=source, legacy=True)
+                with self.assertRaisesRegex(ValueError, "Cannot read local Legacy archive"):
+                    bootstrap.install("v0.1.64", COMMIT, ENDPOINT, native_install=True,
+                                      asset_sha256=digest, local_archive=root / "missing.tar.gz", legacy=True)
                 unpack.assert_not_called()
                 pair.assert_not_called()
                 bootstrap.install("v0.1.64", COMMIT, ENDPOINT, native_install=True,
