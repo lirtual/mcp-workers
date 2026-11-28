@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Pinned, public-GitHub-only bootstrap for the standalone v2 Agent.
+"""Pinned bootstrap for the standalone v2 Agent.
 
-Install or upgrade only a verified immutable native Rust Release.
+Install or upgrade only a verified immutable native Rust Release, either
+from its reviewed GitHub Release or an explicitly selected local Legacy archive.
 Python 3 stdlib is the management dependency; no target-host Node, Git,
 pnpm or compiler is required.
 """
@@ -246,6 +247,32 @@ def fetch(url, accept="application/vnd.github+json", limit=META_LIMIT):
             if total > limit:
                 raise ValueError("Release response exceeds byte limit")
             parts.append(block)
+
+
+def read_local_archive(path):
+    """Read one bounded regular archive without following a symlink."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW
+                 | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0))
+    try:
+        before = os.fstat(fd)
+        if not stat.S_ISREG(before.st_mode) or not 1024 <= before.st_size <= MAX_ARCHIVE:
+            raise ValueError("Local archive is not a regular file within the size limit")
+        parts = []
+        total = 0
+        while True:
+            block = os.read(fd, min(65536, MAX_ARCHIVE + 1 - total))
+            if not block:
+                break
+            total += len(block)
+            if total > MAX_ARCHIVE:
+                raise ValueError("Local archive exceeds byte limit")
+            parts.append(block)
+        after = os.fstat(fd)
+        if total != before.st_size or after.st_size != before.st_size:
+            raise ValueError("Local archive changed while being read")
+        return b"".join(parts)
+    finally:
+        os.close(fd)
 
 
 def json_api(path):
@@ -590,13 +617,19 @@ def approved_native_detached_worker(device_id=None):
 
 
 def preflight(tag, commit, endpoint, stage_only=False, latest_archive=False,
-              detached_upgrade=False, allow_root=False, temporary=False, native_upgrade=False, legacy=False):
+              detached_upgrade=False, allow_root=False, temporary=False, native_upgrade=False,
+              legacy=False, local_archive=False, native_install=False):
     if detached_upgrade and (stage_only or not latest_archive or not approved_native_detached_worker()):
         raise ValueError("Detached native upgrade requires an admitted systemd worker")
     if sys.platform != "linux":
         raise ValueError("Linux only")
     if legacy and (latest_archive or detached_upgrade or temporary or (os.geteuid() != 0 and not stage_only)):
         raise ValueError("Legacy requires a pinned attended Root installation or upgrade")
+    if local_archive and (not legacy or stage_only or detached_upgrade or temporary
+                          or not (native_install or native_upgrade)):
+        raise ValueError("Local archives are limited to attended fixed-version Legacy install or upgrade")
+    if local_archive and not re.fullmatch(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", tag):
+        raise ValueError("Local Legacy archives require an explicit numeric bundle version")
     root_opt_in(allow_root, stage_only=stage_only, temporary=temporary,
                 upgrade=native_upgrade and not detached_upgrade)
     if (not stage_only and not detached_upgrade and
@@ -803,7 +836,7 @@ def native_unattended_upgrade(root, *, worker=False, automatic=False):
 def install(tag, commit, endpoint, name=None, upgrade=False,
             stage_only=False, asset_sha256=None, native_upgrade=False, native_install=False, temporary=False,
             latest_archive=None, detached_upgrade=False, automatic=False, expected_binding=None,
-            allow_root=False, legacy=False):
+            allow_root=False, legacy=False, local_archive=None):
     if automatic and not detached_upgrade:
         raise ValueError("Automatic update requires an admitted detached worker")
     if detached_upgrade and (not native_upgrade or native_install or stage_only
@@ -820,9 +853,15 @@ def install(tag, commit, endpoint, name=None, upgrade=False,
         raise ValueError(scope + " requires a reviewed SHA-256 and no legacy install action")
     if latest_archive is not None and (stage_only or not (native_upgrade or native_install)):
         raise ValueError("Public archive requires an attended native install or upgrade")
+    if local_archive is not None and (latest_archive is not None or not legacy
+                                      or stage_only or not (native_upgrade or native_install)):
+        raise ValueError("Local archives are limited to attended fixed-version Legacy install or upgrade")
     target = preflight(tag, commit, endpoint, stage_only=stage_only,
-                       latest_archive=latest_archive is not None, detached_upgrade=detached_upgrade,
-                       allow_root=allow_root, temporary=temporary, native_upgrade=native_upgrade, legacy=legacy)
+                       latest_archive=latest_archive is not None,
+                       local_archive=local_archive is not None,
+                       detached_upgrade=detached_upgrade, allow_root=allow_root,
+                       temporary=temporary, native_upgrade=native_upgrade,
+                       native_install=native_install, legacy=legacy)
     # The owned service template uses a canonical origin with a trailing slash.
     if not endpoint.endswith("/"):
         endpoint += "/"
@@ -832,7 +871,8 @@ def install(tag, commit, endpoint, name=None, upgrade=False,
             raise ValueError("Cross-target upgrade refused")
         if legacy and not public_forward_version(current_info["version"], tag):
             raise ValueError("Legacy upgrade requires a later reviewed version")
-    print("==> Detected Linux target: " + target + " | Release " + tag, flush=True)
+    source_label = "supplied Legacy bundle " if local_archive is not None else "Release "
+    print("==> Detected Linux target: " + target + " | " + source_label + tag, flush=True)
     location = program_home(account_home())
     version = location / (tag + "-" + target)
     # Existing lock + protected OS state: no new installer state database.
@@ -844,7 +884,7 @@ def install(tag, commit, endpoint, name=None, upgrade=False,
             raise ValueError("Another v2 standalone installer is already running")
         clean_orphaned_staging(location)
         pinned = None
-        if latest_archive is None:
+        if latest_archive is None and local_archive is None:
             print("==> Resolving immutable GitHub Release and exact source commit", flush=True)
             pinned = resolve_pinned(tag, commit, target)
             if (stage_only or native_upgrade or native_install) and pinned["digest"] != asset_sha256:
@@ -860,6 +900,10 @@ def install(tag, commit, endpoint, name=None, upgrade=False,
                     # domain and reverify before any extraction or activation.
                     data = native_owned_file(latest_archive, MAX_ARCHIVE)
                     digest = asset_sha256
+                elif local_archive is not None:
+                    print("==> Reading the explicitly selected Legacy archive", flush=True)
+                    data = read_local_archive(local_archive)
+                    digest = asset_sha256
                 else:
                     print("==> Downloading verified native Agent package", flush=True)
                     data = fetch(pinned["download"], "application/octet-stream", MAX_ARCHIVE)
@@ -867,7 +911,7 @@ def install(tag, commit, endpoint, name=None, upgrade=False,
                         raise ValueError("Official GitHub byte length mismatch")
                     digest = pinned["digest"]
                 if hashlib.sha256(data).hexdigest() != digest:
-                    raise ValueError("Official GitHub SHA-256 mismatch")
+                    raise ValueError("Reviewed archive SHA-256 mismatch")
                 f.write(data)
                 f.flush()
                 os.fsync(f.fileno())
@@ -901,7 +945,7 @@ def install(tag, commit, endpoint, name=None, upgrade=False,
                       file=sys.stderr, flush=True)
             return
         if native_upgrade:
-            if latest_archive is not None:
+            if latest_archive is not None or local_archive is not None:
                 _, versions, _, current, _ = local_inventory(account_home())
                 old_root = owned_unit_root(current, versions) if current else None
                 if old_root is None:
@@ -2812,7 +2856,7 @@ def systemctl_user(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Verified Remote Control v2 GitHub Release bootstrap")
+    parser = argparse.ArgumentParser(description="Verified Remote Control v2 native Release bootstrap")
     parser.add_argument("--legacy", action="store_true", help="explicit pinned Linux x64 Legacy target")
     parser.add_argument("--tag")
     parser.add_argument("--commit")
@@ -2835,10 +2879,20 @@ def main():
     parser.add_argument("--name")
     parser.add_argument("--upgrade", action="store_true", help="manual owned v2 program upgrade only")
     parser.add_argument("--asset-sha256", help="independently reviewed SHA-256 for native staging, install or switch")
+    parser.add_argument("--local-archive", metavar="PATH",
+                        help="explicit local Legacy archive; use only with --legacy and attended install or upgrade")
     parser.add_argument("--allow-root", action="store_true",
                         help="explicit local UID 0 first-install opt-in; independent terminal confirmation required")
     args = parser.parse_args()
     try:
+        if args.local_archive is not None and (
+                not args.legacy or args.latest_archive is not None
+                or not (args.native_install or args.native_upgrade)
+                or args.stage_only or args.temporary or args.upgrade or args.name
+                or args.status or args.uninstall or args.recover_native or args.purge_local_identity
+                or (args.allow_root and not args.native_install)
+                or not args.tag or not args.commit or not args.asset_sha256 or not args.endpoint):
+            raise ValueError("Local archive requires --legacy, reviewed pins, an endpoint and one attended install or upgrade action")
         if args.legacy and (args.latest_archive is not None or not (args.stage_only or args.native_install or args.native_upgrade)):
             raise ValueError("Legacy requires an explicit pinned action")
         if args.status:
@@ -2894,6 +2948,10 @@ def main():
                 if not confirm_owner("Irreversibly remove only the listed keys/IDs?"):
                     raise ValueError("Local identity purge not confirmed")
                 print(json.dumps(local_identity_purge(home, True), indent=2))
+        elif args.local_archive is not None:
+            install(args.tag, args.commit, args.endpoint, asset_sha256=args.asset_sha256,
+                    native_upgrade=args.native_upgrade, native_install=args.native_install,
+                    local_archive=args.local_archive, allow_root=args.allow_root, legacy=True)
         elif args.latest_archive is not None:
             if not args.tag or not args.endpoint or args.commit or args.name:
                 raise ValueError("Public archive requires stable tag, origin and reviewed SHA-256")
