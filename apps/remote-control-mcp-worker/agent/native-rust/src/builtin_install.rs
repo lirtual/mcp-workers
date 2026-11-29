@@ -99,6 +99,8 @@ const CHROME_MANAGED: &[&str] = &[
     #[cfg(not(windows))]
     "--headless",
     "--categoryPwa",
+    "--categoryExtensions",
+    "--categoryWebauthn",
     "--no-usage-statistics",
     "--no-performance-crux",
 ];
@@ -107,6 +109,8 @@ const CHROME_ISOLATED: &[&str] = &[
     #[cfg(not(windows))]
     "--headless",
     "--categoryPwa",
+    "--categoryExtensions",
+    "--categoryWebauthn",
     "--no-usage-statistics",
     "--no-performance-crux",
 ];
@@ -130,6 +134,8 @@ const CHROME: Config = Config {
             name: "existing",
             args: &[
                 "--autoConnect",
+                "--categoryExtensions",
+                "--categoryWebauthn",
                 "--no-usage-statistics",
                 "--no-performance-crux",
             ],
@@ -431,21 +437,45 @@ fn write_policy(
     builtin: BuiltinMcp,
     disabled: bool,
 ) -> Result<String> {
-    private_directory(&identity_parent.join("builtin-mcp"))?;
+    let shared = identity_parent.join("builtin-mcp");
+    private_directory(&shared)?;
     let dir = package_dir(identity_parent, builtin);
-    private_directory(&dir)?;
-    let generation = random_name("")?;
-    write_record(
-        &dir.join("owner.json"),
-        &Consent {
-            device_id: device_id.into(),
-            mcp_id: builtin.id.into(),
-            package: builtin.npm_package.into(),
-            generation: generation.clone(),
-            disabled,
-        },
-    )?;
-    Ok(generation)
+    let record = Consent {
+        device_id: device_id.into(),
+        mcp_id: builtin.id.into(),
+        package: builtin.npm_package.into(),
+        generation: random_name("")?,
+        disabled,
+    };
+    match fs::symlink_metadata(&dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            // Publish the first policy and its directory together. An interrupted
+            // initialization must never resemble a legacy opt-out. The policy
+            // lock serializes this transaction with explicit enable/disable.
+            let stage = shared.join(format!(".{}-policy-init", builtin.id));
+            match fs::symlink_metadata(&stage) {
+                Ok(_) => {
+                    private_path(&stage, true)?;
+                    fs::remove_dir_all(&stage).map_err(|_| InstallError::State)?;
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                Err(_) => return Err(InstallError::State),
+            }
+            private_directory(&stage)?;
+            write_record(&stage.join("owner.json"), &record)?;
+            fs::rename(&stage, &dir).map_err(|_| InstallError::State)?;
+            #[cfg(unix)]
+            fs::File::open(&shared)
+                .and_then(|f| f.sync_all())
+                .map_err(|_| InstallError::State)?;
+        }
+        Ok(_) => {
+            private_path(&dir, true)?;
+            write_record(&dir.join("owner.json"), &record)?;
+        }
+        Err(_) => return Err(InstallError::State),
+    }
+    Ok(record.generation)
 }
 
 // Called only after a real start is admitted by the signed device lease.
@@ -1663,7 +1693,14 @@ mod tests {
         crate::seal_new_windows_private_directory(&root).unwrap();
         assert!(!is_enabled(&root, DEVICE, CHROME_DEVTOOLS));
         assert!(!root.join("builtin-mcp").exists());
+        // An interrupted first initialization may leave only an unpublished stage.
+        // A fresh start must recover without an explicit enable or stale directory.
+        let shared = root.join("builtin-mcp");
+        private_directory(&shared).unwrap();
+        let stage = shared.join(".chrome_devtools-policy-init");
+        private_directory(&stage).unwrap();
         let admitted = admit_generation(&root, DEVICE, CHROME_DEVTOOLS).unwrap();
+        assert!(!stage.exists());
         assert_eq!(
             consent_generation(&root, DEVICE, CHROME_DEVTOOLS).as_deref(),
             Some(admitted.as_str())

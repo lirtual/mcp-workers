@@ -99,7 +99,8 @@ browser profile and historical receipts remain intact. This policy is not an
 independent OS security boundary. A legacy package directory with a missing
 policy record could represent an earlier disable and requires an explicit local
 enable or disable decision. No package directory means no previous opt-out in
-the legacy implementation. Idle instances stop after ten minutes between
+the legacy implementation. Initial policy and directory publish together; an
+interrupted unpublished stage is discarded on retry. Idle instances stop after ten minutes between
 operations, releasing the existing upgrade gate; rediscovery uses a new
 operation ID and never replays a prior call. Remote requests cannot supply an
 arbitrary package, registry or launch command. First authorized use
@@ -136,7 +137,7 @@ input and output. Calls bind the curated MCP ID, actual instance, server
 identity, tool and arguments. A fresh discovery operation refreshes a live
 instance in the same mode. Discovery accepts an optional curated mode and returns
 the selected mode and supported modes. Chrome DevTools defaults to an MCP-owned persistent private profile, with
-the official PWA category. Windows uses a visible window station when available
+the official PWA, extension and virtual WebAuthn categories. Experimental WebMCP and third-party developer tool discovery remain off; PWA requires an MCP-owned pipe. Windows uses a visible window station when available
 and headless mode otherwise; Unix launches headless. Explicit `isolated` retains
 the temporary-profile behavior. On Windows, explicit `existing` uses official
 autoConnect with Chrome's own debugging approval, never a silent identity
