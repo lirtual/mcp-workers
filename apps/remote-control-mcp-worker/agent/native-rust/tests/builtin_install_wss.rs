@@ -164,6 +164,40 @@ fn signed_installed_mcp_starts_on_demand_and_calls_official_server() {
     let endpoint = format!("http://{}/", listener.local_addr().unwrap());
     let stop = Arc::new(AtomicBool::new(false));
     let server_stop = Arc::clone(&stop);
+    // A fixed, disposable local origin. Its response never restores browser
+    // state, so the post-restart assertion exercises Chrome persistence itself.
+    let page_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    page_listener.set_nonblocking(true).unwrap();
+    let page_url = format!("http://{}/", page_listener.local_addr().unwrap());
+    let page_stop = Arc::clone(&stop);
+    let page_server = thread::spawn(move || {
+        while !page_stop.load(Ordering::Acquire) {
+            match page_listener.accept() {
+                Ok((mut stream, _)) => {
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(2)))
+                        .unwrap();
+                    let mut request = String::new();
+                    let mut reader = BufReader::new(&mut stream);
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                            break;
+                        }
+                        request.push_str(&line);
+                    }
+                    if request.starts_with("GET ") {
+                        let body = "<!doctype html><title>RCA persistence test</title>";
+                        let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(20))
+                }
+                Err(e) => panic!("test page listener: {e}"),
+            }
+        }
+    });
     let sessions = managed();
     let observed_sessions = Arc::clone(&sessions);
     let server = thread::spawn(move || {
@@ -242,6 +276,16 @@ fn signed_installed_mcp_starts_on_demand_and_calls_official_server() {
             .unwrap()
             .iter()
             .any(|t| t["name"] == "install_pwa"));
+        for name in ["list_extensions", "configure_webauthn"] {
+            assert!(
+                catalog["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|t| t["name"] == name),
+                "missing stable category tool {name}"
+            );
+        }
         let other_mode = json!({"mcp_id":CHROME_DEVTOOLS.id,"mode":"default"});
         let conflict = reply(
             &mut socket,
@@ -273,6 +317,71 @@ fn signed_installed_mcp_starts_on_demand_and_calls_official_server() {
             reply(&mut socket, operation("call", "mcp_call", call))["result"]["status"],
             "completed"
         );
+
+        let browser_call = |socket: &mut WebSocket<TcpStream>,
+                            id: &str,
+                            instance: &Value,
+                            name: &str,
+                            arguments: Value| {
+            let accepted = reply(
+                socket,
+                operation(
+                    id,
+                    "mcp_call",
+                    json!({
+                        "mcp_id": CHROME_DEVTOOLS.id, "instance_id": instance, "name": name, "arguments": arguments
+                    }),
+                ),
+            );
+            assert_eq!(accepted["result"]["status"], "running", "{accepted}");
+            let finished = wait(socket, id);
+            let result = payload(socket, id);
+            assert_eq!(finished["status"], "completed", "{finished}: {result}");
+            assert_ne!(result["isError"], true, "{result}");
+            result
+        };
+        let page_id = |result: &Value| {
+            result["structuredContent"]["pages"]
+                .as_array()
+                .and_then(|pages| pages.iter().find(|page| page["url"] == page_url))
+                .and_then(|page| page["id"].as_u64())
+                .or_else(|| {
+                    result["content"]
+                        .as_array()?
+                        .iter()
+                        .filter_map(|item| item["text"].as_str())
+                        .flat_map(str::lines)
+                        .find_map(|line| {
+                            let (id, description) = line.split_once(": ")?;
+                            description
+                                .contains(&page_url)
+                                .then(|| id.parse::<u64>().ok())
+                                .flatten()
+                        })
+                })
+                .unwrap_or_else(|| panic!("local page ID missing: {result}"))
+        };
+        let opened = browser_call(
+            &mut socket,
+            "persist-navigate",
+            &catalog["instance_id"],
+            "new_page",
+            json!({"url":page_url}),
+        );
+        let initial_page = page_id(&opened);
+        let written = browser_call(
+            &mut socket,
+            "persist-write",
+            &catalog["instance_id"],
+            "evaluate_script",
+            json!({
+                "pageId":initial_page,"function":"() => { localStorage.setItem('rca_test','persistent-profile-1079'); return localStorage.getItem('rca_test'); }"
+            }),
+        );
+        assert!(written.to_string().contains("persistent-profile-1079"));
+        // Chrome persists Local Storage asynchronously; allow its normal commit
+        // window before stopping the owned process, without assuming tab restore.
+        thread::sleep(Duration::from_secs(8));
 
         // The actual Chrome launched in the managed profile, outside the package slot.
         let profile = dir.join("browser-profile");
@@ -428,6 +537,29 @@ rl.on('line', line => {
         assert!(payload(&mut socket, "recovered-call")
             .to_string()
             .contains("about:blank"));
+        let reopened = browser_call(
+            &mut socket,
+            "persist-reopen",
+            &new_catalog["instance_id"],
+            "new_page",
+            json!({"url":page_url}),
+        );
+        let restored_page = page_id(&reopened);
+        let retained_state = browser_call(
+            &mut socket,
+            "persist-read",
+            &new_catalog["instance_id"],
+            "evaluate_script",
+            json!({
+                "pageId":restored_page,"function":"() => localStorage.getItem('rca_test')"
+            }),
+        );
+        assert!(
+            retained_state
+                .to_string()
+                .contains("persistent-profile-1079"),
+            "{retained_state}"
+        );
         assert_eq!(std::fs::read(&marker).unwrap(), b"retained");
         let updated: Value = serde_json::from_slice(&std::fs::read(&active_path).unwrap()).unwrap();
         assert_eq!(updated["current"]["incompatible"], true);
@@ -555,7 +687,10 @@ rl.on('line', line => {
             }],
         },
     );
-    server.join().unwrap();
+    let server_result = server.join();
+    stop.store(true, Ordering::Release);
+    page_server.join().unwrap();
+    server_result.unwrap();
     assert!(
         matches!(agent, Err(NativeFileError::Session(SessionError::Policy))),
         "{agent:?}"
