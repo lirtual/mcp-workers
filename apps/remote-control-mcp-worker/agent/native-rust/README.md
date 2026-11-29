@@ -90,7 +90,12 @@ This example exercises a restricted test path, not the production managed execut
 
 The Standard native candidate uses the existing attended Owner confirmation
 through `rca mcp-enable chrome_devtools`. Consent is device- and package-bound,
-and disabled by default. Internal signed-WSS requests cannot create consent or
+and disabled by default. `rca mcp-disable chrome_devtools` withdraws local
+consent, stops its owned instance and rejects new operations without restarting
+RCA or deleting installed packages or historical receipts. Idle instances stop
+after ten minutes between operations, releasing the existing upgrade gate;
+rediscovery uses a new operation ID and never replays a prior call.
+Internal signed-WSS requests cannot create consent or
 supply an arbitrary package, registry or launch command. First authorized use
 resolves npm latest, reuses compatible Node or installs a checksum-verified
 official archive privately, installs the exact package, and checks the

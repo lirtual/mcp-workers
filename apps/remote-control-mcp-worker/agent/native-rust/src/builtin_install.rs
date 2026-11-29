@@ -393,8 +393,22 @@ pub fn enable(identity_parent: &Path, device_id: &str, id: &str) -> Result<()> {
     }
     write_consent(identity_parent, device_id, config.builtin)
 }
-/// Validate the actual installed identity before presenting the Owner prompt.
-pub fn enable_from_identity(key: &Path, id: &str) -> Result<()> {
+/// Disable just this built-in, retaining installed packages and historical receipts.
+pub fn disable(identity_parent: &Path, device_id: &str, id: &str) -> Result<()> {
+    ordinary_account()?;
+    let config = curated(id).ok_or(InstallError::NotEnabled)?;
+    if !crate::identity::valid_device_id(device_id) {
+        return Err(InstallError::State);
+    }
+    private_path(identity_parent, true)?;
+    if !is_enabled(identity_parent, device_id, config.builtin) {
+        return Ok(());
+    }
+    let record = package_dir(identity_parent, config.builtin).join("owner.json");
+    fs::remove_file(record).map_err(|_| InstallError::State)
+}
+/// Validate the actual installed identity before changing local consent.
+pub fn set_enabled_from_identity(key: &Path, id: &str, enabled: bool) -> Result<()> {
     ordinary_account()?;
     private_path(key, false)?;
     let sidecar = PathBuf::from(format!("{}.device-id", text(key)?));
@@ -413,7 +427,12 @@ pub fn enable_from_identity(key: &Path, id: &str) -> Result<()> {
     {
         return Err(InstallError::State);
     }
-    enable(key.parent().ok_or(InstallError::State)?, device, id)
+    let parent = key.parent().ok_or(InstallError::State)?;
+    if enabled {
+        enable(parent, device, id)
+    } else {
+        disable(parent, device, id)
+    }
 }
 
 pub(crate) fn installed_launches(
@@ -1497,6 +1516,19 @@ mod tests {
         assert!(!package_dir(&root, CHROME_DEVTOOLS)
             .join("active.json")
             .exists());
+        let retained = package_dir(&root, CHROME_DEVTOOLS).join("retained");
+        fs::write(&retained, b"package").unwrap();
+        disable(
+            &root,
+            "123e4567-e89b-42d3-a456-426614174002",
+            CHROME_DEVTOOLS.id,
+        )
+        .unwrap();
+        assert!(is_enabled(&root, DEVICE, CHROME_DEVTOOLS));
+        disable(&root, DEVICE, CHROME_DEVTOOLS.id).unwrap();
+        disable(&root, DEVICE, CHROME_DEVTOOLS.id).unwrap();
+        assert!(!is_enabled(&root, DEVICE, CHROME_DEVTOOLS));
+        assert_eq!(fs::read(retained).unwrap(), b"package");
     }
     #[cfg(target_os = "linux")]
     fn sessions() -> ManagedSessions {

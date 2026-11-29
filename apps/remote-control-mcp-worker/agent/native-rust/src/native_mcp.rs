@@ -40,6 +40,8 @@ const CACHE_COUNT: usize = 8;
 const CACHE_TTL: Duration = Duration::from_secs(30 * 60);
 const CALL_LIMIT: Duration = Duration::from_secs(120);
 const START_LIMIT: Duration = Duration::from_secs(60);
+// Idle protocol instances own processes too. Recycle only between operations.
+const IDLE_LIMIT: Duration = Duration::from_secs(10 * 60);
 
 pub(crate) fn valid_operation(tool: &str, args: &Value) -> bool {
     let Some(object) = args.as_object() else {
@@ -161,6 +163,7 @@ struct Pending {
     lease: ExecutionLease,
     server: Option<Value>,
     startup_slot: Option<String>,
+    cancelled: bool,
     diagnostics: ProtocolDiagnostics,
     rx: Receiver<Finished>,
 }
@@ -188,6 +191,7 @@ struct McpInstance {
     pending: Option<Pending>,
     owned_instance: Option<String>,
     mode: String,
+    idle_since: Instant,
 }
 impl McpInstance {
     fn new(sessions: Arc<ManagedSessions>, launch: BuiltinMcpLaunch) -> Self {
@@ -200,9 +204,20 @@ impl McpInstance {
             pending: None,
             owned_instance: None,
             mode: "default".into(),
+            idle_since: Instant::now(),
         }
     }
 
+    fn enabled(&self) -> bool {
+        match &self.launch {
+            BuiltinMcpLaunch::Fixture { .. } => true,
+            BuiltinMcpLaunch::Installed {
+                identity_parent,
+                device_id,
+                ..
+            } => builtin_install::is_enabled(identity_parent, device_id, self.builtin),
+        }
+    }
     fn supported_modes(&self) -> Vec<&'static str> {
         match &self.launch {
             BuiltinMcpLaunch::Fixture { .. } => vec!["default"],
@@ -233,8 +248,9 @@ impl McpInstance {
         if let Some(active) = self.active.take() {
             self.stop_instance(&active.instance);
         }
-        if let Some(pending) = &self.pending {
-            self.stop_instance(&pending.instance);
+        if let Some(pending) = &mut self.pending {
+            pending.cancelled = true;
+            self.sessions.request_stop(&pending.instance);
         }
     }
 
@@ -243,11 +259,18 @@ impl McpInstance {
         receipts: &mut ReceiptStore,
         results: &mut Results,
     ) -> Result<(), ReceiptError> {
-        if self
-            .active
-            .as_ref()
-            .is_some_and(|a| !a.lease.is_active() || !self.running(&a.instance))
-        {
+        // Re-read the local consent only when an instance or installation is live.
+        // Disabling never requires restarting RCA or withdrawing the device grant.
+        let enabled = (self.active.is_none() && self.pending.is_none() && self.preparing.is_none())
+            || self.enabled();
+        if !enabled {
+            self.cancel();
+        }
+        if self.active.as_ref().is_some_and(|a| {
+            !a.lease.is_active()
+                || !self.running(&a.instance)
+                || self.idle_since.elapsed() >= IDLE_LIMIT
+        }) {
             if let Some(active) = self.active.take() {
                 self.stop_instance(&active.instance);
             }
@@ -284,7 +307,9 @@ impl McpInstance {
             };
             let p = self.preparing.take().expect("preparation");
             match result {
-                Ok(ready) if p.lease.is_active() && !p.cancel.load(Ordering::Acquire) => {
+                Ok(ready)
+                    if enabled && p.lease.is_active() && !p.cancel.load(Ordering::Acquire) =>
+                {
                     self.start_prepared(
                         receipts,
                         &p.id,
@@ -382,7 +407,11 @@ impl McpInstance {
                 }
             }
         }
-        if pending.lease.is_active() && matches!(finished.result, Err(Error::Incompatible)) {
+        if enabled
+            && !pending.cancelled
+            && pending.lease.is_active()
+            && matches!(finished.result, Err(Error::Incompatible))
+        {
             if let (
                 Some(slot),
                 BuiltinMcpLaunch::Installed {
@@ -477,9 +506,10 @@ impl McpInstance {
         if !retained {
             results.remove(&pending.id);
         }
-        self.active = finished
-            .active
-            .filter(|a| a.lease.is_active() && self.running(&a.instance));
+        self.active = finished.active.filter(|a| {
+            enabled && !pending.cancelled && a.lease.is_active() && self.running(&a.instance)
+        });
+        self.idle_since = Instant::now();
         if self.active.is_none() {
             self.stop_instance(&pending.instance);
         }
@@ -735,6 +765,7 @@ impl McpInstance {
             lease: lease.clone(),
             server: None,
             startup_slot,
+            cancelled: false,
             diagnostics,
             rx,
         });
@@ -828,6 +859,7 @@ impl McpInstance {
                     lease: lease.clone(),
                     server: None,
                     startup_slot: None,
+                    cancelled: false,
                     diagnostics,
                     rx,
                 });
@@ -932,6 +964,7 @@ impl McpInstance {
             lease: lease.clone(),
             server: Some(server),
             startup_slot: None,
+            cancelled: false,
             diagnostics,
             rx,
         });
@@ -1027,5 +1060,126 @@ impl NativeMcp {
         let offset = args["offset"].as_f64().expect("validated offset") as usize;
         let receipt = receipts.get(id)?;
         Ok(self.results.page(id, offset, receipt.as_ref()))
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use crate::builtin_mcp::CHROME_DEVTOOLS;
+    use crate::native_process::NativeProcessEngine;
+    use std::path::Path;
+
+    #[test]
+    #[ignore = "requires disposable Linux runner and native supervisor"]
+    fn idle_instance_releases_upgrade_gate_and_restarts_without_replay() {
+        let root = tempfile::tempdir().unwrap();
+        let script = root.path().join("peer.py");
+        std::fs::write(&script, r#"
+import json, sys, time
+for line in sys.stdin:
+    req = json.loads(line)
+    if 'id' not in req: continue
+    if req['method'] == 'initialize':
+        result = {'protocolVersion':req['params']['protocolVersion'],'capabilities':{'tools':{}},'serverInfo':{'name':'chrome_devtools','version':'1'}}
+    elif req['method'] == 'tools/list':
+        result = {'tools':[{'name':'slow','inputSchema':{'type':'object'}}]}
+    elif req['method'] == 'tools/call':
+        time.sleep(0.4)
+        result = {'content':[{'type':'text','text':'done'}]}
+    else: raise RuntimeError(req)
+    print(json.dumps({'jsonrpc':'2.0','id':req['id'],'result':result}),flush=True)
+"#).unwrap();
+        let helper = std::env::var("RCA_NATIVE_SUPERVISOR_BIN").unwrap();
+        let sessions = Arc::new(
+            ManagedSessions::new(
+                Path::new(&helper),
+                Path::new("/bin/sh"),
+                Duration::from_secs(10),
+            )
+            .unwrap(),
+        );
+        let process = NativeProcessEngine::new(Arc::clone(&sessions));
+        let mut mcp = NativeMcp::new(
+            Arc::clone(&sessions),
+            vec![BuiltinMcpLaunch::Fixture {
+                builtin: CHROME_DEVTOOLS,
+                command: format!("exec python3 -u '{}'", script.display()),
+            }],
+        )
+        .unwrap();
+        let mut receipts = ReceiptStore::open(&root.path().join("receipts")).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let lease = ExecutionLease::test_live(&stop);
+        let start = json!({"mcp_id":CHROME_DEVTOOLS.id});
+        let deadline = || Instant::now() + Duration::from_secs(5);
+        let wait = |mcp: &mut NativeMcp, receipts: &mut ReceiptStore, id: &str| {
+            let end = deadline();
+            loop {
+                mcp.reconcile(receipts).unwrap();
+                let r = receipts.get(id).unwrap().unwrap();
+                if !matches!(r.state.as_str(), "running" | "admitted") {
+                    assert_eq!(r.state, "completed", "{r:?}");
+                    return;
+                }
+                assert!(Instant::now() < end, "{id}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        assert_eq!(
+            mcp.execute(&mut receipts, "start", START, &start, &lease, deadline())
+                .unwrap()["status"],
+            "running"
+        );
+        wait(&mut mcp, &mut receipts, "start");
+        let id = mcp.instances[0].active.as_ref().unwrap().instance.clone();
+        assert!(!process.is_quiescent_for_upgrade());
+        let args =
+            json!({"mcp_id":CHROME_DEVTOOLS.id,"instance_id":id,"name":"slow","arguments":{}});
+        assert_eq!(
+            mcp.execute(&mut receipts, "call", CALL, &args, &lease, deadline())
+                .unwrap()["status"],
+            "running"
+        );
+        mcp.instances[0].idle_since = Instant::now() - IDLE_LIMIT;
+        mcp.reconcile(&mut receipts).unwrap();
+        assert!(mcp.instances[0].pending.is_some());
+        assert!(mcp.instances[0].running(&id));
+        wait(&mut mcp, &mut receipts, "call");
+        mcp.reconcile(&mut receipts).unwrap();
+        assert!(mcp.instances[0].active.is_some());
+        mcp.instances[0].idle_since = Instant::now() - IDLE_LIMIT;
+        let end = deadline();
+        while !mcp.is_quiescent() || !process.is_quiescent_for_upgrade() {
+            mcp.reconcile(&mut receipts).unwrap();
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(receipts.get("call").unwrap().unwrap().state, "completed");
+        assert_eq!(
+            mcp.result(&receipts, &json!({"operation_id":"call","offset":0}))
+                .unwrap()["status"],
+            "available"
+        );
+        assert_eq!(
+            mcp.execute(&mut receipts, "start", START, &start, &lease, deadline())
+                .unwrap()["status"],
+            "completed"
+        );
+        assert!(mcp.is_quiescent());
+        assert_eq!(
+            mcp.execute(&mut receipts, "restart", START, &start, &lease, deadline())
+                .unwrap()["status"],
+            "running"
+        );
+        wait(&mut mcp, &mut receipts, "restart");
+        assert_ne!(mcp.instances[0].active.as_ref().unwrap().instance, id);
+        mcp.cancel();
+        let end = deadline();
+        while !mcp.is_quiescent() || !process.is_quiescent_for_upgrade() {
+            mcp.reconcile(&mut receipts).unwrap();
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }

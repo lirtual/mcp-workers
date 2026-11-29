@@ -164,6 +164,8 @@ fn signed_installed_mcp_requires_owner_and_calls_official_server() {
     let endpoint = format!("http://{}/", listener.local_addr().unwrap());
     let stop = Arc::new(AtomicBool::new(false));
     let server_stop = Arc::clone(&stop);
+    let sessions = managed();
+    let observed_sessions = Arc::clone(&sessions);
     let server = thread::spawn(move || {
         let _guard = StopOnPanic(server_stop);
         let mut socket = signed_socket(listener);
@@ -237,7 +239,7 @@ fn signed_installed_mcp_requires_owner_and_calls_official_server() {
         }
         let consent = dir.join("owner.json");
         std::fs::write(&consent,json!({"device_id":DEVICE_ID,"mcp_id":CHROME_DEVTOOLS.id,"package":CHROME_DEVTOOLS.npm_package}).to_string()).unwrap();
-        std::fs::set_permissions(consent, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::set_permissions(&consent, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(
             reply(&mut socket, operation("denied", "mcp_start", args.clone()))["result"]["status"],
             "failed"
@@ -386,6 +388,73 @@ rl.on('line', line => {
             )["result"]["status"],
             "completed"
         );
+        // Owner-local disable stops only the curated instance, not RCA.
+        let instance = new_catalog["instance_id"].as_str().unwrap();
+        let prior_consent = std::fs::read(&consent).unwrap();
+        rca_native_agent::builtin_install::disable(&server_identity, DEVICE_ID, CHROME_DEVTOOLS.id)
+            .unwrap();
+        let disabled_call = json!({"mcp_id":CHROME_DEVTOOLS.id,"instance_id":instance,"name":"list_pages","arguments":{}});
+        assert_eq!(
+            reply(
+                &mut socket,
+                operation("disabled-call", "mcp_call", disabled_call)
+            )["result"]["status"],
+            "unavailable"
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            use rca_native_agent::linux_managed::SessionState;
+            if observed_sessions
+                .get(instance)
+                .is_none_or(|s| matches!(s.state, SessionState::Completed | SessionState::Failed))
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "disabled MCP cleanup not confirmed"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(
+            read(&mut socket, "list_sessions", json!({}))["status"],
+            "completed"
+        );
+        assert_eq!(payload(&mut socket, "recover-mode"), new_catalog);
+        assert!(dir.join(&prior).is_dir());
+        let denied = reply(
+            &mut socket,
+            operation(
+                "disabled-start",
+                "mcp_start",
+                json!({"mcp_id":CHROME_DEVTOOLS.id}),
+            ),
+        );
+        let denied = if denied["result"]["status"] == "running" {
+            wait(&mut socket, "disabled-start")
+        } else {
+            denied["result"].clone()
+        };
+        assert_eq!(denied["status"], "failed", "{denied}");
+        // Test-only restoration of local consent; the previous package is reused.
+        std::fs::write(&consent, prior_consent).unwrap();
+        std::fs::set_permissions(&consent, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            reply(
+                &mut socket,
+                operation(
+                    "reenabled-start",
+                    "mcp_start",
+                    json!({"mcp_id":CHROME_DEVTOOLS.id})
+                )
+            )["result"]["status"],
+            "running"
+        );
+        assert_eq!(wait(&mut socket, "reenabled-start")["status"], "completed");
+        assert_ne!(
+            payload(&mut socket, "reenabled-start")["instance_id"],
+            instance
+        );
         assert_eq!(reply(&mut socket,json!({"kind":"revoke_cleanup","request_id":"cccccccc-cccc-cccc-cccc-cccccccccccc"}).to_string())["status"],"confirmed");
     });
     let agent = run_native_managed_session_with_builtin_mcp(
@@ -393,7 +462,7 @@ rl.on('line', line => {
         &common::test_pem(),
         DEVICE_ID,
         &receipt_dir,
-        managed(),
+        sessions,
         &stop,
         BuiltinMcpRuntimeOptions {
             timing: HeartbeatTiming::default(),

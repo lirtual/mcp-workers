@@ -174,6 +174,11 @@ impl ExecutionLease {
         }
     }
 
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn test_live(stop: &Arc<AtomicBool>) -> Self {
+        Self::new(stop)
+    }
+
     pub fn is_active(&self) -> bool {
         self.live.load(Ordering::Acquire) && !self.stop.load(Ordering::Acquire)
     }

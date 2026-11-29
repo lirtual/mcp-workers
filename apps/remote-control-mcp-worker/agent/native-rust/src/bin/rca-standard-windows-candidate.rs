@@ -755,7 +755,7 @@ mod windows {
         if args.first().map(String::as_str) == Some("--cli") {
             return match args.as_slice() {
                 [_, command] if command == "--help" || command == "help" => {
-                    println!("Usage: rca [status [--json]|doctor [--json]|logs|start|stop|restart|update [--check|--auto [on|off]|--version <staged-tag>]|pair|recover|uninstall|secure-input REQUEST_ID|mcp-enable MCP_ID|--version|--help]");
+                    println!("Usage: rca [status [--json]|doctor [--json]|logs|start|stop|restart|update [--check|--auto [on|off]|--version <staged-tag>]|pair|recover|uninstall|secure-input REQUEST_ID|mcp-enable MCP_ID|mcp-disable MCP_ID|--version|--help]");
                     println!("Bare update or upgrade uses the packaged owner installer from rca.cmd. Use the official installer for initial installation.");
                     Ok(())
                 }
@@ -790,10 +790,11 @@ mod windows {
                     eprintln!("Use the installed rca.cmd uninstall entrypoint.");
                     Err(())
                 }
-                [_, command, id] if command == "mcp-enable" => {
-                    rca_native_agent::builtin_install::enable_from_identity(
+                [_, command, id] if matches!(command.as_str(), "mcp-enable" | "mcp-disable") => {
+                    rca_native_agent::builtin_install::set_enabled_from_identity(
                         &store_root()?.join("v2-identity.pem"),
                         id,
+                        command == "mcp-enable",
                     )
                     .map_err(|e| eprintln!("{e}"))
                 }

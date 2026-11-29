@@ -10,7 +10,7 @@ import sys
 
 APP = Path("apps/remote-control-agent")
 UNIT = "remote-control-agent.service"
-USAGE = "Usage: rca [status|doctor|pair|logs|stop|start|restart|update|recover|uninstall|secure-input REQUEST_ID|mcp-enable MCP_ID|--version|--help]"
+USAGE = "Usage: rca [status|doctor|pair|logs|stop|start|restart|update|recover|uninstall|secure-input REQUEST_ID|mcp-enable MCP_ID|mcp-disable MCP_ID|--version|--help]"
 VERSION = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[a-z0-9.-]+)?\Z")
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 ASSET_SHA = re.compile(r"[0-9a-f]{64}\Z")
@@ -219,7 +219,7 @@ def dispatch(command, args, root, info, bootstrap):
         return 0
     if command == "pair":
         return pair(root, bootstrap, args)
-    if command in ("secure-input", "mcp-enable"):
+    if command in ("secure-input", "mcp-enable", "mcp-disable"):
         if len(args) != 1:
             raise ValueError("Usage: rca " + command + " ID")
         # The reviewed Rust entry owns TTY, identity and request validation.
