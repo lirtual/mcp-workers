@@ -14,9 +14,22 @@ pub const CHROME_DEVTOOLS: BuiltinMcp = BuiltinMcp {
     npm_package: "chrome-devtools-mcp",
 };
 
-/// Local trusted launch prepared after installation/owner approval.
-/// The command is never decoded from a remote MCP request.
-pub struct BuiltinMcpLaunch {
-    pub builtin: BuiltinMcp,
-    pub command: String,
+/// Trusted local source; never decoded from signed WSS arguments.
+pub enum BuiltinMcpLaunch {
+    Fixture {
+        builtin: BuiltinMcp,
+        command: String,
+    },
+    Installed {
+        builtin: BuiltinMcp,
+        identity_parent: std::path::PathBuf,
+        device_id: String,
+    },
+}
+impl BuiltinMcpLaunch {
+    pub(crate) fn builtin(&self) -> BuiltinMcp {
+        match self {
+            Self::Fixture { builtin, .. } | Self::Installed { builtin, .. } => *builtin,
+        }
+    }
 }

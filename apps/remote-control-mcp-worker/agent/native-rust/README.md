@@ -117,3 +117,29 @@ The managed Agent executor has an opt-in internal signed-WSS path shared by cura
 The signed-WSS test in the existing native process suite uses two disposable protocol peers with different identities and the same tool names to verify source/instance isolation, cross-MCP receipt conflicts, unlisted MCP rejection, delayed response, multibyte/native image/structured content paging, refresh, replay/conflict, default-disabled admission, concurrent existing process queries and revoke during an upstream call. The real official server was verified separately at the same owned protocol/client seam. No external connection service is required. File references remain native MCP content; actual file reads reuse the existing RCA file interface, not a per-MCP file transport. Large file recovery remains an explicit later acceptance requirement.
 
 The experimental adapter's output budget is the existing cumulative 256 KiB process output cap, not a final per-call result retention contract. Its tool catalog is an instance snapshot, and the underlying stdin receipt proves input delivery, not completion of the browser effect. It makes no promise about ChatGPT tool discovery/refresh, cross-platform process ownership, installed MCP management, large traces or automatic npm updates. These remain #1079 implementation/acceptance work.
+
+### Curated MCP installation (unreleased candidate, #1079)
+
+The Standard native candidate uses the existing attended Owner confirmation
+through `rca mcp-enable chrome_devtools`. Consent is local, device- and
+package-bound, and disabled by default. The authenticated internal
+`mcp_start` operation cannot create consent. First authorized use resolves
+the official npm latest version, checks a compatible Node runtime (or installs
+the official checksum-verified Node archive privately), installs the exact
+package, and probes its protocol and a read-only tool before switching the
+active installation. The previous verified installation is retained
+independently of npm cache. Installation and protocol processes use the existing
+owned process registry; a live instance is not replaced during a call.
+
+The Linux candidate uses an isolated Chrome profile; Windows autoConnect and
+the public Worker/ChatGPT tool contract still require acceptance. This is not
+a release or a statement that those paths have passed. The local consent path
+does not change hosted Session policy.
+
+Network-dependent tests are opt-in on a disposable ordinary-user Linux runner
+with Chrome and the independently built native supervisor:
+```sh
+export RCA_NATIVE_SUPERVISOR_BIN="$(realpath ../.build/session-supervisor)"
+cargo test --locked --lib builtin_install::tests::real_ -- --ignored --nocapture
+cargo test --locked --test builtin_install_wss -- --ignored --nocapture
+```

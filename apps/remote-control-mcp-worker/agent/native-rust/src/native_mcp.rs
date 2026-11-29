@@ -3,6 +3,7 @@
 //! exposure or remote-provided installation/launch command.
 #![cfg(any(target_os = "linux", target_os = "macos", windows))]
 
+use crate::builtin_install::{self, InstallError, PreparedLaunch};
 use crate::builtin_mcp::{BuiltinMcp, BuiltinMcpLaunch};
 #[cfg(target_os = "macos")]
 use crate::darwin_managed::{DarwinManagedSessions as ManagedSessions, SessionState};
@@ -20,6 +21,7 @@ use base64::Engine as _;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::io::BufReader;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{
     mpsc::{self, Receiver, TryRecvError},
     Arc,
@@ -156,11 +158,24 @@ struct Pending {
     rx: Receiver<Finished>,
 }
 
+struct Preparation {
+    id: String,
+    lease: ExecutionLease,
+    cancel: Arc<AtomicBool>,
+    rx: Receiver<Result<PreparedLaunch, InstallError>>,
+}
+impl Drop for Preparation {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+    }
+}
+
 struct McpInstance {
     builtin: BuiltinMcp,
     sessions: Arc<ManagedSessions>,
     // Supplied by the local trusted caller, never from the signed WSS request.
-    command: String,
+    launch: BuiltinMcpLaunch,
+    preparing: Option<Preparation>,
     active: Option<Active>,
     pending: Option<Pending>,
     owned_instance: Option<String>,
@@ -169,8 +184,9 @@ impl McpInstance {
     fn new(sessions: Arc<ManagedSessions>, launch: BuiltinMcpLaunch) -> Self {
         Self {
             sessions,
-            builtin: launch.builtin,
-            command: launch.command,
+            builtin: launch.builtin(),
+            launch,
+            preparing: None,
             active: None,
             pending: None,
             owned_instance: None,
@@ -188,10 +204,16 @@ impl McpInstance {
     }
 
     pub(crate) fn is_quiescent(&self) -> bool {
-        self.active.is_none() && self.pending.is_none() && self.owned_instance.is_none()
+        self.active.is_none()
+            && self.pending.is_none()
+            && self.preparing.is_none()
+            && self.owned_instance.is_none()
     }
 
     pub(crate) fn cancel(&mut self) {
+        if let Some(preparing) = &self.preparing {
+            preparing.cancel.store(true, Ordering::Release);
+        }
         if let Some(active) = self.active.take() {
             self.stop_instance(&active.instance);
         }
@@ -223,6 +245,65 @@ impl McpInstance {
                 })
             }) {
                 self.owned_instance = None;
+            }
+        }
+        if let Some(preparing) = self.preparing.as_ref() {
+            if !preparing.lease.is_active() {
+                preparing.cancel.store(true, Ordering::Release);
+            }
+            let result = match preparing.rx.try_recv() {
+                Ok(result) => result,
+                Err(TryRecvError::Empty) => return Ok(()),
+                Err(TryRecvError::Disconnected) => {
+                    let p = self.preparing.take().expect("preparation");
+                    receipts.update(
+                        &p.id,
+                        "unknown",
+                        "MCP installation task result unavailable.",
+                        None,
+                        false,
+                    )?;
+                    return Ok(());
+                }
+            };
+            let p = self.preparing.take().expect("preparation");
+            match result {
+                Ok(ready) if p.lease.is_active() && !p.cancel.load(Ordering::Acquire) => {
+                    self.start_prepared(
+                        receipts,
+                        &p.id,
+                        &p.lease,
+                        &ready.command,
+                        Some((ready.version, ready.fallback)),
+                    )?;
+                }
+                Ok(_) => {
+                    receipts.update(
+                        &p.id,
+                        "failed",
+                        "MCP instance launch cancelled after installation.",
+                        None,
+                        false,
+                    )?;
+                }
+                Err(error) => {
+                    let no_effect =
+                        matches!(error, InstallError::NotEnabled | InstallError::Account);
+                    let summary = error.to_string();
+                    let (state, owned) = match error {
+                        InstallError::Owned(id) => ("unknown", Some(id)),
+                        InstallError::State => ("unknown", None),
+                        _ => ("failed", None),
+                    };
+                    self.owned_instance = owned;
+                    receipts.update(
+                        &p.id,
+                        state,
+                        &summary,
+                        self.owned_instance.as_deref(),
+                        no_effect,
+                    )?;
+                }
             }
         }
         let Some(pending) = self.pending.as_ref() else {
@@ -303,11 +384,20 @@ impl McpInstance {
     ) -> Result<(), ReceiptError> {
         self.cancel();
         let limit = Instant::now() + Duration::from_secs(2);
-        while self.pending.is_some() && Instant::now() < limit {
+        while (self.pending.is_some() || self.preparing.is_some()) && Instant::now() < limit {
             self.reconcile(receipts, results)?;
-            if self.pending.is_some() {
+            if self.pending.is_some() || self.preparing.is_some() {
                 std::thread::sleep(Duration::from_millis(10));
             }
+        }
+        if let Some(preparing) = self.preparing.take() {
+            receipts.update(
+                &preparing.id,
+                "unknown",
+                "MCP installation unresolved after shutdown.",
+                None,
+                false,
+            )?;
         }
         if let Some(pending) = self.pending.take() {
             receipts.update(
@@ -348,6 +438,131 @@ impl McpInstance {
         }
     }
 
+    fn start_prepared(
+        &mut self,
+        receipts: &mut ReceiptStore,
+        id: &str,
+        lease: &ExecutionLease,
+        command: &str,
+        installation: Option<(String, Option<String>)>,
+    ) -> Result<Value, ReceiptError> {
+        if !lease.is_active() {
+            let r = receipts.update(
+                id,
+                "failed",
+                "Lease revoked before MCP instance launch.",
+                None,
+                false,
+            )?;
+            return Ok(operation_result(id, "failed", Some(&r)));
+        }
+        let (started, io) = match self
+            .sessions
+            .start_protocol(command, Instant::now() + START_LIMIT)
+        {
+            Ok(value) => value,
+            Err(error) => {
+                // The registry alone knows whether launch reached an OS
+                // effect. Keep its identity for cleanup reconciliation.
+                let instance = error.session_id;
+                let (state, summary, no_effect) = if instance.is_some() {
+                    (
+                        "unknown",
+                        "MCP launch outcome uncertain; reconcile owned session.",
+                        false,
+                    )
+                } else {
+                    let summary = match error.source.kind() {
+                        std::io::ErrorKind::WouldBlock => {
+                            "MCP launch rejected: session capacity exhausted."
+                        }
+                        std::io::ErrorKind::PermissionDenied => {
+                            "MCP launch rejected: session admission closed."
+                        }
+                        std::io::ErrorKind::InvalidInput => {
+                            "MCP launch rejected: invalid local command."
+                        }
+                        std::io::ErrorKind::Interrupted => {
+                            "MCP launch rejected before process creation."
+                        }
+                        _ => "MCP launch failed before process creation.",
+                    };
+                    ("failed", summary, true)
+                };
+                self.owned_instance = instance;
+                let r = receipts
+                    .update(
+                        id,
+                        state,
+                        summary,
+                        self.owned_instance.as_deref(),
+                        no_effect,
+                    )
+                    .map_err(|error| {
+                        if no_effect {
+                            error
+                        } else {
+                            error.after_effect()
+                        }
+                    })?;
+                return Ok(operation_result(id, state, Some(&r)));
+            }
+        };
+        let instance = started.session_id;
+        self.owned_instance = Some(instance.clone());
+        let r = match receipts.update(
+            id,
+            "running",
+            "Built-in MCP instance recorded.",
+            Some(&instance),
+            false,
+        ) {
+            Ok(r) => r,
+            Err(error) => {
+                self.stop_instance(&instance);
+                return Err(error.after_effect());
+            }
+        };
+        let (tx, rx) = mpsc::sync_channel(1);
+        let owned_instance = instance.clone();
+        let builtin = self.builtin;
+        let owned_lease = lease.clone();
+        let spawned=std::thread::Builder::new().name("rca-builtin-mcp-start".into()).spawn(move || {
+                let finished=(|| {
+                    let deadline=io.deadline;
+                    if !owned_lease.is_active() { return Err(Error::Unusable); }
+                    let mut client=Client::connect(builtin,BufReader::new(io.reader),io.writer)?;
+                    let tools=client.list_tools()?;
+                    let mut result=json!({"mcp_id":builtin.id,"instance_id":owned_instance,"serverInfo":client.server_info(),"tools":tools});
+                    if let Some((version,fallback))=installation {
+                        result["installation"]=json!({"version":version,"fallback":fallback});
+                    }
+                    Ok(Finished{active:Some(Active{instance:owned_instance,lease:owned_lease,deadline,client}),result:Ok(result)})
+                })().unwrap_or_else(|error| Finished{active:None,result:Err(error)});
+                let _=tx.send(finished);
+            });
+        if spawned.is_err() {
+            self.stop_instance(&instance);
+            let r = receipts.update(
+                id,
+                "unknown",
+                "MCP startup task unavailable.",
+                Some(&instance),
+                false,
+            )?;
+            return Ok(operation_result(id, "unknown", Some(&r)));
+        }
+        self.pending = Some(Pending {
+            id: id.into(),
+            tool: START,
+            instance,
+            lease: lease.clone(),
+            server: None,
+            rx,
+        });
+        Ok(operation_result(id, "running", Some(&r)))
+    }
+
     pub(crate) fn execute(
         &mut self,
         receipts: &mut ReceiptStore,
@@ -361,10 +576,12 @@ impl McpInstance {
             return Ok(operation_result(id, "unavailable", None));
         }
         let old = receipts.get(id)?;
-        let same_pending = self.pending.as_ref().is_some_and(|p| p.id == id);
+        let same_pending = self.pending.as_ref().is_some_and(|p| p.id == id)
+            || self.preparing.as_ref().is_some_and(|p| p.id == id);
         if tool == START {
             if old.is_none()
                 && (self.pending.is_some()
+                    || self.preparing.is_some()
                     || (self.active.is_none() && self.owned_instance.is_some()))
             {
                 return Ok(operation_result(id, "unavailable", None));
@@ -422,108 +639,57 @@ impl McpInstance {
                 });
                 return Ok(operation_result(id, "running", Some(&r)));
             }
-            let (started, io) = match self
-                .sessions
-                .start_protocol(&self.command, Instant::now() + START_LIMIT)
-            {
-                Ok(value) => value,
-                Err(error) => {
-                    // The registry alone knows whether launch reached an OS
-                    // effect. Keep its identity for cleanup reconciliation.
-                    let instance = error.session_id;
-                    let (state, summary, no_effect) = if instance.is_some() {
-                        (
-                            "unknown",
-                            "MCP launch outcome uncertain; reconcile owned session.",
-                            false,
-                        )
-                    } else {
-                        let summary = match error.source.kind() {
-                            std::io::ErrorKind::WouldBlock => {
-                                "MCP launch rejected: session capacity exhausted."
-                            }
-                            std::io::ErrorKind::PermissionDenied => {
-                                "MCP launch rejected: session admission closed."
-                            }
-                            std::io::ErrorKind::InvalidInput => {
-                                "MCP launch rejected: invalid local command."
-                            }
-                            std::io::ErrorKind::Interrupted => {
-                                "MCP launch rejected before process creation."
-                            }
-                            _ => "MCP launch failed before process creation.",
-                        };
-                        ("failed", summary, true)
-                    };
-                    self.owned_instance = instance;
-                    let r = receipts
-                        .update(
+            match &self.launch {
+                BuiltinMcpLaunch::Fixture { command, .. } => {
+                    let command = command.clone();
+                    return self.start_prepared(receipts, id, lease, &command, None);
+                }
+                BuiltinMcpLaunch::Installed {
+                    identity_parent,
+                    device_id,
+                    ..
+                } => {
+                    let parent = identity_parent.clone();
+                    let device_id = device_id.clone();
+                    let builtin_id = self.builtin.id;
+                    let sessions = Arc::clone(&self.sessions);
+                    let owned_lease = lease.clone();
+                    let cancel = Arc::new(AtomicBool::new(false));
+                    let task_cancel = Arc::clone(&cancel);
+                    let (tx, rx) = mpsc::sync_channel(1);
+                    if std::thread::Builder::new()
+                        .name("rca-mcp-prepare".into())
+                        .spawn(move || {
+                            let result = builtin_install::prepare(
+                                &parent,
+                                &device_id,
+                                builtin_id,
+                                &sessions,
+                                || owned_lease.is_active() && !task_cancel.load(Ordering::Acquire),
+                            );
+                            let _ = tx.send(result);
+                        })
+                        .is_err()
+                    {
+                        let r = receipts.update(
                             id,
-                            state,
-                            summary,
-                            self.owned_instance.as_deref(),
-                            no_effect,
-                        )
-                        .map_err(|error| {
-                            if no_effect {
-                                error
-                            } else {
-                                error.after_effect()
-                            }
-                        })?;
-                    return Ok(operation_result(id, state, Some(&r)));
+                            "failed",
+                            "MCP installation task unavailable before dispatch.",
+                            None,
+                            true,
+                        )?;
+                        return Ok(operation_result(id, "failed", Some(&r)));
+                    }
+                    self.preparing = Some(Preparation {
+                        id: id.into(),
+                        lease: lease.clone(),
+                        cancel,
+                        rx,
+                    });
+                    let r = receipts.get(id)?.expect("running receipt");
+                    return Ok(operation_result(id, "running", Some(&r)));
                 }
-            };
-            let instance = started.session_id;
-            self.owned_instance = Some(instance.clone());
-            let r = match receipts.update(
-                id,
-                "running",
-                "Built-in MCP instance recorded.",
-                Some(&instance),
-                false,
-            ) {
-                Ok(r) => r,
-                Err(error) => {
-                    self.stop_instance(&instance);
-                    return Err(error.after_effect());
-                }
-            };
-            let (tx, rx) = mpsc::sync_channel(1);
-            let owned_instance = instance.clone();
-            let builtin = self.builtin;
-            let owned_lease = lease.clone();
-            let spawned=std::thread::Builder::new().name("rca-builtin-mcp-start".into()).spawn(move || {
-                let finished=(|| {
-                    let deadline=io.deadline;
-                    if !owned_lease.is_active() { return Err(Error::Unusable); }
-                    let mut client=Client::connect(builtin,BufReader::new(io.reader),io.writer)?;
-                    let tools=client.list_tools()?;
-                    let result=json!({"mcp_id":builtin.id,"instance_id":owned_instance,"serverInfo":client.server_info(),"tools":tools});
-                    Ok(Finished{active:Some(Active{instance:owned_instance,lease:owned_lease,deadline,client}),result:Ok(result)})
-                })().unwrap_or_else(|error| Finished{active:None,result:Err(error)});
-                let _=tx.send(finished);
-            });
-            if spawned.is_err() {
-                self.stop_instance(&instance);
-                let r = receipts.update(
-                    id,
-                    "unknown",
-                    "MCP startup task unavailable.",
-                    Some(&instance),
-                    false,
-                )?;
-                return Ok(operation_result(id, "unknown", Some(&r)));
             }
-            self.pending = Some(Pending {
-                id: id.into(),
-                tool: START,
-                instance,
-                lease: lease.clone(),
-                server: None,
-                rx,
-            });
-            return Ok(operation_result(id, "running", Some(&r)));
         }
         let instance = args["instance_id"].as_str().expect("validated instance");
         let name = args["name"].as_str().expect("validated tool");
@@ -632,9 +798,9 @@ impl NativeMcp {
     ) -> Option<Self> {
         let mut ids = std::collections::HashSet::new();
         if launches.iter().any(|launch| {
-            !crate::receipts::valid_id(launch.builtin.id)
-                || launch.builtin.server_name.is_empty()
-                || !ids.insert(launch.builtin.id)
+            !crate::receipts::valid_id(launch.builtin().id)
+                || launch.builtin().server_name.is_empty()
+                || !ids.insert(launch.builtin().id)
         }) {
             return None;
         }

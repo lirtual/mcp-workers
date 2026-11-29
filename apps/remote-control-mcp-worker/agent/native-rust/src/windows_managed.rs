@@ -266,9 +266,12 @@ impl WindowsManagedSessions {
     }
 
     pub fn start(&self, command: &str) -> io::Result<SessionSnapshot> {
+        self.start_owned(command).map_err(|error| error.source)
+    }
+
+    pub(crate) fn start_owned(&self, command: &str) -> Result<SessionSnapshot, LaunchError> {
         self.start_inner(command, None)
             .map(|(snapshot, _)| snapshot)
-            .map_err(|error| error.source)
     }
 
     /// Internal trusted launch only; neither public Shell input nor output

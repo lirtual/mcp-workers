@@ -2818,7 +2818,7 @@ mod darwin {
     }
 
     fn public_help() {
-        println!("Usage: rca [status [--json]|doctor [--json]|logs|start|stop|restart|pair|recover|uninstall|update [--check|--auto [on|off]]|secure-input REQUEST_ID|--version|--help]");
+        println!("Usage: rca [status [--json]|doctor [--json]|logs|start|stop|restart|pair|recover|uninstall|update [--check|--auto [on|off]]|secure-input REQUEST_ID|mcp-enable MCP_ID|--version|--help]");
         println!("Use rca update to install the newest verified Stable release, or rca update --check to inspect it. Use rca update --auto to inspect automatic-update status.");
         if !AUTOMATIC_UPDATE_AVAILABLE {
             println!("Automatic update is not available on macOS in this release.");
@@ -2932,6 +2932,13 @@ mod darwin {
             }
             if action == "secure-input" {
                 return secure_input_local(request_id);
+            }
+            if action == "mcp-enable" {
+                return rca_native_agent::builtin_install::enable_from_identity(
+                    &identity_directory(&home()?, false)?.join("v2-identity.pem"),
+                    request_id,
+                )
+                .map_err(|e| eprintln!("{e}"));
             }
         }
         if let [action, endpoint, name, version, source] = arguments.as_slice() {

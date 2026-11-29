@@ -1062,7 +1062,10 @@ pub fn run_native_managed_session_with_upgrade(
         managed,
         stop,
         ManagedRunOptions {
-            builtin_mcp: None,
+            builtin_mcp: upgrade
+                .key_path
+                .parent()
+                .map(|parent| crate::builtin_install::installed_launches(parent, device_id)),
             timing: HeartbeatTiming::default(),
             upgrade_key: Some(upgrade.key_path),
             idle_attempt: None,

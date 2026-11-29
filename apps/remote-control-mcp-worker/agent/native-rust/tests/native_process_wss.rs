@@ -1124,7 +1124,7 @@ for line in sys.stdin:
     else: raise RuntimeError(method)
     print(json.dumps({'jsonrpc':'2.0','id':m['id'],'result':result},ensure_ascii=False),flush=True)
 "#).unwrap();
-    let launch = |builtin: BuiltinMcp| BuiltinMcpLaunch {
+    let launch = |builtin: BuiltinMcp| BuiltinMcpLaunch::Fixture {
         builtin,
         command: format!(
             "exec python3 -u '{}' '{}'",

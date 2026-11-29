@@ -339,9 +339,12 @@ impl UnixManagedSessions {
     /// hold the registry lock: concurrent revocation can close admission and
     /// see the pending session even during a slow supervisor handshake.
     pub fn start(&self, command: &str) -> io::Result<SessionSnapshot> {
+        self.start_owned(command).map_err(|error| error.source)
+    }
+
+    pub(crate) fn start_owned(&self, command: &str) -> Result<SessionSnapshot, LaunchError> {
         self.start_inner(command, None)
             .map(|(snapshot, _)| snapshot)
-            .map_err(|error| error.source)
     }
 
     /// Internal trusted launch only; the public Shell tools cannot write or read

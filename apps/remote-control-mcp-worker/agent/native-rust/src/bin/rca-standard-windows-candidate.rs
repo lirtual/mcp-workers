@@ -755,7 +755,7 @@ mod windows {
         if args.first().map(String::as_str) == Some("--cli") {
             return match args.as_slice() {
                 [_, command] if command == "--help" || command == "help" => {
-                    println!("Usage: rca [status [--json]|doctor [--json]|logs|start|stop|restart|update [--check|--auto [on|off]|--version <staged-tag>]|pair|recover|uninstall|secure-input REQUEST_ID|--version|--help]");
+                    println!("Usage: rca [status [--json]|doctor [--json]|logs|start|stop|restart|update [--check|--auto [on|off]|--version <staged-tag>]|pair|recover|uninstall|secure-input REQUEST_ID|mcp-enable MCP_ID|--version|--help]");
                     println!("Bare update or upgrade uses the packaged owner installer from rca.cmd. Use the official installer for initial installation.");
                     Ok(())
                 }
@@ -789,6 +789,13 @@ mod windows {
                 [_, command] if command == "uninstall" => {
                     eprintln!("Use the installed rca.cmd uninstall entrypoint.");
                     Err(())
+                }
+                [_, command, id] if command == "mcp-enable" => {
+                    rca_native_agent::builtin_install::enable_from_identity(
+                        &store_root()?.join("v2-identity.pem"),
+                        id,
+                    )
+                    .map_err(|e| eprintln!("{e}"))
                 }
                 [_, command, request_id] if command == "secure-input" => {
                     secure_input_local(request_id)
