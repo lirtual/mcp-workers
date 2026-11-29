@@ -6,7 +6,7 @@ export class ConfirmedNoSqlFailure extends PublicError {
   readonly publicError: PublicError;
   constructor(cause: unknown) {
     const safe = mapDatabaseError(cause);
-    super(safe.code, safe.message);
+    super(safe.code, safe.message, safe.database);
     this.name = 'ConfirmedNoSqlFailure';
     this.publicError = safe;
   }
@@ -19,7 +19,7 @@ export class ConfirmedReadFailure extends PublicError {
   readonly publicError: PublicError;
   constructor(cause: unknown) {
     const safe = mapDatabaseError(cause);
-    super(safe.code, safe.message);
+    super(safe.code, safe.message, safe.database);
     this.name = 'ConfirmedReadFailure';
     this.publicError = safe;
   }

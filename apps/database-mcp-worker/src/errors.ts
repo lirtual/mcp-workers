@@ -24,10 +24,16 @@ export type PublicErrorCode =
   | 'DATABASE_ERROR'
   | 'INTERNAL_ERROR';
 
+/** Database protocol metadata only; never driver messages or query values. */
+export interface DatabaseErrorDiagnostic {
+  readonly errno?: number;
+  readonly sqlstate?: string;
+}
+
 export class PublicError extends Error {
   readonly code: PublicErrorCode;
 
-  constructor(code: PublicErrorCode, message: string) {
+  constructor(code: PublicErrorCode, message: string, readonly database?: DatabaseErrorDiagnostic) {
     super(message);
     this.name = 'PublicError';
     this.code = code;
@@ -37,7 +43,8 @@ export class PublicError extends Error {
 interface DriverErrorLike {
   code?: unknown;
   errno?: unknown;
-  name?: unknown;
+  sqlState?: unknown;
+  severity?: unknown;
 }
 
 function driverCode(error: unknown): string | undefined {
@@ -48,10 +55,32 @@ function driverCode(error: unknown): string | undefined {
   return undefined;
 }
 
+function sqlstate(value: unknown): string | undefined {
+  return typeof value === 'string' && /^[0-9A-Z]{5}$/.test(value) ? value : undefined;
+}
+
+function databaseDiagnostic(error: unknown): DatabaseErrorDiagnostic | undefined {
+  if (typeof error !== 'object' || error === null) return undefined;
+  const value = error as DriverErrorLike;
+  // mysql2 exposes errno and sqlState from the server error packet.
+  const errno = typeof value.errno === 'number' && Number.isInteger(value.errno)
+    && value.errno > 0 && value.errno <= 65535 ? value.errno : undefined;
+  // pg exposes SQLSTATE as code on a server ErrorResponse (with severity).
+  // Ordinary Node transport codes such as EPIPE are not SQLSTATE.
+  const state = sqlstate(value.sqlState)
+    ?? (typeof value.severity === 'string' ? sqlstate(value.code) : undefined);
+  if (errno === undefined && state === undefined) return undefined;
+  return {
+    ...(errno === undefined ? {} : { errno }),
+    ...(state === undefined ? {} : { sqlstate: state })
+  };
+}
+
 export function mapDatabaseError(error: unknown): PublicError {
   if (error instanceof PublicError) return error;
 
   const code = driverCode(error);
+  const diagnostic = databaseDiagnostic(error);
   const timeoutCodes = new Set(['57014', 'ER_QUERY_TIMEOUT', '3024', 'PROTOCOL_SEQUENCE_TIMEOUT']);
   const unavailableCodes = new Set([
     'ECONNREFUSED',
@@ -84,20 +113,20 @@ export function mapDatabaseError(error: unknown): PublicError {
     'ER_SPECIFIC_ACCESS_DENIED_ERROR'
   ]);
 
-  if (code && timeoutCodes.has(code)) return new PublicError('QUERY_TIMEOUT', 'The database query timed out.');
+  if (code && timeoutCodes.has(code)) return new PublicError('QUERY_TIMEOUT', 'The database query timed out.', diagnostic);
   if (code && unavailableCodes.has(code)) {
-    return new PublicError('CONNECTION_UNAVAILABLE', 'The database connection is unavailable.');
+    return new PublicError('CONNECTION_UNAVAILABLE', 'The database connection is unavailable.', diagnostic);
   }
   if (code && tlsVerificationCodes.has(code)) {
-    return new PublicError('TLS_VERIFICATION_FAILED', 'Verified database TLS negotiation failed.');
+    return new PublicError('TLS_VERIFICATION_FAILED', 'Verified database TLS negotiation failed.', diagnostic);
   }
   if (code && readOnlyCodes.has(code)) {
-    return new PublicError('READ_ONLY_VIOLATION', 'The read-only database path rejected the operation.');
+    return new PublicError('READ_ONLY_VIOLATION', 'The read-only database path rejected the operation.', diagnostic);
   }
   if (code && deniedCodes.has(code)) {
-    return new PublicError('ACCESS_DENIED', 'The database account is not permitted to access the requested object.');
+    return new PublicError('ACCESS_DENIED', 'The database account is not permitted to access the requested object.', diagnostic);
   }
-  return new PublicError('DATABASE_ERROR', 'The database rejected the request.');
+  return new PublicError('DATABASE_ERROR', 'The database rejected the request.', diagnostic);
 }
 
 export function toPublicError(error: unknown): PublicError {
