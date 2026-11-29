@@ -99,8 +99,8 @@ its installation pointer. The previous usable package is retained independently
 of npm cache. A private OS file lock serializes preparation across built-ins and reconnects;
 fresh preparation recovers unreferenced private package and Node staging slots.
 The lock is released on process death without unlinking its file.
-An explicit incompatible server identity or negotiated protocol at actual
-startup rejects the current slot and can recover the same discovery operation
+An explicit incompatible server identity, negotiated protocol or malformed
+mandatory tool catalog at actual startup rejects the current slot and can recover the same discovery operation
 once using the previous installation, only after confirmed owned-process cleanup.
 Recovery does not query the registry or install another candidate. Transport loss and
 browser tool errors are not treated as package incompatibility. No live

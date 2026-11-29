@@ -715,3 +715,47 @@ fn dynamic_catalog_check_failure_is_known_before_effect() {
     }
     assert!(!String::from_utf8(sent).unwrap().contains("\"tools/call\""));
 }
+
+#[test]
+fn incompatible_catalog_is_distinct_from_transient_failure() {
+    for result in [
+        json!({"tools":null}),
+        json!({"tools":[{"name":"bad","inputSchema":null}]}),
+        json!({"tools":[tool(),tool()]}),
+        json!({"tools":[],"nextCursor":42}),
+    ] {
+        let mut sent = Vec::new();
+        let mut client = Client::connect(
+            CHROME_DEVTOOLS,
+            wire(&[init(), json!({"jsonrpc":"2.0","id":2,"result":result})]),
+            &mut sent,
+        )
+        .unwrap();
+        assert!(
+            matches!(client.list_tools(), Err(Error::Incompatible)),
+            "{result}"
+        );
+    }
+    let mut sent = Vec::new();
+    let mut client = Client::connect(
+        CHROME_DEVTOOLS,
+        wire(&[
+            init(),
+            json!({"jsonrpc":"2.0","id":2,"error":{"code":-32601,"message":"Method not found"}}),
+        ]),
+        &mut sent,
+    )
+    .unwrap();
+    assert!(matches!(client.list_tools(), Err(Error::Incompatible)));
+    let mut sent = Vec::new();
+    let mut client = Client::connect(
+        CHROME_DEVTOOLS,
+        wire(&[
+            init(),
+            json!({"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"Temporary error"}}),
+        ]),
+        &mut sent,
+    )
+    .unwrap();
+    assert!(matches!(client.list_tools(), Err(Error::Rpc(_))));
+}

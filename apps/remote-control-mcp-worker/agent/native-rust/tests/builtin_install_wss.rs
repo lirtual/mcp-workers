@@ -290,7 +290,7 @@ fn signed_installed_mcp_requires_owner_and_calls_official_server() {
         );
 
         // Keep the verified package as the previous slot and inject an
-        // incompatible server in the current slot, after confirmed stop.
+        // server with an incompatible catalog in the current slot, after confirmed stop.
         let stopped = reply(
             &mut socket,
             operation(
@@ -346,7 +346,10 @@ rl.on('line', line => {
  const req=JSON.parse(line);
  if (req.method === 'initialize') console.log(JSON.stringify({
   jsonrpc:'2.0',id:req.id,result:{protocolVersion:req.params.protocolVersion,
-  capabilities:{tools:{}},serverInfo:{name:'incompatible-fixture',version:'1'}}
+  capabilities:{tools:{}},serverInfo:{name:'chrome_devtools',version:'1'}}
+ }));
+ if (req.method === 'tools/list') console.log(JSON.stringify({
+  jsonrpc:'2.0',id:req.id,result:{tools:null}
  }));
 });
 "#,

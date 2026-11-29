@@ -119,8 +119,9 @@ const CHROME: Config = Config {
     probe_tool: "list_pages",
     node_compatible: compatible_node,
 };
+const CURATED: &[Config] = &[CHROME];
 fn curated(id: &str) -> Option<Config> {
-    [CHROME].into_iter().find(|c| c.builtin.id == id)
+    CURATED.iter().copied().find(|c| c.builtin.id == id)
 }
 // Connection modes are release-owned configuration, not remote commands.
 fn mode_config(id: &str, mode: &str) -> Option<Config> {
@@ -419,8 +420,8 @@ pub(crate) fn installed_launches(
     parent: &Path,
     device_id: &str,
 ) -> Vec<crate::builtin_mcp::BuiltinMcpLaunch> {
-    [CHROME]
-        .into_iter()
+    CURATED
+        .iter()
         .map(|config| crate::builtin_mcp::BuiltinMcpLaunch::Installed {
             builtin: config.builtin,
             identity_parent: parent.to_path_buf(),

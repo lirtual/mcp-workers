@@ -20,7 +20,7 @@ pub enum Error {
     Transport(#[from] std::io::Error),
     #[error("invalid or unexpected MCP protocol message")]
     Protocol,
-    #[error("MCP server identity or negotiated protocol is incompatible")]
+    #[error("MCP server identity, negotiated protocol or tool catalog is incompatible")]
     Incompatible,
     #[error("MCP result exceeds the bounded protocol budget")]
     Oversize,
@@ -47,7 +47,9 @@ impl Error {
             }
             Self::Transport(_) => "MCP transport failed; effect may be unknown.",
             Self::Protocol => "MCP protocol response invalid or incompatible.",
-            Self::Incompatible => "MCP server identity or negotiated protocol is incompatible.",
+            Self::Incompatible => {
+                "MCP server identity, negotiated protocol or tool catalog is incompatible."
+            }
             Self::Oversize => "MCP protocol or catalog size limit exceeded.",
             Self::Unusable => "MCP connection unavailable before dispatch.",
             Self::CatalogChanged => "MCP catalog changed; discover again before calling.",
@@ -159,18 +161,24 @@ impl<R: BufRead, W: Write> Client<R, W> {
         let mut params = json!({});
         let mut size = 2usize; // JSON array brackets
         for _ in 0..MAX_PAGES {
-            let result = self.request("tools/list", params)?;
+            let result = match self.request("tools/list", params) {
+                Err(Error::Rpc(error)) if error["code"] == -32601 => {
+                    // A server advertising tools must implement tools/list.
+                    return Err(Error::Incompatible);
+                }
+                result => result?,
+            };
             if self.catalog_changed {
                 return Err(Error::CatalogChanged);
             }
-            let page = result["tools"].as_array().ok_or(Error::Protocol)?;
+            let page = result["tools"].as_array().ok_or(Error::Incompatible)?;
             for tool in page {
                 let name = tool["name"]
                     .as_str()
                     .filter(|s| !s.is_empty())
-                    .ok_or(Error::Protocol)?;
+                    .ok_or(Error::Incompatible)?;
                 if !tool["inputSchema"].is_object() || !names.insert(name.to_owned()) {
-                    return Err(Error::Protocol);
+                    return Err(Error::Incompatible);
                 }
                 size = size.saturating_add(tool.to_string().len() + usize::from(!tools.is_empty()));
                 if size > MAX_CATALOG_BYTES {
@@ -188,7 +196,7 @@ impl<R: BufRead, W: Write> Client<R, W> {
                 {
                     params = json!({"cursor":cursor});
                 }
-                _ => return Err(Error::Protocol),
+                _ => return Err(Error::Incompatible),
             }
         }
         Err(Error::Oversize)
