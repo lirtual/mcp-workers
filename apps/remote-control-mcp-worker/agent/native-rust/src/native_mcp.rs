@@ -12,7 +12,7 @@ use crate::linux_managed::{LinuxManagedSessions as ManagedSessions, SessionState
 use crate::mcp_client::{
     call_intent, call_outcome, Client, Error, MAX_CATALOG_BYTES, MAX_FRAME_BYTES,
 };
-use crate::protocol_io::{ProtocolDeadline, ProtocolReader, ProtocolWriter};
+use crate::protocol_io::{ProtocolDeadline, ProtocolDiagnostics, ProtocolReader, ProtocolWriter};
 use crate::receipts::{Admission, Receipt, ReceiptError, ReceiptStore};
 use crate::session::ExecutionLease;
 #[cfg(windows)]
@@ -143,6 +143,7 @@ struct Active {
     instance: String,
     lease: ExecutionLease,
     deadline: ProtocolDeadline,
+    diagnostics: ProtocolDiagnostics,
     client: OwnedClient,
 }
 struct Finished {
@@ -156,6 +157,7 @@ struct Pending {
     lease: ExecutionLease,
     server: Option<Value>,
     startup_slot: Option<String>,
+    diagnostics: ProtocolDiagnostics,
     rx: Receiver<Finished>,
 }
 
@@ -288,8 +290,10 @@ impl McpInstance {
                     )?;
                 }
                 Err(error) => {
-                    let no_effect =
-                        matches!(error, InstallError::NotEnabled | InstallError::Account);
+                    let no_effect = matches!(
+                        error,
+                        InstallError::NotEnabled | InstallError::Account | InstallError::Busy
+                    );
                     let summary = error.to_string();
                     let (state, owned, diagnostic_session) = match error {
                         InstallError::Owned(id) => ("unknown", Some(id), None),
@@ -329,6 +333,38 @@ impl McpInstance {
             },
         };
         let pending = self.pending.take().expect("pending task");
+        if pending.lease.is_active() {
+            if let (
+                Err(error),
+                BuiltinMcpLaunch::Installed {
+                    identity_parent,
+                    device_id,
+                    ..
+                },
+            ) = (&finished.result, &self.launch)
+            {
+                if !matches!(
+                    error,
+                    Error::UnknownTool | Error::InvalidArguments | Error::CatalogChanged
+                ) {
+                    builtin_install::record_installed_failure(
+                        identity_parent,
+                        device_id,
+                        self.builtin,
+                        if pending.startup_slot.is_some() {
+                            "startup"
+                        } else if pending.tool == START {
+                            "tool discovery"
+                        } else {
+                            "tool call"
+                        },
+                        &pending.instance,
+                        error.safe_summary(),
+                        &pending.diagnostics.excerpt(),
+                    );
+                }
+            }
+        }
         if pending.lease.is_active() && matches!(finished.result, Err(Error::Incompatible)) {
             if let (
                 Some(slot),
@@ -564,6 +600,8 @@ impl McpInstance {
         let builtin = self.builtin;
         let owned_lease = lease.clone();
         let startup_slot = installation.as_ref().map(|(slot, _, _)| slot.clone());
+        let diagnostics = io.diagnostics();
+        let active_diagnostics = diagnostics.clone();
         let spawned=std::thread::Builder::new().name("rca-builtin-mcp-start".into()).spawn(move || {
                 let finished=(|| {
                     let deadline=io.deadline;
@@ -574,7 +612,7 @@ impl McpInstance {
                     if let Some((_,version,fallback))=installation {
                         result["installation"]=json!({"version":version,"fallback":fallback});
                     }
-                    Ok(Finished{active:Some(Active{instance:owned_instance,lease:owned_lease,deadline,client}),result:Ok(result)})
+                    Ok(Finished{active:Some(Active{instance:owned_instance,lease:owned_lease,deadline,diagnostics:active_diagnostics,client}),result:Ok(result)})
                 })().unwrap_or_else(|error| Finished{active:None,result:Err(error)});
                 let _=tx.send(finished);
             });
@@ -596,6 +634,7 @@ impl McpInstance {
             lease: lease.clone(),
             server: None,
             startup_slot,
+            diagnostics,
             rx,
         });
         Ok(operation_result(id, "running", Some(&r)))
@@ -644,6 +683,7 @@ impl McpInstance {
                 )?;
                 let owned_lease = lease.clone();
                 let builtin = self.builtin;
+                let diagnostics = active.diagnostics.clone();
                 let (tx, rx) = mpsc::sync_channel(1);
                 let spawned=std::thread::Builder::new().name("rca-builtin-mcp-list".into()).spawn(move || {
                     let result=(|| {
@@ -674,6 +714,7 @@ impl McpInstance {
                     lease: lease.clone(),
                     server: None,
                     startup_slot: None,
+                    diagnostics,
                     rx,
                 });
                 return Ok(operation_result(id, "running", Some(&r)));
@@ -772,6 +813,7 @@ impl McpInstance {
             Some(instance),
             false,
         )?;
+        let diagnostics = active.diagnostics.clone();
         let name = name.to_owned();
         let args = args["arguments"].clone();
         let owned_lease = lease.clone();
@@ -817,6 +859,7 @@ impl McpInstance {
             lease: lease.clone(),
             server: Some(server),
             startup_slot: None,
+            diagnostics,
             rx,
         });
         Ok(operation_result(id, "running", Some(&r)))

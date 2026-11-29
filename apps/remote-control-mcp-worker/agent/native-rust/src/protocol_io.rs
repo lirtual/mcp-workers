@@ -169,19 +169,26 @@ impl Drop for ProtocolWriter {
         self.control.stop.store(true, Ordering::Release);
     }
 }
+#[derive(Clone)]
+pub(crate) struct ProtocolDiagnostics(Arc<Mutex<Vec<u8>>>);
+impl ProtocolDiagnostics {
+    pub(crate) fn excerpt(&self) -> Vec<u8> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
 pub struct ProtocolIo {
     pub reader: ProtocolReader,
     pub writer: ProtocolWriter,
     pub deadline: ProtocolDeadline,
-    diagnostics: Arc<Mutex<Vec<u8>>>,
+    diagnostics: ProtocolDiagnostics,
 }
 impl ProtocolIo {
     /// Bounded, local-only raw stderr. Callers must not publish it as a safe receipt.
     pub fn stderr_excerpt(&self) -> Vec<u8> {
-        self.diagnostics
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        self.diagnostics.excerpt()
+    }
+    pub(crate) fn diagnostics(&self) -> ProtocolDiagnostics {
+        self.diagnostics.clone()
     }
 }
 pub(crate) struct ProtocolWorkers {
@@ -337,7 +344,7 @@ impl ProtocolWorkers {
                     rx: ack_rx,
                 },
                 deadline: control,
-                diagnostics,
+                diagnostics: ProtocolDiagnostics(diagnostics),
             },
             workers,
         ))

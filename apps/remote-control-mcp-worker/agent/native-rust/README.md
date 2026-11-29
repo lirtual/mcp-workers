@@ -96,7 +96,9 @@ resolves npm latest, reuses compatible Node or installs a checksum-verified
 official archive privately, installs the exact package, and checks the
 candidate protocol and a read-only tool in an isolated profile before publishing
 its installation pointer. The previous usable package is retained independently
-of npm cache. Fresh preparation recovers unreferenced private package slots.
+of npm cache. A private OS file lock serializes preparation across built-ins and reconnects;
+fresh preparation recovers unreferenced private package and Node staging slots.
+The lock is released on process death without unlinking its file.
 An explicit incompatible server identity or negotiated protocol at actual
 startup is recorded against that slot; a later new startup may select the prior
 installation only after owned process reconciliation. Transport loss and
@@ -125,10 +127,16 @@ real official screenshot file exceeding the MCP frame limit by SHA-256.
 
 The Linux candidate uses an isolated Chrome profile. Windows autoConnect,
 attended Owner interactions on actual devices, client-side catalog refresh,
-raw local protocol stderr recovery, actual abrupt interruption recovery and
-real ChatGPT tool selection remain acceptance work. Failed managed install
+real ChatGPT tool selection remain acceptance work. Linux abrupt interruption
+was exercised by killing the isolated update harness during actual npm
+installation, then restoring the previous official package; other OS crash
+paths are not yet verified. Failed managed install
 commands expose their phase, exit code and existing session identifier;
-probe failures retain the stage and safe protocol reason. No production release or hosted Session policy change
+probe failures retain the stage and safe protocol reason. The most recent
+failed protocol exchange in an installed MCP also retains a bounded stderr
+prefix (base64) in its Owner-private `builtin-mcp/<id>/last-diagnostic.json`;
+not a durable receipt or automatically published tool result. It may contain
+sensitive browser or upstream details and can be incomplete. No production release or hosted Session policy change
 is implied.
 
 On a disposable ordinary-user Linux runner with Chrome and the Worker
@@ -143,6 +151,7 @@ node tests/fixtures/chrome-mcp-probe.mjs --isolated-local-test
 # From agent/native-rust
 export RCA_NATIVE_SUPERVISOR_BIN="$(realpath ../.build/session-supervisor)"
 cargo test --locked --lib builtin_install::tests::real_ -- --ignored --nocapture
+cargo test --locked --lib builtin_install::tests::abrupt_install_restart -- --ignored --nocapture
 cargo test --locked --test builtin_install_wss -- --ignored --nocapture
 cargo test --locked --test mcp_client official_mcp_uses_owned_protocol_stream_and_effect_receipts -- --ignored --nocapture
 ```

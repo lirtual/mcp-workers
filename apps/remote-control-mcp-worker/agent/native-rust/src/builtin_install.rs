@@ -53,6 +53,8 @@ pub enum InstallError {
         exit_code: Option<i32>,
         session_id: String,
     },
+    #[error("built-in MCP installation already in progress; retry only with a fresh intent after it settles")]
+    Busy,
     #[error("installation cancelled")]
     Cancelled,
     #[error("installation process cleanup is uncertain: {0}")]
@@ -187,6 +189,74 @@ fn private_directory(path: &Path) -> Result<()> {
     }
     private_path(path, true)
 }
+// Shared runtime and package preparation must not overlap even if an old
+// WSS executor has cancelled its worker but a bounded network read is still
+// returning. A file lock also releases on process death; never unlink it.
+fn installation_lock(root: &Path) -> Result<fs::File> {
+    private_path(root, true)?;
+    let path = root.join("installation.lock");
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = match fs::symlink_metadata(&path) {
+        Ok(_) => {
+            private_path(&path, false)?;
+            options.open(&path).map_err(|_| InstallError::State)?
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            match options.create_new(true).open(&path) {
+                Ok(file) => {
+                    #[cfg(windows)]
+                    crate::seal_new_windows_private_file(&path).map_err(|_| InstallError::State)?;
+                    private_path(&path, false)?;
+                    file
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    private_path(&path, false)?;
+                    fs::OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .open(&path)
+                        .map_err(|_| InstallError::State)?
+                }
+                Err(_) => return Err(InstallError::State),
+            }
+        }
+        Err(_) => return Err(InstallError::State),
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => Err(InstallError::Busy),
+        Err(_) => Err(InstallError::State),
+    }
+}
+fn staging_name(name: &str, prefix: &str) -> bool {
+    name.strip_prefix(prefix).is_some_and(|s| {
+        s.len() == 32
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+fn clean_node_stages(root: &Path, check: &impl Fn() -> bool) -> Result<()> {
+    for entry in fs::read_dir(root).map_err(|_| InstallError::State)? {
+        active(check)?;
+        let entry = entry.map_err(|_| InstallError::State)?;
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| staging_name(name, ".node-"))
+            && private_path(&entry.path(), true).is_ok()
+        {
+            fs::remove_dir_all(entry.path()).map_err(|_| InstallError::State)?;
+        }
+    }
+    Ok(())
+}
+
 fn read_record<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     match fs::symlink_metadata(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -903,6 +973,44 @@ fn launch(dir: &Path, config: Config, slot: &Slot, probe: bool) -> Result<String
     };
     command(&slot.runtime.node, &args, &home, &base, probe)
 }
+// Retain only the most recent failed exchange, in the existing private
+// per-MCP directory. Never return raw stderr through receipts or tool results.
+pub(crate) fn record_protocol_failure(
+    dir: &Path,
+    stage: &str,
+    session_id: &str,
+    summary: &str,
+    stderr: &[u8],
+) {
+    use base64::Engine as _;
+    if write_record(&dir.join("last-diagnostic.json"),&json!({
+        "stage":stage,"session_id":session_id,"summary":summary,
+        "stderr_base64":base64::engine::general_purpose::STANDARD.encode(&stderr[..stderr.len().min(16384)]),
+        "stderr_capture":"bounded prefix; may be incomplete"
+    })).is_err(){
+        crate::session::report_diagnostic("builtin_mcp_local_diagnostic_unavailable");
+    }
+}
+pub(crate) fn record_installed_failure(
+    identity_parent: &Path,
+    device_id: &str,
+    builtin: BuiltinMcp,
+    stage: &str,
+    session_id: &str,
+    summary: &str,
+    stderr: &[u8],
+) {
+    if is_enabled(identity_parent, device_id, builtin) {
+        record_protocol_failure(
+            &package_dir(identity_parent, builtin),
+            stage,
+            session_id,
+            summary,
+            stderr,
+        );
+    }
+}
+
 fn probe(
     dir: &Path,
     config: Config,
@@ -918,6 +1026,7 @@ fn probe(
         )
         .map_err(|e| launch_error(e, InstallError::Probe))?;
     let id = started.session_id;
+    let diagnostics = io.diagnostics();
     let outcome = (|| {
         let mut client = Client::connect(config.builtin, BufReader::new(io.reader), io.writer)
             .map_err(|error| {
@@ -965,6 +1074,17 @@ fn probe(
     })();
     sessions.request_stop(&id);
     settled(sessions, &id, Instant::now() + Duration::from_secs(7))?;
+    if let Err(error) = &outcome {
+        if check() && !matches!(error, InstallError::Cancelled) {
+            record_protocol_failure(
+                dir,
+                "candidate probe",
+                &id,
+                &error.to_string(),
+                &diagnostics.excerpt(),
+            );
+        }
+    }
     outcome
 }
 fn install(
@@ -1052,6 +1172,7 @@ pub(crate) fn reject_incompatible(
     if !is_enabled(identity_parent, device_id, config.builtin) {
         return Err(InstallError::NotEnabled);
     }
+    let _lock = installation_lock(&identity_parent.join("builtin-mcp"))?;
     let path = package_dir(identity_parent, config.builtin).join("active.json");
     let Some(mut record) = read_record::<Installed>(&path)? else {
         return Ok(());
@@ -1229,6 +1350,9 @@ pub fn prepare(
         return Err(InstallError::NotEnabled);
     }
     active(&check)?;
+    let shared = identity_parent.join("builtin-mcp");
+    let _lock = installation_lock(&shared)?;
+    clean_node_stages(&shared, &check)?;
     let dir = package_dir(identity_parent, config.builtin);
     prepare_latest(&dir, config, sessions, &check, metadata(config, "latest"))
 }
@@ -1293,6 +1417,177 @@ mod tests {
         )
         .unwrap()
     }
+    #[test]
+    fn preparation_lock_excludes_overlapping_installers_and_releases() {
+        if ordinary_account().is_err() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        #[cfg(windows)]
+        let root = tmp.path().to_path_buf();
+        #[cfg(windows)]
+        crate::seal_new_windows_private_directory(&root).unwrap();
+        let first = installation_lock(&root).unwrap();
+        assert!(matches!(installation_lock(&root), Err(InstallError::Busy)));
+        drop(first);
+        let _next = installation_lock(&root).unwrap();
+        let stage = root.join(random_name(".node-").unwrap());
+        private_directory(&stage).unwrap();
+        fs::write(stage.join("incomplete"), b"partial archive").unwrap();
+        let published = root.join("node-24.22.3");
+        private_directory(&published).unwrap();
+        clean_node_stages(&root, &|| true).unwrap();
+        assert!(!stage.exists());
+        assert!(published.exists());
+    }
+
+    // The child harness performs a real official npm update and pauses at the
+    // existing cancellation check while its managed install process is active.
+    // Only this disposable test harness receives SIGKILL.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "child harness for abrupt_install_restart only"]
+    fn abrupt_install_child() {
+        let Some(root) = std::env::var_os("RCA_CRASH_TEST_ROOT") else {
+            return;
+        };
+        let root = PathBuf::from(root);
+        let shared = root.join("builtin-mcp");
+        let dir = package_dir(&root, CHROME_DEVTOOLS);
+        let sessions = sessions();
+        let _lock = installation_lock(&shared).unwrap();
+        let old: Installed = read_record(&dir.join("active.json")).unwrap().unwrap();
+        let check = || {
+            let candidate_exists = fs::read_dir(&dir).unwrap().flatten().any(|e| {
+                let n = e.file_name();
+                n.to_str()
+                    .is_some_and(|n| valid_slot(n) && n != old.current.directory)
+            });
+            if candidate_exists
+                && sessions
+                    .list()
+                    .iter()
+                    .any(|s| s.state == SessionState::Running)
+            {
+                fs::write(root.join("crash-ready"), b"candidate active").unwrap();
+                loop {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+            true
+        };
+        let _ =
+            prepare_latest(&dir, CHROME, &sessions, &check, metadata(CHROME, "latest")).unwrap();
+        panic!("did not interrupt update");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires disposable ordinary-user Linux runner, official npm, Chrome and supervisor"]
+    fn abrupt_install_restart() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::{Command, Stdio};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        write_consent(&root, DEVICE, CHROME_DEVTOOLS).unwrap();
+        let dir = package_dir(&root, CHROME_DEVTOOLS);
+        let initial = sessions();
+        let prior =
+            prepare_latest(&dir, CHROME, &initial, &|| true, metadata(CHROME, "1.13.0")).unwrap();
+        let before = fs::read(dir.join("active.json")).unwrap();
+        let stage = root
+            .join("builtin-mcp")
+            .join(random_name(".node-").unwrap());
+        private_directory(&stage).unwrap();
+        fs::write(stage.join("partial-archive"), b"partial").unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "builtin_install::tests::abrupt_install_child",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("RCA_CRASH_TEST_ROOT", &root)
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(45);
+        let ready = loop {
+            if root.join("crash-ready").exists() {
+                break true;
+            }
+            if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let busy = matches!(
+            installation_lock(&root.join("builtin-mcp")),
+            Err(InstallError::Busy)
+        );
+        let _ = child.kill();
+        let exit = child.wait().unwrap();
+        assert!(ready, "update did not reach active managed command");
+        assert!(busy, "concurrent preparation must reject");
+        assert!(!exit.success());
+        assert_eq!(fs::read(dir.join("active.json")).unwrap(), before);
+        // The supervisor owns the process group and observes control-pipe HUP.
+        // Verify actual owned command disappearance before recovery.
+        let limit = Instant::now() + Duration::from_secs(8);
+        loop {
+            let ps = Command::new("ps")
+                .args(["-eo", "stat,args"])
+                .output()
+                .unwrap();
+            let live = String::from_utf8_lossy(&ps.stdout).lines().any(|line| {
+                line.contains(root.to_str().unwrap()) && !line.trim_start().starts_with('Z')
+            });
+            if !live {
+                break;
+            }
+            assert!(
+                Instant::now() < limit,
+                "interrupted install left live process"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let restarted = sessions();
+        let shared = root.join("builtin-mcp");
+        let lock = installation_lock(&shared).unwrap();
+        clean_node_stages(&shared, &|| true).unwrap();
+        let recovered = prepare_latest(
+            &dir,
+            CHROME,
+            &restarted,
+            &|| true,
+            Err(InstallError::Metadata),
+        )
+        .unwrap();
+        assert_eq!(recovered.version, prior.version);
+        assert_eq!(fs::read(dir.join("active.json")).unwrap(), before);
+        assert!(!stage.exists());
+        assert_eq!(
+            fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .filter(|e| e.file_name().to_str().is_some_and(valid_slot))
+                .count(),
+            1
+        );
+        let installed: Installed = read_record(&dir.join("active.json")).unwrap().unwrap();
+        probe(&dir, CHROME, &installed.current, &restarted, &|| true).unwrap();
+        drop(lock);
+        println!("SIGKILL during actual managed npm update: old pointer intact, process cleaned, lock released, package and Node stages recovered, old tool usable");
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "requires independently built native supervisor"]
@@ -1451,6 +1746,29 @@ mod tests {
         println!(
             "abandoned package recovered and rejected startup candidate rolls back on fresh start"
         );
+        // A deliberately incompatible executable in this disposable verified
+        // package exercises actual protocol stderr collection and local recovery.
+        let previous_slot = recorded.previous.as_ref().unwrap();
+        let script = entry(&dir, CHROME, previous_slot).unwrap();
+        fs::write(&script,br#"process.stderr.write('fixture-private-diagnostic');
+process.stdin.once('data', () => {
+  setTimeout(() => process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:1,result:{protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'wrong-server'}}})+'\n'), 100);
+});
+process.stdin.resume();
+"#).unwrap();
+        let error = probe(&dir, CHROME, previous_slot, &sessions, &|| true).unwrap_err();
+        assert!(!error.to_string().contains("fixture-private-diagnostic"));
+        assert!(error.to_string().contains("initialization"));
+        let diagnostic = dir.join("last-diagnostic.json");
+        private_path(&diagnostic, false).unwrap();
+        let value: Value = serde_json::from_slice(&fs::read(diagnostic).unwrap()).unwrap();
+        assert_eq!(value["stage"], "candidate probe");
+        let raw = base64::engine::general_purpose::STANDARD
+            .decode(value["stderr_base64"].as_str().unwrap())
+            .unwrap();
+        assert!(String::from_utf8_lossy(&raw).contains("fixture-private-diagnostic"));
+        println!("private protocol diagnostic recovered from failed owned child; safe error contains no raw stderr");
+
         assert_eq!(
             sessions.stop_all(Duration::from_secs(5)),
             crate::linux_supervisor::CleanupState::Confirmed
