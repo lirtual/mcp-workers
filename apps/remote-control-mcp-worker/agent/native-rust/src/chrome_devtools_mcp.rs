@@ -1,6 +1,7 @@
 //! Local stdio protocol for the selected Chrome DevTools MCP.
 //! The caller owns process lifetime, authorization, deadline and receipts.
 //! No process launch, implicit retry, generic server configuration or tool rewrite.
+use crate::receipts::{Admission, Receipt, ReceiptError, ReceiptStore};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::io::{BufRead, Read, Write};
@@ -28,6 +29,18 @@ pub enum Error {
     InvalidArguments,
     #[error("upstream MCP JSON-RPC error")]
     Rpc(Value),
+}
+
+/// An actual upstream response is distinct from a historical receipt.
+/// Historical receipts alone do not contain the original result payload.
+#[derive(Debug)]
+pub enum RecordedCall {
+    Returned { receipt: Receipt, result: Value },
+    PreviouslyRecorded(Receipt),
+    Conflict(Receipt),
+    Unavailable,
+    Rejected { receipt: Receipt, error: Error },
+    Uncertain { receipt: Receipt, error: Error },
 }
 
 /// Serialized client for one already-owned process. A lost or invalid response
@@ -135,11 +148,114 @@ impl<R: BufRead, W: Write> Client<R, W> {
             return Err(Error::InvalidArguments);
         }
         let result = self.request("tools/call", json!({"name":name,"arguments":args}))?;
-        if !result["content"].is_array() {
+        if !result["content"].is_array()
+            || result
+                .get("isError")
+                .is_some_and(|value| !value.is_boolean())
+            || result
+                .get("structuredContent")
+                .is_some_and(|value| !value.is_object())
+        {
             self.usable = false;
             return Err(Error::Protocol);
         }
         Ok(result)
+    }
+
+    /// The Agent supplies its existing receipt store and the identity of its
+    /// owned MCP instance. The caller serializes calls and owns the deadline,
+    /// cancellation and result retention. No new receipt database or replay.
+    pub fn call_recorded(
+        &mut self,
+        receipts: &mut ReceiptStore,
+        operation_id: &str,
+        instance_id: &str,
+        name: &str,
+        args: Value,
+        lease_active: impl Fn() -> bool,
+    ) -> Result<RecordedCall, ReceiptError> {
+        if !lease_active() {
+            return Ok(RecordedCall::Unavailable);
+        }
+        if !crate::receipts::valid_id(instance_id) {
+            return Err(ReceiptError::InvalidOperation);
+        }
+        let intent = json!({
+            "instance":instance_id,"server":self.server_info,
+            "name":name,"arguments":args
+        });
+        match receipts.admit(operation_id, "chrome_devtools_call", &intent)? {
+            Admission::Conflict(receipt) => return Ok(RecordedCall::Conflict(receipt)),
+            Admission::Full => return Ok(RecordedCall::Unavailable),
+            Admission::Same(receipt) => {
+                let receipt = if matches!(receipt.state.as_str(), "admitted" | "running") {
+                    receipts.update(
+                        operation_id,
+                        "unknown",
+                        "Effect cannot be established.",
+                        None,
+                        false,
+                    )?
+                } else {
+                    receipt
+                };
+                return Ok(RecordedCall::PreviouslyRecorded(receipt));
+            }
+            Admission::New(_) => {}
+        }
+        receipts.update(
+            operation_id,
+            "running",
+            "MCP call in progress.",
+            None,
+            false,
+        )?;
+        if !lease_active() {
+            receipts.update(
+                operation_id,
+                "failed",
+                "Lease revoked before dispatch.",
+                None,
+                true,
+            )?;
+            return Ok(RecordedCall::Unavailable);
+        }
+        match self.call_tool(name, args) {
+            Ok(result) => {
+                // Tool-level errors may follow partial external effects.
+                let (state, summary) = if result["isError"] == true {
+                    ("failed", "Upstream MCP returned a tool error.")
+                } else {
+                    ("completed", "Upstream MCP returned a result.")
+                };
+                let receipt = receipts
+                    .update(operation_id, state, summary, None, false)
+                    .map_err(ReceiptError::after_effect)?;
+                Ok(RecordedCall::Returned { receipt, result })
+            }
+            Err(error @ (Error::UnknownTool | Error::InvalidArguments | Error::Unusable)) => {
+                let receipt = receipts.update(
+                    operation_id,
+                    "failed",
+                    "MCP call rejected before dispatch.",
+                    None,
+                    true,
+                )?;
+                Ok(RecordedCall::Rejected { receipt, error })
+            }
+            Err(error) => {
+                let receipt = receipts
+                    .update(
+                        operation_id,
+                        "unknown",
+                        "MCP effect cannot be established.",
+                        None,
+                        false,
+                    )
+                    .map_err(ReceiptError::after_effect)?;
+                Ok(RecordedCall::Uncertain { receipt, error })
+            }
+        }
     }
 
     fn send(&mut self, frame: &Value) -> Result<(), Error> {

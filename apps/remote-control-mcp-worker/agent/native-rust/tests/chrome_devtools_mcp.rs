@@ -163,3 +163,262 @@ fn catalog_changed_during_listing_is_not_published() {
     ));
     assert!(client.list_tools().unwrap().is_empty());
 }
+
+#[test]
+fn recorded_call_returns_native_result_and_never_replays_after_restart() {
+    use rca_native_agent::chrome_devtools_mcp::RecordedCall;
+    use rca_native_agent::receipts::ReceiptStore;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("receipts");
+    let mut receipts = ReceiptStore::open(&dir).unwrap();
+    let result = json!({"content":[{"type":"image","mimeType":"image/png","data":"iVBORw0KGgo="}],"structuredContent":{"pageId":1}});
+    let args = json!({"pageId":1});
+    let instance = "11111111-1111-4111-8111-111111111111";
+    let mut sent = Vec::new();
+    {
+        let mut client = Client::connect(
+            wire(&[
+                init(),
+                json!({"jsonrpc":"2.0","id":2,"result":{"tools":[tool()]}}),
+                json!({"jsonrpc":"2.0","id":3,"result":result}),
+            ]),
+            &mut sent,
+        )
+        .unwrap();
+        client.list_tools().unwrap();
+        match client
+            .call_recorded(
+                &mut receipts,
+                "browser-1",
+                instance,
+                "take_screenshot",
+                args.clone(),
+                || true,
+            )
+            .unwrap()
+        {
+            RecordedCall::Returned {
+                receipt,
+                result: actual,
+            } => {
+                assert_eq!(receipt.state, "completed");
+                assert_eq!(actual, result);
+            }
+            other => panic!("expected actual response: {other:?}"),
+        }
+        assert!(
+            matches!(client.call_recorded(&mut receipts, "browser-1", instance, "take_screenshot", args.clone(), || true).unwrap(), RecordedCall::PreviouslyRecorded(r) if r.state == "completed")
+        );
+        assert!(matches!(
+            client
+                .call_recorded(
+                    &mut receipts,
+                    "browser-1",
+                    instance,
+                    "take_screenshot",
+                    json!({"pageId":2}),
+                    || true
+                )
+                .unwrap(),
+            RecordedCall::Conflict(_)
+        ));
+    }
+    assert_eq!(
+        String::from_utf8(sent)
+            .unwrap()
+            .lines()
+            .filter(|l| l.contains("\"tools/call\""))
+            .count(),
+        1
+    );
+    drop(receipts);
+    let mut receipts = ReceiptStore::open(&dir).unwrap();
+    let mut sent = Vec::new();
+    {
+        let mut client = Client::connect(
+            wire(&[
+                init(),
+                json!({"jsonrpc":"2.0","id":2,"result":{"tools":[tool()]}}),
+            ]),
+            &mut sent,
+        )
+        .unwrap();
+        client.list_tools().unwrap();
+        assert!(
+            matches!(client.call_recorded(&mut receipts, "browser-1", instance, "take_screenshot", args.clone(), || true).unwrap(), RecordedCall::PreviouslyRecorded(r) if r.state == "completed")
+        );
+        assert!(matches!(
+            client
+                .call_recorded(
+                    &mut receipts,
+                    "browser-1",
+                    "22222222-2222-4222-8222-222222222222",
+                    "take_screenshot",
+                    args,
+                    || true
+                )
+                .unwrap(),
+            RecordedCall::Conflict(_)
+        ));
+    }
+    assert!(!String::from_utf8(sent).unwrap().contains("\"tools/call\""));
+}
+
+#[test]
+fn lost_upstream_response_remains_unknown_and_is_never_redispatched() {
+    use rca_native_agent::chrome_devtools_mcp::RecordedCall;
+    use rca_native_agent::receipts::ReceiptStore;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("receipts");
+    let mut receipts = ReceiptStore::open(&dir).unwrap();
+    let mut sent = Vec::new();
+    let instance = "11111111-1111-4111-8111-111111111111";
+    let args = json!({"pageId":1});
+    {
+        let mut client = Client::connect(
+            wire(&[
+                init(),
+                json!({"jsonrpc":"2.0","id":2,"result":{"tools":[tool()]}}),
+            ]),
+            &mut sent,
+        )
+        .unwrap();
+        client.list_tools().unwrap();
+        assert!(
+            matches!(client.call_recorded(&mut receipts, "lost", instance, "take_screenshot", args.clone(), || true).unwrap(), RecordedCall::Uncertain { receipt, .. } if receipt.state == "unknown")
+        );
+    }
+    assert_eq!(
+        String::from_utf8(sent)
+            .unwrap()
+            .lines()
+            .filter(|l| l.contains("\"tools/call\""))
+            .count(),
+        1
+    );
+    drop(receipts);
+    let mut receipts = ReceiptStore::open(&dir).unwrap();
+    let mut sent = Vec::new();
+    {
+        let mut client = Client::connect(
+            wire(&[
+                init(),
+                json!({"jsonrpc":"2.0","id":2,"result":{"tools":[tool()]}}),
+            ]),
+            &mut sent,
+        )
+        .unwrap();
+        client.list_tools().unwrap();
+        assert!(
+            matches!(client.call_recorded(&mut receipts, "lost", instance, "take_screenshot", args, || true).unwrap(), RecordedCall::PreviouslyRecorded(r) if r.state == "unknown")
+        );
+    }
+    assert!(!String::from_utf8(sent).unwrap().contains("\"tools/call\""));
+}
+
+#[test]
+fn revoked_lease_prevents_dispatch_and_tool_error_preserves_actual_response() {
+    use rca_native_agent::chrome_devtools_mcp::RecordedCall;
+    use rca_native_agent::receipts::ReceiptStore;
+    use std::cell::Cell;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut receipts = ReceiptStore::open(&tmp.path().join("receipts")).unwrap();
+    let instance = "11111111-1111-4111-8111-111111111111";
+    let args = json!({"pageId":1});
+    let expected = json!({"isError":true,"content":[{"type":"text","text":"upstream failed"}]});
+    let mut sent = Vec::new();
+    {
+        let mut client = Client::connect(
+            wire(&[
+                init(),
+                json!({"jsonrpc":"2.0","id":2,"result":{"tools":[tool()]}}),
+                json!({"jsonrpc":"2.0","id":3,"result":expected}),
+            ]),
+            &mut sent,
+        )
+        .unwrap();
+        client.list_tools().unwrap();
+        assert!(matches!(
+            client
+                .call_recorded(
+                    &mut receipts,
+                    "revoked",
+                    instance,
+                    "take_screenshot",
+                    args.clone(),
+                    || false
+                )
+                .unwrap(),
+            RecordedCall::Unavailable
+        ));
+        assert!(receipts.get("revoked").unwrap().is_none());
+        let first = Cell::new(true);
+        assert!(matches!(
+            client
+                .call_recorded(
+                    &mut receipts,
+                    "revoked-late",
+                    instance,
+                    "take_screenshot",
+                    args.clone(),
+                    || first.replace(false)
+                )
+                .unwrap(),
+            RecordedCall::Unavailable
+        ));
+        assert_eq!(
+            receipts.get("revoked-late").unwrap().unwrap().state,
+            "failed"
+        );
+        assert!(
+            matches!(client.call_recorded(&mut receipts, "unknown-tool", instance, "not_discovered", args.clone(), || true).unwrap(), RecordedCall::Rejected { receipt, error: Error::UnknownTool } if receipt.state == "failed")
+        );
+        match client
+            .call_recorded(
+                &mut receipts,
+                "tool-error",
+                instance,
+                "take_screenshot",
+                args,
+                || true,
+            )
+            .unwrap()
+        {
+            RecordedCall::Returned { receipt, result } => {
+                assert_eq!(receipt.state, "failed");
+                assert_eq!(result, expected);
+            }
+            other => panic!("expected upstream error response: {other:?}"),
+        }
+    }
+    assert_eq!(
+        String::from_utf8(sent)
+            .unwrap()
+            .lines()
+            .filter(|l| l.contains("\"tools/call\""))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn malformed_tool_result_cannot_be_recorded_as_success() {
+    use rca_native_agent::chrome_devtools_mcp::RecordedCall;
+    use rca_native_agent::receipts::ReceiptStore;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut receipts = ReceiptStore::open(&tmp.path().join("receipts")).unwrap();
+    let mut sent = Vec::new();
+    let mut client = Client::connect(
+        wire(&[
+            init(),
+            json!({"jsonrpc":"2.0","id":2,"result":{"tools":[tool()]}}),
+            json!({"jsonrpc":"2.0","id":3,"result":{"content":[],"isError":"false"}}),
+        ]),
+        &mut sent,
+    )
+    .unwrap();
+    client.list_tools().unwrap();
+    assert!(
+        matches!(client.call_recorded(&mut receipts, "malformed", "11111111-1111-4111-8111-111111111111", "take_screenshot", json!({"pageId":1}), || true).unwrap(), RecordedCall::Uncertain {receipt, error: Error::Protocol} if receipt.state == "unknown")
+    );
+}
