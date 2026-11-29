@@ -15,7 +15,7 @@ use crate::linux_command::valid_command_text;
 use crate::linux_output::{BoundedProcessOutput, OutputPage};
 #[cfg(target_os = "linux")]
 use crate::linux_supervisor::{CleanupState, SupervisorExit, SupervisorSession};
-use crate::protocol_io::{self, ProtocolIo, ProtocolWorkers};
+use crate::protocol_io::{self, LaunchError, ProtocolIo, ProtocolWorkers};
 use std::collections::HashMap;
 use std::io::{self, ErrorKind, Write};
 use std::os::fd::AsRawFd;
@@ -341,6 +341,7 @@ impl UnixManagedSessions {
     pub fn start(&self, command: &str) -> io::Result<SessionSnapshot> {
         self.start_inner(command, None)
             .map(|(snapshot, _)| snapshot)
+            .map_err(|error| error.source)
     }
 
     /// Internal trusted launch only; the public Shell tools cannot write or read
@@ -349,7 +350,7 @@ impl UnixManagedSessions {
         &self,
         command: &str,
         deadline: Instant,
-    ) -> io::Result<(SessionSnapshot, ProtocolIo)> {
+    ) -> Result<(SessionSnapshot, ProtocolIo), LaunchError> {
         let (snapshot, protocol) = self.start_inner(command, Some(deadline))?;
         Ok((
             snapshot,
@@ -361,12 +362,9 @@ impl UnixManagedSessions {
         &self,
         command: &str,
         protocol_deadline: Option<Instant>,
-    ) -> io::Result<(SessionSnapshot, Option<ProtocolIo>)> {
+    ) -> Result<(SessionSnapshot, Option<ProtocolIo>), LaunchError> {
         if !valid_command_text(command) {
-            return Err(io::Error::new(
-                ErrorKind::InvalidInput,
-                "invalid command text",
-            ));
+            return Err(io::Error::new(ErrorKind::InvalidInput, "invalid command text").into());
         }
         let id = new_session_id()?;
         let (started_at, _) = startup_clock()?;
@@ -389,10 +387,7 @@ impl UnixManagedSessions {
             let mut registry = lock(&self.inner);
             Self::prune(&mut registry);
             if registry.closed {
-                return Err(io::Error::new(
-                    ErrorKind::PermissionDenied,
-                    "sessions closed",
-                ));
+                return Err(io::Error::new(ErrorKind::PermissionDenied, "sessions closed").into());
             }
             let active = registry
                 .entries
@@ -405,10 +400,7 @@ impl UnixManagedSessions {
                 })
                 .count();
             if active >= MAX_SESSIONS {
-                return Err(io::Error::new(
-                    ErrorKind::WouldBlock,
-                    SessionCapacityReached,
-                ));
+                return Err(io::Error::new(ErrorKind::WouldBlock, SessionCapacityReached).into());
             }
             registry.entries.insert(id.clone(), Arc::clone(&entry));
         }
@@ -418,10 +410,9 @@ impl UnixManagedSessions {
             record.state = SessionState::Failed;
             record.cleanup = Some(CleanupState::Confirmed); // No native launch.
             record.finished_at = Some(Instant::now());
-            return Err(io::Error::new(
-                ErrorKind::Interrupted,
-                "session revoked before launch",
-            ));
+            return Err(
+                io::Error::new(ErrorKind::Interrupted, "session revoked before launch").into(),
+            );
         }
 
         let spawned_at = Instant::now();
@@ -431,7 +422,7 @@ impl UnixManagedSessions {
                 // The supervisor handshake can fail after its OS process has
                 // already launched. Its Drop is best effort, not proof of reap.
                 mark_uncertain(&entry);
-                return Err(error);
+                return Err(LaunchError::owned(error, &id));
             }
         };
         let stdin = match supervisor.take_stdin() {
@@ -439,7 +430,10 @@ impl UnixManagedSessions {
             None => {
                 let _ = supervisor.close_control_and_wait(Duration::from_secs(5));
                 mark_uncertain(&entry);
-                return Err(io::Error::other("native stdin missing after launch"));
+                return Err(LaunchError::owned(
+                    io::Error::other("native stdin missing after launch"),
+                    &id,
+                ));
             }
         };
         let protocol = if let Some(deadline) = protocol_deadline {
@@ -463,7 +457,7 @@ impl UnixManagedSessions {
                 Err(error) => {
                     let _ = supervisor.close_control_and_wait(Duration::from_secs(5));
                     mark_uncertain(&entry);
-                    return Err(error);
+                    return Err(LaunchError::owned(error, &id));
                 }
             }
         } else {
@@ -472,7 +466,7 @@ impl UnixManagedSessions {
                 Err(error) => {
                     let _ = supervisor.close_control_and_wait(Duration::from_secs(5));
                     mark_uncertain(&entry);
-                    return Err(error);
+                    return Err(LaunchError::owned(error, &id));
                 }
             };
             *lock(&entry.output) = Some(output);
@@ -488,12 +482,12 @@ impl UnixManagedSessions {
             // The closure has dropped the supervisor; its cleanup cannot be
             // independently verified, so preserve an Unknown owned entry.
             mark_uncertain(&entry);
-            return Err(error);
+            return Err(LaunchError::owned(error, &id));
         }
         if entry.stop.load(Ordering::Acquire) {
-            return Err(io::Error::new(
-                ErrorKind::Interrupted,
-                "session revoked during launch",
+            return Err(LaunchError::owned(
+                io::Error::new(ErrorKind::Interrupted, "session revoked during launch"),
+                &id,
             ));
         }
         Ok((snapshot(&id, &entry), protocol))

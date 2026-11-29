@@ -1109,8 +1109,11 @@ for line in sys.stdin:
     if method=='initialize':
         result={'protocolVersion':'2025-11-25','capabilities':{'tools':{}},'serverInfo':{'name':sys.argv[1],'version':'fixture'}}
     elif method=='tools/list':
-        result={'tools':[{'name':'take_screenshot','inputSchema':{'type':'object'}},{'name':'list_pages','inputSchema':{'type':'object'}}]}
+        result={'tools':[{'name':'take_screenshot','inputSchema':{'type':'object'}},{'name':'list_pages','inputSchema':{'type':'object'}},{'name':'rpc_error','inputSchema':{'type':'object'}}]}
     elif method=='tools/call':
+        if m['params']['name']=='rpc_error':
+            print(json.dumps({'jsonrpc':'2.0','id':m['id'],'error':{'code':-32603,'message':'fixture upstream error','data':{'cause':'fixture'}}}),flush=True)
+            continue
         count+=1
         if m['params']['name']=='list_pages':
             from pathlib import Path
@@ -1135,6 +1138,11 @@ for line in sys.stdin:
     let endpoint = format!("http://{}/", listener.local_addr().unwrap());
     let stop = Arc::new(AtomicBool::new(false));
     let server_stop = Arc::clone(&stop);
+    let registry = managed();
+    let busy: Vec<_> = (0..10)
+        .map(|_| registry.start("sleep 30").unwrap().session_id)
+        .collect();
+    let server_registry = Arc::clone(&registry);
     let server = thread::spawn(move || {
         use base64::Engine;
         let _stop_on_panic = StopOnPanic(Arc::clone(&server_stop));
@@ -1186,6 +1194,51 @@ for line in sys.stdin:
             )["result"]["status"],
             "unavailable"
         );
+        // Capacity rejection is known to precede OS launch. The same
+        // receipt must not dispatch again, but a fresh intent can recover.
+        let start_args = json!({"mcp_id":CHROME_DEVTOOLS.id});
+        let blocked = reply(
+            &mut socket,
+            operation("mcp-capacity", "mcp_start", start_args.clone()),
+        );
+        assert_eq!(blocked["result"]["status"], "failed");
+        assert_eq!(
+            blocked["result"]["receipt"]["safe_result_summary"],
+            "MCP launch rejected: session capacity exhausted."
+        );
+        assert!(server_registry.request_stop(&busy[0]));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while server_registry.get(&busy[0]).is_some_and(|s| {
+            matches!(
+                s.state,
+                rca_native_agent::linux_managed::SessionState::Running
+            )
+        }) {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            reply(
+                &mut socket,
+                operation("mcp-capacity", "mcp_start", start_args)
+            )["result"]["status"],
+            "failed"
+        );
+        for id in &busy[1..] {
+            assert!(server_registry.request_stop(id));
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while busy.iter().any(|id| {
+            server_registry.get(id).is_some_and(|s| {
+                matches!(
+                    s.state,
+                    rca_native_agent::linux_managed::SessionState::Running
+                )
+            })
+        }) {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(20));
+        }
         let start = reply(
             &mut socket,
             operation(
@@ -1199,7 +1252,7 @@ for line in sys.stdin:
         assert_eq!(start["status"], "completed");
         let catalog = payload(&mut socket, "mcp-start");
         let instance = catalog["instance_id"].as_str().unwrap();
-        assert_eq!(catalog["tools"].as_array().unwrap().len(), 2);
+        assert_eq!(catalog["tools"].as_array().unwrap().len(), 3);
         assert_eq!(catalog["mcp_id"], CHROME_DEVTOOLS.id);
         assert_eq!(catalog["serverInfo"]["name"], CHROME_DEVTOOLS.server_name);
         assert_eq!(
@@ -1296,6 +1349,46 @@ for line in sys.stdin:
         assert_eq!(other_result["content"], result["content"]);
         assert_eq!(payload(&mut socket, "mcp-call"), result);
 
+        let rejected = reply(
+            &mut socket,
+            operation(
+                "mcp-missing-tool",
+                "mcp_call",
+                json!({"mcp_id":CHROME_DEVTOOLS.id,"instance_id":instance,"name":"not_listed","arguments":{}}),
+            ),
+        );
+        assert_eq!(rejected["result"]["status"], "running");
+        let rejected = wait(&mut socket, "mcp-missing-tool");
+        assert_eq!(rejected["status"], "failed");
+        assert_eq!(
+            rejected["receipt"]["safe_result_summary"],
+            "Tool not in current MCP catalog."
+        );
+        let rpc_args = json!({"mcp_id":CHROME_DEVTOOLS.id,"instance_id":instance,"name":"rpc_error","arguments":{}});
+        assert_eq!(
+            reply(
+                &mut socket,
+                operation("mcp-rpc-error", "mcp_call", rpc_args.clone())
+            )["result"]["status"],
+            "running"
+        );
+        let rpc = wait(&mut socket, "mcp-rpc-error");
+        assert_eq!(rpc["status"], "unknown");
+        assert_eq!(
+            rpc["receipt"]["safe_result_summary"],
+            "Upstream MCP returned a JSON-RPC error; effect unconfirmed."
+        );
+        assert_eq!(
+            payload(&mut socket, "mcp-rpc-error"),
+            json!({"rpc_error":{"code":-32603,"message":"fixture upstream error","data":{"cause":"fixture"}}})
+        );
+        assert_eq!(
+            reply(
+                &mut socket,
+                operation("mcp-rpc-error", "mcp_call", rpc_args)
+            )["result"]["status"],
+            "unknown"
+        );
         let refresh = reply(
             &mut socket,
             operation(
@@ -1334,7 +1427,7 @@ for line in sys.stdin:
         &common::test_pem(),
         DEVICE_ID,
         &receipt_dir,
-        managed(),
+        registry,
         &stop,
         BuiltinMcpRuntimeOptions {
             timing: HeartbeatTiming::default(),

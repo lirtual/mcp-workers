@@ -8,7 +8,9 @@ use crate::builtin_mcp::{BuiltinMcp, BuiltinMcpLaunch};
 use crate::darwin_managed::{DarwinManagedSessions as ManagedSessions, SessionState};
 #[cfg(target_os = "linux")]
 use crate::linux_managed::{LinuxManagedSessions as ManagedSessions, SessionState};
-use crate::mcp_client::{call_intent, call_outcome, Client, Error};
+use crate::mcp_client::{
+    call_intent, call_outcome, Client, Error, MAX_CATALOG_BYTES, MAX_FRAME_BYTES,
+};
 use crate::protocol_io::{ProtocolDeadline, ProtocolReader, ProtocolWriter};
 use crate::receipts::{Admission, Receipt, ReceiptError, ReceiptStore};
 use crate::session::ExecutionLease;
@@ -28,7 +30,9 @@ const START: &str = "mcp_start";
 const CALL: &str = "mcp_call";
 const RESULT: &str = "mcp_result";
 const PAGE_BYTES: usize = 32 * 1024;
-const RESULT_BYTES: usize = 3 * 1024 * 1024;
+// Discovery combines a paginated catalog with serverInfo from initialize.
+// Ordinary tool results remain subject to the smaller wire-frame limit.
+const RESULT_BYTES: usize = MAX_CATALOG_BYTES + MAX_FRAME_BYTES + 4096;
 const CACHE_BYTES: usize = 8 * 1024 * 1024;
 const CACHE_COUNT: usize = 8;
 const CACHE_TTL: Duration = Duration::from_secs(30 * 60);
@@ -160,7 +164,6 @@ struct McpInstance {
     active: Option<Active>,
     pending: Option<Pending>,
     owned_instance: Option<String>,
-    launch_uncertain: bool,
 }
 impl McpInstance {
     fn new(sessions: Arc<ManagedSessions>, launch: BuiltinMcpLaunch) -> Self {
@@ -171,7 +174,6 @@ impl McpInstance {
             active: None,
             pending: None,
             owned_instance: None,
-            launch_uncertain: false,
         }
     }
 
@@ -186,10 +188,7 @@ impl McpInstance {
     }
 
     pub(crate) fn is_quiescent(&self) -> bool {
-        self.active.is_none()
-            && self.pending.is_none()
-            && self.owned_instance.is_none()
-            && !self.launch_uncertain
+        self.active.is_none() && self.pending.is_none() && self.owned_instance.is_none()
     }
 
     pub(crate) fn cancel(&mut self) {
@@ -243,21 +242,35 @@ impl McpInstance {
             },
         };
         let pending = self.pending.take().expect("pending task");
-        let (state, summary, no_effect) = if pending.tool == CALL {
+        let (state, mut summary, no_effect) = if pending.tool == CALL {
             call_outcome(&finished.result)
         } else if finished.result.is_ok() {
             ("completed", "Upstream MCP returned a result.", false)
         } else {
             (
                 "unknown",
-                "MCP startup or catalog outcome unavailable.",
+                finished.result.as_ref().err().map_or(
+                    "MCP startup or catalog outcome unavailable.",
+                    Error::safe_summary,
+                ),
                 false,
             )
         };
-        let retained = match finished.result {
-            Ok(result) => results.insert(&pending.id, result),
-            Err(_) => false,
+        let payload = match finished.result {
+            Ok(result) => Some(result),
+            // Preserve the actual upstream error for the authorized caller,
+            // distinct from native tool results and from a durable receipt.
+            Err(Error::Rpc(error)) => Some(json!({"rpc_error": error})),
+            Err(_) => None,
         };
+        let retained = payload.is_some_and(|result| {
+            if results.insert(&pending.id, result) {
+                true
+            } else {
+                summary = "Upstream MCP responded; result exceeds retention limit.";
+                false
+            }
+        });
         if let Err(error) = receipts.update(
             &pending.id,
             state,
@@ -352,7 +365,6 @@ impl McpInstance {
         if tool == START {
             if old.is_none()
                 && (self.pending.is_some()
-                    || self.launch_uncertain
                     || (self.active.is_none() && self.owned_instance.is_some()))
             {
                 return Ok(operation_result(id, "unavailable", None));
@@ -415,14 +427,51 @@ impl McpInstance {
                 .start_protocol(&self.command, Instant::now() + START_LIMIT)
             {
                 Ok(value) => value,
-                Err(_) => {
-                    // A failed supervisor handshake can follow a real spawn.
-                    // Without an instance identity, do not launch again.
-                    self.launch_uncertain = true;
+                Err(error) => {
+                    // The registry alone knows whether launch reached an OS
+                    // effect. Keep its identity for cleanup reconciliation.
+                    let instance = error.session_id;
+                    let (state, summary, no_effect) = if instance.is_some() {
+                        (
+                            "unknown",
+                            "MCP launch outcome uncertain; reconcile owned session.",
+                            false,
+                        )
+                    } else {
+                        let summary = match error.source.kind() {
+                            std::io::ErrorKind::WouldBlock => {
+                                "MCP launch rejected: session capacity exhausted."
+                            }
+                            std::io::ErrorKind::PermissionDenied => {
+                                "MCP launch rejected: session admission closed."
+                            }
+                            std::io::ErrorKind::InvalidInput => {
+                                "MCP launch rejected: invalid local command."
+                            }
+                            std::io::ErrorKind::Interrupted => {
+                                "MCP launch rejected before process creation."
+                            }
+                            _ => "MCP launch failed before process creation.",
+                        };
+                        ("failed", summary, true)
+                    };
+                    self.owned_instance = instance;
                     let r = receipts
-                        .update(id, "unknown", "MCP startup is uncertain.", None, false)
-                        .map_err(ReceiptError::after_effect)?;
-                    return Ok(operation_result(id, "unknown", Some(&r)));
+                        .update(
+                            id,
+                            state,
+                            summary,
+                            self.owned_instance.as_deref(),
+                            no_effect,
+                        )
+                        .map_err(|error| {
+                            if no_effect {
+                                error
+                            } else {
+                                error.after_effect()
+                            }
+                        })?;
+                    return Ok(operation_result(id, state, Some(&r)));
                 }
             };
             let instance = started.session_id;

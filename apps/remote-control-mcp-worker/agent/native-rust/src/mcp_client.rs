@@ -8,8 +8,10 @@ use std::collections::HashSet;
 use std::io::{BufRead, Read, Write};
 
 const PROTOCOL: &str = "2025-11-25";
-const MAX_FRAME: u64 = 2 * 1024 * 1024;
-const MAX_CATALOG: usize = 2 * 1024 * 1024;
+// Wire frames are bounded before JSON parsing; a paginated catalog is
+// independently bounded before its aggregate is published.
+pub(crate) const MAX_FRAME_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_CATALOG_BYTES: usize = MAX_FRAME_BYTES;
 const MAX_PAGES: usize = 64;
 
 #[derive(Debug, thiserror::Error)]
@@ -32,6 +34,25 @@ pub enum Error {
     Rpc(Value),
 }
 
+impl Error {
+    /// Stable, safe diagnosis; upstream payload and raw stderr are not receipts.
+    pub(crate) fn safe_summary(&self) -> &'static str {
+        match self {
+            Self::Transport(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+                "MCP protocol deadline exceeded."
+            }
+            Self::Transport(_) => "MCP transport failed; effect may be unknown.",
+            Self::Protocol => "MCP protocol response invalid or incompatible.",
+            Self::Oversize => "MCP protocol or catalog size limit exceeded.",
+            Self::Unusable => "MCP connection unavailable before dispatch.",
+            Self::CatalogChanged => "MCP catalog changed during discovery.",
+            Self::UnknownTool => "Tool not in current MCP catalog.",
+            Self::InvalidArguments => "MCP arguments must be a JSON object.",
+            Self::Rpc(_) => "Upstream MCP returned a JSON-RPC error; effect unconfirmed.",
+        }
+    }
+}
+
 pub(crate) fn call_intent(
     mcp_id: &str,
     instance: &str,
@@ -48,10 +69,10 @@ pub(crate) fn call_outcome(result: &Result<Value, Error>) -> (&'static str, &'st
             ("failed", "Upstream MCP returned a tool error.", false)
         }
         Ok(_) => ("completed", "Upstream MCP returned a result.", false),
-        Err(Error::UnknownTool | Error::InvalidArguments | Error::Unusable) => {
-            ("failed", "MCP call rejected before dispatch.", true)
+        Err(error @ (Error::UnknownTool | Error::InvalidArguments | Error::Unusable)) => {
+            ("failed", error.safe_summary(), true)
         }
-        Err(_) => ("unknown", "MCP effect cannot be established.", false),
+        Err(error) => ("unknown", error.safe_summary(), false),
     }
 }
 
@@ -123,7 +144,7 @@ impl<R: BufRead, W: Write> Client<R, W> {
         let mut names = HashSet::new();
         let mut cursors = HashSet::new();
         let mut params = json!({});
-        let mut size = 0usize;
+        let mut size = 2usize; // JSON array brackets
         for _ in 0..MAX_PAGES {
             let result = self.request("tools/list", params)?;
             if self.catalog_changed {
@@ -138,8 +159,8 @@ impl<R: BufRead, W: Write> Client<R, W> {
                 if !tool["inputSchema"].is_object() || !names.insert(name.to_owned()) {
                     return Err(Error::Protocol);
                 }
-                size = size.saturating_add(tool.to_string().len());
-                if size > MAX_CATALOG {
+                size = size.saturating_add(tool.to_string().len() + usize::from(!tools.is_empty()));
+                if size > MAX_CATALOG_BYTES {
                     return Err(Error::Oversize);
                 }
                 tools.push(tool.clone());
@@ -263,7 +284,7 @@ impl<R: BufRead, W: Write> Client<R, W> {
 
     fn send(&mut self, frame: &Value) -> Result<(), Error> {
         let bytes = serde_json::to_vec(frame).map_err(|_| Error::Protocol)?;
-        if bytes.len() as u64 + 1 > MAX_FRAME {
+        if bytes.len() + 1 > MAX_FRAME_BYTES {
             return Err(Error::Oversize);
         }
         self.writer.write_all(&bytes)?;
@@ -290,9 +311,9 @@ impl<R: BufRead, W: Write> Client<R, W> {
         for _ in 0..64 {
             let mut line = Vec::new();
             let len = (&mut self.reader)
-                .take(MAX_FRAME + 1)
+                .take(MAX_FRAME_BYTES as u64 + 1)
                 .read_until(b'\n', &mut line)?;
-            if len as u64 > MAX_FRAME {
+            if len > MAX_FRAME_BYTES {
                 return Err(Error::Oversize);
             }
             if len == 0 || line.last() != Some(&b'\n') {

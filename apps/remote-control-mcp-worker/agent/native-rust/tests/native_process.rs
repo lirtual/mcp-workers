@@ -648,3 +648,32 @@ fn protocol_write_timeout_stops_blocked_pipe_without_retry() {
         Some(CleanupState::Confirmed)
     );
 }
+
+#[test]
+fn protocol_launch_errors_distinguish_prelaunch_rejection_from_owned_uncertainty() {
+    let root = tempfile::tempdir().unwrap();
+    let registry = ManagedSessions::new(
+        &root.path().join("absent-supervisor"),
+        std::path::Path::new("/bin/sh"),
+        Duration::from_secs(30),
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let rejected = registry
+        .start_protocol("", deadline)
+        .err()
+        .expect("invalid command");
+    assert!(rejected.session_id.is_none());
+    assert!(registry.list().is_empty());
+    let uncertain = registry
+        .start_protocol("sleep 30", deadline)
+        .err()
+        .expect("missing supervisor");
+    let id = uncertain.session_id.expect("owned entry retained");
+    let session = registry.get(&id).unwrap();
+    assert_eq!(session.cleanup, Some(CleanupState::Unknown));
+    assert_eq!(
+        registry.stop_all(Duration::from_millis(100)),
+        CleanupState::Unknown
+    );
+}

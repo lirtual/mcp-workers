@@ -587,3 +587,41 @@ fn client_checks_configured_server_identity_without_chrome_dependency() {
         expected
     );
 }
+
+#[test]
+fn oversized_wire_response_is_explicit_and_never_replayed() {
+    let root = receipt_root();
+    let mut receipts =
+        rca_native_agent::receipts::ReceiptStore::open(&root.path().join("receipts")).unwrap();
+    let mut sent = Vec::new();
+    let mut client = Client::connect(CHROME_DEVTOOLS, wire(&[
+        init(),
+        json!({"jsonrpc":"2.0","id":2,"result":{"tools":[tool()]}}),
+        json!({"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"x".repeat(2*1024*1024)}]}}),
+    ]), &mut sent).unwrap();
+    client.list_tools().unwrap();
+    let result = client
+        .call_recorded(
+            &mut receipts,
+            "oversized",
+            "fixture-instance",
+            "take_screenshot",
+            json!({"pageId":1}),
+            || true,
+        )
+        .unwrap();
+    assert!(
+        matches!(result, rca_native_agent::mcp_client::RecordedCall::Uncertain {receipt,error:Error::Oversize} if receipt.state=="unknown" && receipt.safe_result_summary.as_deref()==Some("MCP protocol or catalog size limit exceeded."))
+    );
+    assert!(
+        matches!(client.call_recorded(&mut receipts,"oversized","fixture-instance","take_screenshot",json!({"pageId":1}),||true).unwrap(),rca_native_agent::mcp_client::RecordedCall::PreviouslyRecorded(r) if r.state=="unknown")
+    );
+    assert_eq!(
+        String::from_utf8(sent)
+            .unwrap()
+            .lines()
+            .filter(|s| s.contains("\"tools/call\""))
+            .count(),
+        1
+    );
+}

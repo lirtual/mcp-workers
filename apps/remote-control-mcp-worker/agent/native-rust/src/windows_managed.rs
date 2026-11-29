@@ -3,7 +3,7 @@
 //! No PID from a remote request can select a process to terminate.
 #![cfg(windows)]
 
-use crate::protocol_io::{ProtocolIo, ProtocolWorkers};
+use crate::protocol_io::{LaunchError, ProtocolIo, ProtocolWorkers};
 use crate::windows_job::{self, JobCleanup, WindowsJobSession};
 use crate::windows_output::{OutputCleanup, OutputPage, WindowsJobOutput};
 use std::collections::HashMap;
@@ -268,6 +268,7 @@ impl WindowsManagedSessions {
     pub fn start(&self, command: &str) -> io::Result<SessionSnapshot> {
         self.start_inner(command, None)
             .map(|(snapshot, _)| snapshot)
+            .map_err(|error| error.source)
     }
 
     /// Internal trusted launch only; neither public Shell input nor output
@@ -276,7 +277,7 @@ impl WindowsManagedSessions {
         &self,
         command: &str,
         deadline: Instant,
-    ) -> io::Result<(SessionSnapshot, ProtocolIo)> {
+    ) -> Result<(SessionSnapshot, ProtocolIo), LaunchError> {
         let (snapshot, protocol) = self.start_inner(command, Some(deadline))?;
         Ok((
             snapshot,
@@ -288,12 +289,9 @@ impl WindowsManagedSessions {
         &self,
         command: &str,
         protocol_deadline: Option<Instant>,
-    ) -> io::Result<(SessionSnapshot, Option<ProtocolIo>)> {
+    ) -> Result<(SessionSnapshot, Option<ProtocolIo>), LaunchError> {
         if !windows_job::valid_command_text(command) {
-            return Err(io::Error::new(
-                ErrorKind::InvalidInput,
-                "invalid command text",
-            ));
+            return Err(io::Error::new(ErrorKind::InvalidInput, "invalid command text").into());
         }
         let id = session_id()?;
         let entry = Arc::new(Entry {
@@ -316,10 +314,7 @@ impl WindowsManagedSessions {
             let mut registry = lock(&self.inner);
             Self::prune(&mut registry);
             if registry.closed {
-                return Err(io::Error::new(
-                    ErrorKind::PermissionDenied,
-                    "sessions closed",
-                ));
+                return Err(io::Error::new(ErrorKind::PermissionDenied, "sessions closed").into());
             }
             let active = registry
                 .entries
@@ -332,10 +327,7 @@ impl WindowsManagedSessions {
                 })
                 .count();
             if active >= MAX_SESSIONS {
-                return Err(io::Error::new(
-                    ErrorKind::WouldBlock,
-                    SessionCapacityReached,
-                ));
+                return Err(io::Error::new(ErrorKind::WouldBlock, SessionCapacityReached).into());
             }
             registry.entries.insert(id.clone(), Arc::clone(&entry));
         }
@@ -344,10 +336,9 @@ impl WindowsManagedSessions {
             state.state = SessionState::Failed;
             state.cleanup = Some(JobCleanup::Confirmed);
             state.finished_at = Some(Instant::now());
-            return Err(io::Error::new(
-                ErrorKind::Interrupted,
-                "session revoked before launch",
-            ));
+            return Err(
+                io::Error::new(ErrorKind::Interrupted, "session revoked before launch").into(),
+            );
         }
 
         let started = Instant::now();
@@ -357,7 +348,7 @@ impl WindowsManagedSessions {
                 // Start may have reached OS process creation. Its Job handle
                 // drop is best effort, not independent cleanup proof.
                 mark_uncertain(&entry);
-                return Err(error);
+                return Err(LaunchError::owned(error, &id));
             }
         };
         let protocol = if let Some(deadline) = protocol_deadline {
@@ -375,7 +366,7 @@ impl WindowsManagedSessions {
                 Err(error) => {
                     drop(job);
                     mark_uncertain(&entry);
-                    return Err(error);
+                    return Err(LaunchError::owned(error, &id));
                 }
             }
         } else {
@@ -384,7 +375,7 @@ impl WindowsManagedSessions {
                 Err(error) => {
                     drop(job);
                     mark_uncertain(&entry);
-                    return Err(error);
+                    return Err(LaunchError::owned(error, &id));
                 }
             };
             *lock(&entry.stdin) = Some(stdin);
@@ -398,12 +389,12 @@ impl WindowsManagedSessions {
             .spawn(move || supervise(job, worker, deadline))
         {
             mark_uncertain(&entry);
-            return Err(error);
+            return Err(LaunchError::owned(error, &id));
         }
         if entry.stop.load(Ordering::Acquire) {
-            return Err(io::Error::new(
-                ErrorKind::Interrupted,
-                "session revoked during launch",
+            return Err(LaunchError::owned(
+                io::Error::new(ErrorKind::Interrupted, "session revoked during launch"),
+                &id,
             ));
         }
         Ok((snapshot(&id, &entry), protocol))

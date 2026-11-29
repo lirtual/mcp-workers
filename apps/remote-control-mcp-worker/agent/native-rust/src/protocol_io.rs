@@ -10,6 +10,31 @@ use std::time::{Duration, Instant};
 const POLL: Duration = Duration::from_millis(10);
 const CHUNK: usize = 16 * 1024;
 
+/// A launch failure either occurred before OS launch or belongs to an
+/// existing registry entry whose cleanup must be reconciled there.
+#[derive(Debug, thiserror::Error)]
+#[error("{source}")]
+pub struct LaunchError {
+    pub source: io::Error,
+    pub session_id: Option<String>,
+}
+impl From<io::Error> for LaunchError {
+    fn from(source: io::Error) -> Self {
+        Self {
+            source,
+            session_id: None,
+        }
+    }
+}
+impl LaunchError {
+    pub(crate) fn owned(source: io::Error, id: &str) -> Self {
+        Self {
+            source,
+            session_id: Some(id.to_owned()),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct ProtocolDeadline {
     stop: Arc<AtomicBool>,
@@ -126,7 +151,12 @@ impl Write for ProtocolWriter {
             self.control.stop.store(true, Ordering::Release);
             // Write::write_all retries Interrupted. Never do so after a
             // potentially partial write of a protocol request.
-            return Err(io::Error::other(error));
+            let kind = if error.kind() == ErrorKind::Interrupted {
+                ErrorKind::Other
+            } else {
+                error.kind()
+            };
+            return Err(io::Error::new(kind, error));
         }
         Ok(n)
     }
