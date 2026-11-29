@@ -8,7 +8,8 @@ mod unix {
     #[cfg(target_os = "linux")]
     use rca_native_agent::linux_managed::LinuxManagedSessions as ManagedSessions;
     use rca_native_agent::native_file::{
-        run_native_file_session, run_native_managed_session, NativeFileError,
+        run_native_file_session, run_native_managed_session,
+        run_native_managed_session_with_builtin_mcp, BuiltinMcpRuntimeOptions, NativeFileError,
     };
     use rca_native_agent::session::{HeartbeatTiming, SessionError};
     use std::fs;
@@ -126,10 +127,14 @@ mod unix {
         let args: Vec<String> = std::env::args().skip(1).collect();
         let [mode, device_id, root] = args.as_slice() else {
             return Err(
-                "usage: rca-native-nonprod (--local|--local-managed) DEVICE_UUID DISPOSABLE_ROOT",
+                "usage: rca-native-nonprod (--local|--local-managed|--local-builtin-mcp) DEVICE_UUID DISPOSABLE_ROOT",
             );
         };
-        if !matches!(mode.as_str(), "--local" | "--local-managed") || !valid_device_id(device_id) {
+        if !matches!(
+            mode.as_str(),
+            "--local" | "--local-managed" | "--local-builtin-mcp"
+        ) || !valid_device_id(device_id)
+        {
             return Err("only explicit local modes and a disposable device UUID are accepted");
         }
         let root = Path::new(root);
@@ -144,7 +149,7 @@ mod unix {
         let private_pem = read_disposable_identity(&key)?;
         // Managed commands remain opt-in. Installed state paths are rejected;
         // callers must use separately approved test keys.
-        let managed_mode = mode == "--local-managed";
+        let managed_mode = mode != "--local";
         let managed = if managed_mode {
             Some(explicit_local_supervisor()?)
         } else {
@@ -169,15 +174,35 @@ mod unix {
         });
 
         let outcome = if let Some(managed) = managed {
-            run_native_managed_session(
-                LOCAL_WORKER,
-                &private_pem,
-                device_id,
-                &root.join("receipts"),
-                managed,
-                &stop,
-                HeartbeatTiming::default(),
-            )
+            if mode == "--local-builtin-mcp" {
+                use rca_native_agent::builtin_mcp::{BuiltinMcpLaunch, CHROME_DEVTOOLS};
+                run_native_managed_session_with_builtin_mcp(
+                    LOCAL_WORKER,
+                    &private_pem,
+                    device_id,
+                    &root.join("receipts"),
+                    managed,
+                    &stop,
+                    BuiltinMcpRuntimeOptions {
+                        timing: HeartbeatTiming::default(),
+                        launches: vec![BuiltinMcpLaunch::Installed {
+                            builtin: CHROME_DEVTOOLS,
+                            identity_parent: root.to_path_buf(),
+                            device_id: device_id.clone(),
+                        }],
+                    },
+                )
+            } else {
+                run_native_managed_session(
+                    LOCAL_WORKER,
+                    &private_pem,
+                    device_id,
+                    &root.join("receipts"),
+                    managed,
+                    &stop,
+                    HeartbeatTiming::default(),
+                )
+            }
         } else {
             run_native_file_session(
                 LOCAL_WORKER,

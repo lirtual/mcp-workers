@@ -3,7 +3,7 @@ import worker, { DeviceCoordinator } from "../../src/worker.ts";
 export { DeviceCoordinator };
 export default { async fetch(request: Request, env: Env & { DEVICE_COORDINATOR: DurableObjectNamespace }) {
   const url = new URL(request.url);
-  if (url.pathname === "/fixture/lookup" || url.pathname === "/fixture/approve") {
+  if (["/fixture/lookup", "/fixture/approve", "/fixture/operation", "/fixture/read"].includes(url.pathname)) {
     if (url.hostname !== "127.0.0.1" || request.method !== "POST" ||
         request.headers.get("authorization") !== "Bearer " + env.MCP_ACCESS_TOKEN) {
       return new Response(null, { status: 403 });

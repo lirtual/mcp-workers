@@ -20,6 +20,8 @@ pub enum Error {
     Transport(#[from] std::io::Error),
     #[error("invalid or unexpected MCP protocol message")]
     Protocol,
+    #[error("MCP server identity or negotiated protocol is incompatible")]
+    Incompatible,
     #[error("MCP result exceeds the bounded protocol budget")]
     Oversize,
     #[error("MCP connection is unusable; reconcile any uncertain operation")]
@@ -43,6 +45,7 @@ impl Error {
             }
             Self::Transport(_) => "MCP transport failed; effect may be unknown.",
             Self::Protocol => "MCP protocol response invalid or incompatible.",
+            Self::Incompatible => "MCP server identity or negotiated protocol is incompatible.",
             Self::Oversize => "MCP protocol or catalog size limit exceeded.",
             Self::Unusable => "MCP connection unavailable before dispatch.",
             Self::CatalogChanged => "MCP catalog changed during discovery.",
@@ -126,7 +129,7 @@ impl<R: BufRead, W: Write> Client<R, W> {
                 .as_str()
                 .is_some_and(|v| !v.is_empty())
         {
-            return Err(Error::Protocol);
+            return Err(Error::Incompatible);
         }
         client.server_info = result["serverInfo"].clone();
         client.send(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}))?;

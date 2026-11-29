@@ -322,6 +322,8 @@ struct Slot {
     version: String,
     integrity: String,
     runtime: NodeRuntime,
+    #[serde(default)]
+    incompatible: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -937,6 +939,7 @@ fn install(
         version: latest.version,
         integrity: latest.dist.integrity,
         runtime,
+        incompatible: false,
     };
     let base = dir.join(&slot.directory);
     private_directory(&base)?;
@@ -993,7 +996,62 @@ pub struct PreparedLaunch {
     pub command: String,
     pub version: String,
     pub fallback: Option<String>,
+    pub(crate) slot: String,
 }
+
+// A later fresh start can select the previous installation after the
+// existing registry settles the rejected process. Never replay a call.
+pub(crate) fn reject_incompatible(
+    identity_parent: &Path,
+    device_id: &str,
+    id: &str,
+    slot: &str,
+) -> Result<()> {
+    let config = curated(id).ok_or(InstallError::NotEnabled)?;
+    if !is_enabled(identity_parent, device_id, config.builtin) {
+        return Err(InstallError::NotEnabled);
+    }
+    let path = package_dir(identity_parent, config.builtin).join("active.json");
+    let Some(mut record) = read_record::<Installed>(&path)? else {
+        return Ok(());
+    };
+    if record.current.directory == slot && !record.current.incompatible {
+        record.current.incompatible = true;
+        write_record(&path, &record)?;
+    }
+    Ok(())
+}
+
+// Only an admitted preparation with no active/uncertain previous instance
+// reaches this point. Keep both published slots and ignore unrelated names.
+fn clean_abandoned_packages(
+    dir: &Path,
+    old: Option<&Installed>,
+    check: &impl Fn() -> bool,
+) -> Result<()> {
+    for entry in fs::read_dir(dir).map_err(|_| InstallError::State)? {
+        active(check)?;
+        let entry = entry.map_err(|_| InstallError::State)?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !valid_slot(name)
+            || old.is_some_and(|old| {
+                old.current.directory == name
+                    || old.previous.as_ref().is_some_and(|s| s.directory == name)
+            })
+        {
+            continue;
+        }
+        let path = entry.path();
+        if private_path(&path, true).is_ok() {
+            fs::remove_dir_all(path).map_err(|_| InstallError::State)?;
+        }
+    }
+    Ok(())
+}
+
 fn prepare_latest(
     dir: &Path,
     config: Config,
@@ -1003,12 +1061,25 @@ fn prepare_latest(
 ) -> Result<PreparedLaunch> {
     active(check)?;
     let old: Option<Installed> = read_record(&dir.join("active.json"))?;
+    if old.as_ref().is_some_and(|old| {
+        !valid_slot(&old.current.directory)
+            || old
+                .previous
+                .as_ref()
+                .is_some_and(|p| !valid_slot(&p.directory) || p.directory == old.current.directory)
+    }) {
+        return Err(InstallError::State);
+    }
+    clean_abandoned_packages(dir, old.as_ref(), check)?;
     let current = old.as_ref().map(|s| &s.current);
     let result = (|| {
         let metadata = metadata?;
         if let Some(slot) = current
             .filter(|s| s.version == metadata.version && s.integrity == metadata.dist.integrity)
         {
+            if slot.incompatible {
+                return Err(InstallError::Probe);
+            }
             if let Ok(command) = launch(dir, config, slot, false) {
                 if slot.runtime.compatible(
                     dir.parent().ok_or(InstallError::State)?,
@@ -1030,28 +1101,39 @@ fn prepare_latest(
         let slot = install(dir, config, metadata, runtime, sessions, check)?;
         let cmd = launch(dir, config, &slot, false)?;
         active(check)?;
-        // Publish the complete pointer only after the independent process/tool
-        // probe and confirmed cleanup. Retain the previous usable directory.
-        write_record(
-            &dir.join("active.json"),
-            &Installed {
-                current: slot.clone(),
-                previous: current.cloned(),
-            },
-        )?;
-        if let Some(previous) = old.as_ref().and_then(|s| s.previous.as_ref()) {
-            if valid_slot(&previous.directory)
-                && current.is_none_or(|s| s.directory != previous.directory)
+        // Preserve a usable previous slot, not a rejected or broken current.
+        let mut previous = None;
+        for old_slot in old
+            .iter()
+            .flat_map(|s| std::iter::once(&s.current).chain(s.previous.iter()))
+        {
+            if !old_slot.incompatible
+                && launch(dir, config, old_slot, false).is_ok()
+                && old_slot.runtime.compatible(
+                    dir.parent().ok_or(InstallError::State)?,
+                    config,
+                    sessions,
+                    check,
+                )?
             {
-                let _ = fs::remove_dir_all(dir.join(&previous.directory));
+                previous = Some(old_slot.clone());
+                break;
             }
         }
+        active(check)?;
+        let record = Installed {
+            current: slot.clone(),
+            previous,
+        };
+        write_record(&dir.join("active.json"), &record)?;
+        clean_abandoned_packages(dir, Some(&record), check)?;
         Ok((slot, cmd))
     })();
     match result {
         Ok((slot, command)) => Ok(PreparedLaunch {
             command,
             version: slot.version,
+            slot: slot.directory,
             fallback: None,
         }),
         Err(
@@ -1069,6 +1151,9 @@ fn prepare_latest(
                 .iter()
                 .flat_map(|s| std::iter::once(&s.current).chain(s.previous.iter()))
             {
+                if slot.incompatible {
+                    continue;
+                }
                 if let Ok(command) = launch(dir, config, slot, false) {
                     if !slot.runtime.compatible(
                         dir.parent().ok_or(InstallError::State)?,
@@ -1081,6 +1166,7 @@ fn prepare_latest(
                     return Ok(PreparedLaunch {
                         command,
                         version: slot.version.clone(),
+                        slot: slot.directory.clone(),
                         fallback: Some(error.to_string()),
                     });
                 }
@@ -1232,13 +1318,64 @@ mod tests {
         assert_eq!(good.current.directory, after.current.directory);
         assert_eq!(
             good.previous.unwrap().directory,
-            after.previous.unwrap().directory
+            after.previous.as_ref().unwrap().directory
         );
         assert!(matches!(
             prepare(&root, DEVICE, CHROME_DEVTOOLS.id, &sessions, || false),
             Err(InstallError::Cancelled)
         ));
         probe(&dir, CHROME, &after.current, &sessions, &|| true).unwrap();
+
+        // An interruption before publication cannot select the new slot.
+        let abandoned = dir.join(random_name("package-").unwrap());
+        private_directory(&abandoned).unwrap();
+        fs::write(abandoned.join("partial"), b"incomplete").unwrap();
+        let unrelated = dir.join("unrelated");
+        private_directory(&unrelated).unwrap();
+        let recovered = prepare_latest(
+            &dir,
+            CHROME,
+            &sessions,
+            &|| true,
+            Err(InstallError::Metadata),
+        )
+        .unwrap();
+        assert_eq!(recovered.slot, after.current.directory);
+        assert!(!abandoned.exists());
+        assert!(unrelated.exists());
+        assert!(dir
+            .join(&after.previous.as_ref().unwrap().directory)
+            .exists());
+
+        // Only the selected, explicitly incompatible slot is rejected.
+        reject_incompatible(&root, DEVICE, CHROME_DEVTOOLS.id, "wrong-slot").unwrap();
+        assert!(
+            !read_record::<Installed>(&dir.join("active.json"))
+                .unwrap()
+                .unwrap()
+                .current
+                .incompatible
+        );
+        reject_incompatible(&root, DEVICE, CHROME_DEVTOOLS.id, &recovered.slot).unwrap();
+        let fallback = prepare(&root, DEVICE, CHROME_DEVTOOLS.id, &sessions, || true).unwrap();
+        assert_eq!(fallback.version, prior.version);
+        assert!(fallback.fallback.is_some());
+        let recorded = read_record::<Installed>(&dir.join("active.json"))
+            .unwrap()
+            .unwrap();
+        assert!(recorded.current.incompatible);
+        assert_eq!(fallback.slot, recorded.previous.as_ref().unwrap().directory);
+        probe(
+            &dir,
+            CHROME,
+            recorded.previous.as_ref().unwrap(),
+            &sessions,
+            &|| true,
+        )
+        .unwrap();
+        println!(
+            "abandoned package recovered and rejected startup candidate rolls back on fresh start"
+        );
         assert_eq!(
             sessions.stop_all(Duration::from_secs(5)),
             crate::linux_supervisor::CleanupState::Confirmed

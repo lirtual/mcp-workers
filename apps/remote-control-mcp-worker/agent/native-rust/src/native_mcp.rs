@@ -155,6 +155,7 @@ struct Pending {
     instance: String,
     lease: ExecutionLease,
     server: Option<Value>,
+    startup_slot: Option<String>,
     rx: Receiver<Finished>,
 }
 
@@ -274,7 +275,7 @@ impl McpInstance {
                         &p.id,
                         &p.lease,
                         &ready.command,
-                        Some((ready.version, ready.fallback)),
+                        Some((ready.slot, ready.version, ready.fallback)),
                     )?;
                 }
                 Ok(_) => {
@@ -323,6 +324,36 @@ impl McpInstance {
             },
         };
         let pending = self.pending.take().expect("pending task");
+        if pending.lease.is_active() && matches!(finished.result, Err(Error::Incompatible)) {
+            if let (
+                Some(slot),
+                BuiltinMcpLaunch::Installed {
+                    identity_parent,
+                    device_id,
+                    ..
+                },
+            ) = (&pending.startup_slot, &self.launch)
+            {
+                if builtin_install::reject_incompatible(
+                    identity_parent,
+                    device_id,
+                    self.builtin.id,
+                    slot,
+                )
+                .is_err()
+                {
+                    self.stop_instance(&pending.instance);
+                    receipts.update(
+                        &pending.id,
+                        "unknown",
+                        "MCP startup incompatible; local rollback state unavailable.",
+                        Some(&pending.instance),
+                        false,
+                    )?;
+                    return Ok(());
+                }
+            }
+        }
         let (state, mut summary, no_effect) = if pending.tool == CALL {
             call_outcome(&finished.result)
         } else if finished.result.is_ok() {
@@ -444,7 +475,7 @@ impl McpInstance {
         id: &str,
         lease: &ExecutionLease,
         command: &str,
-        installation: Option<(String, Option<String>)>,
+        installation: Option<(String, String, Option<String>)>,
     ) -> Result<Value, ReceiptError> {
         if !lease.is_active() {
             let r = receipts.update(
@@ -527,6 +558,7 @@ impl McpInstance {
         let owned_instance = instance.clone();
         let builtin = self.builtin;
         let owned_lease = lease.clone();
+        let startup_slot = installation.as_ref().map(|(slot, _, _)| slot.clone());
         let spawned=std::thread::Builder::new().name("rca-builtin-mcp-start".into()).spawn(move || {
                 let finished=(|| {
                     let deadline=io.deadline;
@@ -534,7 +566,7 @@ impl McpInstance {
                     let mut client=Client::connect(builtin,BufReader::new(io.reader),io.writer)?;
                     let tools=client.list_tools()?;
                     let mut result=json!({"mcp_id":builtin.id,"instance_id":owned_instance,"serverInfo":client.server_info(),"tools":tools});
-                    if let Some((version,fallback))=installation {
+                    if let Some((_,version,fallback))=installation {
                         result["installation"]=json!({"version":version,"fallback":fallback});
                     }
                     Ok(Finished{active:Some(Active{instance:owned_instance,lease:owned_lease,deadline,client}),result:Ok(result)})
@@ -558,6 +590,7 @@ impl McpInstance {
             instance,
             lease: lease.clone(),
             server: None,
+            startup_slot,
             rx,
         });
         Ok(operation_result(id, "running", Some(&r)))
@@ -635,6 +668,7 @@ impl McpInstance {
                     instance,
                     lease: lease.clone(),
                     server: None,
+                    startup_slot: None,
                     rx,
                 });
                 return Ok(operation_result(id, "running", Some(&r)));
@@ -773,6 +807,7 @@ impl McpInstance {
             instance: instance.into(),
             lease: lease.clone(),
             server: Some(server),
+            startup_slot: None,
             rx,
         });
         Ok(operation_result(id, "running", Some(&r)))

@@ -86,60 +86,64 @@ cargo run --locked --example gate0_nonprod -- \
 
 This example exercises a restricted test path, not the production managed executor. Never point it at a real paired device, current identity, or live receipt directory while another Agent can run.
 
-### Chrome DevTools MCP isolation experiment (#1079)
+### Curated MCP candidate (#1079)
 
-This draft is not an installed Agent feature or an approved public tool interface. On a disposable ordinary-user Linux Session with Node 24, Chrome, Rust and a free loopback port 8777, install the existing Worker dependencies, build its native supervisor and run:
+The Standard native candidate uses the existing attended Owner confirmation
+through `rca mcp-enable chrome_devtools`. Consent is device- and package-bound,
+and disabled by default. Internal signed-WSS requests cannot create consent or
+supply an arbitrary package, registry or launch command. First authorized use
+resolves npm latest, reuses compatible Node or installs a checksum-verified
+official archive privately, installs the exact package, and checks the
+candidate protocol and a read-only tool in an isolated profile before publishing
+its installation pointer. The previous usable package is retained independently
+of npm cache. Fresh preparation recovers unreferenced private package slots.
+An explicit incompatible server identity or negotiated protocol at actual
+startup is recorded against that slot; a later new startup may select the prior
+installation only after owned process reconciliation. Transport loss and
+browser tool errors are not treated as package incompatibility. No live
+instance is replaced mid-call or unknown tool effect replayed.
+
+The existing Worker/DO routes internal `mcp_start`, `mcp_call` and
+`mcp_result` over the authorized device's signed WSS. These are not approved
+public MCP tools. The Agent uses its existing SQLite receipt owner and managed
+Unix supervisor or Windows Job; protocol stdio remains separate from Shell
+input and output. Calls bind the curated MCP ID, actual instance, server
+identity, tool and arguments. A fresh discovery operation refreshes a live
+instance. Results are the original MCP JSON, including native image, resource,
+structured and error content, with 32 KiB raw byte-offset pages. Worker-side
+reassembly rejects missing, invalid or mismatched pages. Cache budget is 8 MiB,
+8 results and 30 minutes per Agent; it is not persistent across restart.
+Individual wire messages and aggregate catalogs each have a 2 MiB limit;
+a catalog envelope also accommodates initialization metadata. An oversized
+upstream frame is an explicit failure, not a truncated success. File references
+are preserved; larger file recovery through the shared RCA file capability
+requires separate verification.
+
+The Linux candidate uses an isolated Chrome profile. Windows autoConnect,
+attended Owner interactions on actual devices, dynamic discovery behavior,
+local diagnostic recovery, large file recovery and real ChatGPT tool selection
+remain acceptance work. No production release or hosted Session policy change
+is implied.
+
+On a disposable ordinary-user Linux runner with Chrome and the Worker
+dependencies, use the independently built native supervisor. Network-dependent
+tests are opt-in:
 
 ```sh
 # From apps/remote-control-mcp-worker
 node agent/scripts/build-session-supervisor.mjs
-(cd agent/native-rust && cargo test --locked --test mcp_client && cargo build --locked --bin rca-native-nonprod --example chrome_devtools_mcp_bridge)
+(cd agent/native-rust && cargo build --locked --bin rca-native-nonprod)
 node tests/fixtures/chrome-mcp-probe.mjs --isolated-local-test
-```
-
-The fixture uses a private temporary identity, local Wrangler/SQLite DO, a fixed test command and the existing managed-process admission/receipt path. Both local MCP experiment surfaces use one live official Chrome DevTools MCP process, with its actual catalog, an isolated browser profile and native MCP tool results. The fixture intentionally pins the previously verified upstream package for repeatability. No production Worker, installed Agent, real browser profile or production credentials are used. The `timeout --foreground` option is necessary to keep the wrapper in the owned process group. Revoke must reject new dispatch and confirm cleanup; a separate post-exit inspection remains useful.
-
-The common Rust client also supports receipt-protected calls through the Agent's existing SQLite receipt store. The operation identity binds the curated MCP ID, owned instance, server identity, tool and arguments; a valid upstream result, an upstream tool error, a pre-dispatch rejection and an unknown effect are distinct. Prior receipts prevent replay, including after restart. They do not contain the original result. Receipt-protected calls are tested at the client/store seam; the experimental stdin bridge and installed Agent dispatch are not yet wired to this entrypoint. The transport owner must enforce the call deadline and suppress replies after lease revocation.
-
-The native managed-session registry now also supports exclusive internal protocol stdio, using the same Unix supervisor or Windows Job and the same ownership, lifetime, Stop/Revoke and capacity accounting as ordinary Shell sessions. Protocol stdout is a bounded streaming queue, not the cumulative Shell output buffer. The private stderr excerpt is bounded and kept out of public output pages; it is not a safe receipt. Ordinary and secure Shell input are denied for protocol sessions. Per-exchange deadlines stop the owned session on blocked I/O; a stopped pipe cannot be rearmed. The owner of the eventual MCP dispatch must set the deadline before each serialized exchange and suppress results after revocation.
-
-To verify the real official server over this new internal seam on disposable Ubuntu (without any HTTP test service), use the same supervisor and pinned upstream test package:
-
-```sh
 # From agent/native-rust
-RCA_NATIVE_SUPERVISOR_BIN="$(realpath ../.build/session-supervisor)" cargo test --locked --test mcp_client official_mcp_uses_owned_protocol_stream_and_effect_receipts -- --ignored --nocapture
-```
-
-The test uses an isolated private browser profile, actual managed stdio and SQLite receipts, and confirms cleanup. This is not the installed Agent's public dispatch, enablement, update or result-paging feature.
-
-The managed Agent executor has an opt-in internal signed-WSS path shared by curated MCPs. The release-owned descriptor supplies the MCP ID, expected server name and npm package; only a trusted local caller prepares launch commands. Existing installed entrypoints leave it disabled. The shared MCP client does not hardcode Chrome identity. Internal mcp_start and mcp_call select a curated MCP by ID and bind the current instance; they return existing persistent operation receipts immediately, then settle actual upstream outcomes on the same SQLite owner while a bounded protocol task per active MCP performs I/O. A new discovery operation refreshes the current instance rather than starting another process. No uncertain instance is replaced before its registry cleanup is confirmed. The existing operation-status lookup remains authoritative; result pages are byte-offset base64 chunks of the original native JSON, limited to 32 KiB raw bytes per page, with explicit missing/expired/invalid-offset results. The common mcp_result read path and transient cache are shared across all built-ins, bounded globally per Agent to 8 MiB, 8 results and 30 minutes; it is not persisted across Agent restart. Wire messages and aggregate tool catalogs each have a 2 MiB budget; catalog envelopes additionally allow bounded initialization metadata. A frame exceeding the wire limit is an explicit protocol failure, not a truncated success; pagination cannot recover a frame rejected at ingress. The original JSON-RPC error is available as a separate rpc_error envelope in the same transient result path, while safe receipts preserve the diagnosis and uncertain effect without raw upstream data. Launch rejection before OS process creation is recorded as failed; a possible process effect retains its existing registry identity until cleanup is established. Calls are bounded to 120 seconds and no same-ID retry dispatches an additional effect. Existing installed owner approval, installation, update and Worker exposure are not yet wired.
-
-The signed-WSS test in the existing native process suite uses two disposable protocol peers with different identities and the same tool names to verify source/instance isolation, cross-MCP receipt conflicts, unlisted MCP rejection, delayed response, multibyte/native image/structured content paging, refresh, replay/conflict, default-disabled admission, concurrent existing process queries and revoke during an upstream call. The real official server was verified separately at the same owned protocol/client seam. No external connection service is required. File references remain native MCP content; actual file reads reuse the existing RCA file interface, not a per-MCP file transport. Large file recovery remains an explicit later acceptance requirement.
-
-The experimental adapter's output budget is the existing cumulative 256 KiB process output cap, not a final per-call result retention contract. Its tool catalog is an instance snapshot, and the underlying stdin receipt proves input delivery, not completion of the browser effect. It makes no promise about ChatGPT tool discovery/refresh, cross-platform process ownership, installed MCP management, large traces or automatic npm updates. These remain #1079 implementation/acceptance work.
-
-### Curated MCP installation (unreleased candidate, #1079)
-
-The Standard native candidate uses the existing attended Owner confirmation
-through `rca mcp-enable chrome_devtools`. Consent is local, device- and
-package-bound, and disabled by default. The authenticated internal
-`mcp_start` operation cannot create consent. First authorized use resolves
-the official npm latest version, checks a compatible Node runtime (or installs
-the official checksum-verified Node archive privately), installs the exact
-package, and probes its protocol and a read-only tool before switching the
-active installation. The previous verified installation is retained
-independently of npm cache. Installation and protocol processes use the existing
-owned process registry; a live instance is not replaced during a call.
-
-The Linux candidate uses an isolated Chrome profile; Windows autoConnect and
-the public Worker/ChatGPT tool contract still require acceptance. This is not
-a release or a statement that those paths have passed. The local consent path
-does not change hosted Session policy.
-
-Network-dependent tests are opt-in on a disposable ordinary-user Linux runner
-with Chrome and the independently built native supervisor:
-```sh
 export RCA_NATIVE_SUPERVISOR_BIN="$(realpath ../.build/session-supervisor)"
 cargo test --locked --lib builtin_install::tests::real_ -- --ignored --nocapture
 cargo test --locked --test builtin_install_wss -- --ignored --nocapture
+cargo test --locked --test mcp_client official_mcp_uses_owned_protocol_stream_and_effect_receipts -- --ignored --nocapture
 ```
+
+The loopback Wrangler fixture uses a fresh temporary identity and test-only local
+consent, actual npm latest, the existing DO and native WSS dispatch, and one
+official MCP instance. Its fixed search/call and independent-tool views are
+test adapters only; they verify native schemas and image results, receipt
+deduplication, changed-intent conflict, wrong-device rejection and confirmed
+revocation. They do not establish compatibility with a real ChatGPT client.

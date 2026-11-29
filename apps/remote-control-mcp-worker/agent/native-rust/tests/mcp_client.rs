@@ -564,7 +564,7 @@ fn client_checks_configured_server_identity_without_chrome_dependency() {
     let mut sent = Vec::new();
     assert!(matches!(
         Client::connect(CHROME_DEVTOOLS, wire(&[other.clone()]), &mut sent),
-        Err(Error::Protocol)
+        Err(Error::Incompatible)
     ));
     let mut sent = Vec::new();
     let expected = json!({"content":[{"type":"resource_link","uri":"file:///data.json","name":"Data"}],"structuredContent":{"ok":true}});

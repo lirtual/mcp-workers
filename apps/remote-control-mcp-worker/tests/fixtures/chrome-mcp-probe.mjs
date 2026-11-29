@@ -1,6 +1,7 @@
 // Opt-in real RCA/Chrome MCP experiment; no production endpoints, credentials or tools.
 // Run on a disposable ordinary-user Linux Session; requires local Wrangler, Rust and Chrome.
 import assert from "node:assert/strict";
+import { readBuiltinResult } from "../../src/builtin-mcp.ts";
 import {generateKeyPairSync,randomBytes,randomUUID,createHash,sign} from "node:crypto";
 import {mkdtempSync,mkdirSync,writeFileSync,rmSync} from "node:fs";
 import {spawn,execFileSync} from "node:child_process";
@@ -12,8 +13,7 @@ const wd=resolve(fixtures,"../..");
 const native=wd+"/agent/native-rust/target/debug";
 assert.notEqual(process.getuid(),0);
 assert.equal(process.argv[2],"--isolated-local-test");
-const root=mkdtempSync("/tmp/rca-rust-probe-1079-"), home=root+"/browser";
-mkdirSync(home,{mode:0o700});
+const root=mkdtempSync("/tmp/rca-rust-probe-1079-");
 const token=randomBytes(32).toString("hex"), endpoint="http://127.0.0.1:8777";
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 const {publicKey,privateKey}=generateKeyPairSync("ed25519");
@@ -62,34 +62,54 @@ try{
   const lookup=await request(endpoint+"/fixture/lookup",{verifier});assert.equal(lookup.status,200);
   const approved=await request(endpoint+"/fixture/approve",{pairing_id:lookup.body.pairing_id,expected_fingerprint:lookup.body.fingerprint,expected_grant_type:"temporary"});
   assert.equal(approved.status,200,JSON.stringify(approved.body));device=approved.body.device_id;
-  agent=spawn(native+"/rca-native-nonprod",["--local-managed",device,root],{env:{PATH:process.env.PATH,HOME:root,RCA_NATIVE_SUPERVISOR_BIN:wd+"/agent/.build/session-supervisor"},stdio:["ignore","pipe","pipe"],detached:true});
+  agent=spawn(native+"/rca-native-nonprod",["--local-builtin-mcp",device,root],{env:{PATH:process.env.PATH,HOME:root,RCA_NATIVE_SUPERVISOR_BIN:wd+"/agent/.build/session-supervisor"},stdio:["ignore","pipe","pipe"],detached:true});
   let agentLog="";for(const s of [agent.stdout,agent.stderr])s.on("data",b=>{agentLog=(agentLog+b.toString()).slice(-1000);});
   let online=false;
   for(let i=0;i<100;i++){const r=await tool("list_devices",{});if(r.some(x=>x.device_id===device&&x.status==="online")){online=true;break;}if(agent.exitCode!==null)break;await delay(250);}
   assert.ok(online,"signed Agent unavailable: "+agentLog);
-  // The fixed command is test setup, never derived from a public MCP request.
-  const quote=s=>"'"+s.replaceAll("'","'\\''")+"'";
-  const command="RCA_PROBE_HOME="+quote(home)+" timeout --foreground --signal=TERM --kill-after=5s 180s "+quote(native+"/examples/chrome_devtools_mcp_bridge");
-  const start=await tool("run_command",{device_id:device,operation_id:op(),command,timeout_ms:0});
-  assert.equal(start.status,"running");
-  const session=start.session_id;
-  let offset=0,buffer="",pages=0;
-  async function nextFrame(){
-    const deadline=Date.now()+60_000;
-    while(Date.now()<deadline){
-      const nl=buffer.indexOf("\n");
-      if(nl>=0){const line=buffer.slice(0,nl);buffer=buffer.slice(nl+1);return JSON.parse(line);}
-      const page=await tool("read_session_output",{device_id:device,session_id:session,offset,length:24000});
-      assert.equal(page.truncated,false,"managed cumulative result budget exhausted");
-      assert.equal(page.offset,offset);
-      if(page.output){buffer+=page.output;offset=page.next_offset;pages++;continue;}
-      assert.equal(page.eof,false,"MCP fixture ended before complete result");
-      await delay(150);
-    }
-    throw Error("bounded MCP result wait expired; outcome unknown");
+  const mcp_id="chrome_devtools";
+  async function internal(kind,tool,arguments_,operation_id){
+    const body={device_id:device,tool,arguments:arguments_,...(kind==="operation"?{operation_id}:{})};
+    return request(endpoint+"/fixture/"+kind,body);
   }
-  const catalog=await nextFrame();assert.equal(catalog.ready,true);
+  async function wait(id){
+    const deadline=Date.now()+180_000;
+    while(Date.now()<deadline){
+      const receipt=await tool("get_operation_status",{device_id:device,operation_id:id});
+      if(!["running","admitted"].includes(receipt.status))return receipt;
+      await delay(100);
+    }
+    return {operation_id:id,status:"timeout_unknown"};
+  }
+  let pages=0,retainedBytes=0;
+  async function payload(id){
+    const recovered=await readBuiltinResult(async offset=>{
+      const r=await internal("read","mcp_result",{operation_id:id,offset});
+      assert.equal(r.status,200);
+      const page=JSON.parse(r.body.text);
+      pages++;retainedBytes+=page.next_offset-offset;
+      return page;
+    },id);
+    assert.equal(recovered.status,"available");
+    return recovered.result;
+  }
+  const startArgs={mcp_id};
+  const rejected=await internal("operation","mcp_start",startArgs,op());
+  assert.equal(rejected.status,200);
+  const denied=await wait(rejected.body.operation_id);
+  assert.equal(denied.status,"failed");
+  // Disposable test-only local consent record, never written by the Worker.
+  const consentDir=root+"/builtin-mcp/"+mcp_id;
+  mkdirSync(root+"/builtin-mcp",{mode:0o700});
+  mkdirSync(consentDir,{mode:0o700});
+  writeFileSync(consentDir+"/owner.json",JSON.stringify({device_id:device,mcp_id,package:"chrome-devtools-mcp"}),{mode:0o600});
+  const started=await internal("operation","mcp_start",startArgs,op());
+  assert.equal(started.status,200);
+  const start=await wait(started.body.operation_id);
+  assert.equal(start.status,"completed",JSON.stringify(start));
+  const catalog=await payload(start.operation_id);
   assert.equal(catalog.serverInfo.name,"chrome_devtools");
+  const instance_id=catalog.instance_id;
   const byName=new Map(catalog.tools.map(t=>[t.name,t]));
   assert.equal(byName.size,catalog.tools.length);
   const routeProperties={device_id:{type:"string",description:"Exact isolated device ID"},operation_id:{type:"string",description:"Stable operation ID"}};
@@ -103,32 +123,19 @@ try{
     assert.ok(!Object.hasOwn(s.properties??{},"device_id")&&!Object.hasOwn(s.properties??{},"operation_id"));
     return {...t,name:"chrome_devtools_"+t.name,inputSchema:{...s,properties:{...s.properties,...routeProperties},required:[...s.required??[],"device_id","operation_id"]}};
   });
-  let busy=false,uncertain=false;
-  const completed=new Map();
   async function invoke(target,id,name,args){
     if(target!==device||typeof id!=="string"||!id||!byName.has(name)||!args||typeof args!=="object"||Array.isArray(args))return textResult({status:"rejected",not_dispatched:true},true);
-    if(busy||uncertain)return textResult({status:uncertain?"unknown":"busy",not_dispatched:true},true);
-    const input=JSON.stringify({id,name,arguments:args})+"\n";
-    if(Buffer.byteLength(input)>8192)return textResult({status:"argument_too_large",not_dispatched:true},true);
-    busy=true;
-    try{
-      // Same ID is still submitted to the existing durable admission gate;
-      // it will return its existing receipt instead of writing stdin twice.
-      const admission=await tool("send_input",{device_id:device,operation_id:id,session_id:session,input});
-      if(admission.status==="conflict")return textResult({status:"conflict"},true);
-      if(admission.status!=="completed"){
-        uncertain=true;return textResult({status:"unknown",operation_id:id},true);
-      }
-      if(completed.has(id))return completed.get(id);
-      const frame=await nextFrame();
-      assert.equal(frame.id,id,"unexpected tool result identity");
-      const result=frame.result??textResult(frame,true);
-      if(frame.outcome==="unknown")uncertain=true;
-      completed.set(id,result);
+    const call=await internal("operation","mcp_call",{mcp_id,instance_id,name,arguments:args},id);
+    if(call.status!==200)return textResult({status:"timeout_unknown",operation_id:id},true);
+    const admission=call.body;
+    if(admission.status==="conflict")return textResult({status:"conflict"},true);
+    const settled=["running","admitted"].includes(admission.status)?await wait(id):admission;
+    if(!["completed","failed","unknown"].includes(settled.status))return textResult(settled,true);
+    try {
+      const result=await payload(id);
+      if(result.rpc_error)return textResult(result,true);
       return result;
-    }catch{
-      uncertain=true;return textResult({status:"unknown",operation_id:id},true);
-    }finally{busy=false;}
+    }catch{return textResult({status:"result_unavailable",operation_id:id,receipt_state:settled.status},true);}
   }
   // Two experiment surfaces, backed by one real Agent/Chrome process. Not a
   // second product Worker; a loopback-only HTTP test client adapter.
@@ -198,13 +205,13 @@ try{
   const after=await call("native","chrome_devtools_list_pages",{device_id:device,operation_id:op()});
   assert.notEqual(after.isError,true);assert.notEqual(after.content[0].text,list.content[0].text);assert.match(after.content[0].text,/2:/);
   const receipt=await tool("get_operation_status",{device_id:device,operation_id:shotOp});assert.equal(receipt.status,"completed");
-  console.log(JSON.stringify({official:catalog.serverInfo,toolCount:catalog.tools.length,fixedToolCount:fixedListed.length,nativeToolCount:nativeListed.length,required:schema.required,pngBytes:png.length,base64Chars:image.data.length,sha256:sha,pages,retainedBytes:offset,nativeContentTypes:shot2.content.map(c=>c.type),searchStructuredContent:true,upstreamStructuredContent:Object.hasOwn(shot2,"structuredContent"),persistentBrowser:true,wrongDeviceDenied:true,sameIdReused:true,changedIntentConflict:true,receipt:receipt.status}));
-  const rows=execFileSync("ps",["-eo","pid,ppid,pgid,sid,comm,args"],{encoding:"utf8"}).split("\n").filter(l=>l.includes(root)||l.includes(native+"/examples/chrome_devtools_mcp_bridge")).filter(l=>!l.includes("ps -eo")&&!l.includes("chrome-mcp-probe.mjs"));
+  console.log(JSON.stringify({official:catalog.serverInfo,toolCount:catalog.tools.length,fixedToolCount:fixedListed.length,nativeToolCount:nativeListed.length,required:schema.required,pngBytes:png.length,base64Chars:image.data.length,sha256:sha,pages,retainedBytes,nativeContentTypes:shot2.content.map(c=>c.type),searchStructuredContent:true,upstreamStructuredContent:Object.hasOwn(shot2,"structuredContent"),persistentBrowser:true,wrongDeviceDenied:true,sameIdReused:true,changedIntentConflict:true,receipt:receipt.status}));
+  const rows=execFileSync("ps",["-eo","pid,ppid,pgid,sid,comm,args"],{encoding:"utf8"}).split("\n").filter(l=>l.includes(root)).filter(l=>!l.includes("ps -eo")&&!l.includes("chrome-mcp-probe.mjs"));
   console.log("OWNED_PROCESS_GROUPS",rows.map(l=>l.trim().split(/\s+/).slice(0,5).join(" ")));
   const revokeStarted=Date.now();const rev=await tool("revoke_device",{device_id:device});assert.equal(rev.status,"revoked");
   console.log("REVOKE_RESULT",JSON.stringify({cleanup:rev.process_cleanup,elapsedMs:Date.now()-revokeStarted}));
-  const rejected=await tool("send_input",{device_id:device,operation_id:op(),session_id:session,input:"not-dispatched\n"});
-  assert.equal(rejected.status,"offline");assert.equal(rejected.not_dispatched,true);
+  const afterRevoke=await internal("operation","mcp_call",{mcp_id,instance_id,name:"list_pages",arguments:{}},op());
+  assert.equal(afterRevoke.status,503);assert.equal(afterRevoke.body.error,"offline");
   console.log("POST_REVOKE_DENIAL_PASS");
   assert.equal(rev.process_cleanup,"confirmed", "live MCP cleanup not confirmed");
   console.log("LIVE_MCP_REVOKE_AND_CLEANUP_CONFIRMED");

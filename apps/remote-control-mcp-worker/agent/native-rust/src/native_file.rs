@@ -1007,7 +1007,7 @@ pub fn run_native_managed_session(
 
 /// Internal opt-in seam. The local caller supplies the trusted launch
 /// command after its owner/installation checks; never accept it from WSS.
-/// Existing installed entrypoints leave this disabled.
+/// The installed Standard entrypoints prepare their curated entries through the upgrade-aware path.
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub struct BuiltinMcpRuntimeOptions {
     pub timing: HeartbeatTiming,
