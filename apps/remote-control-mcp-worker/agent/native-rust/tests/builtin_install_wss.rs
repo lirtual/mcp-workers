@@ -408,6 +408,20 @@ rl.on('line', line => {
         );
         assert_ne!(new_catalog["instance_id"], catalog["instance_id"]);
         assert!(new_catalog["installation"]["fallback"].is_string());
+        let refresh = reply(
+            &mut socket,
+            operation("refresh-recovered", "mcp_start", other_mode.clone()),
+        );
+        assert_eq!(refresh["result"]["status"], "running", "{refresh}");
+        let refreshed = wait(&mut socket, "refresh-recovered");
+        assert_eq!(refreshed["status"], "completed", "{refreshed}");
+        let refreshed_catalog = payload(&mut socket, "refresh-recovered");
+        assert_eq!(refreshed_catalog["instance_id"], new_catalog["instance_id"]);
+        assert_eq!(refreshed_catalog["serverInfo"], new_catalog["serverInfo"]);
+        assert_eq!(
+            refreshed_catalog["installation"],
+            new_catalog["installation"]
+        );
         assert!(!new_catalog["tools"]
             .as_array()
             .unwrap()

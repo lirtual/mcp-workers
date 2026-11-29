@@ -151,6 +151,22 @@ struct Active {
     deadline: ProtocolDeadline,
     diagnostics: ProtocolDiagnostics,
     client: OwnedClient,
+    installation: Option<(String, Option<String>)>,
+}
+impl Active {
+    fn catalog(
+        &mut self,
+        builtin: BuiltinMcp,
+        mode: &str,
+        supported_modes: &[&str],
+    ) -> Result<Value, Error> {
+        let tools = self.client.list_tools()?;
+        let mut result = json!({"mcp_id":builtin.id,"mode":mode,"supported_modes":supported_modes,"instance_id":self.instance,"serverInfo":self.client.server_info(),"tools":tools});
+        if let Some((version, fallback)) = &self.installation {
+            result["installation"] = json!({"version":version,"fallback":fallback});
+        }
+        Ok(result)
+    }
 }
 struct Finished {
     active: Option<Active>,
@@ -748,19 +764,35 @@ impl McpInstance {
         let supported_modes = self.supported_modes();
         let diagnostics = io.diagnostics();
         let active_diagnostics = diagnostics.clone();
-        let spawned=std::thread::Builder::new().name("rca-builtin-mcp-start".into()).spawn(move || {
-                let finished=(|| {
-                    let deadline=io.deadline;
-                    if !owned_lease.is_active() { return Err(Error::Unusable); }
-                    let mut client=Client::connect(builtin,BufReader::new(io.reader),io.writer)?;
-                    let tools=client.list_tools()?;
-                    let mut result=json!({"mcp_id":builtin.id,"mode":mode,"supported_modes":supported_modes,"instance_id":owned_instance,"serverInfo":client.server_info(),"tools":tools});
-                    if let Some((_,version,fallback))=installation {
-                        result["installation"]=json!({"version":version,"fallback":fallback});
+        let spawned = std::thread::Builder::new()
+            .name("rca-builtin-mcp-start".into())
+            .spawn(move || {
+                let finished = (|| {
+                    let deadline = io.deadline;
+                    if !owned_lease.is_active() {
+                        return Err(Error::Unusable);
                     }
-                    Ok(Finished{active:Some(Active{instance:owned_instance,lease:owned_lease,deadline,diagnostics:active_diagnostics,client}),result:Ok(result)})
-                })().unwrap_or_else(|error| Finished{active:None,result:Err(error)});
-                let _=tx.send(finished);
+                    let client = Client::connect(builtin, BufReader::new(io.reader), io.writer)?;
+                    let mut active = Active {
+                        instance: owned_instance,
+                        lease: owned_lease,
+                        deadline,
+                        diagnostics: active_diagnostics,
+                        client,
+                        installation: installation
+                            .map(|(_, version, fallback)| (version, fallback)),
+                    };
+                    let result = active.catalog(builtin, &mode, &supported_modes)?;
+                    Ok(Finished {
+                        active: Some(active),
+                        result: Ok(result),
+                    })
+                })()
+                .unwrap_or_else(|error| Finished {
+                    active: None,
+                    result: Err(error),
+                });
+                let _ = tx.send(finished);
             });
         if spawned.is_err() {
             self.stop_instance(&instance);
@@ -845,17 +877,23 @@ impl McpInstance {
                 let builtin = self.builtin;
                 let diagnostics = active.diagnostics.clone();
                 let (tx, rx) = mpsc::sync_channel(1);
-                let spawned=std::thread::Builder::new().name("rca-builtin-mcp-list".into()).spawn(move || {
-                    let result=(|| {
-                        if !owned_lease.is_active() || active.deadline.set(Instant::now()+START_LIMIT).is_err() {
-                            return Err(Error::Unusable);
-                        }
-                        let tools=active.client.list_tools()?;
-                        Ok(json!({"mcp_id":builtin.id,"mode":mode,"supported_modes":supported_modes,"instance_id":active.instance,"serverInfo":active.client.server_info(),"tools":tools}))
-                    })();
-                    let keep=result.is_ok();
-                    let _=tx.send(Finished{active:keep.then_some(active),result});
-                });
+                let spawned = std::thread::Builder::new()
+                    .name("rca-builtin-mcp-list".into())
+                    .spawn(move || {
+                        let result = (|| {
+                            if !owned_lease.is_active()
+                                || active.deadline.set(Instant::now() + START_LIMIT).is_err()
+                            {
+                                return Err(Error::Unusable);
+                            }
+                            active.catalog(builtin, &mode, &supported_modes)
+                        })();
+                        let keep = result.is_ok();
+                        let _ = tx.send(Finished {
+                            active: keep.then_some(active),
+                            result,
+                        });
+                    });
                 if spawned.is_err() {
                     self.stop_instance(&instance);
                     let r = receipts.update(
