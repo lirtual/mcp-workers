@@ -440,6 +440,35 @@ function Write-NativeAutomaticResult($record,[string]$status) {
     Check-UpgradeStore
   } finally { if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage } }
 }
+# Keep failure evidence outside the six-field automatic result: the recovered
+# old Agent must still understand that result. Never retain arbitrary exception
+# text, command lines or credentials. Diagnostics cannot gate recovery.
+function Write-NativeUpgradeDiagnostic($record,[string]$stage,$failure) {
+  Check-UpgradeStore
+  $file = Join-Path $identityRoot 'windows-upgrade-diagnostic.json'
+  if (Test-Path -LiteralPath $file) {
+    $item = Get-Item -LiteralPath $file -Force -ErrorAction Stop
+    if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+      throw 'Unsafe upgrade diagnostic path'
+    }
+  }
+  $result = [ordered]@{
+    operation_id=$(if ($Automatic) { $AutomaticOperation } else { $null })
+    original_version=$record.original
+    target_version=$record.target
+    stage=$stage
+    error_code=[int]$failure.Exception.HResult
+    updated_at_unix_ms=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+  }
+  $temp = Join-Path $identityRoot ('.upgrade-diagnostic-' + [guid]::NewGuid().ToString('N'))
+  try {
+    $bytes = [Text.Encoding]::UTF8.GetBytes(($result | ConvertTo-Json -Compress))
+    $stream = [IO.File]::Open($temp,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+    try { $stream.Write($bytes,0,$bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }
+    if (Test-Path -LiteralPath $file) { [IO.File]::Replace($temp,$file,[NullString]::Value) }
+    else { [IO.File]::Move($temp,$file) }
+  } finally { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -ErrorAction SilentlyContinue } }
+}
 function Assert-AutomaticEligibility($program,$expectedAction,[string]$target='') {
   Check-UpgradeStore
   if ($program.Tag -cnotmatch '^v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$') {
@@ -627,8 +656,11 @@ function Invoke-NativeUpgrade([string]$oldVersion,[string]$newVersion,$launch) {
       $stage = 'stop original'
       Stop-ScheduledTask -TaskName $name -ErrorAction Stop
     }
+    $stage = 'wait original exit'
     Wait-VersionExited $original $managementCaller
+    $stage = 'verify target upgrade state'
     Assert-UpgradeState $target $record
+    $stage = 'verify stopped task'
     $observed = Read-OwnedTask
     if ($observed.State -eq 'Running' -or -not (Test-SameAction $observed.Actions[0] $oldAction)) {
       throw 'Original Task changed after stop'
@@ -637,8 +669,10 @@ function Invoke-NativeUpgrade([string]$oldVersion,[string]$newVersion,$launch) {
     Set-ScheduledTask -TaskName $name -Action $newAction -ErrorAction Stop | Out-Null
     $observed = Read-OwnedTask
     if (-not (Test-SameAction $observed.Actions[0] $newAction)) { throw 'New Task action not persisted' }
+    $stage = 'verify pre-start state'
     Wait-VersionExited $original $managementCaller
     Assert-UpgradeIdentity $record
+    $stage = 'start target'
     Start-ScheduledTask -TaskName $name -ErrorAction Stop
     $stage = 'signed WSS'
     $deadline = [Diagnostics.Stopwatch]::StartNew()
@@ -649,6 +683,7 @@ function Invoke-NativeUpgrade([string]$oldVersion,[string]$newVersion,$launch) {
       Start-Sleep -Milliseconds 500
     }
     if (-not $confirmed) { throw 'New Rust signed WSS not confirmed' }
+    $stage = 'verify activated target'
     if ($Automatic) { Invoke-AgentUpgradeFreeze $identityFile 'verify-online' }
     $observed = Read-OwnedTask
     if ($observed.State -ne 'Running' -or -not (Test-SameAction $observed.Actions[0] $newAction)) {
@@ -659,6 +694,9 @@ function Invoke-NativeUpgrade([string]$oldVersion,[string]$newVersion,$launch) {
     $complete = $true
   } catch {
     Write-Verbose ('Native upgrade failure at ' + $stage + ': ' + $_.Exception.Message)
+    if (-not $deferred) {
+      try { Write-NativeUpgradeDiagnostic $record $stage $_ } catch { Write-Verbose 'Upgrade diagnostic unavailable' }
+    }
     # A lost freeze response is uncertain. Preserve the journal rather than
     # changing the task or releasing somebody else's possible freeze.
     if ($frozen) {

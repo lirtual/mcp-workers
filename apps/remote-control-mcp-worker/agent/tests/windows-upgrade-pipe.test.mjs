@@ -499,3 +499,40 @@ if ($observed.ProcessId -ne 100 -or $script:observations -ne 6) { throw 'Ordinar
   assert.equal(result.status,0,result.stderr);
   assert.equal(result.stdout.trim(),"caller-propagation-pass");
 });
+
+test("upgrade failure diagnostic is bounded, replaces prior evidence and preserves automatic result",async t=>{
+  const shell=process.platform==="win32"?"powershell.exe":"pwsh";
+  if(spawnSync(shell,["-NoProfile","-Command","exit 0"]).error){t.skip("PowerShell unavailable");return;}
+  const source=await readFile(fileURLToPath(new URL("../scripts/windows-user-task.ps1",import.meta.url)),"utf8");
+  const fn=source.match(/^function Write-NativeUpgradeDiagnostic\([\s\S]*?^\}/m)?.[0];
+  assert(fn);
+  const command=fn+String.raw`
+$ErrorActionPreference='Stop'
+$identityRoot=Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
+$null=[IO.Directory]::CreateDirectory($identityRoot)
+try {
+  function Check-UpgradeStore {}
+  $Automatic=$true
+  $AutomaticOperation='1234567890abcdef1234567890abcdef'
+  $record=[pscustomobject]@{original='v0.1.65';target='v0.1.66'}
+  $result=Join-Path $identityRoot 'v2-identity.pem.native-upgrade-result'
+  [IO.File]::WriteAllText($result,'unchanged')
+  $diag=Join-Path $identityRoot 'windows-upgrade-diagnostic.json'
+  foreach ($stage in @('wait original exit','verify target upgrade state')) {
+    try {throw 'private exception fixture'} catch {Write-NativeUpgradeDiagnostic $record $stage $_}
+    $raw=[IO.File]::ReadAllText($diag)
+    $actual=$raw|ConvertFrom-Json
+    if ($actual.stage -cne $stage -or $actual.operation_id -cne $AutomaticOperation -or
+        $actual.target_version -cne 'v0.1.66' -or $actual.original_version -cne 'v0.1.65' -or
+        $raw.Contains('private exception fixture') -or $raw.Length -gt 512) {throw 'Unexpected failure evidence'}
+  }
+  if ([IO.File]::ReadAllText($result) -cne 'unchanged') {throw 'Automatic result changed'}
+  if (@(Get-ChildItem -LiteralPath $identityRoot -Force).Count -ne 2) {throw 'Unexpected temporary files'}
+  Write-Output 'upgrade-diagnostic-pass'
+} finally {Remove-Item -LiteralPath $identityRoot -Recurse -Force}
+`;
+  const result=spawnSync(shell,["-NoProfile","-NonInteractive","-Command",command],
+    {encoding:"utf8",timeout:10000});
+  assert.equal(result.status,0,result.stderr);
+  assert.equal(result.stdout.trim(),"upgrade-diagnostic-pass");
+});
