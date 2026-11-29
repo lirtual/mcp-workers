@@ -39,6 +39,20 @@ pub enum InstallError {
     Package,
     #[error("candidate MCP protocol or tool check failed")]
     Probe,
+    #[error("candidate MCP {stage} failed: {reason}")]
+    ProbeStage {
+        stage: &'static str,
+        reason: &'static str,
+    },
+    #[error(
+        "{phase} failed ({reason}, exit code {exit_code:?}); inspect managed session {session_id}"
+    )]
+    CommandFailed {
+        phase: &'static str,
+        reason: &'static str,
+        exit_code: Option<i32>,
+        session_id: String,
+    },
     #[error("installation cancelled")]
     Cancelled,
     #[error("installation process cleanup is uncertain: {0}")]
@@ -469,9 +483,14 @@ fn run(
     kind: InstallError,
 ) -> Result<String> {
     active(check)?;
+    let phase = match &kind {
+        InstallError::Package => "npm installation",
+        InstallError::Runtime => "Node runtime operation",
+        _ => "managed installation command",
+    };
     let start = sessions
         .start_owned(cmd)
-        .map_err(|e| launch_error(e, InstallError::Runtime))?;
+        .map_err(|e| launch_error(e, kind))?;
     let id = &start.session_id;
     let deadline = Instant::now() + INSTALL_LIMIT;
     loop {
@@ -479,7 +498,12 @@ fn run(
             sessions.request_stop(id);
             settled(sessions, id, Instant::now() + Duration::from_secs(7))?;
             return if check() {
-                Err(kind)
+                Err(InstallError::CommandFailed {
+                    phase,
+                    reason: "deadline exceeded; cleanup confirmed",
+                    exit_code: sessions.get(id).and_then(|s| s.exit_code),
+                    session_id: id.clone(),
+                })
             } else {
                 Err(InstallError::Cancelled)
             };
@@ -490,7 +514,12 @@ fn run(
             }
             Some(s) if matches!(s.state, SessionState::Completed | SessionState::Failed) => {
                 if s.exit_code != Some(0) {
-                    return Err(kind);
+                    return Err(InstallError::CommandFailed {
+                        phase,
+                        reason: "nonzero exit; cleanup confirmed",
+                        exit_code: s.exit_code,
+                        session_id: id.clone(),
+                    });
                 }
                 let page = sessions
                     .read_output(id, 0, 65536)
@@ -894,31 +923,43 @@ fn probe(
             .map_err(|error| {
                 #[cfg(test)]
                 eprintln!("probe protocol: {error:?}");
-                let _ = error;
-                InstallError::Probe
+                InstallError::ProbeStage {
+                    stage: "initialization",
+                    reason: error.safe_summary(),
+                }
             })?;
         active(check)?;
         let tools = client.list_tools().map_err(|error| {
             #[cfg(test)]
             eprintln!("probe protocol: {error:?}");
-            let _ = error;
-            InstallError::Probe
+            InstallError::ProbeStage {
+                stage: "tool discovery",
+                reason: error.safe_summary(),
+            }
         })?;
         if !tools.iter().any(|t| t["name"] == config.probe_tool) {
-            return Err(InstallError::Probe);
+            return Err(InstallError::ProbeStage {
+                stage: "tool discovery",
+                reason: "required probe tool not present",
+            });
         }
         let reply = client
             .call_tool(config.probe_tool, json!({}))
             .map_err(|error| {
                 #[cfg(test)]
                 eprintln!("probe protocol: {error:?}");
-                let _ = error;
-                InstallError::Probe
+                InstallError::ProbeStage {
+                    stage: "read-only probe",
+                    reason: error.safe_summary(),
+                }
             })?;
         if reply["isError"] == true {
             #[cfg(test)]
             eprintln!("probe tool failure: {reply}");
-            return Err(InstallError::Probe);
+            return Err(InstallError::ProbeStage {
+                stage: "read-only probe",
+                reason: "upstream tool reported failure",
+            });
         }
         active(check)
     })();
@@ -1252,6 +1293,40 @@ mod tests {
         )
         .unwrap()
     }
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires independently built native supervisor"]
+    fn failed_install_command_retains_existing_managed_diagnostics() {
+        let sessions = sessions();
+        let failed = run(
+            &sessions,
+            "printf 'diagnostic-fixture'; exit 7",
+            &|| true,
+            InstallError::Package,
+        )
+        .unwrap_err();
+        let InstallError::CommandFailed {
+            phase,
+            exit_code,
+            session_id,
+            ..
+        } = failed
+        else {
+            panic!("missing command failure diagnosis");
+        };
+        assert_eq!(phase, "npm installation");
+        assert_eq!(exit_code, Some(7));
+        let result = sessions
+            .read_output(&session_id, 0, 65536)
+            .unwrap()
+            .unwrap();
+        assert!(result.page.output.contains("diagnostic-fixture"));
+        assert!(matches!(
+            sessions.get(&session_id).unwrap().state,
+            SessionState::Completed | SessionState::Failed
+        ));
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "requires disposable ordinary-user Linux runner, official npm and Chrome"]

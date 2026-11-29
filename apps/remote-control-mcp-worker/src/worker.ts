@@ -391,7 +391,7 @@ const READ_FILE_TOOL = {
   name: "read_file",
   title: "Read local file",
   description:
-    "Read a local file on the explicitly authorized paired device under its Agent account's OS permissions. Provide a native local path; URL fetches are not supported.",
+    "Read a local file on the explicitly authorized paired device under its Agent account's OS permissions. Provide a native local path. Default: UTF-8 lines. For binary or large files, set encoding to base64; continue with next_offset and file_stamp from the previous page until eof. URL fetches are not supported.",
   inputSchema: {
     type: "object",
     properties: {
@@ -403,15 +403,17 @@ const READ_FILE_TOOL = {
       offset: {
         type: "integer",
         minimum: -100_000,
-        maximum: 1_000_000,
-        description: "Optional 0-based line offset. Negative values read from the end.",
+        maximum: Number.MAX_SAFE_INTEGER,
+        description: "0-based line offset (-100000 to 1000000), or byte offset (nonnegative) with base64. Negative line offsets read from the end.",
       },
       length: {
         type: "integer",
         minimum: 1,
-        maximum: 1000,
-        description: "Optional maximum number of lines.",
+        maximum: 32768,
+        description: "Maximum lines (1–1000, default 1000), or bytes (1–32768, default 32768) with base64.",
       },
+      encoding: { type: "string", enum: ["base64"], description: "Optional byte-range mode returning exact bytes as base64 in a JSON page." },
+      file_stamp: { type: "string", pattern: "^[a-f0-9]{64}$", description: "In base64 mode, copy the first page's stamp into subsequent calls; changed files are rejected." },
     },
     required: ["path"],
     additionalProperties: false,
@@ -841,6 +843,8 @@ function upstreamArguments(call: LocalCall): Record<string, unknown> {
     const args: Record<string, string | number> = { path: call.arguments.path };
     if (call.arguments.offset !== undefined) args.offset = call.arguments.offset;
     if (call.arguments.length !== undefined) args.length = call.arguments.length;
+    if (call.arguments.encoding !== undefined) args.encoding = call.arguments.encoding;
+    if (call.arguments.file_stamp !== undefined) args.file_stamp = call.arguments.file_stamp;
     return args;
   }
   if (call.tool === "read_multiple_files") return { paths: call.arguments.paths };

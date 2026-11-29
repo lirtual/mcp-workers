@@ -625,3 +625,93 @@ fn oversized_wire_response_is_explicit_and_never_replayed() {
         1
     );
 }
+
+#[test]
+fn dynamic_catalog_idle_notice_prevents_stale_tool_dispatch_until_discovery() {
+    let mut dynamic = init();
+    dynamic["result"]["capabilities"]["tools"]["listChanged"] = json!(true);
+    let mut sent = Vec::new();
+    {
+        let mut client = Client::connect(
+            CHROME_DEVTOOLS,
+            wire(&[
+                dynamic,
+                json!({"jsonrpc":"2.0","id":2,"result":{"tools":[tool()]}}),
+                json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"}),
+                json!({"jsonrpc":"2.0","id":3,"result":{}}),
+                json!({"jsonrpc":"2.0","id":4,"result":{"tools":[tool()]}}),
+                json!({"jsonrpc":"2.0","id":5,"result":{}}),
+                json!({"jsonrpc":"2.0","id":6,"result":{"content":[]}}),
+            ]),
+            &mut sent,
+        )
+        .unwrap();
+        client.list_tools().unwrap();
+        assert!(matches!(
+            client.call_tool("take_screenshot", json!({"pageId":1})),
+            Err(Error::CatalogChanged)
+        ));
+        assert!(matches!(
+            client.call_tool("take_screenshot", json!({"pageId":1})),
+            Err(Error::UnknownTool)
+        ));
+        client.list_tools().unwrap();
+        assert_eq!(
+            client
+                .call_tool("take_screenshot", json!({"pageId":1}))
+                .unwrap(),
+            json!({"content":[]})
+        );
+    }
+    let frames = String::from_utf8(sent)
+        .unwrap()
+        .lines()
+        .map(|s| serde_json::from_str::<Value>(s).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        frames
+            .iter()
+            .filter(|f| f["method"] == "tools/call")
+            .count(),
+        1
+    );
+    assert_eq!(frames.iter().filter(|f| f["method"] == "ping").count(), 2);
+}
+
+#[test]
+fn dynamic_catalog_check_failure_is_known_before_effect() {
+    use rca_native_agent::mcp_client::RecordedCall;
+    use rca_native_agent::receipts::ReceiptStore;
+    let root = receipt_root();
+    let mut receipts = ReceiptStore::open(&root.path().join("receipts")).unwrap();
+    let mut dynamic = init();
+    dynamic["result"]["capabilities"]["tools"]["listChanged"] = json!(true);
+    let mut sent = Vec::new();
+    {
+        let mut client = Client::connect(
+            CHROME_DEVTOOLS,
+            wire(&[
+                dynamic,
+                json!({"jsonrpc":"2.0","id":2,"result":{"tools":[tool()]}}),
+                json!({"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"unavailable"}}),
+            ]),
+            &mut sent,
+        )
+        .unwrap();
+        client.list_tools().unwrap();
+        let result = client
+            .call_recorded(
+                &mut receipts,
+                "catalog-failed",
+                "11111111-1111-4111-8111-111111111111",
+                "take_screenshot",
+                json!({"pageId":1}),
+                || true,
+            )
+            .unwrap();
+        assert!(
+            matches!(result,RecordedCall::Rejected{receipt,error:Error::CatalogCheck(_)} if receipt.state=="failed")
+        );
+    }
+    assert!(!String::from_utf8(sent).unwrap().contains("\"tools/call\""));
+}

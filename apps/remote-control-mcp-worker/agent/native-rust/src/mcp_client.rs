@@ -28,6 +28,8 @@ pub enum Error {
     Unusable,
     #[error("MCP catalog changed during discovery; discover again")]
     CatalogChanged,
+    #[error("MCP catalog check failed before tool dispatch: {0}")]
+    CatalogCheck(Box<Error>),
     #[error("tool not present in the current MCP catalog")]
     UnknownTool,
     #[error("tool arguments must be a JSON object")]
@@ -48,7 +50,8 @@ impl Error {
             Self::Incompatible => "MCP server identity or negotiated protocol is incompatible.",
             Self::Oversize => "MCP protocol or catalog size limit exceeded.",
             Self::Unusable => "MCP connection unavailable before dispatch.",
-            Self::CatalogChanged => "MCP catalog changed during discovery.",
+            Self::CatalogChanged => "MCP catalog changed; discover again before calling.",
+            Self::CatalogCheck(_) => "MCP catalog check failed before tool dispatch.",
             Self::UnknownTool => "Tool not in current MCP catalog.",
             Self::InvalidArguments => "MCP arguments must be a JSON object.",
             Self::Rpc(_) => "Upstream MCP returned a JSON-RPC error; effect unconfirmed.",
@@ -72,9 +75,13 @@ pub(crate) fn call_outcome(result: &Result<Value, Error>) -> (&'static str, &'st
             ("failed", "Upstream MCP returned a tool error.", false)
         }
         Ok(_) => ("completed", "Upstream MCP returned a result.", false),
-        Err(error @ (Error::UnknownTool | Error::InvalidArguments | Error::Unusable)) => {
-            ("failed", error.safe_summary(), true)
-        }
+        Err(
+            error @ (Error::UnknownTool
+            | Error::InvalidArguments
+            | Error::Unusable
+            | Error::CatalogChanged
+            | Error::CatalogCheck(_)),
+        ) => ("failed", error.safe_summary(), true),
         Err(error) => ("unknown", error.safe_summary(), false),
     }
 }
@@ -99,6 +106,7 @@ pub struct Client<R, W> {
     next_id: u64,
     usable: bool,
     catalog_changed: bool,
+    list_changed_notifications: bool,
     tools: HashSet<String>,
     server_info: Value,
     builtin: BuiltinMcp,
@@ -111,6 +119,7 @@ impl<R: BufRead, W: Write> Client<R, W> {
             next_id: 1,
             usable: true,
             catalog_changed: false,
+            list_changed_notifications: false,
             tools: HashSet::new(),
             server_info: Value::Null,
             builtin,
@@ -132,6 +141,7 @@ impl<R: BufRead, W: Write> Client<R, W> {
             return Err(Error::Incompatible);
         }
         client.server_info = result["serverInfo"].clone();
+        client.list_changed_notifications = result["capabilities"]["tools"]["listChanged"] == true;
         client.send(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}))?;
         Ok(client)
     }
@@ -196,6 +206,17 @@ impl<R: BufRead, W: Write> Client<R, W> {
         }
         if !args.is_object() {
             return Err(Error::InvalidArguments);
+        }
+        // Only servers advertising dynamic catalogs incur a protocol ping.
+        // A queued list_changed notice is drained before dispatch, not after
+        // the next mutating call. A concurrent change after the ping remains
+        // an upstream protocol race; the server still validates the call.
+        if self.list_changed_notifications {
+            self.request("ping", json!({}))
+                .map_err(|error| Error::CatalogCheck(Box::new(error)))?;
+            if self.catalog_changed || !self.tools.contains(name) {
+                return Err(Error::CatalogChanged);
+            }
         }
         let result = self.request("tools/call", json!({"name":name,"arguments":args}))?;
         if !result["content"].is_array()

@@ -109,20 +109,26 @@ public MCP tools. The Agent uses its existing SQLite receipt owner and managed
 Unix supervisor or Windows Job; protocol stdio remains separate from Shell
 input and output. Calls bind the curated MCP ID, actual instance, server
 identity, tool and arguments. A fresh discovery operation refreshes a live
-instance. Results are the original MCP JSON, including native image, resource,
+instance. For servers advertising listChanged, a pre-dispatch ping drains
+queued notifications; a changed catalog requires rediscovery. This does not
+make concurrent upstream catalog changes atomic. Results are the original MCP JSON, including native image, resource,
 structured and error content, with 32 KiB raw byte-offset pages. Worker-side
 reassembly rejects missing, invalid or mismatched pages. Cache budget is 8 MiB,
 8 results and 30 minutes per Agent; it is not persistent across restart.
 Individual wire messages and aggregate catalogs each have a 2 MiB limit;
 a catalog envelope also accommodates initialization metadata. An oversized
-upstream frame is an explicit failure, not a truncated success. File references
-are preserved; larger file recovery through the shared RCA file capability
-requires separate verification.
+upstream frame is an explicit failure, not a truncated success. File references are preserved. The shared read_file tool supports explicit
+base64 byte ranges (32 KiB per page), with offsets, total bytes, EOF and a
+metadata-based file stamp for completed files. This detects ordinary file
+changes but is not an immutable snapshot. The loopback fixture validates a
+real official screenshot file exceeding the MCP frame limit by SHA-256.
 
 The Linux candidate uses an isolated Chrome profile. Windows autoConnect,
-attended Owner interactions on actual devices, dynamic discovery behavior,
-local diagnostic recovery, large file recovery and real ChatGPT tool selection
-remain acceptance work. No production release or hosted Session policy change
+attended Owner interactions on actual devices, client-side catalog refresh,
+raw local protocol stderr recovery, actual abrupt interruption recovery and
+real ChatGPT tool selection remain acceptance work. Failed managed install
+commands expose their phase, exit code and existing session identifier;
+probe failures retain the stage and safe protocol reason. No production release or hosted Session policy change
 is implied.
 
 On a disposable ordinary-user Linux runner with Chrome and the Worker

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { readBuiltinResult } from "../../src/builtin-mcp.ts";
 import {generateKeyPairSync,randomBytes,randomUUID,createHash,sign} from "node:crypto";
-import {mkdtempSync,mkdirSync,writeFileSync,rmSync} from "node:fs";
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync} from "node:fs";
 import {spawn,execFileSync} from "node:child_process";
 import {createServer} from "node:http";
 import {dirname,resolve} from "node:path";
@@ -204,6 +204,30 @@ try{
   assert.notEqual(newPage.isError,true);
   const after=await call("native","chrome_devtools_list_pages",{device_id:device,operation_id:op()});
   assert.notEqual(after.isError,true);assert.notEqual(after.content[0].text,list.content[0].text);assert.match(after.content[0].text,/2:/);
+  // The same official tool can save large results into a completed local
+  // file. No Chrome-specific file transfer: use the existing RCA read_file.
+  const canvas=await call("fixed","chrome_devtools_call",{device_id:device,operation_id:op(),name:"evaluate_script",arguments:{pageId:2,function:"() => { const c=document.createElement('canvas'); c.width=1600; c.height=1200; document.body.style.margin='0'; document.body.replaceChildren(c); const ctx=c.getContext('2d'); const im=ctx.createImageData(c.width,c.height); let x=123456789; for(let i=0;i<im.data.length;i+=4){x^=x<<13;x^=x>>>17;x^=x<<5; im.data[i]=x&255;im.data[i+1]=(x>>>8)&255;im.data[i+2]=(x>>>16)&255;im.data[i+3]=255;}ctx.putImageData(im,0,0);return c.width*c.height; }"}});
+  assert.notEqual(canvas.isError,true,JSON.stringify(canvas).slice(0,500));
+  const largePath=root+"/large.png";
+  const save=await call("fixed","chrome_devtools_call",{device_id:device,operation_id:op(),name:"take_screenshot",arguments:{pageId:2,fullPage:true,filePath:largePath}});
+  assert.notEqual(save.isError,true,JSON.stringify(save).slice(0,500));
+  const expectedFile=readFileSync(largePath);
+  assert.ok(expectedFile.length>2*1024*1024,"representative large screenshot should exceed native upstream frame limit: "+expectedFile.length);
+  let byteOffset=0,fileStamp,largePages=0;
+  const chunks=[];
+  while(byteOffset<expectedFile.length){
+    const page=await tool("read_file",{device_id:device,path:largePath,encoding:"base64",offset:byteOffset,length:32768,...(fileStamp?{file_stamp:fileStamp}:{})});
+    assert.equal(page.encoding,"base64");assert.equal(page.offset,byteOffset);
+    assert.equal(page.total_bytes,expectedFile.length);
+    if(fileStamp)assert.equal(page.file_stamp,fileStamp);else fileStamp=page.file_stamp;
+    const bytes=Buffer.from(page.data,"base64");
+    assert.equal(bytes.length,page.next_offset-byteOffset);assert.ok(bytes.length>0);
+    chunks.push(bytes);byteOffset=page.next_offset;largePages++;
+    assert.equal(page.eof,byteOffset===expectedFile.length);
+  }
+  const largeSha=createHash("sha256").update(Buffer.concat(chunks)).digest("hex");
+  assert.equal(largeSha,createHash("sha256").update(expectedFile).digest("hex"));
+  console.log("LARGE_FILE_PASS",JSON.stringify({bytes:byteOffset,pages:largePages,sha256:largeSha,source:"official screenshot filePath",transport:"existing read_file"}));
   const receipt=await tool("get_operation_status",{device_id:device,operation_id:shotOp});assert.equal(receipt.status,"completed");
   console.log(JSON.stringify({official:catalog.serverInfo,toolCount:catalog.tools.length,fixedToolCount:fixedListed.length,nativeToolCount:nativeListed.length,required:schema.required,pngBytes:png.length,base64Chars:image.data.length,sha256:sha,pages,retainedBytes,nativeContentTypes:shot2.content.map(c=>c.type),searchStructuredContent:true,upstreamStructuredContent:Object.hasOwn(shot2,"structuredContent"),persistentBrowser:true,wrongDeviceDenied:true,sameIdReused:true,changedIntentConflict:true,receipt:receipt.status}));
   const rows=execFileSync("ps",["-eo","pid,ppid,pgid,sid,comm,args"],{encoding:"utf8"}).split("\n").filter(l=>l.includes(root)).filter(l=>!l.includes("ps -eo")&&!l.includes("chrome-mcp-probe.mjs"));

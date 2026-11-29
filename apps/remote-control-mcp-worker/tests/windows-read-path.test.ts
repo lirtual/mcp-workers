@@ -75,3 +75,9 @@ test("Windows file mutations still reject URLs, UNC/device namespaces, ADS, rela
   }
 });
 
+
+test("explicit base64 reads preserve byte offsets, bounds and file stamps",()=>{
+  const path="C:/temp/trace.gz", file_stamp="a".repeat(64);
+  assert.deepEqual(parseLocalRead({path,encoding:"base64",offset:32768,length:32768,file_stamp}),{path,encoding:"base64",offset:32768,length:32768,file_stamp});
+  for (const args of [{encoding:"base64",offset:-1},{encoding:"base64",length:32769},{encoding:"base64",file_stamp:"invalid"},{file_stamp},{encoding:"other"},{length:1001}]) assert.equal(parseLocalRead({path,...args}),null);
+});

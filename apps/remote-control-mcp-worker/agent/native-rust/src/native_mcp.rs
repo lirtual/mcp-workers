@@ -291,17 +291,22 @@ impl McpInstance {
                     let no_effect =
                         matches!(error, InstallError::NotEnabled | InstallError::Account);
                     let summary = error.to_string();
-                    let (state, owned) = match error {
-                        InstallError::Owned(id) => ("unknown", Some(id)),
-                        InstallError::State => ("unknown", None),
-                        _ => ("failed", None),
+                    let (state, owned, diagnostic_session) = match error {
+                        InstallError::Owned(id) => ("unknown", Some(id), None),
+                        InstallError::State => ("unknown", None, None),
+                        InstallError::CommandFailed { session_id, .. } => {
+                            ("failed", None, Some(session_id))
+                        }
+                        _ => ("failed", None, None),
                     };
                     self.owned_instance = owned;
                     receipts.update(
                         &p.id,
                         state,
                         &summary,
-                        self.owned_instance.as_deref(),
+                        self.owned_instance
+                            .as_deref()
+                            .or(diagnostic_session.as_deref()),
                         no_effect,
                     )?;
                 }
@@ -783,7 +788,11 @@ impl McpInstance {
                 };
                 let keep = matches!(
                     &result,
-                    Ok(_) | Err(Error::Rpc(_) | Error::UnknownTool | Error::InvalidArguments)
+                    Ok(_)
+                        | Err(Error::Rpc(_)
+                            | Error::UnknownTool
+                            | Error::InvalidArguments
+                            | Error::CatalogChanged)
                 );
                 let _ = tx.send(Finished {
                     active: keep.then_some(active),

@@ -221,3 +221,66 @@ fn incomplete_utf8_at_eof_still_counts_towards_pending_limit() {
     ));
     assert_eq!(got["status"], "failed");
 }
+
+#[test]
+fn byte_pages_recover_large_binary_without_line_scan_or_loss() {
+    use base64::Engine as _;
+    let root = tempdir().unwrap();
+    let path = root.path().join("trace.bin");
+    let data = (0..2_300_005usize)
+        .map(|i| ((i * 113 + i / 257) % 256) as u8)
+        .collect::<Vec<_>>();
+    std::fs::write(&path, &data).unwrap();
+    let mut result = Vec::new();
+    let mut stamp = None::<String>;
+    loop {
+        let mut args = json!({"path":path.to_str().unwrap(),"encoding":"base64","offset":result.len(),"length":32768});
+        if let Some(stamp) = &stamp {
+            args["file_stamp"] = json!(stamp);
+        }
+        let frame = response(&frame(args));
+        assert_eq!(frame["status"], "completed");
+        let page: Value = serde_json::from_str(frame["text"].as_str().unwrap()).unwrap();
+        assert_eq!(page["offset"], result.len());
+        assert_eq!(page["total_bytes"], data.len());
+        let current = page["file_stamp"].as_str().unwrap();
+        assert!(stamp.as_deref().is_none_or(|previous| previous == current));
+        stamp = Some(current.into());
+        result.extend(
+            base64::engine::general_purpose::STANDARD
+                .decode(page["data"].as_str().unwrap())
+                .unwrap(),
+        );
+        assert_eq!(page["next_offset"], result.len());
+        if page["eof"] == true {
+            break;
+        }
+    }
+    assert_eq!(result, data);
+    std::fs::write(&path, b"changed").unwrap();
+    assert_eq!(
+        response(&frame(
+            json!({"path":path.to_str().unwrap(),"encoding":"base64","offset":0,"file_stamp":stamp})
+        ))["status"],
+        "failed"
+    );
+    let empty = root.path().join("empty");
+    std::fs::write(&empty, b"").unwrap();
+    let page = response(&frame(
+        json!({"path":empty.to_str().unwrap(),"encoding":"base64"}),
+    ));
+    let page: Value = serde_json::from_str(page["text"].as_str().unwrap()).unwrap();
+    assert_eq!(page["eof"], true);
+    assert_eq!(page["data"], "");
+    for args in [
+        json!({"encoding":"base64","offset":-1}),
+        json!({"encoding":"base64","length":32769}),
+        json!({"encoding":"base64","file_stamp":"bad"}),
+        json!({"file_stamp":"a".repeat(64)}),
+        json!({"encoding":"base64","offset":8}),
+    ] {
+        let mut args = args;
+        args["path"] = json!(path.to_str().unwrap());
+        assert_eq!(response(&frame(args))["status"], "failed");
+    }
+}
