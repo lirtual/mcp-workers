@@ -11,7 +11,7 @@ fn wire(frames: &[Value]) -> Cursor<Vec<u8>> {
             .join("\n")
             .into_bytes()
             .into_iter()
-            .chain([b'\n'])
+            .chain(*b"\n")
             .collect(),
     )
 }
