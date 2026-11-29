@@ -447,10 +447,6 @@ fn write_policy(
     )?;
     Ok(generation)
 }
-#[cfg(test)]
-fn write_consent(identity_parent: &Path, device_id: &str, builtin: BuiltinMcp) -> Result<()> {
-    write_policy(identity_parent, device_id, builtin, false).map(|_| ())
-}
 
 // Called only after a real start is admitted by the signed device lease.
 // Serialize initialization with local restriction changes, without holding
@@ -1802,7 +1798,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(tmp.path()).unwrap();
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
-        write_consent(&root, DEVICE, CHROME_DEVTOOLS).unwrap();
+        enable(&root, DEVICE, CHROME_DEVTOOLS.id).unwrap();
         let dir = package_dir(&root, CHROME_DEVTOOLS);
         let initial = sessions();
         let prior =
@@ -1945,7 +1941,7 @@ mod tests {
             Err(InstallError::NotEnabled)
         ));
         assert!(!root.join("builtin-mcp").exists());
-        write_consent(&root, DEVICE, CHROME_DEVTOOLS).unwrap();
+        enable(&root, DEVICE, CHROME_DEVTOOLS.id).unwrap();
         let dir = package_dir(&root, CHROME_DEVTOOLS);
         let prior = prepare_latest(
             &dir,
