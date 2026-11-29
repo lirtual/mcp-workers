@@ -27,6 +27,8 @@ const PROBE_LIMIT: Duration = Duration::from_secs(45);
 pub enum InstallError {
     #[error("built-in MCP is not owner-enabled for this device")]
     NotEnabled,
+    #[error("unsupported built-in MCP connection mode")]
+    Mode,
     #[error("built-in MCP requires an ordinary user account")]
     Account,
     #[error("unsafe or unavailable local installation state")]
@@ -65,17 +67,34 @@ type Result<T> = std::result::Result<T, InstallError>;
 /// The first curated descriptor. Identity and package source are shared with
 /// the protocol client; only launch/probe requirements belong here.
 #[derive(Clone, Copy)]
+struct LaunchMode {
+    name: &'static str,
+    args: &'static [&'static str],
+    private_home: bool,
+}
+#[derive(Clone, Copy)]
 struct Config {
     builtin: BuiltinMcp,
     bin: &'static str,
     probe_args: &'static [&'static str],
     launch_args: &'static [&'static str],
+    launch_private_home: bool,
+    modes: &'static [LaunchMode],
     probe_tool: &'static str,
     node_compatible: fn(&str) -> bool,
 }
 const ISOLATED: &[&str] = &[
     "--headless",
     "--isolated",
+    "--no-usage-statistics",
+    "--no-performance-crux",
+];
+// PWA tools require an MCP-owned pipe connection in official Chrome MCP.
+const CHROME_PIPE: &[&str] = &[
+    "--isolated",
+    #[cfg(not(windows))]
+    "--headless",
+    "--categoryPwa",
     "--no-usage-statistics",
     "--no-performance-crux",
 ];
@@ -91,11 +110,37 @@ const CHROME: Config = Config {
     ],
     #[cfg(not(windows))]
     launch_args: ISOLATED,
+    launch_private_home: !cfg!(windows),
+    modes: &[LaunchMode {
+        name: "isolated",
+        args: CHROME_PIPE,
+        private_home: true,
+    }],
     probe_tool: "list_pages",
     node_compatible: compatible_node,
 };
 fn curated(id: &str) -> Option<Config> {
     [CHROME].into_iter().find(|c| c.builtin.id == id)
+}
+// Connection modes are release-owned configuration, not remote commands.
+fn mode_config(id: &str, mode: &str) -> Option<Config> {
+    let mut config = curated(id)?;
+    if mode != "default" {
+        let selected = config
+            .modes
+            .iter()
+            .find(|candidate| candidate.name == mode)?;
+        config.launch_args = selected.args;
+        config.launch_private_home = selected.private_home;
+    }
+    Some(config)
+}
+pub(crate) fn supported_modes(id: &str) -> Vec<&'static str> {
+    curated(id).map_or_else(Vec::new, |config| {
+        std::iter::once("default")
+            .chain(config.modes.iter().map(|mode| mode.name))
+            .collect()
+    })
 }
 fn ordinary_account() -> Result<()> {
     #[cfg(unix)]
@@ -966,12 +1011,18 @@ fn launch(dir: &Path, config: Config, slot: &Slot, probe: bool) -> Result<String
     #[cfg(unix)]
     let home = probe_home.clone();
     #[cfg(windows)]
-    let home = if probe {
+    let home = if probe || config.launch_private_home {
         probe_home.clone()
     } else {
         PathBuf::from(std::env::var_os("USERPROFILE").ok_or(InstallError::State)?)
     };
-    command(&slot.runtime.node, &args, &home, &base, probe)
+    command(
+        &slot.runtime.node,
+        &args,
+        &home,
+        &base,
+        probe || config.launch_private_home,
+    )
 }
 // Retain only the most recent failed exchange, in the existing private
 // per-MCP directory. Never return raw stderr through receipts or tool results.
@@ -1160,14 +1211,14 @@ pub struct PreparedLaunch {
     pub(crate) slot: String,
 }
 
-// A later fresh start can select the previous installation after the
-// existing registry settles the rejected process. Never replay a call.
+// Reject only the current slot, and indicate whether a previous slot can
+// be tried after confirmed cleanup. Never replay a user tool call.
 pub(crate) fn reject_incompatible(
     identity_parent: &Path,
     device_id: &str,
     id: &str,
     slot: &str,
-) -> Result<()> {
+) -> Result<bool> {
     let config = curated(id).ok_or(InstallError::NotEnabled)?;
     if !is_enabled(identity_parent, device_id, config.builtin) {
         return Err(InstallError::NotEnabled);
@@ -1175,13 +1226,17 @@ pub(crate) fn reject_incompatible(
     let _lock = installation_lock(&identity_parent.join("builtin-mcp"))?;
     let path = package_dir(identity_parent, config.builtin).join("active.json");
     let Some(mut record) = read_record::<Installed>(&path)? else {
-        return Ok(());
+        return Ok(false);
     };
-    if record.current.directory == slot && !record.current.incompatible {
-        record.current.incompatible = true;
-        write_record(&path, &record)?;
+    if record.current.directory != slot || record.current.incompatible {
+        return Ok(false);
     }
-    Ok(())
+    record.current.incompatible = true;
+    write_record(&path, &record)?;
+    Ok(record
+        .previous
+        .as_ref()
+        .is_some_and(|previous| !previous.incompatible))
 }
 
 // Only an admitted preparation with no active/uncertain previous instance
@@ -1344,17 +1399,51 @@ pub fn prepare(
     sessions: &ManagedSessions,
     check: impl Fn() -> bool,
 ) -> Result<PreparedLaunch> {
+    prepare_mode(
+        identity_parent,
+        device_id,
+        id,
+        "default",
+        None,
+        sessions,
+        check,
+    )
+}
+pub(crate) fn prepare_mode(
+    identity_parent: &Path,
+    device_id: &str,
+    id: &str,
+    mode: &str,
+    rollback: Option<(&str, &str)>,
+    sessions: &ManagedSessions,
+    check: impl Fn() -> bool,
+) -> Result<PreparedLaunch> {
     ordinary_account()?;
-    let config = curated(id).ok_or(InstallError::NotEnabled)?;
+    let config = mode_config(id, mode).ok_or(InstallError::Mode)?;
     if !is_enabled(identity_parent, device_id, config.builtin) {
         return Err(InstallError::NotEnabled);
     }
     active(&check)?;
+    if let Some((instance, _)) = rollback {
+        settled(sessions, instance, Instant::now() + Duration::from_secs(7))?;
+        active(&check)?;
+    }
     let shared = identity_parent.join("builtin-mcp");
     let _lock = installation_lock(&shared)?;
     clean_node_stages(&shared, &check)?;
     let dir = package_dir(identity_parent, config.builtin);
-    prepare_latest(&dir, config, sessions, &check, metadata(config, "latest"))
+    let candidate = if let Some((_, rejected_slot)) = rollback {
+        let record =
+            read_record::<Installed>(&dir.join("active.json"))?.ok_or(InstallError::State)?;
+        if record.current.directory != rejected_slot || !record.current.incompatible {
+            return Err(InstallError::State);
+        }
+        // No registry request or new candidate during the single rollback.
+        Err(InstallError::Probe)
+    } else {
+        metadata(config, "latest")
+    };
+    prepare_latest(&dir, config, sessions, &check, candidate)
 }
 
 #[cfg(test)]

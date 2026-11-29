@@ -100,8 +100,9 @@ of npm cache. A private OS file lock serializes preparation across built-ins and
 fresh preparation recovers unreferenced private package and Node staging slots.
 The lock is released on process death without unlinking its file.
 An explicit incompatible server identity or negotiated protocol at actual
-startup is recorded against that slot; a later new startup may select the prior
-installation only after owned process reconciliation. Transport loss and
+startup rejects the current slot and can recover the same discovery operation
+once using the previous installation, only after confirmed owned-process cleanup.
+Recovery does not query the registry or install another candidate. Transport loss and
 browser tool errors are not treated as package incompatibility. No live
 instance is replaced mid-call or unknown tool effect replayed.
 
@@ -118,7 +119,14 @@ connecting to an older Worker omits the new metadata field. The Agent uses its e
 Unix supervisor or Windows Job; protocol stdio remains separate from Shell
 input and output. Calls bind the curated MCP ID, actual instance, server
 identity, tool and arguments. A fresh discovery operation refreshes a live
-instance. For servers advertising listChanged, a pre-dispatch ping drains
+instance in the same mode. Discovery accepts an optional curated mode and returns
+the selected mode and supported modes. Chrome DevTools defaults to autoConnect
+on Windows and headless isolated Chrome elsewhere. Explicit isolated mode
+launches an MCP-owned isolated browser with the official PWA category (headless
+on Unix). To switch modes, stop the exact previous managed session and confirm
+cleanup before starting another discovery. Arbitrary flags, endpoints, and
+commands are not accepted. The isolated profile and optional tool availability
+remain subject to actual host/browser support. For servers advertising listChanged, a pre-dispatch ping drains
 queued notifications; a changed catalog requires rediscovery. This does not
 make concurrent upstream catalog changes atomic. Results are the original MCP JSON, including native image, resource,
 structured and error content, with 32 KiB raw byte-offset pages. Worker-side

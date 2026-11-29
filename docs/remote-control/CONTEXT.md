@@ -1,6 +1,6 @@
 # Remote Control MCP — context
 
-Remote Control is a single-owner MCP Worker backed by a signed per-device WebSocket relay and native Agent. The Worker owns authenticated ingress, device grants and routing; the bundled Agent under `apps/remote-control-mcp-worker/agent` executes authorized local file, search, Shell and Agent-owned managed-session operations on Windows, Linux/WSL2 or macOS. Browser GUI operations are owned by the independent Browser MCP and are not RCA tools.
+Remote Control is a single-owner MCP Worker backed by a signed per-device WebSocket relay and native Agent. The Worker owns authenticated ingress, device grants and routing; the bundled Agent under `apps/remote-control-mcp-worker/agent` executes authorized local file, search, Shell and Agent-owned managed-session operations on Windows, Linux/WSL2 or macOS. The independent Browser MCP owns extension-based browser operations; RCA-owned GUI tools were retired under #628. The #1079 candidate adds release-curated official local MCPs through the existing signed relay, process owner and receipts; actual production and ChatGPT acceptance remain separate.
 
 **Identity and permission**
 

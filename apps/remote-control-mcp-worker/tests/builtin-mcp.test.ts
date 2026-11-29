@@ -8,6 +8,8 @@ test("curated MCP wire requests cannot specify software or launch commands", () 
   const instance = randomUUID();
   assert.ok(parseBuiltinStart({ mcp_id: "chrome_devtools" }));
   assert.ok(parseBuiltinStart({ mcp_id: "other_curated" }));
+  assert.ok(parseBuiltinStart({ mcp_id: "chrome_devtools", mode: "isolated" }));
+  assert.equal(parseBuiltinStart({ mcp_id: "chrome_devtools", mode: "--arbitrary command" }), false);
   for (const args of [{mcp_id:".."},{mcp_id:"chrome_devtools",command:"x"},{mcp_id:"chrome_devtools",package:"x"}]) {
     assert.equal(parseBuiltinStart(args), false);
   }

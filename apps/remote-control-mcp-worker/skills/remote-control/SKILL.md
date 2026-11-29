@@ -1,6 +1,6 @@
 ---
 name: remote-control
-description: Use with the lirtual/mcp-workers Remote Control MCP plugin to inspect paired devices, read or modify their files, run OS commands and managed sessions, diagnose unknown operation receipts, or manage device pairing and revocation. RCA Browser/Computer tools are retired; use the separate BrowserMCP for Chrome/Edge extension automation.
+description: Use with the lirtual/mcp-workers Remote Control MCP plugin to inspect paired devices, read or modify their files, run OS commands and managed sessions, diagnose unknown operation receipts, or manage device pairing and revocation. RCA-owned Browser/Computer tools are retired; distinguish the Owner-enabled curated MCP candidate from separate BrowserMCP extension automation.
 ---
 
 # Remote Control operator
@@ -18,14 +18,14 @@ Use the current **Remote Control** MCP tools as the authority for available oper
 | Diagnose uncertain work | `get_operation_status` with the original ID; inspect an existing session if present | The operation's confirmed state and remaining uncertainty are reported |
 | Pair or revoke | Use the current official Agent installer. The Owner opens the Agent authorization link and explicitly confirms its fingerprint and grant. MCP pairing tools are retired. Use `list_devices` for existing grants/revocation. | Exact device key/ID, grant and resulting cloud state are verified |
 
-**Retired GUI boundary:** Spec #628 removed RCA-owned Browser/Computer MCP tools from production discovery and execution. Cached ChatGPT tool definitions are not evidence of current support; do not invoke them. For browser control use the independently authorized BrowserMCP Profile. RCA Shell still runs with the selected OS user's permissions; removing GUI-specific MCP tools does not sandbox Shell.
+**Retired GUI boundary:** Spec #628 removed RCA-owned Browser/Computer MCP tools from production discovery and execution. Cached ChatGPT tool definitions are not evidence of current support; do not invoke them. For browser control use the independently authorized BrowserMCP Profile when using extension automation. The #1079 curated MCP candidate is a distinct official upstream integration, not a revival of those tools. Use it only when the current connection actually exposes its reviewed interface and the exact device is Owner-enabled; otherwise do not claim browser support. RCA Shell still runs with the selected OS user's permissions; removing GUI-specific MCP tools does not sandbox Shell.
 
 ## Establish the target
 
 1. Select a **connected account** using its supported `link_id`. If multiple accounts could satisfy a write and user intent does not identify one, ask for the account. Treat a missing or unauthorized connection as a blocker, not permission to switch accounts.
 2. Use `list_devices` to resolve the intended **full `device_id`**. Names can repeat; match the user's exact identity and check online/offline status, grant type, reported OS, architecture and Agent version when available. A recent report is not proof of current physical reachability.
 3. Match the requested operation to the **tool actually exposed by this connection** and its device/platform constraints. Tool visibility and device pairing do not prove that every host supports every operation. Treat Agent/OS permission denials as real boundaries. `list_devices.capability_hints` is an advisory report from the current authenticated Agent: `unknown` (including old, offline or stale metadata) is not a denial, and `reported_enabled` never grants a device/OS permission.
-4. Choose the least powerful operation that covers the requested scope: use dedicated file/read/search tools for ordinary file operations, and follow the search routing below when repository search needs more expressive or complete coverage. Reuse an existing tracked Session when appropriate. Chrome/Edge extension automation belongs to the separate BrowserMCP plugin, not Remote Control.
+4. Choose the least powerful operation that covers the requested scope: use dedicated file/read/search tools for ordinary file operations, and follow the search routing below when repository search needs more expressive or complete coverage. Reuse an existing tracked Session when appropriate. Chrome/Edge extension automation belongs to the separate BrowserMCP plugin. Do not treat a proposed or cached curated MCP interface as an available tool.
 
 ## Search routing
 

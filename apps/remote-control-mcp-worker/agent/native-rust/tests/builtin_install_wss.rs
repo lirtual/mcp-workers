@@ -208,7 +208,7 @@ fn signed_installed_mcp_requires_owner_and_calls_official_server() {
             }
             serde_json::from_slice::<Value>(&bytes).unwrap()
         };
-        let args = json!({"mcp_id":CHROME_DEVTOOLS.id});
+        let args = json!({"mcp_id":CHROME_DEVTOOLS.id,"mode":"isolated"});
         let denied = reply(&mut socket, operation("denied", "mcp_start", args.clone()));
         let denied = if denied["result"]["status"] == "running" {
             wait(&mut socket, "denied")
@@ -216,6 +216,17 @@ fn signed_installed_mcp_requires_owner_and_calls_official_server() {
             denied["result"].clone()
         };
         assert_eq!(denied["status"], "failed", "{denied}");
+        assert!(!server_identity.join("builtin-mcp").exists());
+        let invalid = reply(
+            &mut socket,
+            operation(
+                "invalid-mode",
+                "mcp_start",
+                json!({"mcp_id":CHROME_DEVTOOLS.id,"mode":"unreviewed"}),
+            ),
+        );
+        assert_eq!(invalid["result"]["status"], "unsupported_mode");
+        assert_eq!(invalid["result"]["not_dispatched"], true);
         assert!(!server_identity.join("builtin-mcp").exists());
         // Test-only fixture for the attended local Owner decision.
         let base = server_identity.join("builtin-mcp");
@@ -243,6 +254,21 @@ fn signed_installed_mcp_requires_owner_and_calls_official_server() {
         assert_eq!(installed["status"], "completed", "{installed}");
         let catalog = payload(&mut socket, "install");
         assert_eq!(catalog["serverInfo"]["name"], CHROME_DEVTOOLS.server_name);
+        assert_eq!(catalog["mode"], "isolated");
+        assert_eq!(catalog["supported_modes"], json!(["default", "isolated"]));
+        assert!(catalog["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "install_pwa"));
+        let other_mode = json!({"mcp_id":CHROME_DEVTOOLS.id,"mode":"default"});
+        let conflict = reply(
+            &mut socket,
+            operation("mode-switch", "mcp_start", other_mode.clone()),
+        );
+        assert_eq!(conflict["result"]["status"], "mode_conflict");
+        assert_eq!(conflict["result"]["session_id"], catalog["instance_id"]);
+        assert_eq!(conflict["result"]["not_dispatched"], true);
         assert!(catalog["installation"]["version"].is_string(), "{catalog}");
         assert!(catalog["tools"]
             .as_array()
@@ -260,6 +286,101 @@ fn signed_installed_mcp_requires_owner_and_calls_official_server() {
             .contains("about:blank"));
         assert_eq!(
             reply(&mut socket, operation("call", "mcp_call", call))["result"]["status"],
+            "completed"
+        );
+
+        // Keep the verified package as the previous slot and inject an
+        // incompatible server in the current slot, after confirmed stop.
+        let stopped = reply(
+            &mut socket,
+            operation(
+                "stop-isolated",
+                "force_terminate",
+                json!({"session_id":catalog["instance_id"]}),
+            ),
+        );
+        let stopped = if stopped["result"]["status"] == "running" {
+            wait(&mut socket, "stop-isolated")
+        } else {
+            stopped["result"].clone()
+        };
+        assert_eq!(stopped["status"], "completed", "{stopped}");
+        let active_path = dir.join("active.json");
+        let mut record: Value =
+            serde_json::from_slice(&std::fs::read(&active_path).unwrap()).unwrap();
+        let current = record["current"]["directory"].as_str().unwrap().to_owned();
+        let prior = format!("package-{}", "f".repeat(32));
+        assert_ne!(current, prior);
+        std::fs::rename(dir.join(&current), dir.join(&prior)).unwrap();
+        record["previous"] = record["current"].clone();
+        record["previous"]["directory"] = json!(prior);
+        let base = dir.join(&current);
+        let package = base.join("node_modules").join(CHROME_DEVTOOLS.npm_package);
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::create_dir(base.join("probe-home")).unwrap();
+        std::fs::set_permissions(
+            base.join("probe-home"),
+            std::fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+        let version = record["current"]["version"].clone();
+        let integrity = record["current"]["integrity"].clone();
+        std::fs::write(
+            package.join("package.json"),
+            json!({
+                "name":CHROME_DEVTOOLS.npm_package,"version":version,
+                "bin":{"chrome-devtools-mcp":"fake.cjs"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(base.join("package-lock.json"), json!({
+            "packages":{(format!("node_modules/{}",CHROME_DEVTOOLS.npm_package)):{"version":version,"integrity":integrity}}
+        }).to_string()).unwrap();
+        std::fs::write(
+            package.join("fake.cjs"),
+            r#"
+const rl = require('node:readline').createInterface({input:process.stdin});
+rl.on('line', line => {
+ const req=JSON.parse(line);
+ if (req.method === 'initialize') console.log(JSON.stringify({
+  jsonrpc:'2.0',id:req.id,result:{protocolVersion:req.params.protocolVersion,
+  capabilities:{tools:{}},serverInfo:{name:'incompatible-fixture',version:'1'}}
+ }));
+});
+"#,
+        )
+        .unwrap();
+        std::fs::write(&active_path, record.to_string()).unwrap();
+        let recovery = reply(
+            &mut socket,
+            operation("recover-mode", "mcp_start", other_mode.clone()),
+        );
+        assert_eq!(recovery["result"]["status"], "running", "{recovery}");
+        let recovered = wait(&mut socket, "recover-mode");
+        assert_eq!(recovered["status"], "completed", "{recovered}");
+        let new_catalog = payload(&mut socket, "recover-mode");
+        assert_eq!(new_catalog["mode"], "default");
+        assert_eq!(
+            new_catalog["serverInfo"]["name"],
+            CHROME_DEVTOOLS.server_name
+        );
+        assert_ne!(new_catalog["instance_id"], catalog["instance_id"]);
+        assert!(new_catalog["installation"]["fallback"].is_string());
+        assert!(!new_catalog["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "install_pwa"));
+        let updated: Value = serde_json::from_slice(&std::fs::read(&active_path).unwrap()).unwrap();
+        assert_eq!(updated["current"]["incompatible"], true);
+        assert_eq!(updated["previous"]["directory"], prior);
+        assert_eq!(
+            reply(
+                &mut socket,
+                operation("recover-mode", "mcp_start", other_mode)
+            )["result"]["status"],
             "completed"
         );
         assert_eq!(reply(&mut socket,json!({"kind":"revoke_cleanup","request_id":"cccccccc-cccc-cccc-cccc-cccccccccccc"}).to_string())["status"],"confirmed");

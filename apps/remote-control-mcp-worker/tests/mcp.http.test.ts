@@ -233,6 +233,9 @@ test("curated MCP public candidate uses authenticated exact device routes and na
     if(url.endsWith("/operation")){
       assert.equal(body.device_id,deviceId);
       assert.equal(body.operation_id,operation_id);
+      if(body.tool==="mcp_start"&&body.arguments.mode==="isolated"){
+        return Response.json({status:"mode_conflict",operation_id,not_dispatched:true});
+      }
       return Response.json({status:"running",operation_id});
     }
     assert.equal(body.tool,"mcp_result");
@@ -249,5 +252,7 @@ test("curated MCP public candidate uses authenticated exact device routes and na
   assert.equal((await call("builtin_mcp_call",{...args,instance_id,name:"take_screenshot",arguments:{pageId:1}})).body.result?.isError,false);
   const recovered=await call("builtin_mcp_result",{device_id:deviceId,operation_id});
   assert.deepEqual(recovered.body.result,result);
-  assert.equal(f.calls.length,3);
+  const rejected=await call("builtin_mcp_discover",{...args,mode:"isolated"});
+  assert.equal(rejected.body.result?.isError,true);
+  assert.equal(f.calls.length,4);
 });
