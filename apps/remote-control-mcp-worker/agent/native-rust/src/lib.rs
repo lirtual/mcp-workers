@@ -1,6 +1,7 @@
 //! Native RCA Agent shared implementation.
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod automatic_update;
+pub mod chrome_devtools_mcp;
 #[cfg(target_os = "macos")]
 #[path = "unix_managed.rs"]
 pub mod darwin_managed;

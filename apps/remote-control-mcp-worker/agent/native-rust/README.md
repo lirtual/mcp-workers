@@ -85,3 +85,18 @@ cargo run --locked --example gate0_nonprod -- \
 2026-11-20 evidence: isolated Wrangler, HTTPS/WSS Quick Tunnel, and disposable Cloudflare-hosted Worker tests passed with temporary grants. No production Worker, existing paired device, account secret or release was changed. All disposable local/tunnel/hosted test credentials and Worker resources are removed or allowed to expire after verification.
 
 This example exercises a restricted test path, not the production managed executor. Never point it at a real paired device, current identity, or live receipt directory while another Agent can run.
+
+### Chrome DevTools MCP isolation experiment (#1079)
+
+This draft is not an installed Agent feature or an approved public tool interface. On a disposable ordinary-user Linux Session with Node 24, Chrome, Rust and a free loopback port 8777, install the existing Worker dependencies, build its native supervisor and run:
+
+```sh
+# From apps/remote-control-mcp-worker
+node agent/scripts/build-session-supervisor.mjs
+(cd agent/native-rust && cargo test --locked --test chrome_devtools_mcp && cargo build --locked --bin rca-native-nonprod --example chrome_devtools_mcp_bridge)
+node tests/fixtures/chrome-mcp-probe.mjs --isolated-local-test
+```
+
+The fixture uses a private temporary identity, local Wrangler/SQLite DO, a fixed test command and the existing managed-process admission/receipt path. Both local MCP experiment surfaces use one live official Chrome DevTools MCP process, with its actual catalog, an isolated browser profile and native MCP tool results. The fixture intentionally pins the previously verified upstream package for repeatability. No production Worker, installed Agent, real browser profile or production credentials are used. The `timeout --foreground` option is necessary to keep the wrapper in the owned process group. Revoke must reject new dispatch and confirm cleanup; a separate post-exit inspection remains useful.
+
+The experimental adapter's output budget is the existing cumulative 256 KiB process output cap, not a final per-call result retention contract. Its tool catalog is an instance snapshot, and the underlying stdin receipt proves input delivery, not completion of the browser effect. It makes no promise about ChatGPT tool discovery/refresh, cross-platform process ownership, installed MCP management, large traces or automatic npm updates. These remain #1079 implementation/acceptance work.
