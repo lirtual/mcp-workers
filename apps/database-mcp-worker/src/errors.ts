@@ -32,11 +32,13 @@ export interface DatabaseErrorDiagnostic {
 
 export class PublicError extends Error {
   readonly code: PublicErrorCode;
+  readonly database: DatabaseErrorDiagnostic | undefined;
 
-  constructor(code: PublicErrorCode, message: string, readonly database?: DatabaseErrorDiagnostic) {
+  constructor(code: PublicErrorCode, message: string, database?: DatabaseErrorDiagnostic) {
     super(message);
     this.name = 'PublicError';
     this.code = code;
+    this.database = database;
   }
 }
 
