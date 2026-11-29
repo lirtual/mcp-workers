@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { readBuiltinResult } from "../../src/builtin-mcp.ts";
 import {generateKeyPairSync,randomBytes,randomUUID,createHash,sign} from "node:crypto";
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync} from "node:fs";
+import {existsSync,mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync} from "node:fs";
 import {spawn,execFileSync} from "node:child_process";
 import {createServer} from "node:http";
 import {dirname,resolve} from "node:path";
@@ -94,15 +94,8 @@ try{
     return recovered.result;
   }
   const startArgs={mcp_id};
-  const rejected=await internal("operation","mcp_start",startArgs,op());
-  assert.equal(rejected.status,200);
-  const denied=await wait(rejected.body.operation_id);
-  assert.equal(denied.status,"failed");
-  // Disposable test-only local consent record, never written by the Worker.
-  const consentDir=root+"/builtin-mcp/"+mcp_id;
-  mkdirSync(root+"/builtin-mcp",{mode:0o700});
-  mkdirSync(consentDir,{mode:0o700});
-  writeFileSync(consentDir+"/owner.json",JSON.stringify({device_id:device,mcp_id,package:"chrome-devtools-mcp"}),{mode:0o600});
+  // First valid start requires no independent local authorization record.
+  assert.equal(existsSync(root+"/builtin-mcp"),false);
   const started=await internal("operation","mcp_start",startArgs,op());
   assert.equal(started.status,200);
   const start=await wait(started.body.operation_id);

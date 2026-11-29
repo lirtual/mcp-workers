@@ -1,4 +1,4 @@
-//! Release-curated npm installation, staged activation, and Owner consent.
+//! Release-curated npm installation, staged activation, and local opt-out.
 //! The existing managed process registry owns every executable child.
 use crate::builtin_mcp::{BuiltinMcp, CHROME_DEVTOOLS};
 #[cfg(target_os = "macos")]
@@ -25,8 +25,10 @@ const PROBE_LIMIT: Duration = Duration::from_secs(45);
 
 #[derive(Debug, thiserror::Error)]
 pub enum InstallError {
-    #[error("built-in MCP is not owner-enabled for this device")]
+    #[error("built-in MCP is disabled for this device")]
     NotEnabled,
+    #[error("legacy MCP state is ambiguous; explicitly enable or disable it")]
+    LegacyPolicy,
     #[error("unsupported built-in MCP connection mode")]
     Mode,
     #[error("built-in MCP requires an ordinary user account")]
@@ -71,6 +73,7 @@ struct LaunchMode {
     name: &'static str,
     args: &'static [&'static str],
     private_home: bool,
+    profile_option: Option<&'static str>,
 }
 #[derive(Clone, Copy)]
 struct Config {
@@ -79,6 +82,7 @@ struct Config {
     probe_args: &'static [&'static str],
     launch_args: &'static [&'static str],
     launch_private_home: bool,
+    launch_profile_option: Option<&'static str>,
     modes: &'static [LaunchMode],
     probe_tool: &'static str,
     node_compatible: fn(&str) -> bool,
@@ -89,8 +93,16 @@ const ISOLATED: &[&str] = &[
     "--no-usage-statistics",
     "--no-performance-crux",
 ];
-// PWA tools require an MCP-owned pipe connection in official Chrome MCP.
-const CHROME_PIPE: &[&str] = &[
+// The official MCP owns the browser and pipe connection for PWA tools.
+// A persistent user-data directory is independent of the installed package.
+const CHROME_MANAGED: &[&str] = &[
+    #[cfg(not(windows))]
+    "--headless",
+    "--categoryPwa",
+    "--no-usage-statistics",
+    "--no-performance-crux",
+];
+const CHROME_ISOLATED: &[&str] = &[
     "--isolated",
     #[cfg(not(windows))]
     "--headless",
@@ -102,20 +114,29 @@ const CHROME: Config = Config {
     builtin: CHROME_DEVTOOLS,
     bin: "chrome-devtools-mcp",
     probe_args: ISOLATED,
-    #[cfg(windows)]
-    launch_args: &[
-        "--autoConnect",
-        "--no-usage-statistics",
-        "--no-performance-crux",
+    launch_args: CHROME_MANAGED,
+    launch_private_home: true,
+    launch_profile_option: Some("--userDataDir"),
+    modes: &[
+        // Retain the explicit temporary-profile behavior for existing callers.
+        LaunchMode {
+            name: "isolated",
+            args: CHROME_ISOLATED,
+            private_home: true,
+            profile_option: None,
+        },
+        #[cfg(windows)]
+        LaunchMode {
+            name: "existing",
+            args: &[
+                "--autoConnect",
+                "--no-usage-statistics",
+                "--no-performance-crux",
+            ],
+            private_home: false,
+            profile_option: None,
+        },
     ],
-    #[cfg(not(windows))]
-    launch_args: ISOLATED,
-    launch_private_home: !cfg!(windows),
-    modes: &[LaunchMode {
-        name: "isolated",
-        args: CHROME_PIPE,
-        private_home: true,
-    }],
     probe_tool: "list_pages",
     node_compatible: compatible_node,
 };
@@ -133,6 +154,7 @@ fn mode_config(id: &str, mode: &str) -> Option<Config> {
             .find(|candidate| candidate.name == mode)?;
         config.launch_args = selected.args;
         config.launch_private_home = selected.private_home;
+        config.launch_profile_option = selected.profile_option;
     }
     Some(config)
 }
@@ -239,8 +261,11 @@ fn private_directory(path: &Path) -> Result<()> {
 // WSS executor has cancelled its worker but a bounded network read is still
 // returning. A file lock also releases on process death; never unlink it.
 fn installation_lock(root: &Path) -> Result<fs::File> {
+    private_lock(root, "installation.lock")
+}
+fn private_lock(root: &Path, name: &str) -> Result<fs::File> {
     private_path(root, true)?;
-    let path = root.join("installation.lock");
+    let path = root.join(name);
     let mut options = fs::OpenOptions::new();
     options.read(true).write(true);
     #[cfg(unix)]
@@ -357,59 +382,112 @@ struct Consent {
     mcp_id: String,
     package: String,
     generation: String,
+    // Enabled records remain readable by the preceding Agent release.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    disabled: bool,
 }
 fn package_dir(identity_parent: &Path, builtin: BuiltinMcp) -> PathBuf {
     identity_parent.join("builtin-mcp").join(builtin.id)
 }
-fn write_consent(identity_parent: &Path, device_id: &str, builtin: BuiltinMcp) -> Result<()> {
+
+enum LocalPolicy {
+    Fresh,
+    LegacyMissing,
+    Recorded(Consent),
+}
+fn policy(identity_parent: &Path, device_id: &str, builtin: BuiltinMcp) -> Result<LocalPolicy> {
+    ordinary_account()?;
+    if !crate::identity::valid_device_id(device_id) {
+        return Err(InstallError::State);
+    }
     private_path(identity_parent, true)?;
+    let shared = identity_parent.join("builtin-mcp");
+    let dir = package_dir(identity_parent, builtin);
+    for path in [&shared, &dir] {
+        match fs::symlink_metadata(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(LocalPolicy::Fresh),
+            Ok(_) => private_path(path, true)?,
+            Err(_) => return Err(InstallError::State),
+        }
+    }
+    let Some(v) = read_record::<Consent>(&dir.join("owner.json"))? else {
+        // Old disable removed only the record, never its directory.
+        return Ok(LocalPolicy::LegacyMissing);
+    };
+    if v.device_id != device_id
+        || v.mcp_id != builtin.id
+        || v.package != builtin.npm_package
+        || v.generation.len() != 32
+        || !v.generation.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(InstallError::State);
+    }
+    Ok(LocalPolicy::Recorded(v))
+}
+
+fn write_policy(
+    identity_parent: &Path,
+    device_id: &str,
+    builtin: BuiltinMcp,
+    disabled: bool,
+) -> Result<String> {
     private_directory(&identity_parent.join("builtin-mcp"))?;
     let dir = package_dir(identity_parent, builtin);
     private_directory(&dir)?;
+    let generation = random_name("")?;
     write_record(
         &dir.join("owner.json"),
         &Consent {
             device_id: device_id.into(),
             mcp_id: builtin.id.into(),
             package: builtin.npm_package.into(),
-            generation: random_name("")?,
+            generation: generation.clone(),
+            disabled,
         },
-    )
+    )?;
+    Ok(generation)
 }
-/// Only the attended local Owner path may persist enablement. Remote MCP
-/// discovery cannot authorize itself. Consent binds the actual device and
-/// release-owned package (not the mutable npm version).
-pub fn enable(identity_parent: &Path, device_id: &str, id: &str) -> Result<()> {
+#[cfg(test)]
+fn write_consent(identity_parent: &Path, device_id: &str, builtin: BuiltinMcp) -> Result<()> {
+    write_policy(identity_parent, device_id, builtin, false).map(|_| ())
+}
+
+// Called only after a real start is admitted by the signed device lease.
+// Serialize initialization with local restriction changes, without holding
+// the lock during installation or cancellation.
+pub(crate) fn admit_generation(
+    identity_parent: &Path,
+    device_id: &str,
+    builtin: BuiltinMcp,
+) -> Result<String> {
+    ordinary_account()?;
+    let _lock = private_lock(identity_parent, "builtin-mcp-policy.lock")?;
+    match policy(identity_parent, device_id, builtin)? {
+        LocalPolicy::Fresh => write_policy(identity_parent, device_id, builtin, false),
+        LocalPolicy::Recorded(v) if !v.disabled => Ok(v.generation),
+        LocalPolicy::Recorded(_) => Err(InstallError::NotEnabled),
+        LocalPolicy::LegacyMissing => Err(InstallError::LegacyPolicy),
+    }
+}
+fn set_policy(identity_parent: &Path, device_id: &str, id: &str, disabled: bool) -> Result<()> {
     ordinary_account()?;
     let config = curated(id).ok_or(InstallError::NotEnabled)?;
-    if !crate::identity::valid_device_id(device_id) {
-        return Err(InstallError::State);
+    let _lock = private_lock(identity_parent, "builtin-mcp-policy.lock")?;
+    match policy(identity_parent, device_id, config.builtin)? {
+        LocalPolicy::Recorded(v) if v.disabled == disabled => Ok(()),
+        _ => write_policy(identity_parent, device_id, config.builtin, disabled).map(|_| ()),
     }
-    private_path(identity_parent, true)?;
-    if is_enabled(identity_parent, device_id, config.builtin) {
-        return Ok(());
-    }
-    let prompt=format!("Enable {} for device {}? RCA will install the official npm package {}, download Node if needed, and automatically update the package on later starts. Browser access requires its own approval.",id,device_id,config.builtin.npm_package);
-    if !crate::owner_prompt::confirm(&prompt).map_err(|_| InstallError::NotEnabled)? {
-        return Err(InstallError::NotEnabled);
-    }
-    write_consent(identity_parent, device_id, config.builtin)
+}
+
+/// Explicitly lift the local restriction; no separate confirmation is needed.
+pub fn enable(identity_parent: &Path, device_id: &str, id: &str) -> Result<()> {
+    set_policy(identity_parent, device_id, id, false)
 }
 /// Disable just this built-in, retaining installed packages and historical receipts.
 pub fn disable(identity_parent: &Path, device_id: &str, id: &str) -> Result<()> {
-    ordinary_account()?;
-    let config = curated(id).ok_or(InstallError::NotEnabled)?;
-    if !crate::identity::valid_device_id(device_id) {
-        return Err(InstallError::State);
-    }
-    private_path(identity_parent, true)?;
-    if !is_enabled(identity_parent, device_id, config.builtin) {
-        return Ok(());
-    }
-    let record = package_dir(identity_parent, config.builtin).join("owner.json");
-    fs::remove_file(record).map_err(|_| InstallError::State)
+    set_policy(identity_parent, device_id, id, true)
 }
-/// Validate the actual installed identity before changing local consent.
+/// Validate the actual installed identity before changing local restriction.
 pub fn set_enabled_from_identity(key: &Path, id: &str, enabled: bool) -> Result<()> {
     ordinary_account()?;
     private_path(key, false)?;
@@ -434,7 +512,7 @@ pub fn set_enabled_from_identity(key: &Path, id: &str, enabled: bool) -> Result<
         enable(parent, device, id)
     } else {
         disable(parent, device, id)?;
-        println!("Local MCP consent withdrawn; process cleanup is asynchronous. Check existing managed session status to confirm termination.");
+        println!("Built-in MCP disabled; process cleanup is asynchronous. Check existing managed session status to confirm termination.");
         Ok(())
     }
 }
@@ -462,18 +540,10 @@ pub(crate) fn consent_generation(
     device_id: &str,
     builtin: BuiltinMcp,
 ) -> Option<String> {
-    let dir = package_dir(identity_parent, builtin);
-    ordinary_account().ok()?;
-    private_path(identity_parent, true).ok()?;
-    private_path(&identity_parent.join("builtin-mcp"), true).ok()?;
-    private_path(&dir, true).ok()?;
-    let v = read_record::<Consent>(&dir.join("owner.json")).ok()??;
-    (v.device_id == device_id
-        && v.mcp_id == builtin.id
-        && v.package == builtin.npm_package
-        && v.generation.len() == 32
-        && v.generation.bytes().all(|b| b.is_ascii_hexdigit()))
-    .then_some(v.generation)
+    match policy(identity_parent, device_id, builtin).ok()? {
+        LocalPolicy::Recorded(v) if !v.disabled => Some(v.generation),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1023,6 +1093,27 @@ fn entry(dir: &Path, config: Config, slot: &Slot) -> Result<PathBuf> {
     }
     Ok(entry)
 }
+#[cfg(windows)]
+fn visible_window_station() -> bool {
+    use windows_sys::Win32::System::StationsAndDesktops::{
+        GetProcessWindowStation, GetUserObjectInformationW, UOI_FLAGS, USEROBJECTFLAGS,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::WSF_VISIBLE;
+    let mut flags = USEROBJECTFLAGS::default();
+    let mut needed = 0;
+    unsafe {
+        let station = GetProcessWindowStation();
+        !station.is_null()
+            && GetUserObjectInformationW(
+                station,
+                UOI_FLAGS,
+                (&mut flags as *mut USEROBJECTFLAGS).cast(),
+                std::mem::size_of::<USEROBJECTFLAGS>() as u32,
+                &mut needed,
+            ) != 0
+            && flags.dwFlags & WSF_VISIBLE as u32 != 0
+    }
+}
 fn launch(dir: &Path, config: Config, slot: &Slot, probe: bool) -> Result<String> {
     let script = entry(dir, config, slot)?;
     if !slot
@@ -1033,7 +1124,7 @@ fn launch(dir: &Path, config: Config, slot: &Slot, probe: bool) -> Result<String
     }
     let base = dir.join(&slot.directory);
     let probe_home = base.join("probe-home");
-    let args = std::iter::once(text(&script)?.to_owned())
+    let mut args = std::iter::once(text(&script)?.to_owned())
         .chain(
             (if probe {
                 config.probe_args
@@ -1044,13 +1135,44 @@ fn launch(dir: &Path, config: Config, slot: &Slot, probe: bool) -> Result<String
             .map(|s| s.to_string()),
         )
         .collect::<Vec<_>>();
-    // Isolated probe must never see the real browser profile. In the normal
-    // Windows mode use the actual local user's profile for autoConnect.
+    #[cfg(windows)]
+    if config.builtin.id == CHROME_DEVTOOLS.id && (probe || config.launch_private_home) {
+        if !probe && !visible_window_station() {
+            args.push("--headless".into());
+        }
+        // The private child environment hides LOCALAPPDATA from Chrome's
+        // executable discovery. Resolve only the standard per-user install
+        // before sanitizing the environment; the browser profile stays private.
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let chrome = PathBuf::from(local).join("Google/Chrome/Application/chrome.exe");
+            if chrome.is_absolute() && chrome.is_file() {
+                args.push("--executablePath".into());
+                args.push(text(&chrome)?.to_owned());
+            }
+        }
+    }
+    // Probes and explicitly isolated runs never access the managed profile.
+    // The private home and profile for managed runs survive package replacement.
+    let private_home = if !probe {
+        if let Some(option) = config.launch_profile_option {
+            let home = dir.join("managed-home");
+            private_directory(&home)?;
+            let profile = dir.join("browser-profile");
+            private_directory(&profile)?;
+            args.push(option.to_owned());
+            args.push(text(&profile)?.to_owned());
+            home
+        } else {
+            probe_home
+        }
+    } else {
+        probe_home
+    };
     #[cfg(unix)]
-    let home = probe_home.clone();
+    let home = private_home;
     #[cfg(windows)]
     let home = if probe || config.launch_private_home {
-        probe_home.clone()
+        private_home
     } else {
         PathBuf::from(std::env::var_os("USERPROFILE").ok_or(InstallError::State)?)
     };
@@ -1399,6 +1521,7 @@ fn prepare_latest(
             | InstallError::Owned(_)
             | InstallError::State
             | InstallError::NotEnabled
+            | InstallError::LegacyPolicy
             | InstallError::Account),
         ) => Err(e),
         Err(error) => {
@@ -1526,7 +1649,7 @@ mod tests {
         assert!(curated("arbitrary-package").is_none());
     }
     #[test]
-    fn owner_enablement_is_device_and_package_bound_and_default_disabled() {
+    fn local_restriction_is_device_bound_and_first_use_admitted() {
         if ordinary_account().is_err() {
             return;
         }
@@ -1544,7 +1667,11 @@ mod tests {
         crate::seal_new_windows_private_directory(&root).unwrap();
         assert!(!is_enabled(&root, DEVICE, CHROME_DEVTOOLS));
         assert!(!root.join("builtin-mcp").exists());
-        write_consent(&root, DEVICE, CHROME_DEVTOOLS).unwrap();
+        let admitted = admit_generation(&root, DEVICE, CHROME_DEVTOOLS).unwrap();
+        assert_eq!(
+            consent_generation(&root, DEVICE, CHROME_DEVTOOLS).as_deref(),
+            Some(admitted.as_str())
+        );
         assert!(is_enabled(&root, DEVICE, CHROME_DEVTOOLS));
         let original_generation = consent_generation(&root, DEVICE, CHROME_DEVTOOLS).unwrap();
         assert!(!is_enabled(
@@ -1562,17 +1689,29 @@ mod tests {
             "123e4567-e89b-42d3-a456-426614174002",
             CHROME_DEVTOOLS.id,
         )
-        .unwrap();
+        .unwrap_err();
         assert!(is_enabled(&root, DEVICE, CHROME_DEVTOOLS));
         disable(&root, DEVICE, CHROME_DEVTOOLS.id).unwrap();
         disable(&root, DEVICE, CHROME_DEVTOOLS.id).unwrap();
         assert!(!is_enabled(&root, DEVICE, CHROME_DEVTOOLS));
         assert_eq!(fs::read(retained).unwrap(), b"package");
-        write_consent(&root, DEVICE, CHROME_DEVTOOLS).unwrap();
+        assert!(matches!(
+            admit_generation(&root, DEVICE, CHROME_DEVTOOLS),
+            Err(InstallError::NotEnabled)
+        ));
+        enable(&root, DEVICE, CHROME_DEVTOOLS.id).unwrap();
         assert_ne!(
             consent_generation(&root, DEVICE, CHROME_DEVTOOLS).unwrap(),
             original_generation
         );
+        // Legacy disable left the directory but deleted the record.
+        fs::remove_file(package_dir(&root, CHROME_DEVTOOLS).join("owner.json")).unwrap();
+        assert!(matches!(
+            admit_generation(&root, DEVICE, CHROME_DEVTOOLS),
+            Err(InstallError::LegacyPolicy)
+        ));
+        enable(&root, DEVICE, CHROME_DEVTOOLS.id).unwrap();
+        assert!(admit_generation(&root, DEVICE, CHROME_DEVTOOLS).is_ok());
     }
     #[cfg(target_os = "linux")]
     fn sessions() -> ManagedSessions {

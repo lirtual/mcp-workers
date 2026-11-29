@@ -152,7 +152,7 @@ fn read(socket: &mut WebSocket<TcpStream>, tool: &str, args: Value) -> Value {
 
 #[test]
 #[ignore = "requires isolated Linux runner, official npm access, Chrome and native supervisor"]
-fn signed_installed_mcp_requires_owner_and_calls_official_server() {
+fn signed_installed_mcp_starts_on_demand_and_calls_official_server() {
     use base64::Engine;
     use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir().unwrap();
@@ -210,15 +210,7 @@ fn signed_installed_mcp_requires_owner_and_calls_official_server() {
             }
             serde_json::from_slice::<Value>(&bytes).unwrap()
         };
-        let args = json!({"mcp_id":CHROME_DEVTOOLS.id,"mode":"isolated"});
-        let denied = reply(&mut socket, operation("denied", "mcp_start", args.clone()));
-        let denied = if denied["result"]["status"] == "running" {
-            wait(&mut socket, "denied")
-        } else {
-            denied["result"].clone()
-        };
-        assert_eq!(denied["status"], "failed", "{denied}");
-        assert!(!server_identity.join("builtin-mcp").exists());
+        let args = json!({"mcp_id":CHROME_DEVTOOLS.id});
         let invalid = reply(
             &mut socket,
             operation(
@@ -230,20 +222,7 @@ fn signed_installed_mcp_requires_owner_and_calls_official_server() {
         assert_eq!(invalid["result"]["status"], "unsupported_mode");
         assert_eq!(invalid["result"]["not_dispatched"], true);
         assert!(!server_identity.join("builtin-mcp").exists());
-        // Test-only fixture for the attended local Owner decision.
-        let base = server_identity.join("builtin-mcp");
-        let dir = base.join(CHROME_DEVTOOLS.id);
-        for path in [&base, &dir] {
-            std::fs::create_dir(path).unwrap();
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        let consent = dir.join("owner.json");
-        std::fs::write(&consent,json!({"device_id":DEVICE_ID,"mcp_id":CHROME_DEVTOOLS.id,"package":CHROME_DEVTOOLS.npm_package,"generation":"11111111111111111111111111111111"}).to_string()).unwrap();
-        std::fs::set_permissions(&consent, std::fs::Permissions::from_mode(0o600)).unwrap();
-        assert_eq!(
-            reply(&mut socket, operation("denied", "mcp_start", args.clone()))["result"]["status"],
-            "failed"
-        );
+        let dir = server_identity.join("builtin-mcp").join(CHROME_DEVTOOLS.id);
         assert_eq!(
             reply(&mut socket, operation("install", "mcp_start", args))["result"]["status"],
             "running"
@@ -256,7 +235,7 @@ fn signed_installed_mcp_requires_owner_and_calls_official_server() {
         assert_eq!(installed["status"], "completed", "{installed}");
         let catalog = payload(&mut socket, "install");
         assert_eq!(catalog["serverInfo"]["name"], CHROME_DEVTOOLS.server_name);
-        assert_eq!(catalog["mode"], "isolated");
+        assert_eq!(catalog["mode"], "default");
         assert_eq!(catalog["supported_modes"], json!(["default", "isolated"]));
         assert!(catalog["tools"]
             .as_array()
@@ -266,7 +245,11 @@ fn signed_installed_mcp_requires_owner_and_calls_official_server() {
         let other_mode = json!({"mcp_id":CHROME_DEVTOOLS.id,"mode":"default"});
         let conflict = reply(
             &mut socket,
-            operation("mode-switch", "mcp_start", other_mode.clone()),
+            operation(
+                "mode-switch",
+                "mcp_start",
+                json!({"mcp_id":CHROME_DEVTOOLS.id,"mode":"isolated"}),
+            ),
         );
         assert_eq!(conflict["result"]["status"], "mode_conflict");
         assert_eq!(conflict["result"]["session_id"], catalog["instance_id"]);
@@ -291,18 +274,24 @@ fn signed_installed_mcp_requires_owner_and_calls_official_server() {
             "completed"
         );
 
+        // The actual Chrome launched in the managed profile, outside the package slot.
+        let profile = dir.join("browser-profile");
+        assert!(profile.join("Local State").is_file());
+        let marker = profile.join("test-retention-marker");
+        std::fs::write(&marker, b"retained").unwrap();
+
         // Keep the verified package as the previous slot and inject an
         // server with an incompatible catalog in the current slot, after confirmed stop.
         let stopped = reply(
             &mut socket,
             operation(
-                "stop-isolated",
+                "stop-managed",
                 "force_terminate",
                 json!({"session_id":catalog["instance_id"]}),
             ),
         );
         let stopped = if stopped["result"]["status"] == "running" {
-            wait(&mut socket, "stop-isolated")
+            wait(&mut socket, "stop-managed")
         } else {
             stopped["result"].clone()
         };
@@ -422,11 +411,24 @@ rl.on('line', line => {
             refreshed_catalog["installation"],
             new_catalog["installation"]
         );
-        assert!(!new_catalog["tools"]
+        assert!(new_catalog["tools"]
             .as_array()
             .unwrap()
             .iter()
             .any(|t| t["name"] == "install_pwa"));
+        let recovered_call = json!({"mcp_id":CHROME_DEVTOOLS.id,"instance_id":new_catalog["instance_id"],"name":"list_pages","arguments":{}});
+        assert_eq!(
+            reply(
+                &mut socket,
+                operation("recovered-call", "mcp_call", recovered_call)
+            )["result"]["status"],
+            "running"
+        );
+        assert_eq!(wait(&mut socket, "recovered-call")["status"], "completed");
+        assert!(payload(&mut socket, "recovered-call")
+            .to_string()
+            .contains("about:blank"));
+        assert_eq!(std::fs::read(&marker).unwrap(), b"retained");
         let updated: Value = serde_json::from_slice(&std::fs::read(&active_path).unwrap()).unwrap();
         assert_eq!(updated["current"]["incompatible"], true);
         assert_eq!(updated["previous"]["directory"], prior);
@@ -439,8 +441,6 @@ rl.on('line', line => {
         );
         // Owner-local disable stops only the curated instance, not RCA.
         let instance = new_catalog["instance_id"].as_str().unwrap();
-        let mut prior_consent: Value =
-            serde_json::from_slice(&std::fs::read(&consent).unwrap()).unwrap();
         rca_native_agent::builtin_install::disable(&server_identity, DEVICE_ID, CHROME_DEVTOOLS.id)
             .unwrap();
         let disabled_call = json!({"mcp_id":CHROME_DEVTOOLS.id,"instance_id":instance,"name":"list_pages","arguments":{}});
@@ -486,10 +486,9 @@ rl.on('line', line => {
             denied["result"].clone()
         };
         assert_eq!(denied["status"], "failed", "{denied}");
-        // Test-only restoration of local consent; the previous package is reused.
-        prior_consent["generation"] = json!("22222222222222222222222222222222");
-        std::fs::write(&consent, prior_consent.to_string()).unwrap();
-        std::fs::set_permissions(&consent, std::fs::Permissions::from_mode(0o600)).unwrap();
+        // Explicit local re-enable uses the previous package, without prompting.
+        rca_native_agent::builtin_install::enable(&server_identity, DEVICE_ID, CHROME_DEVTOOLS.id)
+            .unwrap();
         assert_eq!(
             reply(
                 &mut socket,
@@ -512,9 +511,8 @@ rl.on('line', line => {
         let old_instance = reenabled["instance_id"].as_str().unwrap();
         rca_native_agent::builtin_install::disable(&server_identity, DEVICE_ID, CHROME_DEVTOOLS.id)
             .unwrap();
-        prior_consent["generation"] = json!("33333333333333333333333333333333");
-        std::fs::write(&consent, prior_consent.to_string()).unwrap();
-        std::fs::set_permissions(&consent, std::fs::Permissions::from_mode(0o600)).unwrap();
+        rca_native_agent::builtin_install::enable(&server_identity, DEVICE_ID, CHROME_DEVTOOLS.id)
+            .unwrap();
         let stale_call = reply(
             &mut socket,
             operation(
