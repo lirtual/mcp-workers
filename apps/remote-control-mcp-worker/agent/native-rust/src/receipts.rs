@@ -25,8 +25,13 @@ const ACTIVE_TOOLS: &[&str] = &[
     "interact_with_process",
     "force_terminate",
     "upgrade_agent",
+    "mcp_start",
+    "mcp_call",
 ];
 const HISTORICAL_TOOLS: &[&str] = &[
+    // Earlier nonproduction MCP candidates; never admit these names again.
+    "chrome_devtools_start",
+    "chrome_devtools_call",
     "browser_start",
     "browser_navigate",
     "browser_close",

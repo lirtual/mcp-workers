@@ -6,6 +6,7 @@ import { handleSecureInput, isSecureInputPath } from "./secure-input-web.ts";
 import { clerkOwnerConfigured, clerkOwnerOrigin } from "./clerk-owner-session.ts";
 import type { ClerkOwnerConfig } from "./clerk-owner-session.ts";
 import { OwnerCoordinator } from "./pairing.ts";
+import { BUILTIN_TOOLS, BUILTIN_NAMES, callBuiltinTool } from "./builtin-mcp.ts";
 export class DeviceCoordinator extends OwnerCoordinator {}
 
 type WorkerEnv = Env & ClerkOwnerConfig & {
@@ -391,7 +392,7 @@ const READ_FILE_TOOL = {
   name: "read_file",
   title: "Read local file",
   description:
-    "Read a local file on the explicitly authorized paired device under its Agent account's OS permissions. Provide a native local path; URL fetches are not supported.",
+    "Read a local file on the explicitly authorized paired device under its Agent account's OS permissions. Provide a native local path. Default: UTF-8 lines. For binary or large files, set encoding to base64; continue with next_offset and file_stamp from the previous page until eof. URL fetches are not supported.",
   inputSchema: {
     type: "object",
     properties: {
@@ -403,15 +404,17 @@ const READ_FILE_TOOL = {
       offset: {
         type: "integer",
         minimum: -100_000,
-        maximum: 1_000_000,
-        description: "Optional 0-based line offset. Negative values read from the end.",
+        maximum: Number.MAX_SAFE_INTEGER,
+        description: "0-based line offset (-100000 to 1000000), or byte offset (nonnegative) with base64. Negative line offsets read from the end.",
       },
       length: {
         type: "integer",
         minimum: 1,
-        maximum: 1000,
-        description: "Optional maximum number of lines.",
+        maximum: 32768,
+        description: "Maximum lines (1–1000, default 1000), or bytes (1–32768, default 32768) with base64.",
       },
+      encoding: { type: "string", enum: ["base64"], description: "Optional byte-range mode returning exact bytes as base64 in a JSON page." },
+      file_stamp: { type: "string", pattern: "^[a-f0-9]{64}$", description: "In base64 mode, copy the first page's stamp into subsequent calls; changed files are rejected." },
     },
     required: ["path"],
     additionalProperties: false,
@@ -841,6 +844,8 @@ function upstreamArguments(call: LocalCall): Record<string, unknown> {
     const args: Record<string, string | number> = { path: call.arguments.path };
     if (call.arguments.offset !== undefined) args.offset = call.arguments.offset;
     if (call.arguments.length !== undefined) args.length = call.arguments.length;
+    if (call.arguments.encoding !== undefined) args.encoding = call.arguments.encoding;
+    if (call.arguments.file_stamp !== undefined) args.file_stamp = call.arguments.file_stamp;
     return args;
   }
   if (call.tool === "read_multiple_files") return { paths: call.arguments.paths };
@@ -1017,6 +1022,7 @@ async function handleMcp(request: Request, env: Env): Promise<Response> {
             required: [...("required" in tool.inputSchema ? tool.inputSchema.required : []), "device_id"],
           },
         })),
+        ...BUILTIN_TOOLS,
         LIST_DEVICES_TOOL, DEVICE_RENAME_TOOL, REVOKE_DEVICE_TOOL,
         REQUEST_SECURE_INPUT_TOOL, GET_SECURE_INPUT_STATUS_TOOL, CANCEL_SECURE_INPUT_TOOL,
       ] });
@@ -1036,7 +1042,7 @@ async function handleMcp(request: Request, env: Env): Promise<Response> {
     const call = params as { name?: unknown; arguments?: unknown };
     if (pairedDeviceWorkerConfigured(env)) {
       const name = typeof call.name === "string" ? call.name : "";
-      const requiresDevice = DEVICE_READ_TOOLS.has(name) || DEVICE_OPERATION_TOOLS.has(name);
+      const requiresDevice = DEVICE_READ_TOOLS.has(name) || DEVICE_OPERATION_TOOLS.has(name) || BUILTIN_NAMES.has(name);
       const target = call.arguments && typeof call.arguments === "object" && !Array.isArray(call.arguments)
         ? (call.arguments as Record<string, unknown>).device_id : undefined;
       // Never fall back to the legacy VPC. A caller must choose a paired device.
@@ -1045,6 +1051,9 @@ async function handleMcp(request: Request, env: Env): Promise<Response> {
             !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(target)))) {
         return toolError(rpcMessage.id, "The requested tool call was rejected: a valid device_id is required.");
       }
+    }
+    if (typeof call.name === "string" && BUILTIN_NAMES.has(call.name) && deviceCoordinator(env)) {
+      return rpc(rpcMessage.id, await callBuiltinTool(deviceCoordinator(env)!,call.name,call.arguments));
     }
     if (typeof call.name === "string" && DEVICE_OPERATION_TOOLS.has(call.name) &&
         call.arguments && typeof call.arguments === "object" && !Array.isArray(call.arguments) &&

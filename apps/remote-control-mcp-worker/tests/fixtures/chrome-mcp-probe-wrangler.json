@@ -1,0 +1,10 @@
+{
+  "name": "rca-1079-local-probe",
+  "main": "chrome-mcp-probe-entry.ts",
+  "compatibility_date": "2026-10-12",
+  "compatibility_flags": ["nodejs_compat"],
+  "durable_objects": {"bindings": [{"name": "DEVICE_COORDINATOR", "class_name": "DeviceCoordinator"}]},
+  "migrations": [{"tag": "local", "new_sqlite_classes": ["DeviceCoordinator"]}],
+  "rules": [{"type": "Text", "globs": ["**/*.ps1"], "fallthrough": true}],
+  "observability": {"enabled": false}
+}

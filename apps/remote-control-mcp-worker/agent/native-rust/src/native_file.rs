@@ -102,6 +102,8 @@ pub fn run_disposable_file_session(
 
 // This is the Gate 1 native file-session candidate. The older disposable
 // Gate 0 probe above remains an isolated regression fixture until migration.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+use crate::builtin_mcp::BuiltinMcpLaunch;
 #[cfg(target_os = "macos")]
 use crate::darwin_managed::InputOutcome as ManagedInputOutcome;
 #[cfg(target_os = "macos")]
@@ -112,6 +114,8 @@ use crate::linux_managed::InputOutcome as ManagedInputOutcome;
 use crate::linux_managed::LinuxManagedSessions as ManagedSessions;
 #[cfg(target_os = "linux")]
 use crate::linux_supervisor::CleanupState;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+use crate::native_mcp::{self, NativeMcp};
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 use crate::native_process::{self, NativeProcessEngine, ProcessRead};
 use crate::native_read::{self, ReadCommand};
@@ -154,6 +158,18 @@ pub(crate) enum NativeFileCommand {
         request_id: String,
         operation_id: String,
         tool: String,
+        arguments: Value,
+    },
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    McpMutation {
+        request_id: String,
+        operation_id: String,
+        tool: String,
+        arguments: Value,
+    },
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    McpRead {
+        request_id: String,
         arguments: Value,
     },
 }
@@ -258,6 +274,12 @@ pub(crate) fn parse_native_managed_frame(frame: &str) -> Result<NativeFileComman
     let tool = object.get("tool").and_then(Value::as_str).ok_or(())?;
     let arguments = object.get("arguments").ok_or(())?;
     if kind == "read" && object.len() == 4 {
+        if native_mcp::valid_result_read(tool, arguments) {
+            return Ok(NativeFileCommand::McpRead {
+                request_id: request_id.into(),
+                arguments: arguments.clone(),
+            });
+        }
         let read = native_process::parse_process_read(tool, arguments).ok_or(())?;
         return Ok(NativeFileCommand::ProcessRead {
             request_id: request_id.to_owned(),
@@ -269,9 +291,18 @@ pub(crate) fn parse_native_managed_frame(frame: &str) -> Result<NativeFileComman
             .get("operation_id")
             .and_then(Value::as_str)
             .ok_or(())?;
-        if !crate::receipts::valid_id(operation_id)
-            || native_process::parse_process_mutation(tool, arguments).is_none()
-        {
+        if !crate::receipts::valid_id(operation_id) {
+            return Err(());
+        }
+        if native_mcp::valid_operation(tool, arguments) {
+            return Ok(NativeFileCommand::McpMutation {
+                request_id: request_id.into(),
+                operation_id: operation_id.into(),
+                tool: tool.into(),
+                arguments: arguments.clone(),
+            });
+        }
+        if native_process::parse_process_mutation(tool, arguments).is_none() {
             return Err(());
         }
         return Ok(NativeFileCommand::ProcessMutation {
@@ -337,6 +368,9 @@ fn execute_native_file(
     #[cfg(any(target_os = "linux", target_os = "macos", windows))] cleanup_ready: Option<
         Receiver<()>,
     >,
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))] builtin_mcp: Option<
+        Vec<BuiltinMcpLaunch>,
+    >,
     #[cfg(any(unix, windows))] local_control: Option<LocalControl>,
     stop: &Arc<AtomicBool>,
     requests: &Receiver<ExecutionRequest>,
@@ -347,6 +381,14 @@ fn execute_native_file(
 ) -> Result<(), NativeFileError> {
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     let mut processes = managed.map(NativeProcessEngine::new);
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    let mut mcp = match (builtin_mcp, processes.as_ref()) {
+        (Some(launches), Some(process)) => Some(
+            NativeMcp::new(Arc::clone(&process.sessions), launches)
+                .ok_or(NativeFileError::Policy)?,
+        ),
+        _ => None,
+    };
     #[cfg(any(unix, windows))]
     let mut upgrade_frozen = false;
     if local_control
@@ -480,6 +522,17 @@ fn execute_native_file(
                     }
                 }
             }
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            if let Some(mcp) = mcp.as_mut() {
+                if writes.available() {
+                    if let Err(error) = mcp.reconcile(writes.receipt_store_mut()) {
+                        mcp.cancel();
+                        writes.isolate(&error)?;
+                    }
+                } else {
+                    mcp.cancel();
+                }
+            }
             // For Session idle admission, inspect work already queued before
             // deciding to freeze. The same executor owns the subsequent gate;
             // newly arriving requests can never execute while it is frozen.
@@ -497,7 +550,8 @@ fn execute_native_file(
                     let healthy = writes.available() && !stop.load(Ordering::Acquire);
                     let quiescent = processes
                         .as_ref()
-                        .is_some_and(NativeProcessEngine::is_quiescent_for_upgrade);
+                        .is_some_and(NativeProcessEngine::is_quiescent_for_upgrade)
+                        && mcp.as_ref().is_none_or(NativeMcp::is_quiescent);
                     let previously_frozen = upgrade_frozen;
                     let answer: String = match request.command {
                         UpgradeCommand::Freeze
@@ -713,6 +767,65 @@ fn execute_native_file(
                         "session_id":outcome.session_id, "receipt":outcome.receipt}})
                     .to_string()
                 }
+                #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+                NativeFileCommand::McpMutation {
+                    request_id,
+                    operation_id,
+                    tool,
+                    arguments,
+                } => {
+                    let outcome = if let Some(mcp) = mcp.as_mut().filter(|_| writes.available()) {
+                        match mcp.execute(
+                            writes.receipt_store_mut(),
+                            &operation_id,
+                            &tool,
+                            &arguments,
+                            request.lease(),
+                            request.reply_deadline(),
+                        ) {
+                            Ok(result) => result,
+                            Err(error) => {
+                                mcp.cancel();
+                                writes.isolate(&error)?;
+                                native_mcp::operation_result(
+                                    &operation_id,
+                                    if matches!(error, ReceiptError::AfterEffect(_)) {
+                                        "unknown"
+                                    } else {
+                                        "unavailable"
+                                    },
+                                    None,
+                                )
+                            }
+                        }
+                    } else {
+                        native_mcp::operation_result(&operation_id, "unavailable", None)
+                    };
+                    json!({"kind":"operation_result","request_id":request_id,"result":outcome})
+                        .to_string()
+                }
+                #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+                NativeFileCommand::McpRead {
+                    request_id,
+                    arguments,
+                } => {
+                    let result = if let Some(mcp) = mcp.as_mut().filter(|_| writes.available()) {
+                        match mcp.result(writes.receipt_store_mut(), &arguments) {
+                            Ok(value) => Some(value),
+                            Err(error) => {
+                                mcp.cancel();
+                                writes.isolate(&error)?;
+                                None
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    match result {
+                        Some(value)=>json!({"kind":"read_result","request_id":request_id,"status":"completed","text":value.to_string()}).to_string(),
+                        None=>json!({"kind":"read_result","request_id":request_id,"status":"failed"}).to_string(),
+                    }
+                }
                 NativeFileCommand::Status {
                     request_id,
                     operation_id,
@@ -795,6 +908,14 @@ fn execute_native_file(
             }
         }
     }
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    if let Some(mcp) = mcp.as_mut() {
+        if writes.available() {
+            if let Err(error) = mcp.settle_shutdown(writes.receipt_store_mut()) {
+                writes.isolate(&error)?;
+            }
+        }
+    }
     result
 }
 
@@ -817,6 +938,8 @@ pub fn run_native_file_session(
     let worker = std::thread::spawn(move || {
         let result = execute_native_file(
             writes,
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            None,
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             None,
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -871,7 +994,46 @@ pub fn run_native_managed_session(
         managed,
         stop,
         ManagedRunOptions {
+            builtin_mcp: None,
             timing,
+            upgrade_key: None,
+            idle_attempt: None,
+            on_connected: None,
+            on_disconnected: None,
+            on_diagnostic: None,
+        },
+    )
+}
+
+/// Internal opt-in seam. The local caller supplies the trusted launch
+/// command after its owner/installation checks; never accept it from WSS.
+/// The installed Standard entrypoints prepare their curated entries through the upgrade-aware path.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub struct BuiltinMcpRuntimeOptions {
+    pub timing: HeartbeatTiming,
+    pub launches: Vec<BuiltinMcpLaunch>,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub fn run_native_managed_session_with_builtin_mcp(
+    endpoint: &str,
+    private_pem: &str,
+    device_id: &str,
+    receipt_directory: &Path,
+    managed: Arc<ManagedSessions>,
+    stop: &Arc<AtomicBool>,
+    options: BuiltinMcpRuntimeOptions,
+) -> Result<(), NativeFileError> {
+    run_native_managed_session_inner(
+        endpoint,
+        private_pem,
+        device_id,
+        receipt_directory,
+        managed,
+        stop,
+        ManagedRunOptions {
+            builtin_mcp: Some(options.launches),
+            timing: options.timing,
             upgrade_key: None,
             idle_attempt: None,
             on_connected: None,
@@ -900,6 +1062,10 @@ pub fn run_native_managed_session_with_upgrade(
         managed,
         stop,
         ManagedRunOptions {
+            builtin_mcp: upgrade
+                .key_path
+                .parent()
+                .map(|parent| crate::builtin_install::installed_launches(parent, device_id)),
             timing: HeartbeatTiming::default(),
             upgrade_key: Some(upgrade.key_path),
             idle_attempt: None,
@@ -929,6 +1095,7 @@ pub fn run_native_session_with_idle(
         managed,
         stop,
         ManagedRunOptions {
+            builtin_mcp: None,
             timing: HeartbeatTiming::default(),
             upgrade_key: Some(identity.0),
             idle_attempt: Some(identity.1),
@@ -949,6 +1116,7 @@ pub struct UpgradeRuntimeOptions<'a> {
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 struct ManagedRunOptions<'a> {
+    builtin_mcp: Option<Vec<BuiltinMcpLaunch>>,
     timing: HeartbeatTiming,
     upgrade_key: Option<&'a Path>,
     idle_attempt: Option<crate::session_enrollment::SessionPhysicalAttempt>,
@@ -1022,6 +1190,10 @@ fn run_native_managed_session_inner(
     let (reply_sender, mut replies) = tokio::sync::mpsc::channel(4);
     let worker_stop = Arc::clone(stop);
     let worker_managed = Arc::clone(&managed);
+    let builtin_mcp = options.builtin_mcp;
+    let builtin_mcp_supported = builtin_mcp
+        .as_ref()
+        .is_some_and(|entries| !entries.is_empty());
     // A one-shot barrier orders final receipt reconciliation strictly after
     // OS-owned process cleanup (including the Owner revoke acknowledgement).
     let (cleanup_notifier, cleanup_ready) = sync_channel(1);
@@ -1030,6 +1202,7 @@ fn run_native_managed_session_inner(
             writes,
             Some(worker_managed),
             Some(cleanup_ready),
+            builtin_mcp,
             #[cfg(any(unix, windows))]
             local_control,
             &worker_stop,
@@ -1050,6 +1223,7 @@ fn run_native_managed_session_inner(
         &request_sender,
         &mut replies,
         session::ManagedTransportConfig {
+            builtin_mcp: builtin_mcp_supported,
             receipt_health: health,
             timing: options.timing,
             managed: Arc::clone(&managed),

@@ -247,10 +247,17 @@ fn signed_socket(listener: &TcpListener) -> WebSocket<TcpStream> {
 }
 
 fn exchange(socket: &mut WebSocket<TcpStream>, request: Value) -> Value {
+    let phase = request["tool"]
+        .as_str()
+        .or_else(|| request["kind"].as_str())
+        .unwrap_or("unknown");
     socket
         .send(Message::Text(request.to_string().into()))
-        .unwrap();
-    serde_json::from_str(&socket.read().unwrap().into_text().unwrap()).unwrap()
+        .unwrap_or_else(|e| panic!("{phase}: send failed: {e}"));
+    let reply = socket
+        .read()
+        .unwrap_or_else(|e| panic!("{phase}: response unavailable: {e}"));
+    serde_json::from_str(&reply.into_text().unwrap()).unwrap()
 }
 
 fn wait_for_child(child: &mut Child) -> Option<ExitStatus> {
@@ -302,24 +309,33 @@ fn real_windows_cli_managed_wss_revoke_stops_job_and_persists_receipt() {
         );
         assert_eq!(revoked["status"], "confirmed", "{revoked}");
     });
+    let stderr_path = disposable.path().join("cli-test.stderr");
+    let stderr_file = fs::File::create(&stderr_path).unwrap();
     let mut child = ScopedChild(
         Command::new(env!("CARGO_BIN_EXE_rca-native-nonprod"))
             .args(["--local-managed", DEVICE])
             .arg(disposable.path())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::from(stderr_file))
             .spawn()
             .unwrap(),
     );
     let status = wait_for_child(&mut child.0);
     let server_result = server.join();
+    if status.as_ref().map(ExitStatus::success) != Some(true) || server_result.is_err() {
+        let mut excerpt = String::new();
+        if let Ok(file) = fs::File::open(&stderr_path) {
+            let _ = file.take(16384).read_to_string(&mut excerpt);
+        }
+        eprintln!("disposable CLI diagnostics: {excerpt}");
+    }
+    server_result.unwrap();
     assert_eq!(
         status.as_ref().map(ExitStatus::success),
         Some(true),
         "CLI: {status:?}"
     );
-    server_result.unwrap();
     let receipt = ReceiptStore::open(&disposable.path().join("receipts"))
         .unwrap()
         .get("win-cli-managed-914")

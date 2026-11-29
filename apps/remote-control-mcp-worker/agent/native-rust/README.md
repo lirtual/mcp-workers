@@ -85,3 +85,106 @@ cargo run --locked --example gate0_nonprod -- \
 2026-11-20 evidence: isolated Wrangler, HTTPS/WSS Quick Tunnel, and disposable Cloudflare-hosted Worker tests passed with temporary grants. No production Worker, existing paired device, account secret or release was changed. All disposable local/tunnel/hosted test credentials and Worker resources are removed or allowed to expire after verification.
 
 This example exercises a restricted test path, not the production managed executor. Never point it at a real paired device, current identity, or live receipt directory while another Agent can run.
+
+### Curated MCP candidate (#1079)
+
+The Standard native candidate uses the existing attended Owner confirmation
+through `rca mcp-enable chrome_devtools`. Consent is device- and package-bound,
+and disabled by default. `rca mcp-disable chrome_devtools` withdraws local
+consent and requests asynchronous cleanup of its owned instance; a successful CLI
+return confirms withdrawal, not process termination. Use the existing managed
+session status for cleanup evidence. A fresh enablement has a new generation
+and cannot reuse the revoked instance. Installed packages and historical receipts
+remain intact. The local prompt protects the curated entry, not against an
+OS-equivalent caller with already-authorized Shell or file access. Idle instances stop
+after ten minutes between operations, releasing the existing upgrade gate;
+rediscovery uses a new operation ID and never replays a prior call.
+Internal signed-WSS requests cannot create consent or
+supply an arbitrary package, registry or launch command. First authorized use
+resolves npm latest, reuses compatible Node or installs a checksum-verified
+official archive privately, installs the exact package, and checks the
+candidate protocol and a read-only tool in an isolated profile before publishing
+its installation pointer. The previous usable package is retained independently
+of npm cache. A private OS file lock serializes preparation across built-ins and reconnects;
+fresh preparation recovers unreferenced private package and Node staging slots.
+The lock is released on process death without unlinking its file.
+An explicit incompatible server identity, negotiated protocol or malformed
+mandatory tool catalog at actual startup rejects the current slot. Startup
+transport, malformed protocol or size failures can also recover the same
+discovery operation once using the previous installation after confirmed
+owned-process cleanup, without permanently rejecting the current package.
+Recovery does not query the registry or install another candidate. Browser tool
+errors and authorization failures are not treated as package incompatibility.
+No live instance is replaced mid-call or unknown tool effect replayed.
+
+The existing Worker/DO routes internal `mcp_start`, `mcp_call` and
+`mcp_result` over the authorized device's signed WSS. The public candidate uses
+`builtin_mcp_discover`, `builtin_mcp_call` and `builtin_mcp_result` at the
+existing authenticated endpoint. Recover pending operations through the
+existing receipt lookup, then read the original result without redispatch.
+The final public surface remains subject to real ChatGPT acceptance.
+A Worker handshake response advertises curated protocol support; only a
+configured, healthy Agent reports it back on that signed connection. The DO
+rejects an unreported or stale capability before dispatch. A new Agent
+connecting to an older Worker omits the new metadata field. The Agent uses its existing SQLite receipt owner and managed
+Unix supervisor or Windows Job; protocol stdio remains separate from Shell
+input and output. Calls bind the curated MCP ID, actual instance, server
+identity, tool and arguments. A fresh discovery operation refreshes a live
+instance in the same mode. Discovery accepts an optional curated mode and returns
+the selected mode and supported modes. Chrome DevTools defaults to autoConnect
+on Windows and headless isolated Chrome elsewhere. Explicit isolated mode
+launches an MCP-owned isolated browser with the official PWA category (headless
+on Unix). To switch modes, stop the exact previous managed session and confirm
+cleanup before starting another discovery. Arbitrary flags, endpoints, and
+commands are not accepted. The isolated profile and optional tool availability
+remain subject to actual host/browser support. For servers advertising listChanged, a pre-dispatch ping drains
+queued notifications; a changed catalog requires rediscovery. This does not
+make concurrent upstream catalog changes atomic. Results are the original MCP JSON, including native image, resource,
+structured and error content, with 32 KiB raw byte-offset pages. Worker-side
+reassembly rejects missing, invalid or mismatched pages. Cache budget is 8 MiB,
+8 results and 30 minutes per Agent; it is not persistent across restart.
+Individual wire messages and aggregate catalogs each have a 2 MiB limit;
+a catalog envelope also accommodates initialization metadata. An oversized
+upstream frame is an explicit failure, not a truncated success. File references are preserved. The shared read_file tool supports explicit
+base64 byte ranges (32 KiB per page), with offsets, total bytes, EOF and a
+metadata-based file stamp for completed files. This detects ordinary file
+changes but is not an immutable snapshot. The loopback fixture validates a
+real official screenshot file exceeding the MCP frame limit by SHA-256.
+
+The Linux candidate uses an isolated Chrome profile. Windows autoConnect,
+attended Owner interactions on actual devices, client-side catalog refresh,
+real ChatGPT tool selection remain acceptance work. Linux abrupt interruption
+was exercised by killing the isolated update harness during actual npm
+installation, then restoring the previous official package; other OS crash
+paths are not yet verified. Failed managed install
+commands expose their phase, exit code and existing session identifier;
+probe failures retain the stage and safe protocol reason. The most recent
+failed protocol exchange in an installed MCP also retains a bounded stderr
+prefix (base64) in its Owner-private `builtin-mcp/<id>/last-diagnostic.json`;
+not a durable receipt or automatically published tool result. It may contain
+sensitive browser or upstream details and can be incomplete. Actual acceptance uses the existing production RCA connection after
+its release gates; no second Worker or hosted Session policy change.
+
+On a disposable ordinary-user Linux runner with Chrome and the Worker
+dependencies, use the independently built native supervisor. Network-dependent
+tests are opt-in:
+
+```sh
+# From apps/remote-control-mcp-worker
+node agent/scripts/build-session-supervisor.mjs
+(cd agent/native-rust && cargo build --locked --bin rca-native-nonprod)
+node tests/fixtures/chrome-mcp-probe.mjs --isolated-local-test
+# From agent/native-rust
+export RCA_NATIVE_SUPERVISOR_BIN="$(realpath ../.build/session-supervisor)"
+cargo test --locked --lib builtin_install::tests::real_ -- --ignored --nocapture
+cargo test --locked --lib builtin_install::tests::abrupt_install_restart -- --ignored --nocapture
+cargo test --locked --test builtin_install_wss -- --ignored --nocapture
+cargo test --locked --test mcp_client official_mcp_uses_owned_protocol_stream_and_effect_receipts -- --ignored --nocapture
+```
+
+The loopback Wrangler fixture uses a fresh temporary identity and test-only local
+consent, actual npm latest, the existing DO and native WSS dispatch, and one
+official MCP instance. Its fixed search/call and independent-tool views are
+test adapters only; they verify native schemas and image results, receipt
+deduplication, changed-intent conflict, wrong-device rejection and confirmed
+revocation. They do not establish compatibility with a real ChatGPT client.

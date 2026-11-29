@@ -1,6 +1,9 @@
 //! Native RCA Agent shared implementation.
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod automatic_update;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub mod builtin_install;
+pub mod builtin_mcp;
 #[cfg(target_os = "macos")]
 #[path = "unix_managed.rs"]
 pub mod darwin_managed;
@@ -10,6 +13,11 @@ pub mod darwin_output;
 #[cfg(target_os = "macos")]
 pub mod darwin_supervisor;
 mod device_info;
+pub mod mcp_client;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+mod native_mcp;
+#[cfg(any(unix, windows))]
+pub mod protocol_io;
 pub use device_info::installed_version;
 pub mod device_pairing;
 pub mod digest;

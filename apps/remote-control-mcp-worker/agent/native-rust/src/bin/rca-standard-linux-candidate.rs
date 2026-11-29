@@ -746,6 +746,14 @@ mod linux {
             if flag == "--cli" && command == "secure-input" {
                 return secure_input_local(request_id);
             }
+            if flag == "--cli" && matches!(command.as_str(), "mcp-enable" | "mcp-disable") {
+                return rca_native_agent::builtin_install::set_enabled_from_identity(
+                    &pairing_key(&home()?, false),
+                    request_id,
+                    command == "mcp-enable",
+                )
+                .map_err(|e| eprintln!("{e}"));
+            }
         }
         if let [command, endpoint, name] = args.as_slice() {
             match command.as_str() {

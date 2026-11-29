@@ -15,6 +15,8 @@ import { SecureInputCoordinator } from "./secure-input-coordinator.ts";
 import {registerSessionDevice} from "./session-device-registration.ts";
 import { parseLocalRead, parseReadMultiple, parseListDirectory, parseFileInfo, parseSearchStart, parseSearchSessionId, parseLocalWriteFile, parseLocalCreateDirectory, parseLocalEditBlock, parseLocalMoveFile, parseLocalDeleteFile, parseStartProcess, parseLocalProcessOutput, parseListSessions, parseLocalProcessInteraction, parseLocalProcessTermination, parseOperationId } from "./local-read.ts";
 
+import { parseBuiltinStart, parseBuiltinCall, parseBuiltinResult } from "./builtin-mcp.ts";
+
 export interface PendingDevice {
   name: string;
   public_key: string;
@@ -318,6 +320,7 @@ export class OwnerCoordinator {
       start_search: parseSearchStart, get_more_search_results: parseSearchSessionId,
       stop_search: parseSearchSessionId,
       list_sessions: parseListSessions, read_process_output: parseLocalProcessOutput,
+      mcp_result: parseBuiltinResult,
     };
     const mutationParsers: Record<string, (input: unknown) => unknown> = {
       write_file: parseLocalWriteFile, create_directory: parseLocalCreateDirectory,
@@ -328,7 +331,9 @@ export class OwnerCoordinator {
     const operationId = isOperation ? arg.operation_id : undefined;
     const validOperation = typeof operationId === "string" &&
       Boolean(parseOperationId({ operation_id: operationId })) &&
-      ((arg.tool === "get_operation_status" &&
+      ((arg.tool === "mcp_start" && parseBuiltinStart(arg.arguments)) ||
+      (arg.tool === "mcp_call" && parseBuiltinCall(arg.arguments)) ||
+      (arg.tool === "get_operation_status" &&
         Boolean(parseOperationId(arg.arguments)) &&
         (arg.arguments as { operation_id: string }).operation_id === operationId) ||
       (typeof arg.tool === "string" && Object.hasOwn(mutationParsers, arg.tool) &&
@@ -357,10 +362,26 @@ export class OwnerCoordinator {
       } catch { /* Ignore malformed detached sessions. */ }
     }
     if (!active) return Response.json({ error: "offline" }, { status: 503 });
+    if (["mcp_start","mcp_call","mcp_result"].includes(arg.tool)) {
+      const metadata = active.deserializeAttachment() as { device_info_reported?: boolean; connected_at?: number };
+      if (metadata.device_info_reported !== true || !Number.isSafeInteger(metadata.connected_at) ||
+          metadata.connected_at !== device?.last_connected_at ||
+          device?.device_info?.builtin_mcp_protocol !== "curated") {
+        return Response.json({error:"unsupported_agent"}, {status:503});
+      }
+    }
     // Concurrent requests may all have passed the earlier cap before awaiting
     // SQLite. Enforce the limit again immediately before reserving a slot.
     if (this.pendingReads.size >= 4) return Response.json({ error: "busy" }, { status: 503 });
     const requestId = crypto.randomUUID();
+    const frame = JSON.stringify({
+      kind: isOperation ? "operation" : "read", request_id: requestId,
+      tool: arg.tool, arguments: arg.arguments,
+      ...(isOperation ? { operation_id: operationId } : {}),
+    });
+    if (te.encode(frame).byteLength > 65_536) {
+      return Response.json({ error: "bad_request" }, { status: 400 });
+    }
     const selected = active;
     return new Promise<Response>(resolve => {
       const timer = setTimeout(() => {
@@ -380,11 +401,7 @@ export class OwnerCoordinator {
         },
       });
       try {
-        selected.send(JSON.stringify({
-          kind: isOperation ? "operation" : "read", request_id: requestId,
-          tool: arg.tool, arguments: arg.arguments,
-          ...(isOperation ? { operation_id: operationId } : {}),
-        }));
+        selected.send(frame);
       } catch {
         // A transport throw does not prove the operation frame was never sent.
         this.pendingReads.get(requestId)?.resolve(Response.json(isOperation

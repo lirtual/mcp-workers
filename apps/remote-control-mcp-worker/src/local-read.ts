@@ -3,9 +3,11 @@ export interface LocalRead {
   path: string;
   offset?: number;
   length?: number;
+  encoding?: "base64";
+  file_stamp?: string;
 }
 
-const ALLOWED_KEYS = new Set(["path", "offset", "length", "isUrl"]);
+const ALLOWED_KEYS = new Set(["path", "offset", "length", "isUrl", "encoding", "file_stamp"]);
 const MAX_PATH_LENGTH = 4096;
 const MIN_OFFSET = -100_000;
 const MAX_OFFSET = 1_000_000;
@@ -35,6 +37,24 @@ export function parseLocalRead(input: unknown): LocalRead | null {
   if (!parseDevicePath(filePath)) return null;
 
   const read: LocalRead = { path: filePath };
+  if (record.encoding !== undefined) {
+    if (record.encoding !== "base64") return null;
+    read.encoding = "base64";
+    if (record.offset !== undefined) {
+      if (!isIntegerInRange(record.offset, 0, Number.MAX_SAFE_INTEGER)) return null;
+      read.offset = record.offset;
+    }
+    if (record.length !== undefined) {
+      if (!isIntegerInRange(record.length, 1, 32768)) return null;
+      read.length = record.length;
+    }
+    if (record.file_stamp !== undefined) {
+      if (typeof record.file_stamp !== "string" || !/^[a-f0-9]{64}$/.test(record.file_stamp)) return null;
+      read.file_stamp = record.file_stamp;
+    }
+    return read;
+  }
+  if (record.file_stamp !== undefined) return null;
   if (record.offset !== undefined) {
     if (!isIntegerInRange(record.offset, MIN_OFFSET, MAX_OFFSET)) return null;
     read.offset = record.offset;

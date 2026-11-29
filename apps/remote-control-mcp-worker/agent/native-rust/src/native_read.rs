@@ -2,7 +2,9 @@
 //! Only an already authenticated, leased WSS session may call this module.
 //! Search, process inspection and every mutation remain deliberately unavailable.
 use crate::receipt_boundary::ReceiptBoundary;
+use base64::Engine as _;
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
 #[cfg(unix)]
@@ -24,6 +26,8 @@ pub struct ReadOptions {
     path: String,
     offset: i64,
     length: usize,
+    bytes: bool,
+    file_stamp: Option<String>,
 }
 
 #[derive(Debug)]
@@ -136,10 +140,12 @@ pub(crate) fn integer_in_range(value: &Value, min: i64, max: i64) -> Option<i64>
 
 fn parse_options(value: &Value) -> Option<ReadOptions> {
     let object = value.as_object()?;
-    if object
-        .keys()
-        .any(|key| !matches!(key.as_str(), "path" | "offset" | "length" | "isUrl"))
-    {
+    if object.keys().any(|key| {
+        !matches!(
+            key.as_str(),
+            "path" | "offset" | "length" | "isUrl" | "encoding" | "file_stamp"
+        )
+    }) {
         return None;
     }
     if object
@@ -152,18 +158,49 @@ fn parse_options(value: &Value) -> Option<ReadOptions> {
     if !permitted_path(path) {
         return None;
     }
+    let bytes = match object.get("encoding") {
+        None => false,
+        Some(Value::String(v)) if v == "base64" => true,
+        _ => return None,
+    };
+    let file_stamp = match object.get("file_stamp") {
+        None => None,
+        Some(Value::String(v))
+            if bytes
+                && v.len() == 64
+                && v.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) =>
+        {
+            Some(v.clone())
+        }
+        _ => return None,
+    };
     let offset = match object.get("offset") {
-        Some(value) => integer_in_range(value, -100_000, 1_000_000)?,
+        Some(value) => {
+            if bytes {
+                integer_in_range(value, 0, 9_007_199_254_740_991)?
+            } else {
+                integer_in_range(value, -100_000, 1_000_000)?
+            }
+        }
         None => 0,
     };
     let length = match object.get("length") {
-        Some(value) => integer_in_range(value, 1, 1000)? as usize,
-        None => 1000,
+        Some(value) => integer_in_range(value, 1, if bytes { 32768 } else { 1000 })? as usize,
+        None => {
+            if bytes {
+                32768
+            } else {
+                1000
+            }
+        }
     };
     Some(ReadOptions {
         path: path.to_owned(),
         offset,
         length,
+        bytes,
+        file_stamp,
     })
 }
 
@@ -429,11 +466,73 @@ fn read_from_end(mut file: File, offset: usize, length: usize) -> Result<String,
     }
 }
 
+// A bounded stat identity, not an immutable snapshot. Callers must read a
+// completed file and carry the returned stamp across pages. Detect ordinary
+// replacement, truncation and concurrent modifications without rescanning it.
+fn file_stamp(meta: &std::fs::Metadata) -> Result<String, ()> {
+    let mut hash = Sha256::new();
+    hash.update(meta.len().to_le_bytes());
+    hash.update(format!("{:?}", meta.modified().map_err(|_| ())?).as_bytes());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        for n in [
+            meta.dev(),
+            meta.ino(),
+            meta.ctime() as u64,
+            meta.ctime_nsec() as u64,
+        ] {
+            hash.update(n.to_le_bytes());
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        hash.update(meta.creation_time().to_le_bytes());
+        hash.update(meta.last_write_time().to_le_bytes());
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+fn read_bytes(mut file: File, options: &ReadOptions) -> Result<String, ()> {
+    let meta = file.metadata().map_err(|_| ())?;
+    let total = meta.len();
+    let offset = options.offset as u64;
+    if offset > total || total > 9_007_199_254_740_991 {
+        return Err(());
+    }
+    let stamp = file_stamp(&meta)?;
+    if options
+        .file_stamp
+        .as_ref()
+        .is_some_and(|expected| expected != &stamp)
+    {
+        return Err(());
+    }
+    let count = (total - offset).min(options.length as u64) as usize;
+    let mut data = vec![0; count];
+    file.seek(SeekFrom::Start(offset)).map_err(|_| ())?;
+    file.read_exact(&mut data).map_err(|_| ())?;
+    if file_stamp(&file.metadata().map_err(|_| ())?)? != stamp {
+        return Err(());
+    }
+    let next = offset + count as u64;
+    Ok(
+        json!({"encoding":"base64","file_stamp":stamp,"offset":offset,
+        "next_offset":next,"total_bytes":total,"eof":next==total,
+        "data":base64::engine::general_purpose::STANDARD.encode(data)})
+        .to_string(),
+    )
+}
+
 fn read_local(options: &ReadOptions, boundary: Option<&ReceiptBoundary>) -> Result<String, ()> {
     if boundary.is_some_and(|b| b.blocks(Path::new(&options.path))) {
         return Err(());
     }
     let file = open_regular(&options.path)?;
+    if options.bytes {
+        return read_bytes(file, options);
+    }
     if options.offset < 0 {
         read_from_end(file, (-options.offset) as usize, options.length)
     } else {
@@ -450,6 +549,8 @@ pub(crate) fn read_default_path(
             path: path.to_owned(),
             offset: 0,
             length: 1000,
+            bytes: false,
+            file_stamp: None,
         },
         boundary,
     )

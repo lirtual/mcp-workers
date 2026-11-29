@@ -1,0 +1,1973 @@
+//! Release-curated npm installation, staged activation, and Owner consent.
+//! The existing managed process registry owns every executable child.
+use crate::builtin_mcp::{BuiltinMcp, CHROME_DEVTOOLS};
+#[cfg(target_os = "macos")]
+use crate::darwin_managed::{DarwinManagedSessions as ManagedSessions, SessionState};
+#[cfg(target_os = "linux")]
+use crate::linux_managed::{LinuxManagedSessions as ManagedSessions, SessionState};
+use crate::mcp_client::Client;
+#[cfg(windows)]
+use crate::windows_managed::{SessionState, WindowsManagedSessions as ManagedSessions};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::{self, BufReader, Read, Write},
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+const REGISTRY: &str = "https://registry.npmjs.org";
+const NODE_ORIGIN: &str = "https://nodejs.org";
+const INSTALL_LIMIT: Duration = Duration::from_secs(120);
+const PROBE_LIMIT: Duration = Duration::from_secs(45);
+
+#[derive(Debug, thiserror::Error)]
+pub enum InstallError {
+    #[error("built-in MCP is not owner-enabled for this device")]
+    NotEnabled,
+    #[error("unsupported built-in MCP connection mode")]
+    Mode,
+    #[error("built-in MCP requires an ordinary user account")]
+    Account,
+    #[error("unsafe or unavailable local installation state")]
+    State,
+    #[error("official npm latest metadata unavailable or invalid")]
+    Metadata,
+    #[error("compatible Node runtime unavailable")]
+    Runtime,
+    #[error("npm installation or integrity check failed")]
+    Package,
+    #[error("candidate MCP protocol or tool check failed")]
+    Probe,
+    #[error("candidate MCP {stage} failed: {reason}")]
+    ProbeStage {
+        stage: &'static str,
+        reason: &'static str,
+    },
+    #[error(
+        "{phase} failed ({reason}, exit code {exit_code:?}); inspect managed session {session_id}"
+    )]
+    CommandFailed {
+        phase: &'static str,
+        reason: &'static str,
+        exit_code: Option<i32>,
+        session_id: String,
+    },
+    #[error("built-in MCP installation already in progress; retry only with a fresh intent after it settles")]
+    Busy,
+    #[error("installation cancelled")]
+    Cancelled,
+    #[error("installation process cleanup is uncertain: {0}")]
+    Owned(String),
+}
+type Result<T> = std::result::Result<T, InstallError>;
+
+/// The first curated descriptor. Identity and package source are shared with
+/// the protocol client; only launch/probe requirements belong here.
+#[derive(Clone, Copy)]
+struct LaunchMode {
+    name: &'static str,
+    args: &'static [&'static str],
+    private_home: bool,
+}
+#[derive(Clone, Copy)]
+struct Config {
+    builtin: BuiltinMcp,
+    bin: &'static str,
+    probe_args: &'static [&'static str],
+    launch_args: &'static [&'static str],
+    launch_private_home: bool,
+    modes: &'static [LaunchMode],
+    probe_tool: &'static str,
+    node_compatible: fn(&str) -> bool,
+}
+const ISOLATED: &[&str] = &[
+    "--headless",
+    "--isolated",
+    "--no-usage-statistics",
+    "--no-performance-crux",
+];
+// PWA tools require an MCP-owned pipe connection in official Chrome MCP.
+const CHROME_PIPE: &[&str] = &[
+    "--isolated",
+    #[cfg(not(windows))]
+    "--headless",
+    "--categoryPwa",
+    "--no-usage-statistics",
+    "--no-performance-crux",
+];
+const CHROME: Config = Config {
+    builtin: CHROME_DEVTOOLS,
+    bin: "chrome-devtools-mcp",
+    probe_args: ISOLATED,
+    #[cfg(windows)]
+    launch_args: &[
+        "--autoConnect",
+        "--no-usage-statistics",
+        "--no-performance-crux",
+    ],
+    #[cfg(not(windows))]
+    launch_args: ISOLATED,
+    launch_private_home: !cfg!(windows),
+    modes: &[LaunchMode {
+        name: "isolated",
+        args: CHROME_PIPE,
+        private_home: true,
+    }],
+    probe_tool: "list_pages",
+    node_compatible: compatible_node,
+};
+const CURATED: &[Config] = &[CHROME];
+fn curated(id: &str) -> Option<Config> {
+    CURATED.iter().copied().find(|c| c.builtin.id == id)
+}
+// Connection modes are release-owned configuration, not remote commands.
+fn mode_config(id: &str, mode: &str) -> Option<Config> {
+    let mut config = curated(id)?;
+    if mode != "default" {
+        let selected = config
+            .modes
+            .iter()
+            .find(|candidate| candidate.name == mode)?;
+        config.launch_args = selected.args;
+        config.launch_private_home = selected.private_home;
+    }
+    Some(config)
+}
+pub(crate) fn supported_modes(id: &str) -> Vec<&'static str> {
+    curated(id).map_or_else(Vec::new, |config| {
+        std::iter::once("default")
+            .chain(config.modes.iter().map(|mode| mode.name))
+            .collect()
+    })
+}
+fn ordinary_account() -> Result<()> {
+    #[cfg(unix)]
+    if unsafe { libc::geteuid() } == 0 {
+        return Err(InstallError::Account);
+    }
+    #[cfg(windows)]
+    if crate::is_windows_system_identity().map_err(|_| InstallError::Account)? {
+        return Err(InstallError::Account);
+    }
+    Ok(())
+}
+fn random_name(prefix: &str) -> Result<String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|_| InstallError::State)?;
+    Ok(format!(
+        "{prefix}{}",
+        bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    ))
+}
+fn valid_slot(s: &str) -> bool {
+    s.strip_prefix("package-").is_some_and(|v| {
+        v.len() == 32
+            && v.bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    })
+}
+fn version_parts(s: &str) -> Option<[u32; 3]> {
+    let parts: Vec<_> = s.split('.').collect();
+    if parts.len() != 3
+        || parts.iter().any(|p| {
+            p.is_empty()
+                || !p.bytes().all(|b| b.is_ascii_digit())
+                || (p.len() > 1 && p.starts_with('0'))
+        })
+    {
+        return None;
+    }
+    Some([
+        parts[0].parse().ok()?,
+        parts[1].parse().ok()?,
+        parts[2].parse().ok()?,
+    ])
+}
+fn compatible_node(s: &str) -> bool {
+    version_parts(s.trim().strip_prefix('v').unwrap_or("")).is_some_and(|[major, minor, _]| {
+        (major == 20 && minor >= 19) || (major == 22 && minor >= 12) || major >= 23
+    })
+}
+fn private_path(path: &Path, dir: bool) -> Result<()> {
+    if !path.is_absolute() {
+        return Err(InstallError::State);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let m = fs::symlink_metadata(path).map_err(|_| InstallError::State)?;
+        if (if dir { !m.is_dir() } else { !m.is_file() })
+            || m.file_type().is_symlink()
+            || m.uid() != unsafe { libc::geteuid() }
+            || m.mode() & 0o077 != 0
+            || (!dir && m.nlink() != 1)
+            || fs::canonicalize(path).ok().as_deref() != Some(path)
+        {
+            return Err(InstallError::State);
+        }
+    }
+    #[cfg(windows)]
+    crate::validate_windows_private_path(path, dir).map_err(|_| InstallError::State)?;
+    Ok(())
+}
+fn private_directory(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => (),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                fs::DirBuilder::new()
+                    .mode(0o700)
+                    .create(path)
+                    .map_err(|_| InstallError::State)?;
+            }
+            #[cfg(windows)]
+            {
+                fs::create_dir(path).map_err(|_| InstallError::State)?;
+                crate::seal_new_windows_private_directory(path).map_err(|_| InstallError::State)?;
+            }
+        }
+        Err(_) => return Err(InstallError::State),
+    }
+    private_path(path, true)
+}
+// Shared runtime and package preparation must not overlap even if an old
+// WSS executor has cancelled its worker but a bounded network read is still
+// returning. A file lock also releases on process death; never unlink it.
+fn installation_lock(root: &Path) -> Result<fs::File> {
+    private_path(root, true)?;
+    let path = root.join("installation.lock");
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = match fs::symlink_metadata(&path) {
+        Ok(_) => {
+            private_path(&path, false)?;
+            options.open(&path).map_err(|_| InstallError::State)?
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            match options.create_new(true).open(&path) {
+                Ok(file) => {
+                    #[cfg(windows)]
+                    crate::seal_new_windows_private_file(&path).map_err(|_| InstallError::State)?;
+                    private_path(&path, false)?;
+                    file
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    private_path(&path, false)?;
+                    fs::OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .open(&path)
+                        .map_err(|_| InstallError::State)?
+                }
+                Err(_) => return Err(InstallError::State),
+            }
+        }
+        Err(_) => return Err(InstallError::State),
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => Err(InstallError::Busy),
+        Err(_) => Err(InstallError::State),
+    }
+}
+fn staging_name(name: &str, prefix: &str) -> bool {
+    name.strip_prefix(prefix).is_some_and(|s| {
+        s.len() == 32
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+fn clean_node_stages(root: &Path, check: &impl Fn() -> bool) -> Result<()> {
+    for entry in fs::read_dir(root).map_err(|_| InstallError::State)? {
+        active(check)?;
+        let entry = entry.map_err(|_| InstallError::State)?;
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| staging_name(name, ".node-"))
+            && private_path(&entry.path(), true).is_ok()
+        {
+            fs::remove_dir_all(entry.path()).map_err(|_| InstallError::State)?;
+        }
+    }
+    Ok(())
+}
+
+fn read_record<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(InstallError::State),
+        Ok(m) if m.len() > 16384 => return Err(InstallError::State),
+        Ok(_) => (),
+    }
+    private_path(path, false)?;
+    serde_json::from_reader(
+        fs::File::open(path)
+            .map_err(|_| InstallError::State)?
+            .take(16384),
+    )
+    .map(Some)
+    .map_err(|_| InstallError::State)
+}
+fn write_record(path: &Path, record: &impl Serialize) -> Result<()> {
+    let bytes = serde_json::to_vec(record).map_err(|_| InstallError::State)?;
+    #[cfg(windows)]
+    return crate::replace_windows_private_record(path, &bytes).map_err(|_| InstallError::State);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let parent = path.parent().ok_or(InstallError::State)?;
+        private_path(parent, true)?;
+        if fs::symlink_metadata(path).is_ok() {
+            private_path(path, false)?;
+        }
+        let stage = parent.join(random_name(".record-")?);
+        let result = (|| -> io::Result<()> {
+            let mut f = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&stage)?;
+            f.write_all(&bytes)?;
+            f.sync_all()?;
+            drop(f);
+            fs::rename(&stage, path)?;
+            fs::File::open(parent)?.sync_all()
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&stage);
+        }
+        result.map_err(|_| InstallError::State)
+    }
+}
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Consent {
+    device_id: String,
+    mcp_id: String,
+    package: String,
+    generation: String,
+}
+fn package_dir(identity_parent: &Path, builtin: BuiltinMcp) -> PathBuf {
+    identity_parent.join("builtin-mcp").join(builtin.id)
+}
+fn write_consent(identity_parent: &Path, device_id: &str, builtin: BuiltinMcp) -> Result<()> {
+    private_path(identity_parent, true)?;
+    private_directory(&identity_parent.join("builtin-mcp"))?;
+    let dir = package_dir(identity_parent, builtin);
+    private_directory(&dir)?;
+    write_record(
+        &dir.join("owner.json"),
+        &Consent {
+            device_id: device_id.into(),
+            mcp_id: builtin.id.into(),
+            package: builtin.npm_package.into(),
+            generation: random_name("")?,
+        },
+    )
+}
+/// Only the attended local Owner path may persist enablement. Remote MCP
+/// discovery cannot authorize itself. Consent binds the actual device and
+/// release-owned package (not the mutable npm version).
+pub fn enable(identity_parent: &Path, device_id: &str, id: &str) -> Result<()> {
+    ordinary_account()?;
+    let config = curated(id).ok_or(InstallError::NotEnabled)?;
+    if !crate::identity::valid_device_id(device_id) {
+        return Err(InstallError::State);
+    }
+    private_path(identity_parent, true)?;
+    if is_enabled(identity_parent, device_id, config.builtin) {
+        return Ok(());
+    }
+    let prompt=format!("Enable {} for device {}? RCA will install the official npm package {}, download Node if needed, and automatically update the package on later starts. Browser access requires its own approval.",id,device_id,config.builtin.npm_package);
+    if !crate::owner_prompt::confirm(&prompt).map_err(|_| InstallError::NotEnabled)? {
+        return Err(InstallError::NotEnabled);
+    }
+    write_consent(identity_parent, device_id, config.builtin)
+}
+/// Disable just this built-in, retaining installed packages and historical receipts.
+pub fn disable(identity_parent: &Path, device_id: &str, id: &str) -> Result<()> {
+    ordinary_account()?;
+    let config = curated(id).ok_or(InstallError::NotEnabled)?;
+    if !crate::identity::valid_device_id(device_id) {
+        return Err(InstallError::State);
+    }
+    private_path(identity_parent, true)?;
+    if !is_enabled(identity_parent, device_id, config.builtin) {
+        return Ok(());
+    }
+    let record = package_dir(identity_parent, config.builtin).join("owner.json");
+    fs::remove_file(record).map_err(|_| InstallError::State)
+}
+/// Validate the actual installed identity before changing local consent.
+pub fn set_enabled_from_identity(key: &Path, id: &str, enabled: bool) -> Result<()> {
+    ordinary_account()?;
+    private_path(key, false)?;
+    let sidecar = PathBuf::from(format!("{}.device-id", text(key)?));
+    private_path(&sidecar, false)?;
+    let read = |path: &Path, max: u64| -> Result<String> {
+        if fs::metadata(path).map_err(|_| InstallError::State)?.len() > max {
+            return Err(InstallError::State);
+        }
+        fs::read_to_string(path).map_err(|_| InstallError::State)
+    };
+    let pem = read(key, 8192)?;
+    let device = read(&sidecar, 128)?;
+    let device = device.trim();
+    if !crate::identity::valid_device_id(device)
+        || crate::identity::signed_session_proof(&pem, device, "ABCDEFGHIJKLMNOPQRSTUVWX").is_err()
+    {
+        return Err(InstallError::State);
+    }
+    let parent = key.parent().ok_or(InstallError::State)?;
+    if enabled {
+        enable(parent, device, id)
+    } else {
+        disable(parent, device, id)?;
+        println!("Local MCP consent withdrawn; process cleanup is asynchronous. Check existing managed session status to confirm termination.");
+        Ok(())
+    }
+}
+
+pub(crate) fn installed_launches(
+    parent: &Path,
+    device_id: &str,
+) -> Vec<crate::builtin_mcp::BuiltinMcpLaunch> {
+    CURATED
+        .iter()
+        .map(|config| crate::builtin_mcp::BuiltinMcpLaunch::Installed {
+            builtin: config.builtin,
+            identity_parent: parent.to_path_buf(),
+            device_id: device_id.to_owned(),
+        })
+        .collect()
+}
+
+pub fn is_enabled(identity_parent: &Path, device_id: &str, builtin: BuiltinMcp) -> bool {
+    consent_generation(identity_parent, device_id, builtin).is_some()
+}
+
+pub(crate) fn consent_generation(
+    identity_parent: &Path,
+    device_id: &str,
+    builtin: BuiltinMcp,
+) -> Option<String> {
+    let dir = package_dir(identity_parent, builtin);
+    ordinary_account().ok()?;
+    private_path(identity_parent, true).ok()?;
+    private_path(&identity_parent.join("builtin-mcp"), true).ok()?;
+    private_path(&dir, true).ok()?;
+    let v = read_record::<Consent>(&dir.join("owner.json")).ok()??;
+    (v.device_id == device_id
+        && v.mcp_id == builtin.id
+        && v.package == builtin.npm_package
+        && v.generation.len() == 32
+        && v.generation.bytes().all(|b| b.is_ascii_hexdigit()))
+    .then_some(v.generation)
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NodeRuntime {
+    node: PathBuf,
+    npm: PathBuf,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Slot {
+    directory: String,
+    version: String,
+    integrity: String,
+    runtime: NodeRuntime,
+    #[serde(default)]
+    incompatible: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Installed {
+    current: Slot,
+    previous: Option<Slot>,
+}
+#[derive(Debug, Deserialize)]
+struct Latest {
+    name: String,
+    version: String,
+    dist: Distribution,
+}
+#[derive(Debug, Deserialize)]
+struct Distribution {
+    integrity: String,
+}
+
+fn network() -> Result<reqwest::blocking::Client> {
+    reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(60))
+        .build()
+        .map_err(|_| InstallError::Metadata)
+}
+fn fetch(client: &reqwest::blocking::Client, url: &str, max: usize) -> Result<Vec<u8>> {
+    let response = client.get(url).send().map_err(|_| InstallError::Metadata)?;
+    if !response.status().is_success() {
+        return Err(InstallError::Metadata);
+    }
+    let mut buf = Vec::new();
+    response
+        .take(max as u64 + 1)
+        .read_to_end(&mut buf)
+        .map_err(|_| InstallError::Metadata)?;
+    if buf.len() > max {
+        return Err(InstallError::Metadata);
+    }
+    Ok(buf)
+}
+fn valid_integrity(value: &str) -> bool {
+    use base64::Engine;
+    value
+        .strip_prefix("sha512-")
+        .and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok())
+        .is_some_and(|v| v.len() == 64)
+}
+fn metadata(config: Config, tag: &str) -> Result<Latest> {
+    let mut url = url::Url::parse(REGISTRY).map_err(|_| InstallError::Metadata)?;
+    url.path_segments_mut()
+        .map_err(|_| InstallError::Metadata)?
+        .push(config.builtin.npm_package)
+        .push(tag);
+    let data: Latest = serde_json::from_slice(&fetch(&network()?, url.as_str(), 256 * 1024)?)
+        .map_err(|_| InstallError::Metadata)?;
+    if data.name != config.builtin.npm_package
+        || version_parts(&data.version).is_none()
+        || !valid_integrity(&data.dist.integrity)
+    {
+        return Err(InstallError::Metadata);
+    }
+    Ok(data)
+}
+
+fn quote(value: &str) -> String {
+    #[cfg(unix)]
+    return format!("'{}'", value.replace(char::from(39), r#"'"'"'"#));
+    #[cfg(windows)]
+    return format!("'{}'", value.replace(char::from(39), "''"));
+}
+fn text(path: &Path) -> Result<&str> {
+    path.to_str().ok_or(InstallError::State)
+}
+fn command(
+    executable: &Path,
+    args: &[String],
+    home: &Path,
+    work: &Path,
+    clean_home: bool,
+) -> Result<String> {
+    let argv = args.iter().map(|v| quote(v)).collect::<Vec<_>>().join(" ");
+    #[cfg(unix)]
+    {
+        let bin = executable.parent().ok_or(InstallError::State)?;
+        let path = format!("{}:/usr/bin:/bin", text(bin)?);
+        // Do not pass inherited Agent credentials, NODE_OPTIONS or npm config.
+        let home = text(home)?;
+        let work = text(work)?;
+        let _ = clean_home;
+        Ok(format!(
+            "cd {} && exec /usr/bin/env -i PATH={} HOME={} TMPDIR=/tmp CI=1 LANG=C.UTF-8 {} {}",
+            quote(work),
+            quote(&path),
+            quote(home),
+            quote(text(executable)?),
+            argv
+        ))
+    }
+    #[cfg(windows)]
+    {
+        let allow="SystemRoot,WINDIR,ProgramFiles,ProgramFiles(x86),ProgramW6432,COMSPEC,LOCALAPPDATA,APPDATA,USERPROFILE,HOMEDRIVE,HOMEPATH,TEMP,TMP";
+        let bin = text(executable.parent().ok_or(InstallError::State)?)?;
+        let mut cmd=format!("$keep='{}' -split ','; Get-ChildItem Env: | Where-Object {{ $keep -notcontains $_.Name }} | ForEach-Object {{ [Environment]::SetEnvironmentVariable($_.Name,$null,'Process') }}; $env:PATH={}+';'+$env:SystemRoot+'\\System32'; $env:CI='1'; Set-Location -LiteralPath {}; ",allow,quote(bin),quote(text(work)?));
+        if clean_home {
+            cmd.push_str(&format!("$env:HOME={0}; $env:USERPROFILE={0}; $env:LOCALAPPDATA={0}; $env:APPDATA={0}; $env:TEMP={0}; $env:TMP={0}; ",quote(text(home)?)));
+        }
+        cmd.push_str(&format!(
+            "& {} {}; exit $LASTEXITCODE",
+            quote(text(executable)?),
+            argv
+        ));
+        Ok(cmd)
+    }
+}
+fn active(check: &impl Fn() -> bool) -> Result<()> {
+    if check() {
+        Ok(())
+    } else {
+        Err(InstallError::Cancelled)
+    }
+}
+fn launch_error(error: crate::protocol_io::LaunchError, kind: InstallError) -> InstallError {
+    error.session_id.map_or(kind, InstallError::Owned)
+}
+fn settled(sessions: &ManagedSessions, id: &str, limit: Instant) -> Result<()> {
+    loop {
+        match sessions.get(id) {
+            Some(s) if matches!(s.state, SessionState::Completed | SessionState::Failed) => {
+                return Ok(())
+            }
+            Some(s) if s.state == SessionState::Running && Instant::now() < limit => {
+                std::thread::sleep(Duration::from_millis(30))
+            }
+            _ => return Err(InstallError::Owned(id.into())),
+        }
+    }
+}
+fn run(
+    sessions: &ManagedSessions,
+    cmd: &str,
+    check: &impl Fn() -> bool,
+    kind: InstallError,
+) -> Result<String> {
+    active(check)?;
+    let phase = match &kind {
+        InstallError::Package => "npm installation",
+        InstallError::Runtime => "Node runtime operation",
+        _ => "managed installation command",
+    };
+    let start = sessions
+        .start_owned(cmd)
+        .map_err(|e| launch_error(e, kind))?;
+    let id = &start.session_id;
+    let deadline = Instant::now() + INSTALL_LIMIT;
+    loop {
+        if !check() || Instant::now() >= deadline {
+            sessions.request_stop(id);
+            settled(sessions, id, Instant::now() + Duration::from_secs(7))?;
+            return if check() {
+                Err(InstallError::CommandFailed {
+                    phase,
+                    reason: "deadline exceeded; cleanup confirmed",
+                    exit_code: sessions.get(id).and_then(|s| s.exit_code),
+                    session_id: id.clone(),
+                })
+            } else {
+                Err(InstallError::Cancelled)
+            };
+        }
+        match sessions.get(id) {
+            Some(s) if s.state == SessionState::Running => {
+                std::thread::sleep(Duration::from_millis(30))
+            }
+            Some(s) if matches!(s.state, SessionState::Completed | SessionState::Failed) => {
+                if s.exit_code != Some(0) {
+                    return Err(InstallError::CommandFailed {
+                        phase,
+                        reason: "nonzero exit; cleanup confirmed",
+                        exit_code: s.exit_code,
+                        session_id: id.clone(),
+                    });
+                }
+                let page = sessions
+                    .read_output(id, 0, 65536)
+                    .map_err(|_| InstallError::State)?
+                    .ok_or(InstallError::State)?
+                    .page;
+                return Ok(page.output);
+            }
+            _ => return Err(InstallError::Owned(id.clone())),
+        }
+    }
+}
+fn executable_file(path: &Path) -> bool {
+    let Ok(m) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !m.is_file() || m.file_type().is_symlink() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if ![0, unsafe { libc::geteuid() }].contains(&m.uid()) || m.mode() & 0o022 != 0 {
+            return false;
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if m.file_attributes() & 0x400 != 0 {
+            return false;
+        }
+    }
+    true
+}
+fn trusted_system_file(path: &Path) -> bool {
+    if !executable_file(path) {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        path.ancestors().skip(1).all(|p| {
+            fs::symlink_metadata(p).is_ok_and(|m| {
+                m.is_dir()
+                    && !m.file_type().is_symlink()
+                    && [0, unsafe { libc::geteuid() }].contains(&m.uid())
+                    && m.mode() & 0o022 == 0
+            })
+        })
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        let Some(base) = std::env::var_os("ProgramFiles").map(PathBuf::from) else {
+            return false;
+        };
+        path.starts_with(base.join("nodejs"))
+            && path
+                .ancestors()
+                .take_while(|p| !p.as_os_str().is_empty())
+                .all(|p| fs::symlink_metadata(p).is_ok_and(|m| m.file_attributes() & 0x400 == 0))
+    }
+}
+impl NodeRuntime {
+    fn paths(base: &Path) -> Self {
+        #[cfg(unix)]
+        return Self {
+            node: base.join("bin/node"),
+            npm: base.join("lib/node_modules/npm/bin/npm-cli.js"),
+        };
+        #[cfg(windows)]
+        return Self {
+            node: base.join("node.exe"),
+            npm: base.join("node_modules/npm/bin/npm-cli.js"),
+        };
+    }
+    fn trusted(&self, root: &Path) -> bool {
+        if self.node.starts_with(root) && self.npm.starts_with(root) {
+            if !executable_file(&self.node) || !executable_file(&self.npm) {
+                return false;
+            }
+            #[cfg(unix)]
+            return [self.node.as_path(), self.npm.as_path()]
+                .iter()
+                .all(|p| fs::canonicalize(p).ok().as_deref() == Some(*p));
+            #[cfg(windows)]
+            return crate::validate_windows_private_path(&self.node, false).is_ok()
+                && crate::validate_windows_private_path(&self.npm, false).is_ok();
+        }
+        trusted_system_file(&self.node) && trusted_system_file(&self.npm)
+    }
+    fn compatible(
+        &self,
+        root: &Path,
+        config: Config,
+        sessions: &ManagedSessions,
+        check: &impl Fn() -> bool,
+    ) -> Result<bool> {
+        if !self.trusted(root) {
+            return Ok(false);
+        }
+        match run(
+            sessions,
+            &command(&self.node, &["--version".into()], root, root, true)?,
+            check,
+            InstallError::Runtime,
+        ) {
+            Ok(v) => Ok((config.node_compatible)(&v)),
+            Err(e @ (InstallError::Owned(_) | InstallError::Cancelled)) => Err(e),
+            Err(_) => Ok(false),
+        }
+    }
+}
+fn system_runtimes() -> Vec<NodeRuntime> {
+    #[cfg(unix)]
+    return std::env::var_os("PATH")
+        .map(|p| {
+            std::env::split_paths(&p)
+                .filter_map(|dir| {
+                    let node = fs::canonicalize(dir.join("node")).ok()?;
+                    let base = node.parent()?.parent()?;
+                    let npm =
+                        fs::canonicalize(base.join("lib/node_modules/npm/bin/npm-cli.js")).ok()?;
+                    Some(NodeRuntime { node, npm })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    #[cfg(windows)]
+    return std::env::var_os("ProgramFiles")
+        .map(|p| vec![NodeRuntime::paths(&PathBuf::from(p).join("nodejs"))])
+        .unwrap_or_default();
+}
+fn node_target() -> &'static str {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("linux", "x86_64") => "linux-x64.tar.gz",
+        ("linux", "aarch64") => "linux-arm64.tar.gz",
+        ("macos", "x86_64") => "darwin-x64.tar.gz",
+        ("macos", "aarch64") => "darwin-arm64.tar.gz",
+        ("windows", "x86_64") => "win-x64.zip",
+        _ => "",
+    }
+}
+fn node_asset(sums: &str, target: &str) -> Result<(String, String, String)> {
+    if target.is_empty() {
+        return Err(InstallError::Runtime);
+    }
+    let suffix = format!("-{target}");
+    let mut matches = sums.lines().filter_map(|line| {
+        let (hash, name) = line.split_once("  ")?;
+        let version = name.strip_prefix("node-v")?.strip_suffix(&suffix)?;
+        if hash.len() != 64
+            || !hash.bytes().all(|b| b.is_ascii_hexdigit())
+            || !matches!(version_parts(version), Some([24, _, _]))
+        {
+            return None;
+        }
+        Some((version.to_owned(), name.to_owned(), hash.to_owned()))
+    });
+    let one = matches.next().ok_or(InstallError::Runtime)?;
+    if matches.next().is_some() {
+        return Err(InstallError::Runtime);
+    }
+    Ok(one)
+}
+fn download_node(
+    root: &Path,
+    config: Config,
+    sessions: &ManagedSessions,
+    check: &impl Fn() -> bool,
+) -> Result<NodeRuntime> {
+    active(check)?;
+    let client = network().map_err(|_| InstallError::Runtime)?;
+    let sums = fetch(
+        &client,
+        &format!("{NODE_ORIGIN}/dist/latest-v24.x/SHASUMS256.txt"),
+        64 * 1024,
+    )
+    .map_err(|_| InstallError::Runtime)?;
+    let (version, asset, hash) = node_asset(
+        std::str::from_utf8(&sums).map_err(|_| InstallError::Runtime)?,
+        node_target(),
+    )?;
+    let target = root.join(format!("node-{version}"));
+    let installed = NodeRuntime::paths(&target);
+    if installed.compatible(root, config, sessions, check)? {
+        return Ok(installed);
+    }
+    if target.exists() {
+        return Err(InstallError::Runtime);
+    }
+    let stage = root.join(random_name(".node-")?);
+    private_directory(&stage)?;
+    let outcome = (|| {
+        let file = stage.join(&asset);
+        let mut out = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&file)
+            .map_err(|_| InstallError::Runtime)?;
+        let mut response = client
+            .get(format!("{NODE_ORIGIN}/dist/v{version}/{asset}"))
+            .send()
+            .map_err(|_| InstallError::Runtime)?;
+        if !response.status().is_success() {
+            return Err(InstallError::Runtime);
+        }
+        let mut digest = Sha256::new();
+        let mut total = 0usize;
+        let mut buf = [0u8; 65536];
+        loop {
+            active(check)?;
+            let n = response.read(&mut buf).map_err(|_| InstallError::Runtime)?;
+            if n == 0 {
+                break;
+            }
+            total += n;
+            if total > 96 * 1024 * 1024 {
+                return Err(InstallError::Runtime);
+            }
+            digest.update(&buf[..n]);
+            out.write_all(&buf[..n])
+                .map_err(|_| InstallError::Runtime)?;
+        }
+        out.sync_all().map_err(|_| InstallError::Runtime)?;
+        drop(out);
+        if format!("{:x}", digest.finalize()) != hash {
+            return Err(InstallError::Runtime);
+        }
+        #[cfg(unix)]
+        let tar = PathBuf::from("/usr/bin/tar");
+        #[cfg(windows)]
+        let tar = PathBuf::from(std::env::var_os("SystemRoot").ok_or(InstallError::Runtime)?)
+            .join("System32/tar.exe");
+        run(
+            sessions,
+            &command(
+                &tar,
+                &[
+                    "-xf".into(),
+                    text(&file)?.into(),
+                    "-C".into(),
+                    text(&stage)?.into(),
+                ],
+                &stage,
+                &stage,
+                true,
+            )?,
+            check,
+            InstallError::Runtime,
+        )?;
+        let unpacked = stage.join(asset.trim_end_matches(".tar.gz").trim_end_matches(".zip"));
+        let candidate = NodeRuntime::paths(&unpacked);
+        if !candidate.compatible(root, config, sessions, check)? {
+            return Err(InstallError::Runtime);
+        }
+        active(check)?;
+        match fs::rename(&unpacked, &target) {
+            Ok(()) => (),
+            Err(_) if installed.compatible(root, config, sessions, check)? => (),
+            Err(_) => return Err(InstallError::Runtime),
+        }
+        Ok(installed)
+    })();
+    if !matches!(outcome, Err(InstallError::Owned(_))) {
+        let _ = fs::remove_dir_all(&stage);
+    }
+    outcome
+}
+fn runtime(
+    root: &Path,
+    config: Config,
+    old: Option<&Slot>,
+    sessions: &ManagedSessions,
+    check: &impl Fn() -> bool,
+) -> Result<NodeRuntime> {
+    if let Some(old) = old {
+        if old.runtime.compatible(root, config, sessions, check)? {
+            return Ok(old.runtime.clone());
+        }
+    }
+    for candidate in system_runtimes() {
+        if candidate.compatible(root, config, sessions, check)? {
+            return Ok(candidate);
+        }
+    }
+    download_node(root, config, sessions, check)
+}
+fn bounded_json(path: &Path, max: u64) -> Result<Value> {
+    if !executable_file(path) || fs::metadata(path).map_err(|_| InstallError::Package)?.len() > max
+    {
+        return Err(InstallError::Package);
+    }
+    serde_json::from_reader(
+        fs::File::open(path)
+            .map_err(|_| InstallError::Package)?
+            .take(max),
+    )
+    .map_err(|_| InstallError::Package)
+}
+fn entry(dir: &Path, config: Config, slot: &Slot) -> Result<PathBuf> {
+    if !valid_slot(&slot.directory)
+        || version_parts(&slot.version).is_none()
+        || !valid_integrity(&slot.integrity)
+    {
+        return Err(InstallError::State);
+    }
+    let base = dir.join(&slot.directory);
+    private_path(&base, true)?;
+    let package = base.join("node_modules").join(config.builtin.npm_package);
+    if !fs::canonicalize(&package)
+        .map_err(|_| InstallError::Package)?
+        .starts_with(fs::canonicalize(&base).map_err(|_| InstallError::Package)?)
+    {
+        return Err(InstallError::Package);
+    }
+    let manifest = bounded_json(&package.join("package.json"), 256 * 1024)?;
+    let lock = bounded_json(&base.join("package-lock.json"), 4 * 1024 * 1024)?;
+    let lock_entry = &lock["packages"][format!("node_modules/{}", config.builtin.npm_package)];
+    if manifest["name"] != config.builtin.npm_package
+        || manifest["version"] != slot.version
+        || lock_entry["version"] != slot.version
+        || lock_entry["integrity"] != slot.integrity
+    {
+        return Err(InstallError::Package);
+    }
+    let rel = Path::new(
+        manifest["bin"][config.bin]
+            .as_str()
+            .ok_or(InstallError::Package)?,
+    );
+    let rel = rel.strip_prefix(".").unwrap_or(rel);
+    if rel.as_os_str().is_empty()
+        || rel
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err(InstallError::Package);
+    }
+    let entry = package.join(rel);
+    if !executable_file(&entry)
+        || !fs::canonicalize(&entry)
+            .map_err(|_| InstallError::Package)?
+            .starts_with(fs::canonicalize(&package).map_err(|_| InstallError::Package)?)
+    {
+        return Err(InstallError::Package);
+    }
+    Ok(entry)
+}
+fn launch(dir: &Path, config: Config, slot: &Slot, probe: bool) -> Result<String> {
+    let script = entry(dir, config, slot)?;
+    if !slot
+        .runtime
+        .trusted(dir.parent().ok_or(InstallError::State)?)
+    {
+        return Err(InstallError::Runtime);
+    }
+    let base = dir.join(&slot.directory);
+    let probe_home = base.join("probe-home");
+    let args = std::iter::once(text(&script)?.to_owned())
+        .chain(
+            (if probe {
+                config.probe_args
+            } else {
+                config.launch_args
+            })
+            .iter()
+            .map(|s| s.to_string()),
+        )
+        .collect::<Vec<_>>();
+    // Isolated probe must never see the real browser profile. In the normal
+    // Windows mode use the actual local user's profile for autoConnect.
+    #[cfg(unix)]
+    let home = probe_home.clone();
+    #[cfg(windows)]
+    let home = if probe || config.launch_private_home {
+        probe_home.clone()
+    } else {
+        PathBuf::from(std::env::var_os("USERPROFILE").ok_or(InstallError::State)?)
+    };
+    command(
+        &slot.runtime.node,
+        &args,
+        &home,
+        &base,
+        probe || config.launch_private_home,
+    )
+}
+// Retain only the most recent failed exchange, in the existing private
+// per-MCP directory. Never return raw stderr through receipts or tool results.
+pub(crate) fn record_protocol_failure(
+    dir: &Path,
+    stage: &str,
+    session_id: &str,
+    summary: &str,
+    stderr: &[u8],
+) {
+    use base64::Engine as _;
+    if write_record(&dir.join("last-diagnostic.json"),&json!({
+        "stage":stage,"session_id":session_id,"summary":summary,
+        "stderr_base64":base64::engine::general_purpose::STANDARD.encode(&stderr[..stderr.len().min(16384)]),
+        "stderr_capture":"bounded prefix; may be incomplete"
+    })).is_err(){
+        crate::session::report_diagnostic("builtin_mcp_local_diagnostic_unavailable");
+    }
+}
+pub(crate) fn record_installed_failure(
+    identity_parent: &Path,
+    device_id: &str,
+    builtin: BuiltinMcp,
+    stage: &str,
+    session_id: &str,
+    summary: &str,
+    stderr: &[u8],
+) {
+    if is_enabled(identity_parent, device_id, builtin) {
+        record_protocol_failure(
+            &package_dir(identity_parent, builtin),
+            stage,
+            session_id,
+            summary,
+            stderr,
+        );
+    }
+}
+
+fn probe(
+    dir: &Path,
+    config: Config,
+    slot: &Slot,
+    sessions: &ManagedSessions,
+    check: &impl Fn() -> bool,
+) -> Result<()> {
+    active(check)?;
+    let (started, io) = sessions
+        .start_protocol(
+            &launch(dir, config, slot, true)?,
+            Instant::now() + PROBE_LIMIT,
+        )
+        .map_err(|e| launch_error(e, InstallError::Probe))?;
+    let id = started.session_id;
+    let diagnostics = io.diagnostics();
+    let outcome = (|| {
+        let mut client = Client::connect(config.builtin, BufReader::new(io.reader), io.writer)
+            .map_err(|error| {
+                #[cfg(test)]
+                eprintln!("probe protocol: {error:?}");
+                InstallError::ProbeStage {
+                    stage: "initialization",
+                    reason: error.safe_summary(),
+                }
+            })?;
+        active(check)?;
+        let tools = client.list_tools().map_err(|error| {
+            #[cfg(test)]
+            eprintln!("probe protocol: {error:?}");
+            InstallError::ProbeStage {
+                stage: "tool discovery",
+                reason: error.safe_summary(),
+            }
+        })?;
+        if !tools.iter().any(|t| t["name"] == config.probe_tool) {
+            return Err(InstallError::ProbeStage {
+                stage: "tool discovery",
+                reason: "required probe tool not present",
+            });
+        }
+        let reply = client
+            .call_tool(config.probe_tool, json!({}))
+            .map_err(|error| {
+                #[cfg(test)]
+                eprintln!("probe protocol: {error:?}");
+                InstallError::ProbeStage {
+                    stage: "read-only probe",
+                    reason: error.safe_summary(),
+                }
+            })?;
+        if reply["isError"] == true {
+            #[cfg(test)]
+            eprintln!("probe tool failure: {reply}");
+            return Err(InstallError::ProbeStage {
+                stage: "read-only probe",
+                reason: "upstream tool reported failure",
+            });
+        }
+        active(check)
+    })();
+    sessions.request_stop(&id);
+    settled(sessions, &id, Instant::now() + Duration::from_secs(7))?;
+    if let Err(error) = &outcome {
+        if check() && !matches!(error, InstallError::Cancelled) {
+            record_protocol_failure(
+                dir,
+                "candidate probe",
+                &id,
+                &error.to_string(),
+                &diagnostics.excerpt(),
+            );
+        }
+    }
+    outcome
+}
+fn install(
+    dir: &Path,
+    config: Config,
+    latest: Latest,
+    runtime: NodeRuntime,
+    sessions: &ManagedSessions,
+    check: &impl Fn() -> bool,
+) -> Result<Slot> {
+    let slot = Slot {
+        directory: random_name("package-")?,
+        version: latest.version,
+        integrity: latest.dist.integrity,
+        runtime,
+        incompatible: false,
+    };
+    let base = dir.join(&slot.directory);
+    private_directory(&base)?;
+    let outcome = (|| {
+        private_directory(&base.join("probe-home"))?;
+        let args = vec![
+            text(&slot.runtime.npm)?.into(),
+            "install".into(),
+            format!("{}@{}", config.builtin.npm_package, slot.version),
+            "--prefix".into(),
+            text(&base)?.into(),
+            "--ignore-scripts".into(),
+            "--engine-strict".into(),
+            "--save-exact".into(),
+            "--package-lock=true".into(),
+            "--no-audit".into(),
+            "--no-fund".into(),
+            "--fetch-retries=0".into(),
+            "--fetch-timeout=45000".into(),
+            format!("--registry={REGISTRY}"),
+            format!("--cache={}", text(&base.join("npm-cache"))?),
+            format!("--userconfig={}", text(&base.join("user.npmrc"))?),
+            format!("--globalconfig={}", text(&base.join("global.npmrc"))?),
+        ];
+        fs::File::create(base.join("user.npmrc")).map_err(|_| InstallError::State)?;
+        fs::File::create(base.join("global.npmrc")).map_err(|_| InstallError::State)?;
+        run(
+            sessions,
+            &command(
+                &slot.runtime.node,
+                &args,
+                &base.join("probe-home"),
+                &base,
+                true,
+            )?,
+            check,
+            InstallError::Package,
+        )?;
+        entry(dir, config, &slot)?;
+        probe(dir, config, &slot, sessions, check)?;
+        // npm cache is not a usable rollback version.
+        let _ = fs::remove_dir_all(base.join("npm-cache"));
+        Ok(slot.clone())
+    })();
+    if outcome.is_err() && !matches!(outcome, Err(InstallError::Owned(_))) {
+        let _ = fs::remove_dir_all(&base);
+    }
+    outcome
+}
+/// A verified local launch and optional reason why a newer candidate was not
+/// selected. No raw package metadata, arbitrary command or error is accepted
+/// from the remote caller.
+pub struct PreparedLaunch {
+    pub command: String,
+    pub version: String,
+    pub fallback: Option<String>,
+    pub(crate) slot: String,
+}
+
+// Consider only the current slot for one startup recovery after confirmed
+// cleanup. Persist rejection only for proven incompatibility, not transport errors.
+pub(crate) fn startup_fallback(
+    identity_parent: &Path,
+    device_id: &str,
+    id: &str,
+    slot: &str,
+    incompatible: bool,
+) -> Result<bool> {
+    let config = curated(id).ok_or(InstallError::NotEnabled)?;
+    if !is_enabled(identity_parent, device_id, config.builtin) {
+        return Err(InstallError::NotEnabled);
+    }
+    let _lock = installation_lock(&identity_parent.join("builtin-mcp"))?;
+    let path = package_dir(identity_parent, config.builtin).join("active.json");
+    let Some(mut record) = read_record::<Installed>(&path)? else {
+        return Ok(false);
+    };
+    if record.current.directory != slot || record.current.incompatible {
+        return Ok(false);
+    }
+    if incompatible {
+        record.current.incompatible = true;
+        write_record(&path, &record)?;
+    }
+    Ok(record
+        .previous
+        .as_ref()
+        .is_some_and(|previous| !previous.incompatible))
+}
+
+// Only an admitted preparation with no active/uncertain previous instance
+// reaches this point. Keep both published slots and ignore unrelated names.
+fn clean_abandoned_packages(
+    dir: &Path,
+    old: Option<&Installed>,
+    check: &impl Fn() -> bool,
+) -> Result<()> {
+    for entry in fs::read_dir(dir).map_err(|_| InstallError::State)? {
+        active(check)?;
+        let entry = entry.map_err(|_| InstallError::State)?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !valid_slot(name)
+            || old.is_some_and(|old| {
+                old.current.directory == name
+                    || old.previous.as_ref().is_some_and(|s| s.directory == name)
+            })
+        {
+            continue;
+        }
+        let path = entry.path();
+        if private_path(&path, true).is_ok() {
+            fs::remove_dir_all(path).map_err(|_| InstallError::State)?;
+        }
+    }
+    Ok(())
+}
+
+fn prepare_latest(
+    dir: &Path,
+    config: Config,
+    sessions: &ManagedSessions,
+    check: &impl Fn() -> bool,
+    metadata: Result<Latest>,
+) -> Result<PreparedLaunch> {
+    active(check)?;
+    let old: Option<Installed> = read_record(&dir.join("active.json"))?;
+    if old.as_ref().is_some_and(|old| {
+        !valid_slot(&old.current.directory)
+            || old
+                .previous
+                .as_ref()
+                .is_some_and(|p| !valid_slot(&p.directory) || p.directory == old.current.directory)
+    }) {
+        return Err(InstallError::State);
+    }
+    clean_abandoned_packages(dir, old.as_ref(), check)?;
+    let current = old.as_ref().map(|s| &s.current);
+    let result = (|| {
+        let metadata = metadata?;
+        if let Some(slot) = current
+            .filter(|s| s.version == metadata.version && s.integrity == metadata.dist.integrity)
+        {
+            if slot.incompatible {
+                return Err(InstallError::Probe);
+            }
+            if let Ok(command) = launch(dir, config, slot, false) {
+                if slot.runtime.compatible(
+                    dir.parent().ok_or(InstallError::State)?,
+                    config,
+                    sessions,
+                    check,
+                )? {
+                    return Ok((slot.clone(), command));
+                }
+            }
+        }
+        let runtime = runtime(
+            dir.parent().ok_or(InstallError::State)?,
+            config,
+            current,
+            sessions,
+            check,
+        )?;
+        let slot = install(dir, config, metadata, runtime, sessions, check)?;
+        let cmd = launch(dir, config, &slot, false)?;
+        active(check)?;
+        // Preserve a usable previous slot, not a rejected or broken current.
+        let mut previous = None;
+        for old_slot in old
+            .iter()
+            .flat_map(|s| std::iter::once(&s.current).chain(s.previous.iter()))
+        {
+            if !old_slot.incompatible
+                && launch(dir, config, old_slot, false).is_ok()
+                && old_slot.runtime.compatible(
+                    dir.parent().ok_or(InstallError::State)?,
+                    config,
+                    sessions,
+                    check,
+                )?
+            {
+                previous = Some(old_slot.clone());
+                break;
+            }
+        }
+        active(check)?;
+        let record = Installed {
+            current: slot.clone(),
+            previous,
+        };
+        write_record(&dir.join("active.json"), &record)?;
+        clean_abandoned_packages(dir, Some(&record), check)?;
+        Ok((slot, cmd))
+    })();
+    match result {
+        Ok((slot, command)) => Ok(PreparedLaunch {
+            command,
+            version: slot.version,
+            slot: slot.directory,
+            fallback: None,
+        }),
+        Err(
+            e @ (InstallError::Cancelled
+            | InstallError::Owned(_)
+            | InstallError::State
+            | InstallError::NotEnabled
+            | InstallError::Account),
+        ) => Err(e),
+        Err(error) => {
+            active(check)?;
+            // The last verified version remains physically installed even
+            // when the npm cache, network or candidate is unavailable.
+            for slot in old
+                .iter()
+                .flat_map(|s| std::iter::once(&s.current).chain(s.previous.iter()))
+            {
+                if slot.incompatible {
+                    continue;
+                }
+                if let Ok(command) = launch(dir, config, slot, false) {
+                    if !slot.runtime.compatible(
+                        dir.parent().ok_or(InstallError::State)?,
+                        config,
+                        sessions,
+                        check,
+                    )? {
+                        continue;
+                    }
+                    return Ok(PreparedLaunch {
+                        command,
+                        version: slot.version.clone(),
+                        slot: slot.directory.clone(),
+                        fallback: Some(error.to_string()),
+                    });
+                }
+            }
+            Err(error)
+        }
+    }
+}
+pub fn prepare(
+    identity_parent: &Path,
+    device_id: &str,
+    id: &str,
+    sessions: &ManagedSessions,
+    check: impl Fn() -> bool,
+) -> Result<PreparedLaunch> {
+    prepare_mode(
+        identity_parent,
+        device_id,
+        id,
+        "default",
+        None,
+        sessions,
+        check,
+    )
+}
+pub(crate) fn prepare_mode(
+    identity_parent: &Path,
+    device_id: &str,
+    id: &str,
+    mode: &str,
+    rollback: Option<(&str, &str)>,
+    sessions: &ManagedSessions,
+    check: impl Fn() -> bool,
+) -> Result<PreparedLaunch> {
+    ordinary_account()?;
+    let config = mode_config(id, mode).ok_or(InstallError::Mode)?;
+    if !is_enabled(identity_parent, device_id, config.builtin) {
+        return Err(InstallError::NotEnabled);
+    }
+    active(&check)?;
+    if let Some((instance, _)) = rollback {
+        settled(sessions, instance, Instant::now() + Duration::from_secs(7))?;
+        active(&check)?;
+    }
+    let shared = identity_parent.join("builtin-mcp");
+    let _lock = installation_lock(&shared)?;
+    clean_node_stages(&shared, &check)?;
+    let dir = package_dir(identity_parent, config.builtin);
+    if let Some((_, rejected_slot)) = rollback {
+        let record =
+            read_record::<Installed>(&dir.join("active.json"))?.ok_or(InstallError::State)?;
+        if record.current.directory != rejected_slot {
+            return Err(InstallError::State);
+        }
+        let previous = record
+            .previous
+            .filter(|s| !s.incompatible && s.directory != rejected_slot)
+            .ok_or(InstallError::Probe)?;
+        active(&check)?;
+        let command = launch(&dir, config, &previous, false)?;
+        if !previous
+            .runtime
+            .compatible(&shared, config, sessions, &check)?
+        {
+            return Err(InstallError::Runtime);
+        }
+        active(&check)?;
+        return Ok(PreparedLaunch {
+            command,
+            version: previous.version,
+            slot: previous.directory,
+            fallback: Some(
+                "Current installation failed to start; using previous installation.".into(),
+            ),
+        });
+    }
+    prepare_latest(&dir, config, sessions, &check, metadata(config, "latest"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const DEVICE: &str = "123e4567-e89b-42d3-a456-426614174001";
+    #[test]
+    fn curated_node_requirements_and_exact_assets() {
+        for v in ["v20.19.0", "v22.12.0", "v24.22.3"] {
+            assert!(compatible_node(v));
+        }
+        for v in ["v20.18.9", "v21.9.0", "v22.11.9", "v24.0.0-pre", "24.0.0"] {
+            assert!(!compatible_node(v));
+        }
+        let hash = "a".repeat(64);
+        let sums = format!(
+            "{hash}  node-v24.22.3-linux-x64.tar.gz\n{hash}  node-v24.22.3-darwin-x64.tar.gz\n"
+        );
+        assert_eq!(node_asset(&sums, "linux-x64.tar.gz").unwrap().0, "24.22.3");
+        assert!(node_asset(&format!("{sums}{sums}"), "linux-x64.tar.gz").is_err());
+        assert!(node_asset(&sums, "win-x64.zip").is_err());
+        assert!(curated("arbitrary-package").is_none());
+    }
+    #[test]
+    fn owner_enablement_is_device_and_package_bound_and_default_disabled() {
+        if ordinary_account().is_err() {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        let root = fs::canonicalize(temp.path()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        #[cfg(windows)]
+        let root = temp.path().to_path_buf();
+        #[cfg(windows)]
+        crate::seal_new_windows_private_directory(&root).unwrap();
+        assert!(!is_enabled(&root, DEVICE, CHROME_DEVTOOLS));
+        assert!(!root.join("builtin-mcp").exists());
+        write_consent(&root, DEVICE, CHROME_DEVTOOLS).unwrap();
+        assert!(is_enabled(&root, DEVICE, CHROME_DEVTOOLS));
+        let original_generation = consent_generation(&root, DEVICE, CHROME_DEVTOOLS).unwrap();
+        assert!(!is_enabled(
+            &root,
+            "123e4567-e89b-42d3-a456-426614174002",
+            CHROME_DEVTOOLS
+        ));
+        assert!(!package_dir(&root, CHROME_DEVTOOLS)
+            .join("active.json")
+            .exists());
+        let retained = package_dir(&root, CHROME_DEVTOOLS).join("retained");
+        fs::write(&retained, b"package").unwrap();
+        disable(
+            &root,
+            "123e4567-e89b-42d3-a456-426614174002",
+            CHROME_DEVTOOLS.id,
+        )
+        .unwrap();
+        assert!(is_enabled(&root, DEVICE, CHROME_DEVTOOLS));
+        disable(&root, DEVICE, CHROME_DEVTOOLS.id).unwrap();
+        disable(&root, DEVICE, CHROME_DEVTOOLS.id).unwrap();
+        assert!(!is_enabled(&root, DEVICE, CHROME_DEVTOOLS));
+        assert_eq!(fs::read(retained).unwrap(), b"package");
+        write_consent(&root, DEVICE, CHROME_DEVTOOLS).unwrap();
+        assert_ne!(
+            consent_generation(&root, DEVICE, CHROME_DEVTOOLS).unwrap(),
+            original_generation
+        );
+    }
+    #[cfg(target_os = "linux")]
+    fn sessions() -> ManagedSessions {
+        ManagedSessions::new(
+            Path::new(&std::env::var("RCA_NATIVE_SUPERVISOR_BIN").unwrap()),
+            Path::new("/bin/sh"),
+            Duration::from_secs(180),
+        )
+        .unwrap()
+    }
+    #[test]
+    fn preparation_lock_excludes_overlapping_installers_and_releases() {
+        if ordinary_account().is_err() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        #[cfg(windows)]
+        let root = tmp.path().to_path_buf();
+        #[cfg(windows)]
+        crate::seal_new_windows_private_directory(&root).unwrap();
+        let first = installation_lock(&root).unwrap();
+        assert!(matches!(installation_lock(&root), Err(InstallError::Busy)));
+        drop(first);
+        let _next = installation_lock(&root).unwrap();
+        let stage = root.join(random_name(".node-").unwrap());
+        private_directory(&stage).unwrap();
+        fs::write(stage.join("incomplete"), b"partial archive").unwrap();
+        let published = root.join("node-24.22.3");
+        private_directory(&published).unwrap();
+        clean_node_stages(&root, &|| true).unwrap();
+        assert!(!stage.exists());
+        assert!(published.exists());
+    }
+
+    // The child harness performs a real official npm update and pauses at the
+    // existing cancellation check while its managed install process is active.
+    // Only this disposable test harness receives SIGKILL.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "child harness for abrupt_install_restart only"]
+    fn abrupt_install_child() {
+        let Some(root) = std::env::var_os("RCA_CRASH_TEST_ROOT") else {
+            return;
+        };
+        let root = PathBuf::from(root);
+        let shared = root.join("builtin-mcp");
+        let dir = package_dir(&root, CHROME_DEVTOOLS);
+        let sessions = sessions();
+        let _lock = installation_lock(&shared).unwrap();
+        let old: Installed = read_record(&dir.join("active.json")).unwrap().unwrap();
+        let check = || {
+            let candidate_exists = fs::read_dir(&dir).unwrap().flatten().any(|e| {
+                let n = e.file_name();
+                n.to_str()
+                    .is_some_and(|n| valid_slot(n) && n != old.current.directory)
+            });
+            if candidate_exists
+                && sessions
+                    .list()
+                    .iter()
+                    .any(|s| s.state == SessionState::Running)
+            {
+                fs::write(root.join("crash-ready"), b"candidate active").unwrap();
+                loop {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+            true
+        };
+        let _ =
+            prepare_latest(&dir, CHROME, &sessions, &check, metadata(CHROME, "latest")).unwrap();
+        panic!("did not interrupt update");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires disposable ordinary-user Linux runner, official npm, Chrome and supervisor"]
+    fn abrupt_install_restart() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::{Command, Stdio};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        write_consent(&root, DEVICE, CHROME_DEVTOOLS).unwrap();
+        let dir = package_dir(&root, CHROME_DEVTOOLS);
+        let initial = sessions();
+        let prior =
+            prepare_latest(&dir, CHROME, &initial, &|| true, metadata(CHROME, "1.13.0")).unwrap();
+        let before = fs::read(dir.join("active.json")).unwrap();
+        let stage = root
+            .join("builtin-mcp")
+            .join(random_name(".node-").unwrap());
+        private_directory(&stage).unwrap();
+        fs::write(stage.join("partial-archive"), b"partial").unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "builtin_install::tests::abrupt_install_child",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("RCA_CRASH_TEST_ROOT", &root)
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(45);
+        let ready = loop {
+            if root.join("crash-ready").exists() {
+                break true;
+            }
+            if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let busy = matches!(
+            installation_lock(&root.join("builtin-mcp")),
+            Err(InstallError::Busy)
+        );
+        let _ = child.kill();
+        let exit = child.wait().unwrap();
+        assert!(ready, "update did not reach active managed command");
+        assert!(busy, "concurrent preparation must reject");
+        assert!(!exit.success());
+        assert_eq!(fs::read(dir.join("active.json")).unwrap(), before);
+        // The supervisor owns the process group and observes control-pipe HUP.
+        // Verify actual owned command disappearance before recovery.
+        let limit = Instant::now() + Duration::from_secs(8);
+        loop {
+            let ps = Command::new("ps")
+                .args(["-eo", "stat,args"])
+                .output()
+                .unwrap();
+            let live = String::from_utf8_lossy(&ps.stdout).lines().any(|line| {
+                line.contains(root.to_str().unwrap()) && !line.trim_start().starts_with('Z')
+            });
+            if !live {
+                break;
+            }
+            assert!(
+                Instant::now() < limit,
+                "interrupted install left live process"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let restarted = sessions();
+        let shared = root.join("builtin-mcp");
+        let lock = installation_lock(&shared).unwrap();
+        clean_node_stages(&shared, &|| true).unwrap();
+        let recovered = prepare_latest(
+            &dir,
+            CHROME,
+            &restarted,
+            &|| true,
+            Err(InstallError::Metadata),
+        )
+        .unwrap();
+        assert_eq!(recovered.version, prior.version);
+        assert_eq!(fs::read(dir.join("active.json")).unwrap(), before);
+        assert!(!stage.exists());
+        assert_eq!(
+            fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .filter(|e| e.file_name().to_str().is_some_and(valid_slot))
+                .count(),
+            1
+        );
+        let installed: Installed = read_record(&dir.join("active.json")).unwrap().unwrap();
+        probe(&dir, CHROME, &installed.current, &restarted, &|| true).unwrap();
+        drop(lock);
+        println!("SIGKILL during actual managed npm update: old pointer intact, process cleaned, lock released, package and Node stages recovered, old tool usable");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires independently built native supervisor"]
+    fn failed_install_command_retains_existing_managed_diagnostics() {
+        let sessions = sessions();
+        let failed = run(
+            &sessions,
+            "printf 'diagnostic-fixture'; exit 7",
+            &|| true,
+            InstallError::Package,
+        )
+        .unwrap_err();
+        let InstallError::CommandFailed {
+            phase,
+            exit_code,
+            session_id,
+            ..
+        } = failed
+        else {
+            panic!("missing command failure diagnosis");
+        };
+        assert_eq!(phase, "npm installation");
+        assert_eq!(exit_code, Some(7));
+        let result = sessions
+            .read_output(&session_id, 0, 65536)
+            .unwrap()
+            .unwrap();
+        assert!(result.page.output.contains("diagnostic-fixture"));
+        assert!(matches!(
+            sessions.get(&session_id).unwrap().state,
+            SessionState::Completed | SessionState::Failed
+        ));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires disposable ordinary-user Linux runner, official npm and Chrome"]
+    fn real_install_upgrade_and_offline_or_bad_candidate_fallback() {
+        ordinary_account().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(temp.path()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let sessions = sessions();
+        assert!(matches!(
+            prepare(&root, DEVICE, CHROME_DEVTOOLS.id, &sessions, || true),
+            Err(InstallError::NotEnabled)
+        ));
+        assert!(!root.join("builtin-mcp").exists());
+        write_consent(&root, DEVICE, CHROME_DEVTOOLS).unwrap();
+        let dir = package_dir(&root, CHROME_DEVTOOLS);
+        let prior = prepare_latest(
+            &dir,
+            CHROME,
+            &sessions,
+            &|| true,
+            metadata(CHROME, "1.13.0"),
+        )
+        .unwrap();
+        assert_eq!(prior.version, "1.13.0");
+        let previous: Installed = read_record(&dir.join("active.json")).unwrap().unwrap();
+        assert!(!dir
+            .join(&previous.current.directory)
+            .join("npm-cache")
+            .exists());
+        let newer = prepare(&root, DEVICE, CHROME_DEVTOOLS.id, &sessions, || true).unwrap();
+        assert_ne!(newer.version, prior.version);
+        let good: Installed = read_record(&dir.join("active.json")).unwrap().unwrap();
+        assert_eq!(
+            good.previous.as_ref().unwrap().directory,
+            previous.current.directory
+        );
+        assert!(dir.join(&previous.current.directory).exists());
+        assert!(!dir.join(&good.current.directory).join("npm-cache").exists());
+        let offline = prepare_latest(
+            &dir,
+            CHROME,
+            &sessions,
+            &|| true,
+            Err(InstallError::Metadata),
+        )
+        .unwrap();
+        assert_eq!(offline.version, newer.version);
+        assert!(offline.fallback.is_some());
+        let mut wrong = metadata(CHROME, "latest").unwrap();
+        use base64::Engine;
+        wrong.dist.integrity = format!(
+            "sha512-{}",
+            base64::engine::general_purpose::STANDARD.encode([0u8; 64])
+        );
+        let failed = prepare_latest(&dir, CHROME, &sessions, &|| true, Ok(wrong)).unwrap();
+        assert_eq!(failed.version, newer.version);
+        assert!(failed.fallback.as_deref().unwrap().contains("integrity"));
+        let after: Installed = read_record(&dir.join("active.json")).unwrap().unwrap();
+        assert_eq!(good.current.directory, after.current.directory);
+        assert_eq!(
+            good.previous.unwrap().directory,
+            after.previous.as_ref().unwrap().directory
+        );
+        assert!(matches!(
+            prepare(&root, DEVICE, CHROME_DEVTOOLS.id, &sessions, || false),
+            Err(InstallError::Cancelled)
+        ));
+        probe(&dir, CHROME, &after.current, &sessions, &|| true).unwrap();
+
+        // An interruption before publication cannot select the new slot.
+        let abandoned = dir.join(random_name("package-").unwrap());
+        private_directory(&abandoned).unwrap();
+        fs::write(abandoned.join("partial"), b"incomplete").unwrap();
+        let unrelated = dir.join("unrelated");
+        private_directory(&unrelated).unwrap();
+        let recovered = prepare_latest(
+            &dir,
+            CHROME,
+            &sessions,
+            &|| true,
+            Err(InstallError::Metadata),
+        )
+        .unwrap();
+        assert_eq!(recovered.slot, after.current.directory);
+        assert!(!abandoned.exists());
+        assert!(unrelated.exists());
+        assert!(dir
+            .join(&after.previous.as_ref().unwrap().directory)
+            .exists());
+
+        // Only the selected, explicitly incompatible slot is rejected.
+        startup_fallback(&root, DEVICE, CHROME_DEVTOOLS.id, "wrong-slot", true).unwrap();
+        assert!(
+            !read_record::<Installed>(&dir.join("active.json"))
+                .unwrap()
+                .unwrap()
+                .current
+                .incompatible
+        );
+        startup_fallback(&root, DEVICE, CHROME_DEVTOOLS.id, &recovered.slot, true).unwrap();
+        let fallback = prepare(&root, DEVICE, CHROME_DEVTOOLS.id, &sessions, || true).unwrap();
+        assert_eq!(fallback.version, prior.version);
+        assert!(fallback.fallback.is_some());
+        let recorded = read_record::<Installed>(&dir.join("active.json"))
+            .unwrap()
+            .unwrap();
+        assert!(recorded.current.incompatible);
+        assert_eq!(fallback.slot, recorded.previous.as_ref().unwrap().directory);
+        probe(
+            &dir,
+            CHROME,
+            recorded.previous.as_ref().unwrap(),
+            &sessions,
+            &|| true,
+        )
+        .unwrap();
+        println!(
+            "abandoned package recovered and rejected startup candidate rolls back on fresh start"
+        );
+        // A deliberately incompatible executable in this disposable verified
+        // package exercises actual protocol stderr collection and local recovery.
+        let previous_slot = recorded.previous.as_ref().unwrap();
+        let script = entry(&dir, CHROME, previous_slot).unwrap();
+        fs::write(&script,br#"process.stderr.write('fixture-private-diagnostic');
+process.stdin.once('data', () => {
+  setTimeout(() => process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:1,result:{protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'wrong-server'}}})+'\n'), 100);
+});
+process.stdin.resume();
+"#).unwrap();
+        let error = probe(&dir, CHROME, previous_slot, &sessions, &|| true).unwrap_err();
+        assert!(!error.to_string().contains("fixture-private-diagnostic"));
+        assert!(error.to_string().contains("initialization"));
+        let diagnostic = dir.join("last-diagnostic.json");
+        private_path(&diagnostic, false).unwrap();
+        let value: Value = serde_json::from_slice(&fs::read(diagnostic).unwrap()).unwrap();
+        assert_eq!(value["stage"], "candidate probe");
+        let raw = base64::engine::general_purpose::STANDARD
+            .decode(value["stderr_base64"].as_str().unwrap())
+            .unwrap();
+        assert!(String::from_utf8_lossy(&raw).contains("fixture-private-diagnostic"));
+        println!("private protocol diagnostic recovered from failed owned child; safe error contains no raw stderr");
+
+        assert_eq!(
+            sessions.stop_all(Duration::from_secs(5)),
+            crate::linux_supervisor::CleanupState::Confirmed
+        );
+        println!(
+            "real package switch {} -> {}; offline and failed integrity preserve active slot",
+            prior.version, newer.version
+        );
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires disposable Linux runner and official Node archive download"]
+    fn real_managed_node_download_and_reuse() {
+        ordinary_account().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(temp.path()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let sessions = sessions();
+        let first = download_node(&root, CHROME, &sessions, &|| true).unwrap();
+        assert!(first.node.starts_with(&root));
+        assert!(first
+            .compatible(&root, CHROME, &sessions, &|| true)
+            .unwrap());
+        let second = download_node(&root, CHROME, &sessions, &|| true).unwrap();
+        assert_eq!(first.node, second.node);
+        assert_eq!(
+            sessions.stop_all(Duration::from_secs(5)),
+            crate::linux_supervisor::CleanupState::Confirmed
+        );
+        println!("official managed Node archive installed and reused");
+    }
+}

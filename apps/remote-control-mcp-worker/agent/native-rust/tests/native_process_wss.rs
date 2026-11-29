@@ -160,6 +160,17 @@ fn signed_managed_process_start_input_read_receipt_and_revoke() {
         let _stop_on_panic = StopOnPanic(Arc::clone(&server_stop));
         let mut socket = signed_socket(listener);
         common::receive_device_info(&mut socket, true);
+        assert_eq!(
+            reply(
+                &mut socket,
+                operation(
+                    "mcp-disabled",
+                    "mcp_start",
+                    json!({"mcp_id":"chrome_devtools"})
+                )
+            )["result"]["status"],
+            "unavailable"
+        );
         let args = json!({"command":"IFS= read -r v; printf '%s' \"$v\"","timeout_ms":0});
         let first = reply(
             &mut socket,
@@ -1069,4 +1080,372 @@ fn darwin_service_binds_live_connection_evidence_to_native_generation() {
             format!("{DEVICE_ID}\n")
         );
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires disposable Linux runner and real native supervisor"]
+fn signed_builtin_mcp_calls_settle_effect_receipts_and_page_native_results() {
+    use rca_native_agent::builtin_mcp::{BuiltinMcp, BuiltinMcpLaunch, CHROME_DEVTOOLS};
+    use rca_native_agent::native_file::{
+        run_native_managed_session_with_builtin_mcp, BuiltinMcpRuntimeOptions,
+    };
+    const OTHER: BuiltinMcp = BuiltinMcp {
+        id: "fixture_other",
+        server_name: "other_server",
+        npm_package: "fixture-only",
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let receipt_dir = root.path().join("receipts");
+    let fixture = root.path().join("fixture.py");
+    std::fs::write(&fixture, r#"
+import json,sys,time
+count=0
+for line in sys.stdin:
+    m=json.loads(line)
+    if 'id' not in m: continue
+    method=m['method']
+    if method=='initialize':
+        result={'protocolVersion':'2025-11-25','capabilities':{'tools':{}},'serverInfo':{'name':sys.argv[1],'version':'fixture'}}
+    elif method=='tools/list':
+        result={'tools':[{'name':'take_screenshot','inputSchema':{'type':'object'}},{'name':'list_pages','inputSchema':{'type':'object'}},{'name':'rpc_error','inputSchema':{'type':'object'}}]}
+    elif method=='tools/call':
+        if m['params']['name']=='rpc_error':
+            print(json.dumps({'jsonrpc':'2.0','id':m['id'],'error':{'code':-32603,'message':'fixture upstream error','data':{'cause':'fixture'}}}),flush=True)
+            continue
+        count+=1
+        if m['params']['name']=='list_pages':
+            from pathlib import Path
+            Path(__file__).with_suffix('.dispatched').write_text('sent')
+            time.sleep(30)
+        time.sleep(1.2)
+        result={'content':[{'type':'text','text':'中😀' * 20000},{'type':'image','mimeType':'image/png','data':'iVBORw0KGgo='}],'structuredContent':{'callCount':count,'server':sys.argv[1]}}
+    else: raise RuntimeError(method)
+    print(json.dumps({'jsonrpc':'2.0','id':m['id'],'result':result},ensure_ascii=False),flush=True)
+"#).unwrap();
+    let launch = |builtin: BuiltinMcp| BuiltinMcpLaunch::Fixture {
+        builtin,
+        command: format!(
+            "exec python3 -u '{}' '{}'",
+            fixture.display(),
+            builtin.server_name
+        ),
+    };
+    let launches = vec![launch(CHROME_DEVTOOLS), launch(OTHER)];
+    let dispatched = fixture.with_extension("dispatched");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}/", listener.local_addr().unwrap());
+    let stop = Arc::new(AtomicBool::new(false));
+    let server_stop = Arc::clone(&stop);
+    let registry = managed();
+    let busy: Vec<_> = (0..10)
+        .map(|_| registry.start("sleep 30").unwrap().session_id)
+        .collect();
+    let server_registry = Arc::clone(&registry);
+    let server = thread::spawn(move || {
+        use base64::Engine;
+        let _stop_on_panic = StopOnPanic(Arc::clone(&server_stop));
+        let mut socket = signed_socket(listener);
+        common::receive_device_info(&mut socket, true);
+        let wait = |socket: &mut WebSocket<TcpStream>, id: &str| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let result = reply(
+                    socket,
+                    operation(id, "get_operation_status", json!({"operation_id":id})),
+                );
+                let state = result["result"]["status"].as_str().unwrap();
+                if !matches!(state, "running" | "admitted") {
+                    return result["result"].clone();
+                }
+                assert!(Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let payload = |socket: &mut WebSocket<TcpStream>, id: &str| {
+            let mut result = Vec::new();
+            loop {
+                let frame = read(
+                    socket,
+                    "mcp_result",
+                    json!({"operation_id":id,"offset":result.len()}),
+                );
+                assert_eq!(frame["status"], "completed");
+                let page: Value = serde_json::from_str(frame["text"].as_str().unwrap()).unwrap();
+                assert_eq!(page["status"], "available");
+                assert_eq!(page["offset"], result.len());
+                result.extend(
+                    base64::engine::general_purpose::STANDARD
+                        .decode(page["data"].as_str().unwrap())
+                        .unwrap(),
+                );
+                assert_eq!(page["next_offset"], result.len());
+                if page["eof"] == true {
+                    break;
+                }
+            }
+            serde_json::from_slice::<Value>(&result).unwrap()
+        };
+        assert_eq!(
+            reply(
+                &mut socket,
+                operation("mcp-unlisted", "mcp_start", json!({"mcp_id":"not-curated"}))
+            )["result"]["status"],
+            "unavailable"
+        );
+        // Capacity rejection is known to precede OS launch. The same
+        // receipt must not dispatch again, but a fresh intent can recover.
+        let start_args = json!({"mcp_id":CHROME_DEVTOOLS.id});
+        let blocked = reply(
+            &mut socket,
+            operation("mcp-capacity", "mcp_start", start_args.clone()),
+        );
+        assert_eq!(blocked["result"]["status"], "failed");
+        assert_eq!(
+            blocked["result"]["receipt"]["safe_result_summary"],
+            "MCP launch rejected: session capacity exhausted."
+        );
+        assert!(server_registry.request_stop(&busy[0]));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while server_registry.get(&busy[0]).is_some_and(|s| {
+            matches!(
+                s.state,
+                rca_native_agent::linux_managed::SessionState::Running
+            )
+        }) {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            reply(
+                &mut socket,
+                operation("mcp-capacity", "mcp_start", start_args)
+            )["result"]["status"],
+            "failed"
+        );
+        for id in &busy[1..] {
+            assert!(server_registry.request_stop(id));
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while busy.iter().any(|id| {
+            server_registry.get(id).is_some_and(|s| {
+                matches!(
+                    s.state,
+                    rca_native_agent::linux_managed::SessionState::Running
+                )
+            })
+        }) {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(20));
+        }
+        let start = reply(
+            &mut socket,
+            operation(
+                "mcp-start",
+                "mcp_start",
+                json!({"mcp_id":"chrome_devtools"}),
+            ),
+        );
+        assert_eq!(start["result"]["status"], "running");
+        let start = wait(&mut socket, "mcp-start");
+        assert_eq!(start["status"], "completed");
+        let catalog = payload(&mut socket, "mcp-start");
+        let instance = catalog["instance_id"].as_str().unwrap();
+        assert_eq!(catalog["tools"].as_array().unwrap().len(), 3);
+        assert_eq!(catalog["mcp_id"], CHROME_DEVTOOLS.id);
+        assert_eq!(catalog["serverInfo"]["name"], CHROME_DEVTOOLS.server_name);
+        assert_eq!(
+            reply(
+                &mut socket,
+                operation("other-start", "mcp_start", json!({"mcp_id":OTHER.id}))
+            )["result"]["status"],
+            "running"
+        );
+        assert_eq!(wait(&mut socket, "other-start")["status"], "completed");
+        let other_catalog = payload(&mut socket, "other-start");
+        let other_instance = other_catalog["instance_id"].as_str().unwrap();
+        assert_ne!(other_instance, instance);
+        assert_eq!(other_catalog["mcp_id"], OTHER.id);
+        assert_eq!(other_catalog["serverInfo"]["name"], OTHER.server_name);
+        assert_eq!(other_catalog["tools"], catalog["tools"]);
+        assert_eq!(
+            reply(
+                &mut socket,
+                operation("mcp-start", "mcp_start", json!({"mcp_id":OTHER.id}))
+            )["result"]["status"],
+            "conflict"
+        );
+        assert_eq!(
+            reply(
+                &mut socket,
+                operation(
+                    "wrong-instance",
+                    "mcp_call",
+                    json!({"mcp_id":OTHER.id,"instance_id":instance,"name":"take_screenshot","arguments":{}})
+                )
+            )["result"]["status"],
+            "unavailable"
+        );
+
+        let args = json!({"mcp_id":"chrome_devtools","instance_id":instance,"name":"take_screenshot","arguments":{}});
+        let first = reply(&mut socket, operation("mcp-call", "mcp_call", args.clone()));
+        assert_eq!(first["result"]["status"], "running");
+        // A slow browser call must not block the shared executor.
+        let shell_start = Instant::now();
+        assert_eq!(
+            read(&mut socket, "list_sessions", json!({}))["status"],
+            "completed"
+        );
+        assert!(shell_start.elapsed() < Duration::from_millis(900));
+        assert_eq!(
+            reply(&mut socket, operation("mcp-call", "mcp_call", args.clone()))["result"]["status"],
+            "running"
+        );
+        assert_eq!(wait(&mut socket, "mcp-call")["status"], "completed");
+        let result = payload(&mut socket, "mcp-call");
+        assert_eq!(result["structuredContent"]["callCount"], 1);
+        assert_eq!(result["content"][0]["text"], "中😀".repeat(20000));
+        assert_eq!(result["content"][1]["type"], "image");
+        assert_eq!(
+            reply(&mut socket, operation("mcp-call", "mcp_call", args))["result"]["status"],
+            "completed"
+        );
+        assert_eq!(
+            reply(
+                &mut socket,
+                operation(
+                    "mcp-call",
+                    "mcp_call",
+                    json!({"mcp_id":"chrome_devtools","instance_id":instance,"name":"list_pages","arguments":{}})
+                )
+            )["result"]["status"],
+            "conflict"
+        );
+        assert_eq!(payload(&mut socket, "mcp-call"), result);
+        assert_eq!(
+            result["structuredContent"]["server"],
+            CHROME_DEVTOOLS.server_name
+        );
+        let other_args = json!({"mcp_id":OTHER.id,"instance_id":other_instance,"name":"take_screenshot","arguments":{}});
+        assert_eq!(
+            reply(
+                &mut socket,
+                operation("mcp-call", "mcp_call", other_args.clone())
+            )["result"]["status"],
+            "conflict"
+        );
+        assert_eq!(
+            reply(&mut socket, operation("other-call", "mcp_call", other_args))["result"]["status"],
+            "running"
+        );
+        assert_eq!(wait(&mut socket, "other-call")["status"], "completed");
+        let other_result = payload(&mut socket, "other-call");
+        assert_eq!(other_result["structuredContent"]["callCount"], 1);
+        assert_eq!(
+            other_result["structuredContent"]["server"],
+            OTHER.server_name
+        );
+        assert_eq!(other_result["content"], result["content"]);
+        assert_eq!(payload(&mut socket, "mcp-call"), result);
+
+        let rejected = reply(
+            &mut socket,
+            operation(
+                "mcp-missing-tool",
+                "mcp_call",
+                json!({"mcp_id":CHROME_DEVTOOLS.id,"instance_id":instance,"name":"not_listed","arguments":{}}),
+            ),
+        );
+        assert_eq!(rejected["result"]["status"], "running");
+        let rejected = wait(&mut socket, "mcp-missing-tool");
+        assert_eq!(rejected["status"], "failed");
+        assert_eq!(
+            rejected["receipt"]["safe_result_summary"],
+            "Tool not in current MCP catalog."
+        );
+        let rpc_args = json!({"mcp_id":CHROME_DEVTOOLS.id,"instance_id":instance,"name":"rpc_error","arguments":{}});
+        assert_eq!(
+            reply(
+                &mut socket,
+                operation("mcp-rpc-error", "mcp_call", rpc_args.clone())
+            )["result"]["status"],
+            "running"
+        );
+        let rpc = wait(&mut socket, "mcp-rpc-error");
+        assert_eq!(rpc["status"], "unknown");
+        assert_eq!(
+            rpc["receipt"]["safe_result_summary"],
+            "Upstream MCP returned a JSON-RPC error; effect unconfirmed."
+        );
+        assert_eq!(
+            payload(&mut socket, "mcp-rpc-error"),
+            json!({"rpc_error":{"code":-32603,"message":"fixture upstream error","data":{"cause":"fixture"}}})
+        );
+        assert_eq!(
+            reply(
+                &mut socket,
+                operation("mcp-rpc-error", "mcp_call", rpc_args)
+            )["result"]["status"],
+            "unknown"
+        );
+        let refresh = reply(
+            &mut socket,
+            operation(
+                "mcp-refresh",
+                "mcp_start",
+                json!({"mcp_id":"chrome_devtools"}),
+            ),
+        );
+        assert_eq!(refresh["result"]["status"], "running");
+        assert_eq!(wait(&mut socket, "mcp-refresh")["status"], "completed");
+        assert_eq!(payload(&mut socket, "mcp-refresh"), catalog);
+
+        let next = reply(
+            &mut socket,
+            operation(
+                "mcp-interrupted",
+                "mcp_call",
+                json!({"mcp_id":"chrome_devtools","instance_id":instance,"name":"list_pages","arguments":{}}),
+            ),
+        );
+        assert_eq!(next["result"]["status"], "running");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !dispatched.exists() {
+            assert!(Instant::now() < deadline, "upstream call not dispatched");
+            thread::sleep(Duration::from_millis(10));
+        }
+        let revoke = reply(
+            &mut socket,
+            json!({"kind":"revoke_cleanup","request_id":"cccccccc-cccc-cccc-cccc-cccccccccccc"})
+                .to_string(),
+        );
+        assert_eq!(revoke["status"], "confirmed");
+    });
+    let agent = run_native_managed_session_with_builtin_mcp(
+        &endpoint,
+        &common::test_pem(),
+        DEVICE_ID,
+        &receipt_dir,
+        registry,
+        &stop,
+        BuiltinMcpRuntimeOptions {
+            timing: HeartbeatTiming::default(),
+            launches,
+        },
+    );
+    server.join().unwrap();
+    assert!(
+        matches!(agent, Err(NativeFileError::Session(SessionError::Policy))),
+        "{agent:?}"
+    );
+    let receipts = ReceiptStore::open(&receipt_dir).unwrap();
+    assert_eq!(
+        receipts.get("mcp-call").unwrap().unwrap().state,
+        "completed"
+    );
+    assert_eq!(
+        receipts.get("mcp-interrupted").unwrap().unwrap().state,
+        "unknown"
+    );
 }
