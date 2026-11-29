@@ -1,4 +1,5 @@
-use rca_native_agent::chrome_devtools_mcp::{Client, Error};
+use rca_native_agent::builtin_mcp::{BuiltinMcp, CHROME_DEVTOOLS};
+use rca_native_agent::mcp_client::{Client, Error};
 use serde_json::{json, Value};
 use std::io::Cursor;
 
@@ -37,7 +38,7 @@ fn discovers_full_schema_and_preserves_native_result() {
     let expected = json!({"content":[{"type":"text","text":"screenshot"},{"type":"image","mimeType":"image/png","data":"iVBORw0KGgo="},{"type":"resource_link","uri":"file:///trace.json","name":"Trace"}],"structuredContent":{"pageId":1,"nested":[true,null]},"isError":false});
     let mut sent = Vec::new();
     {
-        let mut client=Client::connect(wire(&[
+        let mut client=Client::connect(CHROME_DEVTOOLS, wire(&[
             init(),
             json!({"jsonrpc":"2.0","id":2,"result":{"tools":[tool()],"nextCursor":"opaque"}}),
             json!({"jsonrpc":"2.0","id":3,"result":{"tools":[{"name":"list_pages","inputSchema":{"type":"object"}}]}}),
@@ -73,6 +74,7 @@ fn upstream_tool_error_is_not_a_transport_failure() {
     let expected = json!({"content":[{"type":"text","text":"invalid pageId"}],"isError":true});
     let mut sent = Vec::new();
     let mut client = Client::connect(
+        CHROME_DEVTOOLS,
         wire(&[
             init(),
             json!({"jsonrpc":"2.0","id":2,"result":{"tools":[tool()]}}),
@@ -104,6 +106,7 @@ fn uncertain_response_poisoned_connection_does_not_dispatch_again() {
     let mut sent = Vec::new();
     {
         let mut client = Client::connect(
+            CHROME_DEVTOOLS,
             wire(&[
                 init(),
                 json!({"jsonrpc":"2.0","id":2,"result":{"tools":[tool()]}}),
@@ -136,6 +139,7 @@ fn uncertain_response_poisoned_connection_does_not_dispatch_again() {
 fn failed_discovery_cannot_leave_a_stale_catalog() {
     let mut sent = Vec::new();
     let mut client = Client::connect(
+        CHROME_DEVTOOLS,
         wire(&[
             init(),
             json!({"jsonrpc":"2.0","id":2,"result":{"tools":[tool()]}}),
@@ -156,6 +160,7 @@ fn failed_discovery_cannot_leave_a_stale_catalog() {
 fn catalog_changed_during_listing_is_not_published() {
     let mut sent = Vec::new();
     let mut client = Client::connect(
+        CHROME_DEVTOOLS,
         wire(&[
             init(),
             json!({"jsonrpc":"2.0","id":2,"result":{"tools":[tool()],"nextCursor":"next"}}),
@@ -176,7 +181,7 @@ fn catalog_changed_during_listing_is_not_published() {
 
 #[test]
 fn recorded_call_returns_native_result_and_never_replays_after_restart() {
-    use rca_native_agent::chrome_devtools_mcp::RecordedCall;
+    use rca_native_agent::mcp_client::RecordedCall;
     use rca_native_agent::receipts::ReceiptStore;
     let tmp = receipt_root();
     let dir = tmp.path().join("receipts");
@@ -187,6 +192,7 @@ fn recorded_call_returns_native_result_and_never_replays_after_restart() {
     let mut sent = Vec::new();
     {
         let mut client = Client::connect(
+            CHROME_DEVTOOLS,
             wire(&[
                 init(),
                 json!({"jsonrpc":"2.0","id":2,"result":{"tools":[tool()]}}),
@@ -246,6 +252,7 @@ fn recorded_call_returns_native_result_and_never_replays_after_restart() {
     let mut sent = Vec::new();
     {
         let mut client = Client::connect(
+            CHROME_DEVTOOLS,
             wire(&[
                 init(),
                 json!({"jsonrpc":"2.0","id":2,"result":{"tools":[tool()]}}),
@@ -276,7 +283,7 @@ fn recorded_call_returns_native_result_and_never_replays_after_restart() {
 
 #[test]
 fn lost_upstream_response_remains_unknown_and_is_never_redispatched() {
-    use rca_native_agent::chrome_devtools_mcp::RecordedCall;
+    use rca_native_agent::mcp_client::RecordedCall;
     use rca_native_agent::receipts::ReceiptStore;
     let tmp = receipt_root();
     let dir = tmp.path().join("receipts");
@@ -286,6 +293,7 @@ fn lost_upstream_response_remains_unknown_and_is_never_redispatched() {
     let args = json!({"pageId":1});
     {
         let mut client = Client::connect(
+            CHROME_DEVTOOLS,
             wire(&[
                 init(),
                 json!({"jsonrpc":"2.0","id":2,"result":{"tools":[tool()]}}),
@@ -311,6 +319,7 @@ fn lost_upstream_response_remains_unknown_and_is_never_redispatched() {
     let mut sent = Vec::new();
     {
         let mut client = Client::connect(
+            CHROME_DEVTOOLS,
             wire(&[
                 init(),
                 json!({"jsonrpc":"2.0","id":2,"result":{"tools":[tool()]}}),
@@ -328,7 +337,7 @@ fn lost_upstream_response_remains_unknown_and_is_never_redispatched() {
 
 #[test]
 fn revoked_lease_prevents_dispatch_and_tool_error_preserves_actual_response() {
-    use rca_native_agent::chrome_devtools_mcp::RecordedCall;
+    use rca_native_agent::mcp_client::RecordedCall;
     use rca_native_agent::receipts::ReceiptStore;
     use std::cell::Cell;
     let tmp = receipt_root();
@@ -339,6 +348,7 @@ fn revoked_lease_prevents_dispatch_and_tool_error_preserves_actual_response() {
     let mut sent = Vec::new();
     {
         let mut client = Client::connect(
+            CHROME_DEVTOOLS,
             wire(&[
                 init(),
                 json!({"jsonrpc":"2.0","id":2,"result":{"tools":[tool()]}}),
@@ -413,12 +423,13 @@ fn revoked_lease_prevents_dispatch_and_tool_error_preserves_actual_response() {
 
 #[test]
 fn malformed_tool_result_cannot_be_recorded_as_success() {
-    use rca_native_agent::chrome_devtools_mcp::RecordedCall;
+    use rca_native_agent::mcp_client::RecordedCall;
     use rca_native_agent::receipts::ReceiptStore;
     let tmp = receipt_root();
     let mut receipts = ReceiptStore::open(&tmp.path().join("receipts")).unwrap();
     let mut sent = Vec::new();
     let mut client = Client::connect(
+        CHROME_DEVTOOLS,
         wire(&[
             init(),
             json!({"jsonrpc":"2.0","id":2,"result":{"tools":[tool()]}}),
@@ -437,9 +448,9 @@ fn malformed_tool_result_cannot_be_recorded_as_success() {
 #[test]
 #[ignore = "requires disposable ordinary-user Ubuntu, Node, Chrome, npm access and native supervisor"]
 fn official_mcp_uses_owned_protocol_stream_and_effect_receipts() {
-    use rca_native_agent::chrome_devtools_mcp::RecordedCall;
     use rca_native_agent::linux_managed::LinuxManagedSessions;
     use rca_native_agent::linux_supervisor::CleanupState;
+    use rca_native_agent::mcp_client::RecordedCall;
     use rca_native_agent::receipts::ReceiptStore;
     use std::io::BufReader;
     use std::os::unix::fs::PermissionsExt;
@@ -464,14 +475,19 @@ fn official_mcp_uses_owned_protocol_stream_and_effect_receipts() {
     let quote = |value: &str| format!("'{}'", value.replace('\'', "'\\''"));
     let home = quote(home.to_str().unwrap());
     let path = quote(&std::env::var("PATH").unwrap());
-    let command = format!("exec env -i PATH={path} HOME={home} TMPDIR={home} npm_config_cache={home}/npm-cache npm_config_registry=https://registry.npmjs.org CI=1 npx -y chrome-devtools-mcp@1.14.0 --headless --isolated --no-usage-statistics --no-performance-crux");
+    let command = format!("exec env -i PATH={path} HOME={home} TMPDIR={home} npm_config_cache={home}/npm-cache npm_config_registry=https://registry.npmjs.org CI=1 npx -y {}@1.14.0 --headless --isolated --no-usage-statistics --no-performance-crux", CHROME_DEVTOOLS.npm_package);
     let mut receipts = ReceiptStore::open(&root.path().join("receipts")).unwrap();
     let (started, protocol) = registry
         .start_protocol(&command, Instant::now() + Duration::from_secs(60))
         .unwrap();
     let verified = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let deadline = protocol.deadline.clone();
-        let mut client = Client::connect(BufReader::new(protocol.reader), protocol.writer).unwrap();
+        let mut client = Client::connect(
+            CHROME_DEVTOOLS,
+            BufReader::new(protocol.reader),
+            protocol.writer,
+        )
+        .unwrap();
         deadline
             .set(Instant::now() + Duration::from_secs(10))
             .unwrap();
@@ -534,4 +550,40 @@ fn official_mcp_uses_owned_protocol_stream_and_effect_receipts() {
     if let Err(panic) = verified {
         std::panic::resume_unwind(panic);
     }
+}
+
+#[test]
+fn client_checks_configured_server_identity_without_chrome_dependency() {
+    const OTHER: BuiltinMcp = BuiltinMcp {
+        id: "other",
+        server_name: "fixture-other",
+        npm_package: "fixture-only",
+    };
+    let mut other = init();
+    other["result"]["serverInfo"]["name"] = json!(OTHER.server_name);
+    let mut sent = Vec::new();
+    assert!(matches!(
+        Client::connect(CHROME_DEVTOOLS, wire(&[other.clone()]), &mut sent),
+        Err(Error::Protocol)
+    ));
+    let mut sent = Vec::new();
+    let expected = json!({"content":[{"type":"resource_link","uri":"file:///data.json","name":"Data"}],"structuredContent":{"ok":true}});
+    let mut client = Client::connect(
+        OTHER,
+        wire(&[
+            other,
+            json!({"jsonrpc":"2.0","id":2,"result":{"tools":[tool()]}}),
+            json!({"jsonrpc":"2.0","id":3,"result":expected}),
+        ]),
+        &mut sent,
+    )
+    .unwrap();
+    assert_eq!(client.server_info()["name"], OTHER.server_name);
+    assert_eq!(client.list_tools().unwrap(), vec![tool()]);
+    assert_eq!(
+        client
+            .call_tool("take_screenshot", json!({"pageId":1}))
+            .unwrap(),
+        expected
+    );
 }

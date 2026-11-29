@@ -1,13 +1,14 @@
-//! Internal Chrome MCP dispatch. The existing Agent executor owns all receipts;
+//! Internal curated MCP dispatch. The existing Agent executor owns all receipts;
 //! an owned protocol task performs only bounded upstream I/O. No public tool
 //! exposure or remote-provided installation/launch command.
 #![cfg(any(target_os = "linux", target_os = "macos", windows))]
 
-use crate::chrome_devtools_mcp::{call_intent, call_outcome, Client, Error};
+use crate::builtin_mcp::{BuiltinMcp, BuiltinMcpLaunch};
 #[cfg(target_os = "macos")]
 use crate::darwin_managed::{DarwinManagedSessions as ManagedSessions, SessionState};
 #[cfg(target_os = "linux")]
 use crate::linux_managed::{LinuxManagedSessions as ManagedSessions, SessionState};
+use crate::mcp_client::{call_intent, call_outcome, Client, Error};
 use crate::protocol_io::{ProtocolDeadline, ProtocolReader, ProtocolWriter};
 use crate::receipts::{Admission, Receipt, ReceiptError, ReceiptStore};
 use crate::session::ExecutionLease;
@@ -23,9 +24,9 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-const START: &str = "chrome_devtools_start";
-const CALL: &str = "chrome_devtools_call";
-const RESULT: &str = "chrome_devtools_result";
+const START: &str = "mcp_start";
+const CALL: &str = "mcp_call";
+const RESULT: &str = "mcp_result";
 const PAGE_BYTES: usize = 32 * 1024;
 const RESULT_BYTES: usize = 3 * 1024 * 1024;
 const CACHE_BYTES: usize = 8 * 1024 * 1024;
@@ -38,10 +39,16 @@ pub(crate) fn valid_operation(tool: &str, args: &Value) -> bool {
     let Some(object) = args.as_object() else {
         return false;
     };
+    if !args["mcp_id"]
+        .as_str()
+        .is_some_and(crate::receipts::valid_id)
+    {
+        return false;
+    }
     match tool {
-        START => object.is_empty(),
+        START => object.len() == 1,
         CALL => {
-            object.len() == 3
+            object.len() == 4
                 && args["instance_id"]
                     .as_str()
                     .is_some_and(crate::identity::valid_device_id)
@@ -145,24 +152,24 @@ struct Pending {
     rx: Receiver<Finished>,
 }
 
-pub(crate) struct NativeMcp {
+struct McpInstance {
+    builtin: BuiltinMcp,
     sessions: Arc<ManagedSessions>,
     // Supplied by the local trusted caller, never from the signed WSS request.
     command: String,
     active: Option<Active>,
     pending: Option<Pending>,
-    results: Results,
     owned_instance: Option<String>,
     launch_uncertain: bool,
 }
-impl NativeMcp {
-    pub(crate) fn new(sessions: Arc<ManagedSessions>, command: String) -> Self {
+impl McpInstance {
+    fn new(sessions: Arc<ManagedSessions>, launch: BuiltinMcpLaunch) -> Self {
         Self {
             sessions,
-            command,
+            builtin: launch.builtin,
+            command: launch.command,
             active: None,
             pending: None,
-            results: Results::default(),
             owned_instance: None,
             launch_uncertain: false,
         }
@@ -194,8 +201,11 @@ impl NativeMcp {
         }
     }
 
-    pub(crate) fn reconcile(&mut self, receipts: &mut ReceiptStore) -> Result<(), ReceiptError> {
-        self.results.expire();
+    fn reconcile(
+        &mut self,
+        receipts: &mut ReceiptStore,
+        results: &mut Results,
+    ) -> Result<(), ReceiptError> {
         if self
             .active
             .as_ref()
@@ -245,7 +255,7 @@ impl NativeMcp {
             )
         };
         let retained = match finished.result {
-            Ok(result) => self.results.insert(&pending.id, result),
+            Ok(result) => results.insert(&pending.id, result),
             Err(_) => false,
         };
         if let Err(error) = receipts.update(
@@ -255,14 +265,14 @@ impl NativeMcp {
             Some(&pending.instance),
             no_effect,
         ) {
-            self.results.remove(&pending.id);
+            results.remove(&pending.id);
             self.stop_instance(&pending.instance);
             return Err(error.after_effect());
         }
         // A completed receipt is effect evidence, not a promise of retained
         // content. Read returns result_unavailable for missing/evicted content.
         if !retained {
-            self.results.remove(&pending.id);
+            results.remove(&pending.id);
         }
         self.active = finished
             .active
@@ -276,11 +286,12 @@ impl NativeMcp {
     pub(crate) fn settle_shutdown(
         &mut self,
         receipts: &mut ReceiptStore,
+        results: &mut Results,
     ) -> Result<(), ReceiptError> {
         self.cancel();
         let limit = Instant::now() + Duration::from_secs(2);
         while self.pending.is_some() && Instant::now() < limit {
-            self.reconcile(receipts)?;
+            self.reconcile(receipts, results)?;
             if self.pending.is_some() {
                 std::thread::sleep(Duration::from_millis(10));
             }
@@ -333,7 +344,6 @@ impl NativeMcp {
         lease: &ExecutionLease,
         reply_deadline: Instant,
     ) -> Result<Value, ReceiptError> {
-        self.reconcile(receipts)?;
         if !lease.is_active() || Instant::now() >= reply_deadline || !receipts.available() {
             return Ok(operation_result(id, "unavailable", None));
         }
@@ -366,6 +376,7 @@ impl NativeMcp {
                     false,
                 )?;
                 let owned_lease = lease.clone();
+                let builtin = self.builtin;
                 let (tx, rx) = mpsc::sync_channel(1);
                 let spawned=std::thread::Builder::new().name("rca-builtin-mcp-list".into()).spawn(move || {
                     let result=(|| {
@@ -373,7 +384,7 @@ impl NativeMcp {
                             return Err(Error::Unusable);
                         }
                         let tools=active.client.list_tools()?;
-                        Ok(json!({"instance_id":active.instance,"serverInfo":active.client.server_info(),"tools":tools}))
+                        Ok(json!({"mcp_id":builtin.id,"instance_id":active.instance,"serverInfo":active.client.server_info(),"tools":tools}))
                     })();
                     let keep=result.is_ok();
                     let _=tx.send(Finished{active:keep.then_some(active),result});
@@ -431,14 +442,15 @@ impl NativeMcp {
             };
             let (tx, rx) = mpsc::sync_channel(1);
             let owned_instance = instance.clone();
+            let builtin = self.builtin;
             let owned_lease = lease.clone();
             let spawned=std::thread::Builder::new().name("rca-builtin-mcp-start".into()).spawn(move || {
                 let finished=(|| {
                     let deadline=io.deadline;
                     if !owned_lease.is_active() { return Err(Error::Unusable); }
-                    let mut client=Client::connect(BufReader::new(io.reader),io.writer)?;
+                    let mut client=Client::connect(builtin,BufReader::new(io.reader),io.writer)?;
                     let tools=client.list_tools()?;
-                    let result=json!({"instance_id":owned_instance,"serverInfo":client.server_info(),"tools":tools});
+                    let result=json!({"mcp_id":builtin.id,"instance_id":owned_instance,"serverInfo":client.server_info(),"tools":tools});
                     Ok(Finished{active:Some(Active{instance:owned_instance,lease:owned_lease,deadline,client}),result:Ok(result)})
                 })().unwrap_or_else(|error| Finished{active:None,result:Err(error)});
                 let _=tx.send(finished);
@@ -482,7 +494,7 @@ impl NativeMcp {
             // Its original receipt remains available via get_operation_status.
             return Ok(operation_result(id, "unavailable", old.as_ref()));
         };
-        let intent = call_intent(instance, &server, name, &args["arguments"]);
+        let intent = call_intent(self.builtin.id, instance, &server, name, &args["arguments"]);
         if old.is_none() && self.pending.is_some() {
             return Ok(operation_result(id, "unavailable", None));
         }
@@ -550,7 +562,85 @@ impl NativeMcp {
         });
         Ok(operation_result(id, "running", Some(&r)))
     }
+}
 
+impl Drop for McpInstance {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+/// All curated entries share the same receipt owner and global result budget.
+/// Per-server state exists only to preserve the selected instance and its lease.
+pub(crate) struct NativeMcp {
+    instances: Vec<McpInstance>,
+    results: Results,
+}
+impl NativeMcp {
+    pub(crate) fn new(
+        sessions: Arc<ManagedSessions>,
+        launches: Vec<BuiltinMcpLaunch>,
+    ) -> Option<Self> {
+        let mut ids = std::collections::HashSet::new();
+        if launches.iter().any(|launch| {
+            !crate::receipts::valid_id(launch.builtin.id)
+                || launch.builtin.server_name.is_empty()
+                || !ids.insert(launch.builtin.id)
+        }) {
+            return None;
+        }
+        Some(Self {
+            instances: launches
+                .into_iter()
+                .map(|launch| McpInstance::new(Arc::clone(&sessions), launch))
+                .collect(),
+            results: Results::default(),
+        })
+    }
+    pub(crate) fn is_quiescent(&self) -> bool {
+        self.instances.iter().all(McpInstance::is_quiescent)
+    }
+    pub(crate) fn cancel(&mut self) {
+        for instance in &mut self.instances {
+            instance.cancel();
+        }
+    }
+    pub(crate) fn reconcile(&mut self, receipts: &mut ReceiptStore) -> Result<(), ReceiptError> {
+        self.results.expire();
+        for instance in &mut self.instances {
+            instance.reconcile(receipts, &mut self.results)?;
+        }
+        Ok(())
+    }
+    pub(crate) fn settle_shutdown(
+        &mut self,
+        receipts: &mut ReceiptStore,
+    ) -> Result<(), ReceiptError> {
+        self.cancel();
+        for instance in &mut self.instances {
+            instance.settle_shutdown(receipts, &mut self.results)?;
+        }
+        Ok(())
+    }
+    pub(crate) fn execute(
+        &mut self,
+        receipts: &mut ReceiptStore,
+        id: &str,
+        tool: &str,
+        args: &Value,
+        lease: &ExecutionLease,
+        reply_deadline: Instant,
+    ) -> Result<Value, ReceiptError> {
+        self.reconcile(receipts)?;
+        let Some(instance) = self
+            .instances
+            .iter_mut()
+            .find(|i| args["mcp_id"] == i.builtin.id)
+        else {
+            return Ok(operation_result(id, "unavailable", None));
+        };
+        instance.execute(receipts, id, tool, args, lease, reply_deadline)
+    }
     pub(crate) fn result(
         &mut self,
         receipts: &ReceiptStore,
@@ -562,10 +652,5 @@ impl NativeMcp {
         let offset = args["offset"].as_f64().expect("validated offset") as usize;
         let receipt = receipts.get(id)?;
         Ok(self.results.page(id, offset, receipt.as_ref()))
-    }
-}
-impl Drop for NativeMcp {
-    fn drop(&mut self) {
-        self.cancel();
     }
 }

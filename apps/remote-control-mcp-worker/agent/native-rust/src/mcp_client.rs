@@ -1,6 +1,7 @@
-//! Local stdio protocol for the selected Chrome DevTools MCP.
+//! Local stdio protocol shared by curated MCP servers.
 //! The caller owns process lifetime, authorization, deadline and receipts.
-//! No process launch, implicit retry, generic server configuration or tool rewrite.
+//! No process launch, installation, implicit retry or tool rewrite.
+use crate::builtin_mcp::BuiltinMcp;
 use crate::receipts::{Admission, Receipt, ReceiptError, ReceiptStore};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -31,8 +32,14 @@ pub enum Error {
     Rpc(Value),
 }
 
-pub(crate) fn call_intent(instance: &str, server: &Value, name: &str, args: &Value) -> Value {
-    json!({"instance":instance,"server":server,"name":name,"arguments":args})
+pub(crate) fn call_intent(
+    mcp_id: &str,
+    instance: &str,
+    server: &Value,
+    name: &str,
+    args: &Value,
+) -> Value {
+    json!({"mcp_id":mcp_id,"instance":instance,"server":server,"name":name,"arguments":args})
 }
 
 pub(crate) fn call_outcome(result: &Result<Value, Error>) -> (&'static str, &'static str, bool) {
@@ -70,9 +77,10 @@ pub struct Client<R, W> {
     catalog_changed: bool,
     tools: HashSet<String>,
     server_info: Value,
+    builtin: BuiltinMcp,
 }
 impl<R: BufRead, W: Write> Client<R, W> {
-    pub fn connect(reader: R, writer: W) -> Result<Self, Error> {
+    pub fn connect(builtin: BuiltinMcp, reader: R, writer: W) -> Result<Self, Error> {
         let mut client = Self {
             reader,
             writer,
@@ -81,6 +89,7 @@ impl<R: BufRead, W: Write> Client<R, W> {
             catalog_changed: false,
             tools: HashSet::new(),
             server_info: Value::Null,
+            builtin,
         };
         let result = client.request(
             "initialize",
@@ -91,7 +100,7 @@ impl<R: BufRead, W: Write> Client<R, W> {
         )?;
         if result["protocolVersion"] != PROTOCOL
             || !result["capabilities"]["tools"].is_object()
-            || result["serverInfo"]["name"] != "chrome_devtools"
+            || result["serverInfo"]["name"] != builtin.server_name
             || !result["serverInfo"]["version"]
                 .as_str()
                 .is_some_and(|v| !v.is_empty())
@@ -197,8 +206,8 @@ impl<R: BufRead, W: Write> Client<R, W> {
         if !crate::receipts::valid_id(instance_id) {
             return Err(ReceiptError::InvalidOperation);
         }
-        let intent = call_intent(instance_id, &self.server_info, name, &args);
-        match receipts.admit(operation_id, "chrome_devtools_call", &intent)? {
+        let intent = call_intent(self.builtin.id, instance_id, &self.server_info, name, &args);
+        match receipts.admit(operation_id, "mcp_call", &intent)? {
             Admission::Conflict(receipt) => return Ok(RecordedCall::Conflict(receipt)),
             Admission::Full => return Ok(RecordedCall::Unavailable),
             Admission::Same(receipt) => {

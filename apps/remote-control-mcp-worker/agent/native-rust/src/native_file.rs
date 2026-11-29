@@ -102,6 +102,8 @@ pub fn run_disposable_file_session(
 
 // This is the Gate 1 native file-session candidate. The older disposable
 // Gate 0 probe above remains an isolated regression fixture until migration.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+use crate::builtin_mcp::BuiltinMcpLaunch;
 #[cfg(target_os = "macos")]
 use crate::darwin_managed::InputOutcome as ManagedInputOutcome;
 #[cfg(target_os = "macos")]
@@ -366,7 +368,9 @@ fn execute_native_file(
     #[cfg(any(target_os = "linux", target_os = "macos", windows))] cleanup_ready: Option<
         Receiver<()>,
     >,
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))] builtin_mcp: Option<String>,
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))] builtin_mcp: Option<
+        Vec<BuiltinMcpLaunch>,
+    >,
     #[cfg(any(unix, windows))] local_control: Option<LocalControl>,
     stop: &Arc<AtomicBool>,
     requests: &Receiver<ExecutionRequest>,
@@ -378,11 +382,13 @@ fn execute_native_file(
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     let mut processes = managed.map(NativeProcessEngine::new);
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    let mut mcp = builtin_mcp.and_then(|command| {
-        processes
-            .as_ref()
-            .map(|p| NativeMcp::new(Arc::clone(&p.sessions), command))
-    });
+    let mut mcp = match (builtin_mcp, processes.as_ref()) {
+        (Some(launches), Some(process)) => Some(
+            NativeMcp::new(Arc::clone(&process.sessions), launches)
+                .ok_or(NativeFileError::Policy)?,
+        ),
+        _ => None,
+    };
     #[cfg(any(unix, windows))]
     let mut upgrade_frozen = false;
     if local_control
@@ -1005,7 +1011,7 @@ pub fn run_native_managed_session(
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub struct BuiltinMcpRuntimeOptions {
     pub timing: HeartbeatTiming,
-    pub command: String,
+    pub launches: Vec<BuiltinMcpLaunch>,
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -1026,7 +1032,7 @@ pub fn run_native_managed_session_with_builtin_mcp(
         managed,
         stop,
         ManagedRunOptions {
-            builtin_mcp: Some(options.command),
+            builtin_mcp: Some(options.launches),
             timing: options.timing,
             upgrade_key: None,
             idle_attempt: None,
@@ -1107,7 +1113,7 @@ pub struct UpgradeRuntimeOptions<'a> {
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 struct ManagedRunOptions<'a> {
-    builtin_mcp: Option<String>,
+    builtin_mcp: Option<Vec<BuiltinMcpLaunch>>,
     timing: HeartbeatTiming,
     upgrade_key: Option<&'a Path>,
     idle_attempt: Option<crate::session_enrollment::SessionPhysicalAttempt>,

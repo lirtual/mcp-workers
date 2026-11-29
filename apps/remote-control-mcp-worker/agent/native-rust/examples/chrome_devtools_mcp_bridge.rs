@@ -2,7 +2,8 @@
 //! The existing C supervisor owns the entire process tree and its deadline.
 #[cfg(target_os = "linux")]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    use rca_native_agent::chrome_devtools_mcp::{Client, Error};
+    use rca_native_agent::builtin_mcp::CHROME_DEVTOOLS;
+    use rca_native_agent::mcp_client::{Client, Error};
     use serde_json::{json, Value};
     use std::io::{self, BufRead, BufReader, Read, Write};
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -37,7 +38,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::new("npx")
             .args([
                 "-y",
-                "chrome-devtools-mcp@1.14.0",
+                &format!("{}@1.14.0", CHROME_DEVTOOLS.npm_package),
                 "--headless",
                 "--isolated",
                 "--no-usage-statistics",
@@ -56,6 +57,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .spawn()?,
     );
     let mut client = Client::connect(
+        CHROME_DEVTOOLS,
         BufReader::new(child.0.stdout.take().unwrap()),
         child.0.stdin.take().unwrap(),
     )?;
