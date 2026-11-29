@@ -62,6 +62,25 @@ integration('DATABASE_CONNECTIONS to authenticated MCP to real SQL', () => {
         } });
         expect(read.isError).not.toBe(true);
         expect(read.structuredContent).toMatchObject({ rows: [[1]], rowCount: 1 });
+        // Real server failures must retain protocol metadata through the MCP error
+        // response and the existing structured log, without copying driver text.
+        const sql = id === 'mysql' ? 'SELECT UTC_TIMESTAMP() AS utc_time'
+          : 'SELECT no_such_mcp_fixture_function()';
+        const diagnostic = id === 'mysql' ? { errno: 1064, sqlstate: '42000' }
+          : { sqlstate: '42883' };
+        const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+        try {
+          const rejected = await client.callTool({ name: 'query_read', arguments: { connection: id, sql } });
+          expect(rejected.isError).toBe(true);
+          expect(rejected.structuredContent).toEqual({
+            error: { code: 'DATABASE_ERROR', message: 'The database rejected the request.', database: diagnostic }
+          });
+          expect(rejected.content).toEqual([{ type: 'text', text: JSON.stringify(rejected.structuredContent) }]);
+          const events = log.mock.calls.map(call => JSON.parse(String(call[0])));
+          expect(events).toContainEqual(expect.objectContaining({
+            tool: 'query_read', success: false, errorCode: 'DATABASE_ERROR', databaseError: diagnostic
+          }));
+        } finally { log.mockRestore(); }
         // The driver must authenticate with the newly resolved Secret, not fixture defaults or a cached admission.
         env[secretName] = 'synthetic-wrong-password';
         const wrong = await client.callTool({ name: 'health_check', arguments: { connection: id } });

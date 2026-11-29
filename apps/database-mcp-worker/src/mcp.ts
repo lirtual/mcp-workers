@@ -48,7 +48,11 @@ function success(data: unknown): ToolResult {
 }
 
 function failure(error: PublicError): ToolResult {
-  const body = { error: { code: error.code, message: error.message } };
+  const body = { error: {
+    code: error.code,
+    message: error.message,
+    ...(error.database === undefined ? {} : { database: error.database })
+  } };
   return {
     content: [{ type: 'text', text: JSON.stringify(body) }],
     structuredContent: body,
@@ -114,6 +118,7 @@ async function runTool<T>(options: ToolRunOptions<T>): Promise<ToolResult> {
       durationMs: Math.round(performance.now() - started),
       success: false,
       errorCode: error.code,
+      ...(error.database === undefined ? {} : { databaseError: error.database }),
       ...sqlFields
     });
     return failure(error);

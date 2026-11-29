@@ -4,6 +4,10 @@ Database MCP serves authenticated `/mcp` requests using stable logical connectio
 
 The production MCP Portal upstream is `https://database-mcp-worker.aiyaya.workers.dev/mcp`. On 2026-11-10, the retired `database.lirtual.dpdns.org` Worker Custom Domain was detached, its associated AAAA DNS record removed automatically, and the hostname-wide `Database MCP Owner Setup` Access application deleted after independent readback. The independent `Database` MCP Access application and the Worker remain active. Wildcard DNS may still resolve the old hostname, but it no longer routes to this Worker.
 
+## Database error diagnostics
+
+Errors retain their existing public `error.code` and `error.message`. When available, `error.database` contains the validated server error number (`errno`, MySQL) and/or five-character `sqlstate` (MySQL/PostgreSQL); the same metadata is recorded as `databaseError` in the existing structured tool log. Missing or malformed metadata is omitted. Driver messages, query parameters and credentials are not copied into these fields. These facts distinguish failure causes; they do not establish whether an unconfirmed write completed.
+
 ## Connection configuration (Spec #760)
 
 GitHub Repository Variable `DATABASE_CONNECTIONS` is the sole logical catalog: a flat JSON object containing zero to ten unique IDs. Each value is one Direct URI (`mysql://` or `postgresql://`) or `hyperdrive://HYPERDRIVE_BINDING`. IDs use 1–64 ASCII letters/digits/underscore/hyphen, starting with a letter or digit. Removed IDs fail deterministically; multiple IDs require explicit selection.
