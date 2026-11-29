@@ -39,6 +39,8 @@ pub enum InstallError {
     Metadata,
     #[error("compatible Node runtime unavailable")]
     Runtime,
+    #[error("{0} failed")]
+    RuntimeStage(&'static str),
     #[error("npm installation or integrity check failed")]
     Package,
     #[error("candidate MCP protocol or tool check failed")]
@@ -690,7 +692,10 @@ fn command(
     {
         let allow="SystemRoot,WINDIR,ProgramFiles,ProgramFiles(x86),ProgramW6432,COMSPEC,LOCALAPPDATA,APPDATA,USERPROFILE,HOMEDRIVE,HOMEPATH,TEMP,TMP";
         let bin = text(executable.parent().ok_or(InstallError::State)?)?;
-        let mut cmd=format!("$keep='{}' -split ','; Get-ChildItem Env: | Where-Object {{ $keep -notcontains $_.Name }} | ForEach-Object {{ [Environment]::SetEnvironmentVariable($_.Name,$null,'Process') }}; $env:PATH={}+';'+$env:SystemRoot+'\\System32'; $env:CI='1'; Set-Location -LiteralPath {}; ",allow,quote(bin),quote(text(work)?));
+        // PowerShell redirected progress records (CLIXML) contaminate
+        // machine-readable Node version output. Suppress only wrapper
+        // progress, never child stderr or command failures.
+        let mut cmd=format!("$ProgressPreference='SilentlyContinue'; $keep='{}' -split ','; Get-ChildItem Env: | Where-Object {{ $keep -notcontains $_.Name }} | ForEach-Object {{ [Environment]::SetEnvironmentVariable($_.Name,$null,'Process') }}; $env:PATH={}+';'+$env:SystemRoot+'\\System32'; $env:CI='1'; Set-Location -LiteralPath {}; ",allow,quote(bin),quote(text(work)?));
         if clean_home {
             cmd.push_str(&format!("$env:HOME={0}; $env:USERPROFILE={0}; $env:LOCALAPPDATA={0}; $env:APPDATA={0}; $env:TEMP={0}; $env:TMP={0}; ",quote(text(home)?)));
         }
@@ -735,6 +740,7 @@ fn run(
     let phase = match &kind {
         InstallError::Package => "npm installation",
         InstallError::Runtime => "Node runtime operation",
+        InstallError::RuntimeStage(stage) => stage,
         _ => "managed installation command",
     };
     let start = sessions
@@ -861,6 +867,29 @@ impl NodeRuntime {
         }
         trusted_system_file(&self.node) && trusted_system_file(&self.npm)
     }
+    fn verify_version(
+        &self,
+        root: &Path,
+        config: Config,
+        sessions: &ManagedSessions,
+        check: &impl Fn() -> bool,
+    ) -> Result<()> {
+        if !self.trusted(root) {
+            return Err(InstallError::RuntimeStage("Node runtime file validation"));
+        }
+        let version = run(
+            sessions,
+            &command(&self.node, &["--version".into()], root, root, true)?,
+            check,
+            InstallError::RuntimeStage("Node runtime version command"),
+        )?;
+        if !(config.node_compatible)(&version) {
+            return Err(InstallError::RuntimeStage(
+                "Node runtime version output validation",
+            ));
+        }
+        Ok(())
+    }
     fn compatible(
         &self,
         root: &Path,
@@ -868,17 +897,11 @@ impl NodeRuntime {
         sessions: &ManagedSessions,
         check: &impl Fn() -> bool,
     ) -> Result<bool> {
-        if !self.trusted(root) {
-            return Ok(false);
-        }
-        match run(
-            sessions,
-            &command(&self.node, &["--version".into()], root, root, true)?,
-            check,
-            InstallError::Runtime,
-        ) {
-            Ok(v) => Ok((config.node_compatible)(&v)),
-            Err(e @ (InstallError::Owned(_) | InstallError::Cancelled)) => Err(e),
+        match self.verify_version(root, config, sessions, check) {
+            Ok(()) => Ok(true),
+            Err(e @ (InstallError::Owned(_) | InstallError::Cancelled | InstallError::State)) => {
+                Err(e)
+            }
             Err(_) => Ok(false),
         }
     }
@@ -942,24 +965,25 @@ fn download_node(
     check: &impl Fn() -> bool,
 ) -> Result<NodeRuntime> {
     active(check)?;
-    let client = network().map_err(|_| InstallError::Runtime)?;
+    let client = network()
+        .map_err(|_| InstallError::RuntimeStage("Node runtime HTTP client initialization"))?;
     let sums = fetch(
         &client,
         &format!("{NODE_ORIGIN}/dist/latest-v24.x/SHASUMS256.txt"),
         64 * 1024,
     )
-    .map_err(|_| InstallError::Runtime)?;
+    .map_err(|_| InstallError::RuntimeStage("Node runtime checksum manifest fetch"))?;
     let (version, asset, hash) = node_asset(
-        std::str::from_utf8(&sums).map_err(|_| InstallError::Runtime)?,
+        std::str::from_utf8(&sums)
+            .map_err(|_| InstallError::RuntimeStage("Node runtime checksum manifest decoding"))?,
         node_target(),
-    )?;
+    )
+    .map_err(|_| InstallError::RuntimeStage("Node runtime archive selection"))?;
     let target = root.join(format!("node-{version}"));
     let installed = NodeRuntime::paths(&target);
-    if installed.compatible(root, config, sessions, check)? {
-        return Ok(installed);
-    }
     if target.exists() {
-        return Err(InstallError::Runtime);
+        installed.verify_version(root, config, sessions, check)?;
+        return Ok(installed);
     }
     let stage = root.join(random_name(".node-")?);
     private_directory(&stage)?;
@@ -969,41 +993,53 @@ fn download_node(
             .write(true)
             .create_new(true)
             .open(&file)
-            .map_err(|_| InstallError::Runtime)?;
+            .map_err(|_| InstallError::RuntimeStage("Node runtime archive creation"))?;
         let mut response = client
             .get(format!("{NODE_ORIGIN}/dist/v{version}/{asset}"))
             .send()
-            .map_err(|_| InstallError::Runtime)?;
+            .map_err(|_| InstallError::RuntimeStage("Node runtime archive request"))?;
         if !response.status().is_success() {
-            return Err(InstallError::Runtime);
+            return Err(InstallError::RuntimeStage(
+                "Node runtime archive HTTP response",
+            ));
         }
         let mut digest = Sha256::new();
         let mut total = 0usize;
         let mut buf = [0u8; 65536];
         loop {
             active(check)?;
-            let n = response.read(&mut buf).map_err(|_| InstallError::Runtime)?;
+            let n = response
+                .read(&mut buf)
+                .map_err(|_| InstallError::RuntimeStage("Node runtime archive read"))?;
             if n == 0 {
                 break;
             }
             total += n;
             if total > 96 * 1024 * 1024 {
-                return Err(InstallError::Runtime);
+                return Err(InstallError::RuntimeStage(
+                    "Node runtime archive size validation",
+                ));
             }
             digest.update(&buf[..n]);
             out.write_all(&buf[..n])
-                .map_err(|_| InstallError::Runtime)?;
+                .map_err(|_| InstallError::RuntimeStage("Node runtime archive write"))?;
         }
-        out.sync_all().map_err(|_| InstallError::Runtime)?;
+        out.sync_all()
+            .map_err(|_| InstallError::RuntimeStage("Node runtime archive sync"))?;
         drop(out);
         if format!("{:x}", digest.finalize()) != hash {
-            return Err(InstallError::Runtime);
+            return Err(InstallError::RuntimeStage(
+                "Node runtime archive SHA-256 validation",
+            ));
         }
         #[cfg(unix)]
         let tar = PathBuf::from("/usr/bin/tar");
         #[cfg(windows)]
-        let tar = PathBuf::from(std::env::var_os("SystemRoot").ok_or(InstallError::Runtime)?)
-            .join("System32/tar.exe");
+        let tar = PathBuf::from(
+            std::env::var_os("SystemRoot")
+                .ok_or(InstallError::RuntimeStage("Node runtime extractor lookup"))?,
+        )
+        .join("System32/tar.exe");
         run(
             sessions,
             &command(
@@ -1019,18 +1055,16 @@ fn download_node(
                 true,
             )?,
             check,
-            InstallError::Runtime,
+            InstallError::RuntimeStage("Node runtime archive extraction"),
         )?;
         let unpacked = stage.join(asset.trim_end_matches(".tar.gz").trim_end_matches(".zip"));
         let candidate = NodeRuntime::paths(&unpacked);
-        if !candidate.compatible(root, config, sessions, check)? {
-            return Err(InstallError::Runtime);
-        }
+        candidate.verify_version(root, config, sessions, check)?;
         active(check)?;
         match fs::rename(&unpacked, &target) {
             Ok(()) => (),
             Err(_) if installed.compatible(root, config, sessions, check)? => (),
-            Err(_) => return Err(InstallError::Runtime),
+            Err(_) => return Err(InstallError::RuntimeStage("Node runtime activation")),
         }
         Ok(installed)
     })();
@@ -1662,7 +1696,14 @@ mod tests {
         for v in ["v20.19.0", "v22.12.0", "v24.22.3"] {
             assert!(compatible_node(v));
         }
-        for v in ["v20.18.9", "v21.9.0", "v22.11.9", "v24.0.0-pre", "24.0.0"] {
+        for v in [
+            "v20.18.9",
+            "v21.9.0",
+            "v22.11.9",
+            "v24.0.0-pre",
+            "24.0.0",
+            "#< CLIXML\r\nv24.22.3\r\n<Objs />",
+        ] {
             assert!(!compatible_node(v));
         }
         let hash = "a".repeat(64);
@@ -1673,6 +1714,76 @@ mod tests {
         assert!(node_asset(&format!("{sums}{sums}"), "linux-x64.tar.gz").is_err());
         assert!(node_asset(&sums, "win-x64.zip").is_err());
         assert!(curated("arbitrary-package").is_none());
+    }
+    #[cfg(windows)]
+    #[test]
+    fn windows_runtime_version_probe_ignores_wrapper_progress_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let shell = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe");
+        let sessions = ManagedSessions::new(Duration::from_secs(30)).unwrap();
+        // Generate the production wrapper. Force a progress record even
+        // on hosts where PowerShell module autoload is silent.
+        let cmd = command(
+            &shell,
+            &["/d".into(), "/c".into(), "echo v24.22.3".into()],
+            root,
+            root,
+            true,
+        )
+        .unwrap()
+        .replacen(
+            "; & ",
+            "; Write-Progress -Activity 'RCA version fixture' -Status 'running' -PercentComplete 50; & ",
+            1,
+        );
+        assert!(cmd.contains("Write-Progress"));
+        let output = run(
+            &sessions,
+            &cmd,
+            &|| true,
+            InstallError::RuntimeStage("Node runtime version command"),
+        )
+        .unwrap();
+        assert_eq!(output.trim(), "v24.22.3");
+        assert!(compatible_node(&output));
+        // Genuine errors remain visible and cannot pass the version check.
+        let error_cmd = command(
+            &shell,
+            &[
+                "/d".into(),
+                "/c".into(),
+                "echo version-error 1>&2 & exit /b 7".into(),
+            ],
+            root,
+            root,
+            true,
+        )
+        .unwrap();
+        let error = run(
+            &sessions,
+            &error_cmd,
+            &|| true,
+            InstallError::RuntimeStage("Node runtime version command"),
+        )
+        .unwrap_err();
+        let InstallError::CommandFailed {
+            phase,
+            exit_code,
+            session_id,
+            ..
+        } = error
+        else {
+            panic!("expected command failure");
+        };
+        assert_eq!(phase, "Node runtime version command");
+        assert_eq!(exit_code, Some(7));
+        let output = sessions.read_output(&session_id, 0, 8192).unwrap().unwrap();
+        assert!(output.page.output.contains("version-error"));
+        assert_eq!(
+            sessions.stop_all(Duration::from_secs(5)),
+            crate::windows_job::JobCleanup::Confirmed
+        );
     }
     #[test]
     fn local_restriction_is_device_bound_and_first_use_admitted() {
