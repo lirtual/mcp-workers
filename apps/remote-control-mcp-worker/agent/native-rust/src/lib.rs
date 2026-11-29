@@ -11,6 +11,8 @@ pub mod darwin_output;
 #[cfg(target_os = "macos")]
 pub mod darwin_supervisor;
 mod device_info;
+#[cfg(any(unix, windows))]
+pub mod protocol_io;
 pub use device_info::installed_version;
 pub mod device_pairing;
 pub mod digest;

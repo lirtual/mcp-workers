@@ -230,7 +230,7 @@ jobs:
           --test loopback_session --test native_browse --test native_read
           --test native_read_wss --test reconnect_transport --test windows_private_state
           --test windows_job --test windows_output --test windows_managed
-          --test windows_managed_wss --test windows_cli
+          --test windows_managed_wss --test windows_cli --test chrome_devtools_mcp
           --test session_enrollment --test session_transport_env
           -- --nocapture
       - name: Verify receipt isolation and ownership on Windows
@@ -251,6 +251,9 @@ jobs:
           RCA_NATIVE_SUPERVISOR_BIN="$GITHUB_WORKSPACE/apps/remote-control-mcp-worker/agent/.build/session-supervisor" \
             cargo test --manifest-path apps/remote-control-mcp-worker/agent/native-rust/Cargo.toml \
             --locked --test linux_managed secure_stdin_suppresses_echo_and_preserves_unrelated_output -- --ignored
+          RCA_NATIVE_SUPERVISOR_BIN="$GITHUB_WORKSPACE/apps/remote-control-mcp-worker/agent/.build/session-supervisor" \
+            cargo test --manifest-path apps/remote-control-mcp-worker/agent/native-rust/Cargo.toml \
+            --locked --test native_process protocol_ -- --ignored --nocapture
       - name: Verify Darwin owned-group and signed managed WSS on disposable host
         if: runner.os == 'macOS'
         timeout-minutes: 5

@@ -142,3 +142,87 @@ fn secure_stdin_suppresses_echo_and_preserves_unrelated_output() {
         InputOutcome::Failed
     );
 }
+
+#[test]
+fn private_protocol_streams_are_separate_reusable_and_revoke_with_existing_registry() {
+    use std::io::{Read, Write};
+    let registry = WindowsManagedSessions::new(Duration::from_secs(15)).unwrap();
+    let (started, mut protocol) = registry.start_protocol(
+        "$out=[Console]::OpenStandardOutput();$err=[Console]::OpenStandardError();$d=[Text.Encoding]::ASCII.GetBytes('diagnostic-only');$err.Write($d,0,$d.Length);$err.Flush();$zeros=New-Object byte[] 327680;$out.Write($zeros,0,$zeros.Length);$out.Flush();$inputStream=[Console]::OpenStandardInput();$reply=New-Object byte[] 15;$n=0;while($n -lt 15){$read=$inputStream.Read($reply,$n,15-$n);if($read -eq 0){exit 1};$n+=$read};$out.Write($reply,0,15);$out.Flush();Start-Sleep -Seconds 30",
+        Instant::now() + Duration::from_secs(8),
+    ).unwrap();
+    assert!(registry.read_output(&started.session_id, 0, 64).is_err());
+    assert_eq!(
+        registry.write_input(&started.session_id, "shell-injection"),
+        InputOutcome::Failed
+    );
+    assert_eq!(
+        registry.write_secure_input(&started.session_id, "secure-injection"),
+        InputOutcome::Failed
+    );
+    let mut payload = vec![1; 320 * 1024];
+    protocol.reader.read_exact(&mut payload).unwrap();
+    assert!(payload.iter().all(|b| *b == 0));
+    let diagnostic_deadline = Instant::now() + Duration::from_secs(2);
+    while !String::from_utf8_lossy(&protocol.stderr_excerpt()).contains("diagnostic-only") {
+        assert!(
+            Instant::now() < diagnostic_deadline,
+            "private stderr was not retained"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    protocol.writer.write_all(b"actual-protocol").unwrap();
+    let mut echoed = [0; 15];
+    protocol.reader.read_exact(&mut echoed).unwrap();
+    assert_eq!(&echoed, b"actual-protocol");
+    protocol
+        .deadline
+        .set(Instant::now() + Duration::from_millis(120))
+        .unwrap();
+    let start = Instant::now();
+    assert_eq!(
+        protocol.reader.read_exact(&mut [0]).unwrap_err().kind(),
+        std::io::ErrorKind::TimedOut
+    );
+    assert!(start.elapsed() < Duration::from_secs(2));
+    assert!(protocol
+        .deadline
+        .set(Instant::now() + Duration::from_secs(5))
+        .is_err());
+    assert_eq!(
+        registry.stop_all(Duration::from_secs(5)),
+        JobCleanup::Confirmed
+    );
+    assert!(protocol.writer.write_all(b"after-revoke").is_err());
+}
+
+#[test]
+fn protocol_write_timeout_stops_blocked_pipe_without_retry() {
+    use std::io::Write;
+    let registry = WindowsManagedSessions::new(Duration::from_secs(15)).unwrap();
+    let (started, mut protocol) = registry
+        .start_protocol(
+            "Start-Sleep -Seconds 30",
+            Instant::now() + Duration::from_secs(2),
+        )
+        .unwrap();
+    protocol
+        .deadline
+        .set(Instant::now() + Duration::from_millis(200))
+        .unwrap();
+    let start = Instant::now();
+    assert!(protocol.writer.write_all(&vec![b'x'; 512 * 1024]).is_err());
+    assert!(start.elapsed() < Duration::from_secs(2));
+    assert!(protocol
+        .deadline
+        .set(Instant::now() + Duration::from_secs(5))
+        .is_err());
+    assert_eq!(
+        registry.stop_all(Duration::from_secs(5)),
+        JobCleanup::Confirmed
+    );
+    assert_eq!(
+        registry.get(&started.session_id).unwrap().cleanup,
+        Some(JobCleanup::Confirmed)
+    );
+}

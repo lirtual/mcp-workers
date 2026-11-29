@@ -15,6 +15,7 @@ use crate::linux_command::valid_command_text;
 use crate::linux_output::{BoundedProcessOutput, OutputPage};
 #[cfg(target_os = "linux")]
 use crate::linux_supervisor::{CleanupState, SupervisorExit, SupervisorSession};
+use crate::protocol_io::{self, ProtocolIo, ProtocolWorkers};
 use std::collections::HashMap;
 use std::io::{self, ErrorKind, Write};
 use std::os::fd::AsRawFd;
@@ -119,7 +120,9 @@ struct Entry {
     record: Mutex<Record>,
     output: Mutex<Option<BoundedProcessOutput>>,
     stdin: Mutex<Option<ChildStdin>>,
-    stop: AtomicBool,
+    stop: Arc<AtomicBool>,
+    protocol: bool,
+    protocol_workers: Mutex<Option<ProtocolWorkers>>,
 }
 
 struct Registry {
@@ -234,13 +237,20 @@ fn supervise(mut supervisor: SupervisorSession, entry: Arc<Entry>, deadline: Ins
         output.stop();
     }
     lock(&entry.stdin).take();
+    let protocol_clean = lock(&entry.protocol_workers)
+        .as_mut()
+        .is_none_or(ProtocolWorkers::finish);
     let mut state = lock(&entry.record);
     state.deadline_exceeded = expired;
     state.finished_at = Some(Instant::now());
     match outcome {
         Ok(exit) => {
             state.exit_code = exit.status.code();
-            let cleanup = exit_cleanup(&exit);
+            let cleanup = if protocol_clean {
+                exit_cleanup(&exit)
+            } else {
+                CleanupState::Unknown
+            };
             state.cleanup = Some(cleanup);
             state.state = if cleanup == CleanupState::Unknown {
                 SessionState::Unknown
@@ -329,6 +339,29 @@ impl UnixManagedSessions {
     /// hold the registry lock: concurrent revocation can close admission and
     /// see the pending session even during a slow supervisor handshake.
     pub fn start(&self, command: &str) -> io::Result<SessionSnapshot> {
+        self.start_inner(command, None)
+            .map(|(snapshot, _)| snapshot)
+    }
+
+    /// Internal trusted launch only; the public Shell tools cannot write or read
+    /// this process's protocol streams. Both modes share registry ownership.
+    pub fn start_protocol(
+        &self,
+        command: &str,
+        deadline: Instant,
+    ) -> io::Result<(SessionSnapshot, ProtocolIo)> {
+        let (snapshot, protocol) = self.start_inner(command, Some(deadline))?;
+        Ok((
+            snapshot,
+            protocol.expect("protocol start returns its exclusive pipes"),
+        ))
+    }
+
+    fn start_inner(
+        &self,
+        command: &str,
+        protocol_deadline: Option<Instant>,
+    ) -> io::Result<(SessionSnapshot, Option<ProtocolIo>)> {
         if !valid_command_text(command) {
             return Err(io::Error::new(
                 ErrorKind::InvalidInput,
@@ -348,7 +381,9 @@ impl UnixManagedSessions {
             }),
             output: Mutex::new(None),
             stdin: Mutex::new(None),
-            stop: AtomicBool::new(false),
+            stop: Arc::new(AtomicBool::new(false)),
+            protocol: protocol_deadline.is_some(),
+            protocol_workers: Mutex::new(None),
         });
         {
             let mut registry = lock(&self.inner);
@@ -407,16 +442,43 @@ impl UnixManagedSessions {
                 return Err(io::Error::other("native stdin missing after launch"));
             }
         };
-        let output = match BoundedProcessOutput::attach(&mut supervisor) {
-            Ok(output) => output,
-            Err(error) => {
-                let _ = supervisor.close_control_and_wait(Duration::from_secs(5));
-                mark_uncertain(&entry);
-                return Err(error);
+        let protocol = if let Some(deadline) = protocol_deadline {
+            let pipes = (|| {
+                let stdout = supervisor
+                    .take_stdout()
+                    .ok_or_else(|| io::Error::other("native protocol stdout missing"))?;
+                let stderr = supervisor
+                    .take_stderr()
+                    .ok_or_else(|| io::Error::other("native protocol stderr missing"))?;
+                protocol_io::nonblocking(&stdin)?;
+                protocol_io::nonblocking(&stdout)?;
+                protocol_io::nonblocking(&stderr)?;
+                ProtocolWorkers::attach(stdin, stdout, stderr, Arc::clone(&entry.stop), deadline)
+            })();
+            match pipes {
+                Ok((io, workers)) => {
+                    *lock(&entry.protocol_workers) = Some(workers);
+                    Some(io)
+                }
+                Err(error) => {
+                    let _ = supervisor.close_control_and_wait(Duration::from_secs(5));
+                    mark_uncertain(&entry);
+                    return Err(error);
+                }
             }
+        } else {
+            let output = match BoundedProcessOutput::attach(&mut supervisor) {
+                Ok(output) => output,
+                Err(error) => {
+                    let _ = supervisor.close_control_and_wait(Duration::from_secs(5));
+                    mark_uncertain(&entry);
+                    return Err(error);
+                }
+            };
+            *lock(&entry.output) = Some(output);
+            *lock(&entry.stdin) = Some(stdin);
+            None
         };
-        *lock(&entry.output) = Some(output);
-        *lock(&entry.stdin) = Some(stdin);
         let worker = Arc::clone(&entry);
         let deadline = spawned_at + self.lifetime;
         if let Err(error) = thread::Builder::new()
@@ -434,7 +496,7 @@ impl UnixManagedSessions {
                 "session revoked during launch",
             ));
         }
-        Ok(snapshot(&id, &entry))
+        Ok((snapshot(&id, &entry), protocol))
     }
 
     pub fn get(&self, id: &str) -> Option<SessionSnapshot> {
@@ -467,6 +529,12 @@ impl UnixManagedSessions {
         match entry {
             None => Ok(None),
             Some(entry) => {
+                if entry.protocol {
+                    return Err(io::Error::new(
+                        ErrorKind::PermissionDenied,
+                        "private protocol session",
+                    ));
+                }
                 let page = lock(&entry.output)
                     .as_ref()
                     .ok_or_else(|| io::Error::new(ErrorKind::WouldBlock, "session still starting"))?
@@ -491,8 +559,12 @@ impl UnixManagedSessions {
     }
 
     pub(crate) fn secure_input_ready(&self, id: &str) -> bool {
-        self.get(id)
-            .is_some_and(|session| session.state == SessionState::Running)
+        let registry = lock(&self.inner);
+        registry.entries.get(id).is_some_and(|entry| {
+            !entry.protocol
+                && !entry.stop.load(Ordering::Acquire)
+                && lock(&entry.record).state == SessionState::Running
+        })
     }
 
     fn write_input_inner(&self, id: &str, input: &str, sensitive: bool) -> InputOutcome {
@@ -509,7 +581,9 @@ impl UnixManagedSessions {
         let Some(entry) = entry else {
             return InputOutcome::NotFound;
         };
-        if entry.stop.load(Ordering::Acquire) || lock(&entry.record).state != SessionState::Running
+        if entry.protocol
+            || entry.stop.load(Ordering::Acquire)
+            || lock(&entry.record).state != SessionState::Running
         {
             return InputOutcome::Failed;
         }

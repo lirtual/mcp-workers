@@ -2,6 +2,16 @@ use rca_native_agent::chrome_devtools_mcp::{Client, Error};
 use serde_json::{json, Value};
 use std::io::Cursor;
 
+#[cfg(windows)]
+mod common;
+
+fn receipt_root() -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    #[cfg(windows)]
+    common::seal_windows_dir(root.path());
+    root
+}
+
 fn wire(frames: &[Value]) -> Cursor<Vec<u8>> {
     Cursor::new(
         frames
@@ -168,7 +178,7 @@ fn catalog_changed_during_listing_is_not_published() {
 fn recorded_call_returns_native_result_and_never_replays_after_restart() {
     use rca_native_agent::chrome_devtools_mcp::RecordedCall;
     use rca_native_agent::receipts::ReceiptStore;
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = receipt_root();
     let dir = tmp.path().join("receipts");
     let mut receipts = ReceiptStore::open(&dir).unwrap();
     let result = json!({"content":[{"type":"image","mimeType":"image/png","data":"iVBORw0KGgo="}],"structuredContent":{"pageId":1}});
@@ -268,7 +278,7 @@ fn recorded_call_returns_native_result_and_never_replays_after_restart() {
 fn lost_upstream_response_remains_unknown_and_is_never_redispatched() {
     use rca_native_agent::chrome_devtools_mcp::RecordedCall;
     use rca_native_agent::receipts::ReceiptStore;
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = receipt_root();
     let dir = tmp.path().join("receipts");
     let mut receipts = ReceiptStore::open(&dir).unwrap();
     let mut sent = Vec::new();
@@ -321,7 +331,7 @@ fn revoked_lease_prevents_dispatch_and_tool_error_preserves_actual_response() {
     use rca_native_agent::chrome_devtools_mcp::RecordedCall;
     use rca_native_agent::receipts::ReceiptStore;
     use std::cell::Cell;
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = receipt_root();
     let mut receipts = ReceiptStore::open(&tmp.path().join("receipts")).unwrap();
     let instance = "11111111-1111-4111-8111-111111111111";
     let args = json!({"pageId":1});
@@ -405,7 +415,7 @@ fn revoked_lease_prevents_dispatch_and_tool_error_preserves_actual_response() {
 fn malformed_tool_result_cannot_be_recorded_as_success() {
     use rca_native_agent::chrome_devtools_mcp::RecordedCall;
     use rca_native_agent::receipts::ReceiptStore;
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = receipt_root();
     let mut receipts = ReceiptStore::open(&tmp.path().join("receipts")).unwrap();
     let mut sent = Vec::new();
     let mut client = Client::connect(
@@ -421,4 +431,107 @@ fn malformed_tool_result_cannot_be_recorded_as_success() {
     assert!(
         matches!(client.call_recorded(&mut receipts, "malformed", "11111111-1111-4111-8111-111111111111", "take_screenshot", json!({"pageId":1}), || true).unwrap(), RecordedCall::Uncertain {receipt, error: Error::Protocol} if receipt.state == "unknown")
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires disposable ordinary-user Ubuntu, Node, Chrome, npm access and native supervisor"]
+fn official_mcp_uses_owned_protocol_stream_and_effect_receipts() {
+    use rca_native_agent::chrome_devtools_mcp::RecordedCall;
+    use rca_native_agent::linux_managed::LinuxManagedSessions;
+    use rca_native_agent::linux_supervisor::CleanupState;
+    use rca_native_agent::receipts::ReceiptStore;
+    use std::io::BufReader;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+    assert_ne!(unsafe { libc::geteuid() }, 0);
+    let root = tempfile::Builder::new()
+        .prefix("rca-rust-probe-1079-managed-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let home = root.path().join("browser");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let supervisor = std::env::var("RCA_NATIVE_SUPERVISOR_BIN").unwrap();
+    let registry = LinuxManagedSessions::new(
+        Path::new(&supervisor),
+        Path::new("/bin/sh"),
+        Duration::from_secs(90),
+    )
+    .unwrap();
+    let quote = |value: &str| format!("'{}'", value.replace('\'', "'\\''"));
+    let home = quote(home.to_str().unwrap());
+    let path = quote(&std::env::var("PATH").unwrap());
+    let command = format!("exec env -i PATH={path} HOME={home} TMPDIR={home} npm_config_cache={home}/npm-cache npm_config_registry=https://registry.npmjs.org CI=1 npx -y chrome-devtools-mcp@1.14.0 --headless --isolated --no-usage-statistics --no-performance-crux");
+    let mut receipts = ReceiptStore::open(&root.path().join("receipts")).unwrap();
+    let (started, protocol) = registry
+        .start_protocol(&command, Instant::now() + Duration::from_secs(60))
+        .unwrap();
+    let verified = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let deadline = protocol.deadline.clone();
+        let mut client = Client::connect(BufReader::new(protocol.reader), protocol.writer).unwrap();
+        deadline
+            .set(Instant::now() + Duration::from_secs(10))
+            .unwrap();
+        let catalog = client.list_tools().unwrap();
+        assert!(catalog.iter().any(|tool| tool["name"] == "take_screenshot"
+            && tool["inputSchema"]["required"] == json!(["pageId"])));
+        deadline
+            .set(Instant::now() + Duration::from_secs(20))
+            .unwrap();
+        let pages = client
+            .call_recorded(
+                &mut receipts,
+                "managed-list",
+                &started.session_id,
+                "list_pages",
+                json!({}),
+                || true,
+            )
+            .unwrap();
+        assert!(
+            matches!(pages, RecordedCall::Returned { receipt, result } if receipt.state == "completed" && result["content"][0]["text"].as_str().is_some_and(|s| s.contains("about:blank")))
+        );
+        let args = json!({"pageId":1});
+        deadline
+            .set(Instant::now() + Duration::from_secs(20))
+            .unwrap();
+        let response = client
+            .call_recorded(
+                &mut receipts,
+                "managed-shot",
+                &started.session_id,
+                "take_screenshot",
+                args.clone(),
+                || true,
+            )
+            .unwrap();
+        let RecordedCall::Returned { receipt, result } = response else {
+            panic!("no native result");
+        };
+        assert_eq!(receipt.state, "completed");
+        let content = result["content"].as_array().unwrap();
+        let image = content.iter().find(|c| c["type"] == "image").unwrap();
+        let data = image["data"].as_str().unwrap();
+        assert_eq!(image["mimeType"], "image/png");
+        assert!(data.starts_with("iVBORw0KGgo") && data.len() > 65536);
+        assert!(
+            matches!(client.call_recorded(&mut receipts, "managed-shot", &started.session_id, "take_screenshot", args, || true).unwrap(), RecordedCall::PreviouslyRecorded(r) if r.state == "completed")
+        );
+        println!(
+            "OFFICIAL_MANAGED_MCP tools={} image_base64_chars={} receipt={}",
+            catalog.len(),
+            data.len(),
+            receipt.state
+        );
+    }));
+    assert_eq!(
+        registry.stop_all(Duration::from_secs(10)),
+        CleanupState::Confirmed
+    );
+    if let Err(panic) = verified {
+        std::panic::resume_unwind(panic);
+    }
 }

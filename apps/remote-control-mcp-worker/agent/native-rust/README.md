@@ -101,4 +101,15 @@ The fixture uses a private temporary identity, local Wrangler/SQLite DO, a fixed
 
 The common Rust client also supports receipt-protected calls through the Agent's existing SQLite receipt store. The operation identity binds the owned instance, server identity, tool and arguments; a valid upstream result, an upstream tool error, a pre-dispatch rejection and an unknown effect are distinct. Prior receipts prevent replay, including after restart. They do not contain the original result. Receipt-protected calls are tested at the client/store seam; the experimental stdin bridge and installed Agent dispatch are not yet wired to this entrypoint. The transport owner must enforce the call deadline and suppress replies after lease revocation.
 
+The native managed-session registry now also supports exclusive internal protocol stdio, using the same Unix supervisor or Windows Job and the same ownership, lifetime, Stop/Revoke and capacity accounting as ordinary Shell sessions. Protocol stdout is a bounded streaming queue, not the cumulative Shell output buffer. The private stderr excerpt is bounded and kept out of public output pages; it is not a safe receipt. Ordinary and secure Shell input are denied for protocol sessions. Per-exchange deadlines stop the owned session on blocked I/O; a stopped pipe cannot be rearmed. The owner of the eventual MCP dispatch must set the deadline before each serialized exchange and suppress results after revocation.
+
+To verify the real official server over this new internal seam on disposable Ubuntu (without any HTTP test service), use the same supervisor and pinned upstream test package:
+
+```sh
+# From agent/native-rust
+RCA_NATIVE_SUPERVISOR_BIN="$(realpath ../.build/session-supervisor)" cargo test --locked --test chrome_devtools_mcp official_mcp_uses_owned_protocol_stream_and_effect_receipts -- --ignored --nocapture
+```
+
+The test uses an isolated private browser profile, actual managed stdio and SQLite receipts, and confirms cleanup. This is not the installed Agent's public dispatch, enablement, update or result-paging feature.
+
 The experimental adapter's output budget is the existing cumulative 256 KiB process output cap, not a final per-call result retention contract. Its tool catalog is an instance snapshot, and the underlying stdin receipt proves input delivery, not completion of the browser effect. It makes no promise about ChatGPT tool discovery/refresh, cross-platform process ownership, installed MCP management, large traces or automatic npm updates. These remain #1079 implementation/acceptance work.

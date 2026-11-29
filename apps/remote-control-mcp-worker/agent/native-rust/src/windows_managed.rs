@@ -3,6 +3,7 @@
 //! No PID from a remote request can select a process to terminate.
 #![cfg(windows)]
 
+use crate::protocol_io::{ProtocolIo, ProtocolWorkers};
 use crate::windows_job::{self, JobCleanup, WindowsJobSession};
 use crate::windows_output::{OutputCleanup, OutputPage, WindowsJobOutput};
 use std::collections::HashMap;
@@ -84,7 +85,9 @@ struct Entry {
     output: Mutex<Option<WindowsJobOutput>>,
     stdin: Mutex<Option<File>>,
     input_busy: AtomicBool,
-    stop: AtomicBool,
+    stop: Arc<AtomicBool>,
+    protocol: bool,
+    protocol_workers: Mutex<Option<ProtocolWorkers>>,
 }
 
 struct Registry {
@@ -173,11 +176,22 @@ fn supervise(job: WindowsJobSession, entry: Arc<Entry>, deadline: Instant) {
         .terminate_and_wait(STOP_GRACE)
         .unwrap_or(JobCleanup::Unknown);
     lock(&entry.stdin).take();
-    let output_cleanup = match lock(&entry.output).as_mut() {
-        Some(output) => output
-            .finish(OUTPUT_GRACE)
-            .unwrap_or(OutputCleanup::Unknown),
-        None => OutputCleanup::Unknown,
+    let output_cleanup = if entry.protocol {
+        if lock(&entry.protocol_workers)
+            .as_mut()
+            .is_some_and(ProtocolWorkers::finish)
+        {
+            OutputCleanup::Confirmed
+        } else {
+            OutputCleanup::Unknown
+        }
+    } else {
+        match lock(&entry.output).as_mut() {
+            Some(output) => output
+                .finish(OUTPUT_GRACE)
+                .unwrap_or(OutputCleanup::Unknown),
+            None => OutputCleanup::Unknown,
+        }
     };
     let mut state = lock(&entry.record);
     state.finished_at = Some(Instant::now());
@@ -252,6 +266,29 @@ impl WindowsManagedSessions {
     }
 
     pub fn start(&self, command: &str) -> io::Result<SessionSnapshot> {
+        self.start_inner(command, None)
+            .map(|(snapshot, _)| snapshot)
+    }
+
+    /// Internal trusted launch only; neither public Shell input nor output
+    /// has access to its exclusive protocol pipes.
+    pub fn start_protocol(
+        &self,
+        command: &str,
+        deadline: Instant,
+    ) -> io::Result<(SessionSnapshot, ProtocolIo)> {
+        let (snapshot, protocol) = self.start_inner(command, Some(deadline))?;
+        Ok((
+            snapshot,
+            protocol.expect("protocol start returns its exclusive pipes"),
+        ))
+    }
+
+    fn start_inner(
+        &self,
+        command: &str,
+        protocol_deadline: Option<Instant>,
+    ) -> io::Result<(SessionSnapshot, Option<ProtocolIo>)> {
         if !windows_job::valid_command_text(command) {
             return Err(io::Error::new(
                 ErrorKind::InvalidInput,
@@ -271,7 +308,9 @@ impl WindowsManagedSessions {
             output: Mutex::new(None),
             stdin: Mutex::new(None),
             input_busy: AtomicBool::new(false),
-            stop: AtomicBool::new(false),
+            stop: Arc::new(AtomicBool::new(false)),
+            protocol: protocol_deadline.is_some(),
+            protocol_workers: Mutex::new(None),
         });
         {
             let mut registry = lock(&self.inner);
@@ -321,16 +360,37 @@ impl WindowsManagedSessions {
                 return Err(error);
             }
         };
-        let (stdin, output) = match WindowsJobOutput::attach(pipes) {
-            Ok(pair) => pair,
-            Err(error) => {
-                drop(job);
-                mark_uncertain(&entry);
-                return Err(error);
+        let protocol = if let Some(deadline) = protocol_deadline {
+            match ProtocolWorkers::attach(
+                pipes.stdin,
+                pipes.stdout,
+                pipes.stderr,
+                Arc::clone(&entry.stop),
+                deadline,
+            ) {
+                Ok((io, workers)) => {
+                    *lock(&entry.protocol_workers) = Some(workers);
+                    Some(io)
+                }
+                Err(error) => {
+                    drop(job);
+                    mark_uncertain(&entry);
+                    return Err(error);
+                }
             }
+        } else {
+            let (stdin, output) = match WindowsJobOutput::attach(pipes) {
+                Ok(pair) => pair,
+                Err(error) => {
+                    drop(job);
+                    mark_uncertain(&entry);
+                    return Err(error);
+                }
+            };
+            *lock(&entry.stdin) = Some(stdin);
+            *lock(&entry.output) = Some(output);
+            None
         };
-        *lock(&entry.stdin) = Some(stdin);
-        *lock(&entry.output) = Some(output);
         let worker = Arc::clone(&entry);
         let deadline = started + self.lifetime;
         if let Err(error) = thread::Builder::new()
@@ -346,7 +406,7 @@ impl WindowsManagedSessions {
                 "session revoked during launch",
             ));
         }
-        Ok(snapshot(&id, &entry))
+        Ok((snapshot(&id, &entry), protocol))
     }
 
     pub fn get(&self, id: &str) -> Option<SessionSnapshot> {
@@ -379,6 +439,12 @@ impl WindowsManagedSessions {
         match entry {
             None => Ok(None),
             Some(entry) => {
+                if entry.protocol {
+                    return Err(io::Error::new(
+                        ErrorKind::PermissionDenied,
+                        "private protocol session",
+                    ));
+                }
                 let page = lock(&entry.output)
                     .as_ref()
                     .ok_or_else(|| io::Error::new(ErrorKind::WouldBlock, "session still starting"))?
@@ -402,8 +468,12 @@ impl WindowsManagedSessions {
     }
 
     pub(crate) fn secure_input_ready(&self, id: &str) -> bool {
-        self.get(id)
-            .is_some_and(|session| session.state == SessionState::Running)
+        let registry = lock(&self.inner);
+        registry.entries.get(id).is_some_and(|entry| {
+            !entry.protocol
+                && !entry.stop.load(Ordering::Acquire)
+                && lock(&entry.record).state == SessionState::Running
+        })
     }
 
     fn write_input_inner(&self, id: &str, input: &str, sensitive: bool) -> InputOutcome {
@@ -420,7 +490,9 @@ impl WindowsManagedSessions {
         let Some(entry) = entry else {
             return InputOutcome::NotFound;
         };
-        if entry.stop.load(Ordering::Acquire) || lock(&entry.record).state != SessionState::Running
+        if entry.protocol
+            || entry.stop.load(Ordering::Acquire)
+            || lock(&entry.record).state != SessionState::Running
         {
             return InputOutcome::Failed;
         }

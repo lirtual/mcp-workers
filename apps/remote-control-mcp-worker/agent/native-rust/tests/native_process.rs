@@ -4,10 +4,12 @@
 
 #[cfg(target_os = "macos")]
 use rca_native_agent::darwin_managed::{
-    CleanupState, DarwinManagedSessions as ManagedSessions, SessionState,
+    CleanupState, DarwinManagedSessions as ManagedSessions, InputOutcome, SessionState,
 };
 #[cfg(target_os = "linux")]
-use rca_native_agent::linux_managed::{LinuxManagedSessions as ManagedSessions, SessionState};
+use rca_native_agent::linux_managed::{
+    InputOutcome, LinuxManagedSessions as ManagedSessions, SessionState,
+};
 #[cfg(target_os = "linux")]
 use rca_native_agent::linux_supervisor::CleanupState;
 use rca_native_agent::native_process::{
@@ -536,5 +538,113 @@ fn max_output_page_is_adapted_to_bounded_wss_frame() {
     assert_eq!(
         registry.stop_all(Duration::from_secs(5)),
         CleanupState::Confirmed
+    );
+}
+
+#[test]
+#[ignore = "requires independently built native supervisor"]
+fn private_protocol_streams_are_separate_reusable_and_revoke_with_existing_registry() {
+    use std::io::{Read, Write};
+    let registry = sessions();
+    let (started, mut protocol) = registry
+        .start_protocol(
+            "printf 'diagnostic-only' >&2; dd if=/dev/zero bs=1024 count=320 2>/dev/null; cat",
+            Instant::now() + Duration::from_secs(5),
+        )
+        .unwrap();
+    assert!(registry.read_output(&started.session_id, 0, 64).is_err());
+    assert_eq!(
+        registry.write_input(&started.session_id, "shell-injection"),
+        InputOutcome::Failed
+    );
+    assert_eq!(
+        registry.write_secure_input(&started.session_id, "secure-injection"),
+        InputOutcome::Failed
+    );
+    let mut payload = vec![1; 320 * 1024];
+    protocol.reader.read_exact(&mut payload).unwrap();
+    assert!(payload.iter().all(|b| *b == 0));
+    let diagnostic_deadline = Instant::now() + Duration::from_secs(2);
+    while !String::from_utf8_lossy(&protocol.stderr_excerpt()).contains("diagnostic-only") {
+        assert!(
+            Instant::now() < diagnostic_deadline,
+            "private stderr was not retained"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    protocol.writer.write_all(b"actual-protocol").unwrap();
+    let mut echoed = [0; 15];
+    protocol.reader.read_exact(&mut echoed).unwrap();
+    assert_eq!(&echoed, b"actual-protocol");
+    assert_eq!(
+        registry.stop_all(Duration::from_secs(5)),
+        CleanupState::Confirmed
+    );
+    assert!(protocol.writer.write_all(b"after-revoke").is_err());
+}
+
+#[test]
+#[ignore = "requires independently built native supervisor"]
+fn protocol_call_timeout_stops_the_owned_process_and_cannot_be_rearmed() {
+    use std::io::{Read, Write};
+    let registry = sessions();
+    let (started, mut protocol) = registry
+        .start_protocol(
+            "printf 'ready'; sleep 30",
+            Instant::now() + Duration::from_secs(3),
+        )
+        .unwrap();
+    let mut ready = [0; 5];
+    protocol.reader.read_exact(&mut ready).unwrap();
+    assert_eq!(&ready, b"ready");
+    protocol
+        .deadline
+        .set(Instant::now() + Duration::from_millis(120))
+        .unwrap();
+    let start = Instant::now();
+    let error = protocol.reader.read_exact(&mut [0]).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    assert!(start.elapsed() < Duration::from_secs(2));
+    assert!(protocol
+        .deadline
+        .set(Instant::now() + Duration::from_secs(5))
+        .is_err());
+    assert!(protocol.writer.write_all(b"no replay").is_err());
+    assert_eq!(
+        registry.stop_all(Duration::from_secs(5)),
+        CleanupState::Confirmed
+    );
+    assert_eq!(
+        registry.get(&started.session_id).unwrap().cleanup,
+        Some(CleanupState::Confirmed)
+    );
+}
+
+#[test]
+#[ignore = "requires independently built native supervisor"]
+fn protocol_write_timeout_stops_blocked_pipe_without_retry() {
+    use std::io::Write;
+    let registry = sessions();
+    let (started, mut protocol) = registry
+        .start_protocol("sleep 30", Instant::now() + Duration::from_secs(2))
+        .unwrap();
+    protocol
+        .deadline
+        .set(Instant::now() + Duration::from_millis(200))
+        .unwrap();
+    let start = Instant::now();
+    assert!(protocol.writer.write_all(&vec![b'x'; 512 * 1024]).is_err());
+    assert!(start.elapsed() < Duration::from_secs(2));
+    assert!(protocol
+        .deadline
+        .set(Instant::now() + Duration::from_secs(5))
+        .is_err());
+    assert_eq!(
+        registry.stop_all(Duration::from_secs(5)),
+        CleanupState::Confirmed
+    );
+    assert_eq!(
+        registry.get(&started.session_id).unwrap().cleanup,
+        Some(CleanupState::Confirmed)
     );
 }
