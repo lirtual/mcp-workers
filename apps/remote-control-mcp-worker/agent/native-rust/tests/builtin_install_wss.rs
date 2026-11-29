@@ -238,7 +238,7 @@ fn signed_installed_mcp_requires_owner_and_calls_official_server() {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
         let consent = dir.join("owner.json");
-        std::fs::write(&consent,json!({"device_id":DEVICE_ID,"mcp_id":CHROME_DEVTOOLS.id,"package":CHROME_DEVTOOLS.npm_package}).to_string()).unwrap();
+        std::fs::write(&consent,json!({"device_id":DEVICE_ID,"mcp_id":CHROME_DEVTOOLS.id,"package":CHROME_DEVTOOLS.npm_package,"generation":"11111111111111111111111111111111"}).to_string()).unwrap();
         std::fs::set_permissions(&consent, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(
             reply(&mut socket, operation("denied", "mcp_start", args.clone()))["result"]["status"],
@@ -358,6 +358,41 @@ rl.on('line', line => {
         )
         .unwrap();
         std::fs::write(&active_path, record.to_string()).unwrap();
+        // A transport failure during startup may recover the previous installation
+        // once, without permanently marking the current package incompatible.
+        let bad_entry = package.join("fake.cjs");
+        let incompatible_script = std::fs::read(&bad_entry).unwrap();
+        std::fs::write(&bad_entry, "process.exit(1);").unwrap();
+        let transient = reply(
+            &mut socket,
+            operation("recover-transport", "mcp_start", other_mode.clone()),
+        );
+        assert_eq!(transient["result"]["status"], "running");
+        let recovered_transport = wait(&mut socket, "recover-transport");
+        assert_eq!(
+            recovered_transport["status"], "completed",
+            "{recovered_transport}"
+        );
+        let transport_catalog = payload(&mut socket, "recover-transport");
+        assert!(transport_catalog["installation"]["fallback"].is_string());
+        let after_transport: Value =
+            serde_json::from_slice(&std::fs::read(&active_path).unwrap()).unwrap();
+        assert_eq!(after_transport["current"]["incompatible"], false);
+        let stopped = reply(
+            &mut socket,
+            operation(
+                "stop-transport",
+                "force_terminate",
+                json!({"session_id":transport_catalog["instance_id"]}),
+            ),
+        );
+        let stopped = if stopped["result"]["status"] == "running" {
+            wait(&mut socket, "stop-transport")
+        } else {
+            stopped["result"].clone()
+        };
+        assert_eq!(stopped["status"], "completed");
+        std::fs::write(&bad_entry, incompatible_script).unwrap();
         let recovery = reply(
             &mut socket,
             operation("recover-mode", "mcp_start", other_mode.clone()),
@@ -390,7 +425,8 @@ rl.on('line', line => {
         );
         // Owner-local disable stops only the curated instance, not RCA.
         let instance = new_catalog["instance_id"].as_str().unwrap();
-        let prior_consent = std::fs::read(&consent).unwrap();
+        let mut prior_consent: Value =
+            serde_json::from_slice(&std::fs::read(&consent).unwrap()).unwrap();
         rca_native_agent::builtin_install::disable(&server_identity, DEVICE_ID, CHROME_DEVTOOLS.id)
             .unwrap();
         let disabled_call = json!({"mcp_id":CHROME_DEVTOOLS.id,"instance_id":instance,"name":"list_pages","arguments":{}});
@@ -437,7 +473,8 @@ rl.on('line', line => {
         };
         assert_eq!(denied["status"], "failed", "{denied}");
         // Test-only restoration of local consent; the previous package is reused.
-        std::fs::write(&consent, prior_consent).unwrap();
+        prior_consent["generation"] = json!("22222222222222222222222222222222");
+        std::fs::write(&consent, prior_consent.to_string()).unwrap();
         std::fs::set_permissions(&consent, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(
             reply(
@@ -455,6 +492,39 @@ rl.on('line', line => {
             payload(&mut socket, "reenabled-start")["instance_id"],
             instance
         );
+        // Even if the Agent misses the brief disabled interval, a new grant
+        // generation must invalidate the old running instance.
+        let reenabled = payload(&mut socket, "reenabled-start");
+        let old_instance = reenabled["instance_id"].as_str().unwrap();
+        rca_native_agent::builtin_install::disable(&server_identity, DEVICE_ID, CHROME_DEVTOOLS.id)
+            .unwrap();
+        prior_consent["generation"] = json!("33333333333333333333333333333333");
+        std::fs::write(&consent, prior_consent.to_string()).unwrap();
+        std::fs::set_permissions(&consent, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let stale_call = reply(
+            &mut socket,
+            operation(
+                "stale-generation",
+                "mcp_call",
+                json!({"mcp_id":CHROME_DEVTOOLS.id,"instance_id":old_instance,"name":"list_pages","arguments":{}}),
+            ),
+        );
+        assert_eq!(stale_call["result"]["status"], "unavailable");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            use rca_native_agent::linux_managed::SessionState;
+            if observed_sessions
+                .get(old_instance)
+                .is_some_and(|s| matches!(s.state, SessionState::Completed | SessionState::Failed))
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "old generation cleanup not confirmed"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
         assert_eq!(reply(&mut socket,json!({"kind":"revoke_cleanup","request_id":"cccccccc-cccc-cccc-cccc-cccccccccccc"}).to_string())["status"],"confirmed");
     });
     let agent = run_native_managed_session_with_builtin_mcp(

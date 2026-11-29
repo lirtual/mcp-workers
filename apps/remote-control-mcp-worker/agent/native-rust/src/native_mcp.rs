@@ -192,6 +192,7 @@ struct McpInstance {
     owned_instance: Option<String>,
     mode: String,
     idle_since: Instant,
+    consent_generation: Option<String>,
 }
 impl McpInstance {
     fn new(sessions: Arc<ManagedSessions>, launch: BuiltinMcpLaunch) -> Self {
@@ -205,17 +206,18 @@ impl McpInstance {
             owned_instance: None,
             mode: "default".into(),
             idle_since: Instant::now(),
+            consent_generation: None,
         }
     }
 
-    fn enabled(&self) -> bool {
+    fn current_consent(&self) -> Option<String> {
         match &self.launch {
-            BuiltinMcpLaunch::Fixture { .. } => true,
+            BuiltinMcpLaunch::Fixture { .. } => Some("fixture".into()),
             BuiltinMcpLaunch::Installed {
                 identity_parent,
                 device_id,
                 ..
-            } => builtin_install::is_enabled(identity_parent, device_id, self.builtin),
+            } => builtin_install::consent_generation(identity_parent, device_id, self.builtin),
         }
     }
     fn supported_modes(&self) -> Vec<&'static str> {
@@ -262,7 +264,8 @@ impl McpInstance {
         // Re-read the local consent only when an instance or installation is live.
         // Disabling never requires restarting RCA or withdrawing the device grant.
         let enabled = (self.active.is_none() && self.pending.is_none() && self.preparing.is_none())
-            || self.enabled();
+            || (self.consent_generation.is_some()
+                && self.consent_generation == self.current_consent());
         if !enabled {
             self.cancel();
         }
@@ -410,7 +413,10 @@ impl McpInstance {
         if enabled
             && !pending.cancelled
             && pending.lease.is_active()
-            && matches!(finished.result, Err(Error::Incompatible))
+            && matches!(
+                finished.result,
+                Err(Error::Incompatible | Error::Transport(_) | Error::Protocol | Error::Oversize)
+            )
         {
             if let (
                 Some(slot),
@@ -421,11 +427,12 @@ impl McpInstance {
                 },
             ) = (&pending.startup_slot, &self.launch)
             {
-                match builtin_install::reject_incompatible(
+                match builtin_install::startup_fallback(
                     identity_parent,
                     device_id,
                     self.builtin.id,
                     slot,
+                    matches!(finished.result, Err(Error::Incompatible)),
                 ) {
                     Ok(true) => {
                         // Initialization failed before any user tool call.
@@ -596,6 +603,8 @@ impl McpInstance {
         let device_id = device_id.clone();
         let builtin_id = self.builtin.id;
         let mode = self.mode.clone();
+        let generation = self.consent_generation.clone();
+        let builtin = self.builtin;
         let sessions = Arc::clone(&self.sessions);
         let owned_lease = lease.clone();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -614,7 +623,13 @@ impl McpInstance {
                         .as_ref()
                         .map(|(instance, slot)| (instance.as_str(), slot.as_str())),
                     &sessions,
-                    || owned_lease.is_active() && !task_cancel.load(Ordering::Acquire),
+                    || {
+                        owned_lease.is_active()
+                            && !task_cancel.load(Ordering::Acquire)
+                            && generation.is_some()
+                            && generation
+                                == builtin_install::consent_generation(&parent, &device_id, builtin)
+                    },
                 );
                 let _ = tx.send(result);
             })
@@ -864,6 +879,17 @@ impl McpInstance {
                     rx,
                 });
                 return Ok(operation_result(id, "running", Some(&r)));
+            }
+            self.consent_generation = self.current_consent();
+            if self.consent_generation.is_none() {
+                let r = receipts.update(
+                    id,
+                    "failed",
+                    "Built-in MCP is not Owner-enabled.",
+                    None,
+                    true,
+                )?;
+                return Ok(operation_result(id, "failed", Some(&r)));
             }
             self.mode = mode.to_owned();
             match &self.launch {

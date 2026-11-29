@@ -356,13 +356,7 @@ struct Consent {
     device_id: String,
     mcp_id: String,
     package: String,
-}
-fn consent(device_id: &str, builtin: BuiltinMcp) -> Consent {
-    Consent {
-        device_id: device_id.into(),
-        mcp_id: builtin.id.into(),
-        package: builtin.npm_package.into(),
-    }
+    generation: String,
 }
 fn package_dir(identity_parent: &Path, builtin: BuiltinMcp) -> PathBuf {
     identity_parent.join("builtin-mcp").join(builtin.id)
@@ -372,7 +366,15 @@ fn write_consent(identity_parent: &Path, device_id: &str, builtin: BuiltinMcp) -
     private_directory(&identity_parent.join("builtin-mcp"))?;
     let dir = package_dir(identity_parent, builtin);
     private_directory(&dir)?;
-    write_record(&dir.join("owner.json"), &consent(device_id, builtin))
+    write_record(
+        &dir.join("owner.json"),
+        &Consent {
+            device_id: device_id.into(),
+            mcp_id: builtin.id.into(),
+            package: builtin.npm_package.into(),
+            generation: random_name("")?,
+        },
+    )
 }
 /// Only the attended local Owner path may persist enablement. Remote MCP
 /// discovery cannot authorize itself. Consent binds the actual device and
@@ -431,7 +433,9 @@ pub fn set_enabled_from_identity(key: &Path, id: &str, enabled: bool) -> Result<
     if enabled {
         enable(parent, device, id)
     } else {
-        disable(parent, device, id)
+        disable(parent, device, id)?;
+        println!("Local MCP consent withdrawn; process cleanup is asynchronous. Check existing managed session status to confirm termination.");
+        Ok(())
     }
 }
 
@@ -450,12 +454,26 @@ pub(crate) fn installed_launches(
 }
 
 pub fn is_enabled(identity_parent: &Path, device_id: &str, builtin: BuiltinMcp) -> bool {
+    consent_generation(identity_parent, device_id, builtin).is_some()
+}
+
+pub(crate) fn consent_generation(
+    identity_parent: &Path,
+    device_id: &str,
+    builtin: BuiltinMcp,
+) -> Option<String> {
     let dir = package_dir(identity_parent, builtin);
-    ordinary_account().is_ok()
-        && private_path(identity_parent, true).is_ok()
-        && private_path(&identity_parent.join("builtin-mcp"), true).is_ok()
-        && private_path(&dir, true).is_ok()
-        && matches!(read_record::<Consent>(&dir.join("owner.json")),Ok(Some(v)) if v==consent(device_id,builtin))
+    ordinary_account().ok()?;
+    private_path(identity_parent, true).ok()?;
+    private_path(&identity_parent.join("builtin-mcp"), true).ok()?;
+    private_path(&dir, true).ok()?;
+    let v = read_record::<Consent>(&dir.join("owner.json")).ok()??;
+    (v.device_id == device_id
+        && v.mcp_id == builtin.id
+        && v.package == builtin.npm_package
+        && v.generation.len() == 32
+        && v.generation.bytes().all(|b| b.is_ascii_hexdigit()))
+    .then_some(v.generation)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1231,13 +1249,14 @@ pub struct PreparedLaunch {
     pub(crate) slot: String,
 }
 
-// Reject only the current slot, and indicate whether a previous slot can
-// be tried after confirmed cleanup. Never replay a user tool call.
-pub(crate) fn reject_incompatible(
+// Consider only the current slot for one startup recovery after confirmed
+// cleanup. Persist rejection only for proven incompatibility, not transport errors.
+pub(crate) fn startup_fallback(
     identity_parent: &Path,
     device_id: &str,
     id: &str,
     slot: &str,
+    incompatible: bool,
 ) -> Result<bool> {
     let config = curated(id).ok_or(InstallError::NotEnabled)?;
     if !is_enabled(identity_parent, device_id, config.builtin) {
@@ -1251,8 +1270,10 @@ pub(crate) fn reject_incompatible(
     if record.current.directory != slot || record.current.incompatible {
         return Ok(false);
     }
-    record.current.incompatible = true;
-    write_record(&path, &record)?;
+    if incompatible {
+        record.current.incompatible = true;
+        write_record(&path, &record)?;
+    }
     Ok(record
         .previous
         .as_ref()
@@ -1452,18 +1473,35 @@ pub(crate) fn prepare_mode(
     let _lock = installation_lock(&shared)?;
     clean_node_stages(&shared, &check)?;
     let dir = package_dir(identity_parent, config.builtin);
-    let candidate = if let Some((_, rejected_slot)) = rollback {
+    if let Some((_, rejected_slot)) = rollback {
         let record =
             read_record::<Installed>(&dir.join("active.json"))?.ok_or(InstallError::State)?;
-        if record.current.directory != rejected_slot || !record.current.incompatible {
+        if record.current.directory != rejected_slot {
             return Err(InstallError::State);
         }
-        // No registry request or new candidate during the single rollback.
-        Err(InstallError::Probe)
-    } else {
-        metadata(config, "latest")
-    };
-    prepare_latest(&dir, config, sessions, &check, candidate)
+        let previous = record
+            .previous
+            .filter(|s| !s.incompatible && s.directory != rejected_slot)
+            .ok_or(InstallError::Probe)?;
+        active(&check)?;
+        let command = launch(&dir, config, &previous, false)?;
+        if !previous
+            .runtime
+            .compatible(&shared, config, sessions, &check)?
+        {
+            return Err(InstallError::Runtime);
+        }
+        active(&check)?;
+        return Ok(PreparedLaunch {
+            command,
+            version: previous.version,
+            slot: previous.directory,
+            fallback: Some(
+                "Current installation failed to start; using previous installation.".into(),
+            ),
+        });
+    }
+    prepare_latest(&dir, config, sessions, &check, metadata(config, "latest"))
 }
 
 #[cfg(test)]
@@ -1508,6 +1546,7 @@ mod tests {
         assert!(!root.join("builtin-mcp").exists());
         write_consent(&root, DEVICE, CHROME_DEVTOOLS).unwrap();
         assert!(is_enabled(&root, DEVICE, CHROME_DEVTOOLS));
+        let original_generation = consent_generation(&root, DEVICE, CHROME_DEVTOOLS).unwrap();
         assert!(!is_enabled(
             &root,
             "123e4567-e89b-42d3-a456-426614174002",
@@ -1529,6 +1568,11 @@ mod tests {
         disable(&root, DEVICE, CHROME_DEVTOOLS.id).unwrap();
         assert!(!is_enabled(&root, DEVICE, CHROME_DEVTOOLS));
         assert_eq!(fs::read(retained).unwrap(), b"package");
+        write_consent(&root, DEVICE, CHROME_DEVTOOLS).unwrap();
+        assert_ne!(
+            consent_generation(&root, DEVICE, CHROME_DEVTOOLS).unwrap(),
+            original_generation
+        );
     }
     #[cfg(target_os = "linux")]
     fn sessions() -> ManagedSessions {
@@ -1840,7 +1884,7 @@ mod tests {
             .exists());
 
         // Only the selected, explicitly incompatible slot is rejected.
-        reject_incompatible(&root, DEVICE, CHROME_DEVTOOLS.id, "wrong-slot").unwrap();
+        startup_fallback(&root, DEVICE, CHROME_DEVTOOLS.id, "wrong-slot", true).unwrap();
         assert!(
             !read_record::<Installed>(&dir.join("active.json"))
                 .unwrap()
@@ -1848,7 +1892,7 @@ mod tests {
                 .current
                 .incompatible
         );
-        reject_incompatible(&root, DEVICE, CHROME_DEVTOOLS.id, &recovered.slot).unwrap();
+        startup_fallback(&root, DEVICE, CHROME_DEVTOOLS.id, &recovered.slot, true).unwrap();
         let fallback = prepare(&root, DEVICE, CHROME_DEVTOOLS.id, &sessions, || true).unwrap();
         assert_eq!(fallback.version, prior.version);
         assert!(fallback.fallback.is_some());

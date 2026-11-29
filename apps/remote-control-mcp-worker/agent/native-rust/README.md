@@ -91,8 +91,12 @@ This example exercises a restricted test path, not the production managed execut
 The Standard native candidate uses the existing attended Owner confirmation
 through `rca mcp-enable chrome_devtools`. Consent is device- and package-bound,
 and disabled by default. `rca mcp-disable chrome_devtools` withdraws local
-consent, stops its owned instance and rejects new operations without restarting
-RCA or deleting installed packages or historical receipts. Idle instances stop
+consent and requests asynchronous cleanup of its owned instance; a successful CLI
+return confirms withdrawal, not process termination. Use the existing managed
+session status for cleanup evidence. A fresh enablement has a new generation
+and cannot reuse the revoked instance. Installed packages and historical receipts
+remain intact. The local prompt protects the curated entry, not against an
+OS-equivalent caller with already-authorized Shell or file access. Idle instances stop
 after ten minutes between operations, releasing the existing upgrade gate;
 rediscovery uses a new operation ID and never replays a prior call.
 Internal signed-WSS requests cannot create consent or
@@ -105,11 +109,13 @@ of npm cache. A private OS file lock serializes preparation across built-ins and
 fresh preparation recovers unreferenced private package and Node staging slots.
 The lock is released on process death without unlinking its file.
 An explicit incompatible server identity, negotiated protocol or malformed
-mandatory tool catalog at actual startup rejects the current slot and can recover the same discovery operation
-once using the previous installation, only after confirmed owned-process cleanup.
-Recovery does not query the registry or install another candidate. Transport loss and
-browser tool errors are not treated as package incompatibility. No live
-instance is replaced mid-call or unknown tool effect replayed.
+mandatory tool catalog at actual startup rejects the current slot. Startup
+transport, malformed protocol or size failures can also recover the same
+discovery operation once using the previous installation after confirmed
+owned-process cleanup, without permanently rejecting the current package.
+Recovery does not query the registry or install another candidate. Browser tool
+errors and authorization failures are not treated as package incompatibility.
+No live instance is replaced mid-call or unknown tool effect replayed.
 
 The existing Worker/DO routes internal `mcp_start`, `mcp_call` and
 `mcp_result` over the authorized device's signed WSS. The public candidate uses
