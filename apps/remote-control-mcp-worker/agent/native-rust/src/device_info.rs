@@ -214,7 +214,7 @@ impl DeviceInfo {
             value["agent_version"] = json!(version);
         }
         if healthy && builtin_mcp {
-            value["builtin_mcp_protocol"] = json!("curated");
+            value["builtin_mcp_protocol"] = json!("curated-unattended");
         }
         value.to_string()
     }
@@ -248,7 +248,7 @@ mod tests {
                 negotiated
                     .get("builtin_mcp_protocol")
                     .and_then(Value::as_str),
-                healthy.then_some("curated")
+                healthy.then_some("curated-unattended")
             );
         }
         assert_eq!(clean("  \u{0}a😀b\n", 3), "a😀");

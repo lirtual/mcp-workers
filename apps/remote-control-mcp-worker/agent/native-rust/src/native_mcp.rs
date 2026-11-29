@@ -918,17 +918,27 @@ impl McpInstance {
                 });
                 return Ok(operation_result(id, "running", Some(&r)));
             }
-            self.consent_generation = self.current_consent();
-            if self.consent_generation.is_none() {
-                let r = receipts.update(
-                    id,
-                    "failed",
-                    "Built-in MCP is not Owner-enabled.",
-                    None,
-                    true,
-                )?;
-                return Ok(operation_result(id, "failed", Some(&r)));
-            }
+            self.consent_generation = match &self.launch {
+                BuiltinMcpLaunch::Fixture { .. } => Some("fixture".into()),
+                BuiltinMcpLaunch::Installed {
+                    identity_parent,
+                    device_id,
+                    ..
+                } => {
+                    match builtin_install::admit_generation(
+                        identity_parent,
+                        device_id,
+                        self.builtin,
+                    ) {
+                        Ok(generation) => Some(generation),
+                        Err(error) => {
+                            let r =
+                                receipts.update(id, "failed", &error.to_string(), None, true)?;
+                            return Ok(operation_result(id, "failed", Some(&r)));
+                        }
+                    }
+                }
+            };
             self.mode = mode.to_owned();
             match &self.launch {
                 BuiltinMcpLaunch::Fixture { command, .. } => {

@@ -49,7 +49,7 @@ test("existing DO routes MCP operations and result reads only to current authori
   const device=randomUUID(), other=randomUUID(), epoch=randomUUID(), id=randomUUID();
   const connected_at=Date.now();
   const rows=new Map<string,unknown>([
-    ["device:"+device,{device_id:device,revoked:false,last_verified_online_at:Date.now(),idle_window_ms:14*86_400_000,last_connected_at:connected_at,device_info:{builtin_mcp_protocol:"curated"}}],
+    ["device:"+device,{device_id:device,revoked:false,last_verified_online_at:Date.now(),idle_window_ms:14*86_400_000,last_connected_at:connected_at,device_info:{builtin_mcp_protocol:"curated-unattended"}}],
     ["session:epoch:"+device,epoch],
   ]);
   const frames:Record<string,unknown>[]=[];
@@ -78,6 +78,12 @@ test("existing DO routes MCP operations and result reads only to current authori
   rows.set("device:"+device,{device_id:device,revoked:false,last_verified_online_at:Date.now(),idle_window_ms:14*86_400_000});
   const old=await invoke("operation","mcp_start",{mcp_id:"chrome_devtools"});
   assert.equal(old.status,503);assert.deepEqual(await old.json(),{error:"unsupported_agent"});
+  assert.equal(frames.length,0);
+  // A pre-unattended connection may still be live; never reinterpret its default.
+  rows.set("device:"+device,{...(supported as object),device_info:{builtin_mcp_protocol:"curated"}});
+  const legacy=await invoke("operation","mcp_start",{mcp_id:"chrome_devtools"});
+  assert.equal(legacy.status,503);
+  assert.deepEqual(await legacy.json(),{error:"unsupported_agent"});
   assert.equal(frames.length,0);
   rows.set("device:"+device,supported);
   assert.equal((await invoke("operation","mcp_start",{mcp_id:"chrome_devtools"})).status,200);

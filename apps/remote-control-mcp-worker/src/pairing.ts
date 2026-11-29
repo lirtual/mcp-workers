@@ -366,7 +366,8 @@ export class OwnerCoordinator {
       const metadata = active.deserializeAttachment() as { device_info_reported?: boolean; connected_at?: number };
       if (metadata.device_info_reported !== true || !Number.isSafeInteger(metadata.connected_at) ||
           metadata.connected_at !== device?.last_connected_at ||
-          device?.device_info?.builtin_mcp_protocol !== "curated") {
+          (device?.device_info?.builtin_mcp_protocol !== "curated-unattended" &&
+           (arg.tool === "mcp_start" || device?.device_info?.builtin_mcp_protocol !== "curated"))) {
         return Response.json({error:"unsupported_agent"}, {status:503});
       }
     }

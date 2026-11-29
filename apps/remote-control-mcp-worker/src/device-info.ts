@@ -10,7 +10,7 @@ export type DeviceInfo = {
   capabilities?: Array<"read" | "file_write" | "shell">;
   /** Future native updater readiness, never inferred from a version or pairing. */
   upgrade_protocol?: "owner-one-shot-v1";
-  builtin_mcp_protocol?: "curated";
+  builtin_mcp_protocol?: "curated" | "curated-unattended";
 };
 
 /** First stable Agent build with runtime-derived (rather than legacy) capability hints.
@@ -38,7 +38,7 @@ export function parseDeviceInfo(raw: string): DeviceInfo | null {
   if (!label(v.hostname, 64) || !label(v.os_version, 96) ||
       !label(v.arch, 16) ||
       (v.agent_version !== undefined && !label(v.agent_version, 48)) ||
-      (v.builtin_mcp_protocol !== undefined && (v.builtin_mcp_protocol !== "curated" || !Array.isArray(v.capabilities) || !v.capabilities.includes("shell"))) ||
+      (v.builtin_mcp_protocol !== undefined && ((v.builtin_mcp_protocol !== "curated" && v.builtin_mcp_protocol !== "curated-unattended") || !Array.isArray(v.capabilities) || !v.capabilities.includes("shell"))) ||
       (v.upgrade_protocol !== undefined &&
         (v.upgrade_protocol !== "owner-one-shot-v1" ||
          !((v.os === "windows" && v.arch === "x64" && v.environment === "native") ||
@@ -62,6 +62,6 @@ export function parseDeviceInfo(raw: string): DeviceInfo | null {
     ...(v.capabilities !== undefined && supportsRuntimeHints(v.agent_version)
       ? { capabilities: v.capabilities as DeviceInfo["capabilities"] } : {}),
     ...(v.upgrade_protocol === "owner-one-shot-v1" ? { upgrade_protocol: v.upgrade_protocol } : {}),
-    ...(v.builtin_mcp_protocol === "curated" ? { builtin_mcp_protocol: v.builtin_mcp_protocol } : {}),
+    ...((v.builtin_mcp_protocol === "curated" || v.builtin_mcp_protocol === "curated-unattended") ? { builtin_mcp_protocol: v.builtin_mcp_protocol } : {}),
   };
 }

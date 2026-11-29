@@ -88,19 +88,21 @@ This example exercises a restricted test path, not the production managed execut
 
 ### Curated MCP candidate (#1079)
 
-The Standard native candidate uses the existing attended Owner confirmation
-through `rca mcp-enable chrome_devtools`. Consent is device- and package-bound,
-and disabled by default. `rca mcp-disable chrome_devtools` withdraws local
-consent and requests asynchronous cleanup of its owned instance; a successful CLI
-return confirms withdrawal, not process termination. Use the existing managed
-session status for cleanup evidence. A fresh enablement has a new generation
-and cannot reuse the revoked instance. Installed packages and historical receipts
-remain intact. The local prompt protects the curated entry, not against an
-OS-equivalent caller with already-authorized Shell or file access. Idle instances stop
-after ten minutes between operations, releasing the existing upgrade gate;
-rediscovery uses a new operation ID and never replays a prior call.
-Internal signed-WSS requests cannot create consent or
-supply an arbitrary package, registry or launch command. First authorized use
+The Standard native candidate reuses the existing Owner/Device Grant for first
+use without a local confirmation or preinstallation. Local
+`rca mcp-disable chrome_devtools` persists an opt-out and requests asynchronous
+cleanup of its owned instance; a successful CLI return does not prove process
+termination. Use managed session status for cleanup evidence.
+`rca mcp-enable chrome_devtools` explicitly removes the opt-out without a prompt.
+A new generation invalidates previously admitted instances; installed packages,
+browser profile and historical receipts remain intact. This policy is not an
+independent OS security boundary. A legacy package directory with a missing
+policy record could represent an earlier disable and requires an explicit local
+enable or disable decision. No package directory means no previous opt-out in
+the legacy implementation. Idle instances stop after ten minutes between
+operations, releasing the existing upgrade gate; rediscovery uses a new
+operation ID and never replays a prior call. Remote requests cannot supply an
+arbitrary package, registry or launch command. First authorized use
 resolves npm latest, reuses compatible Node or installs a checksum-verified
 official archive privately, installs the exact package, and checks the
 candidate protocol and a read-only tool in an isolated profile before publishing
@@ -123,21 +125,26 @@ The existing Worker/DO routes internal `mcp_start`, `mcp_call` and
 existing authenticated endpoint. Recover pending operations through the
 existing receipt lookup, then read the original result without redispatch.
 The final public surface remains subject to real ChatGPT acceptance.
-A Worker handshake response advertises curated protocol support; only a
-configured, healthy Agent reports it back on that signed connection. The DO
-rejects an unreported or stale capability before dispatch. A new Agent
-connecting to an older Worker omits the new metadata field. The Agent uses its existing SQLite receipt owner and managed
+A Worker handshake advertises the unattended curated capability; only a
+configured, healthy compatible Agent reports it on the signed connection.
+The DO rejects unsupported or stale capability before starting an instance.
+Mixed releases continue ordinary RCA operations without silently changing the
+meaning of the old default browser mode. Deploy the compatible Worker before
+issuing the corresponding Agent release. The Agent uses its existing SQLite receipt owner and managed
 Unix supervisor or Windows Job; protocol stdio remains separate from Shell
 input and output. Calls bind the curated MCP ID, actual instance, server
 identity, tool and arguments. A fresh discovery operation refreshes a live
 instance in the same mode. Discovery accepts an optional curated mode and returns
-the selected mode and supported modes. Chrome DevTools defaults to autoConnect
-on Windows and headless isolated Chrome elsewhere. Explicit isolated mode
-launches an MCP-owned isolated browser with the official PWA category (headless
-on Unix). To switch modes, stop the exact previous managed session and confirm
-cleanup before starting another discovery. Arbitrary flags, endpoints, and
-commands are not accepted. The isolated profile and optional tool availability
-remain subject to actual host/browser support. For servers advertising listChanged, a pre-dispatch ping drains
+the selected mode and supported modes. Chrome DevTools defaults to an MCP-owned persistent private profile, with
+the official PWA category. Windows uses a visible window station when available
+and headless mode otherwise; Unix launches headless. Explicit `isolated` retains
+the temporary-profile behavior. On Windows, explicit `existing` uses official
+autoConnect with Chrome's own debugging approval, never a silent identity
+switch. To switch modes, stop the exact previous managed session and confirm
+cleanup before rediscovery. Arbitrary flags, endpoints and commands are not
+accepted. The managed profile and home are outside installation slots so
+package replacement and fallback do not delete them. Browser session restoration
+and optional tools remain subject to host/browser support. For servers advertising listChanged, a pre-dispatch ping drains
 queued notifications; a changed catalog requires rediscovery. This does not
 make concurrent upstream catalog changes atomic. Results are the original MCP JSON, including native image, resource,
 structured and error content, with 32 KiB raw byte-offset pages. Worker-side
@@ -151,9 +158,8 @@ metadata-based file stamp for completed files. This detects ordinary file
 changes but is not an immutable snapshot. The loopback fixture validates a
 real official screenshot file exceeding the MCP frame limit by SHA-256.
 
-The Linux candidate uses an isolated Chrome profile. Windows autoConnect,
-attended Owner interactions on actual devices, client-side catalog refresh,
-real ChatGPT tool selection remain acceptance work. Linux abrupt interruption
+Windows managed and existing browser behavior, client-side catalog refresh,
+and real ChatGPT tool selection remain acceptance work. Linux abrupt interruption
 was exercised by killing the isolated update harness during actual npm
 installation, then restoring the previous official package; other OS crash
 paths are not yet verified. Failed managed install
@@ -182,8 +188,8 @@ cargo test --locked --test builtin_install_wss -- --ignored --nocapture
 cargo test --locked --test mcp_client official_mcp_uses_owned_protocol_stream_and_effect_receipts -- --ignored --nocapture
 ```
 
-The loopback Wrangler fixture uses a fresh temporary identity and test-only local
-consent, actual npm latest, the existing DO and native WSS dispatch, and one
+The loopback Wrangler fixture uses a fresh temporary identity, first-use
+admission through the existing grant, actual npm latest, the existing DO and native WSS dispatch, and one
 official MCP instance. Its fixed search/call and independent-tool views are
 test adapters only; they verify native schemas and image results, receipt
 deduplication, changed-intent conflict, wrong-device rejection and confirmed

@@ -1139,7 +1139,7 @@ pub fn connect_authenticated(
             .headers()
             .get("x-rca-builtin-mcp")
             .and_then(|v| v.to_str().ok())
-            == Some("curated"),
+            == Some("curated-unattended"),
         runtime,
         device_id: device_id.to_owned(),
         socket,
