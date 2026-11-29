@@ -115,6 +115,13 @@ int main(int argc,char **argv) {
     _exit(125);
   }
   close(requests[0]);close(responses[1]);
+  /* The shell may exit naturally while a TERM/KILL request is in flight.
+   * A broken control pipe must not kill the monitor before it drains the
+   * anchor's independent exit evidence. Only the monitor ignores SIGPIPE. */
+  struct sigaction ignore_pipe={0};
+  ignore_pipe.sa_handler=SIG_IGN;
+  sigemptyset(&ignore_pipe.sa_mask);
+  if (sigaction(SIGPIPE,&ignore_pipe,NULL)<0) { close(requests[1]); return 125; }
   /* Do not retain the shell's stdio pipes in the monitor. */
   close(0);close(1);close(2);
   int ready=0, have_exit=0, kill_requested=0;

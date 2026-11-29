@@ -31,6 +31,23 @@ pub enum Error {
     Rpc(Value),
 }
 
+pub(crate) fn call_intent(instance: &str, server: &Value, name: &str, args: &Value) -> Value {
+    json!({"instance":instance,"server":server,"name":name,"arguments":args})
+}
+
+pub(crate) fn call_outcome(result: &Result<Value, Error>) -> (&'static str, &'static str, bool) {
+    match result {
+        Ok(result) if result["isError"] == true => {
+            ("failed", "Upstream MCP returned a tool error.", false)
+        }
+        Ok(_) => ("completed", "Upstream MCP returned a result.", false),
+        Err(Error::UnknownTool | Error::InvalidArguments | Error::Unusable) => {
+            ("failed", "MCP call rejected before dispatch.", true)
+        }
+        Err(_) => ("unknown", "MCP effect cannot be established.", false),
+    }
+}
+
 /// An actual upstream response is distinct from a historical receipt.
 /// Historical receipts alone do not contain the original result payload.
 #[derive(Debug)]
@@ -180,10 +197,7 @@ impl<R: BufRead, W: Write> Client<R, W> {
         if !crate::receipts::valid_id(instance_id) {
             return Err(ReceiptError::InvalidOperation);
         }
-        let intent = json!({
-            "instance":instance_id,"server":self.server_info,
-            "name":name,"arguments":args
-        });
+        let intent = call_intent(instance_id, &self.server_info, name, &args);
         match receipts.admit(operation_id, "chrome_devtools_call", &intent)? {
             Admission::Conflict(receipt) => return Ok(RecordedCall::Conflict(receipt)),
             Admission::Full => return Ok(RecordedCall::Unavailable),
@@ -220,42 +234,22 @@ impl<R: BufRead, W: Write> Client<R, W> {
             )?;
             return Ok(RecordedCall::Unavailable);
         }
-        match self.call_tool(name, args) {
-            Ok(result) => {
-                // Tool-level errors may follow partial external effects.
-                let (state, summary) = if result["isError"] == true {
-                    ("failed", "Upstream MCP returned a tool error.")
+        let result = self.call_tool(name, args);
+        let (state, summary, no_effect) = call_outcome(&result);
+        let receipt = receipts
+            .update(operation_id, state, summary, None, no_effect)
+            .map_err(|error| {
+                if no_effect {
+                    error
                 } else {
-                    ("completed", "Upstream MCP returned a result.")
-                };
-                let receipt = receipts
-                    .update(operation_id, state, summary, None, false)
-                    .map_err(ReceiptError::after_effect)?;
-                Ok(RecordedCall::Returned { receipt, result })
-            }
-            Err(error @ (Error::UnknownTool | Error::InvalidArguments | Error::Unusable)) => {
-                let receipt = receipts.update(
-                    operation_id,
-                    "failed",
-                    "MCP call rejected before dispatch.",
-                    None,
-                    true,
-                )?;
-                Ok(RecordedCall::Rejected { receipt, error })
-            }
-            Err(error) => {
-                let receipt = receipts
-                    .update(
-                        operation_id,
-                        "unknown",
-                        "MCP effect cannot be established.",
-                        None,
-                        false,
-                    )
-                    .map_err(ReceiptError::after_effect)?;
-                Ok(RecordedCall::Uncertain { receipt, error })
-            }
-        }
+                    error.after_effect()
+                }
+            })?;
+        Ok(match result {
+            Ok(result) => RecordedCall::Returned { receipt, result },
+            Err(error) if no_effect => RecordedCall::Rejected { receipt, error },
+            Err(error) => RecordedCall::Uncertain { receipt, error },
+        })
     }
 
     fn send(&mut self, frame: &Value) -> Result<(), Error> {

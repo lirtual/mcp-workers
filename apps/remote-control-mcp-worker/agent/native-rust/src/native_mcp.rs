@@ -1,0 +1,571 @@
+//! Internal Chrome MCP dispatch. The existing Agent executor owns all receipts;
+//! an owned protocol task performs only bounded upstream I/O. No public tool
+//! exposure or remote-provided installation/launch command.
+#![cfg(any(target_os = "linux", target_os = "macos", windows))]
+
+use crate::chrome_devtools_mcp::{call_intent, call_outcome, Client, Error};
+#[cfg(target_os = "macos")]
+use crate::darwin_managed::{DarwinManagedSessions as ManagedSessions, SessionState};
+#[cfg(target_os = "linux")]
+use crate::linux_managed::{LinuxManagedSessions as ManagedSessions, SessionState};
+use crate::protocol_io::{ProtocolDeadline, ProtocolReader, ProtocolWriter};
+use crate::receipts::{Admission, Receipt, ReceiptError, ReceiptStore};
+use crate::session::ExecutionLease;
+#[cfg(windows)]
+use crate::windows_managed::{SessionState, WindowsManagedSessions as ManagedSessions};
+use base64::Engine as _;
+use serde_json::{json, Value};
+use std::collections::VecDeque;
+use std::io::BufReader;
+use std::sync::{
+    mpsc::{self, Receiver, TryRecvError},
+    Arc,
+};
+use std::time::{Duration, Instant};
+
+const START: &str = "chrome_devtools_start";
+const CALL: &str = "chrome_devtools_call";
+const RESULT: &str = "chrome_devtools_result";
+const PAGE_BYTES: usize = 32 * 1024;
+const RESULT_BYTES: usize = 3 * 1024 * 1024;
+const CACHE_BYTES: usize = 8 * 1024 * 1024;
+const CACHE_COUNT: usize = 8;
+const CACHE_TTL: Duration = Duration::from_secs(30 * 60);
+const CALL_LIMIT: Duration = Duration::from_secs(120);
+const START_LIMIT: Duration = Duration::from_secs(60);
+
+pub(crate) fn valid_operation(tool: &str, args: &Value) -> bool {
+    let Some(object) = args.as_object() else {
+        return false;
+    };
+    match tool {
+        START => object.is_empty(),
+        CALL => {
+            object.len() == 3
+                && args["instance_id"]
+                    .as_str()
+                    .is_some_and(crate::identity::valid_device_id)
+                && args["name"]
+                    .as_str()
+                    .is_some_and(|v| !v.is_empty() && v.len() <= 256)
+                && args["arguments"].is_object()
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn valid_result_read(tool: &str, args: &Value) -> bool {
+    tool == RESULT
+        && args.as_object().is_some_and(|o| o.len() == 2)
+        && args["operation_id"]
+            .as_str()
+            .is_some_and(crate::receipts::valid_id)
+        && crate::native_read::integer_in_range(&args["offset"], 0, RESULT_BYTES as i64).is_some()
+}
+
+pub(crate) fn operation_result(id: &str, status: &str, receipt: Option<&Receipt>) -> Value {
+    json!({"operation_id":id,"status":status,"receipt":receipt,
+        "session_id":receipt.and_then(|r| r.session_id.as_deref())})
+}
+
+struct Cached {
+    id: String,
+    bytes: Vec<u8>,
+    expires: Instant,
+}
+#[derive(Default)]
+struct Results(VecDeque<Cached>);
+impl Results {
+    fn expire(&mut self) {
+        self.0.retain(|v| v.expires > Instant::now());
+    }
+    fn insert(&mut self, id: &str, value: Value) -> bool {
+        self.expire();
+        let Ok(bytes) = serde_json::to_vec(&value) else {
+            return false;
+        };
+        if bytes.len() > RESULT_BYTES {
+            return false;
+        }
+        self.remove(id);
+        while self.0.len() >= CACHE_COUNT
+            || self.0.iter().map(|v| v.bytes.len()).sum::<usize>() + bytes.len() > CACHE_BYTES
+        {
+            self.0.pop_front();
+        }
+        self.0.push_back(Cached {
+            id: id.to_owned(),
+            bytes,
+            expires: Instant::now() + CACHE_TTL,
+        });
+        true
+    }
+    fn remove(&mut self, id: &str) {
+        self.0.retain(|v| v.id != id);
+    }
+    fn page(&mut self, id: &str, offset: usize, receipt: Option<&Receipt>) -> Value {
+        self.expire();
+        let Some(receipt) = receipt.filter(|r| matches!(r.tool_name.as_str(), START | CALL)) else {
+            return json!({"operation_id":id,"status":"not_found"});
+        };
+        let Some(value) = self.0.iter().find(|v| v.id == id) else {
+            let status = match receipt.state.as_str() {
+                "admitted" | "running" => "running",
+                _ => "result_unavailable",
+            };
+            return json!({"operation_id":id,"status":status,"receipt_state":receipt.state});
+        };
+        if offset > value.bytes.len() {
+            return json!({"operation_id":id,"status":"invalid_offset"});
+        }
+        let end = (offset + PAGE_BYTES).min(value.bytes.len());
+        json!({"operation_id":id,"status":"available","offset":offset,"next_offset":end,
+            "eof":end==value.bytes.len(),"total_bytes":value.bytes.len(),"encoding":"base64",
+            "data":base64::engine::general_purpose::STANDARD.encode(&value.bytes[offset..end])})
+    }
+}
+
+type OwnedClient = Client<BufReader<ProtocolReader>, ProtocolWriter>;
+struct Active {
+    instance: String,
+    lease: ExecutionLease,
+    deadline: ProtocolDeadline,
+    client: OwnedClient,
+}
+struct Finished {
+    active: Option<Active>,
+    result: Result<Value, Error>,
+}
+struct Pending {
+    id: String,
+    tool: &'static str,
+    instance: String,
+    lease: ExecutionLease,
+    server: Option<Value>,
+    rx: Receiver<Finished>,
+}
+
+pub(crate) struct NativeMcp {
+    sessions: Arc<ManagedSessions>,
+    // Supplied by the local trusted caller, never from the signed WSS request.
+    command: String,
+    active: Option<Active>,
+    pending: Option<Pending>,
+    results: Results,
+    owned_instance: Option<String>,
+    launch_uncertain: bool,
+}
+impl NativeMcp {
+    pub(crate) fn new(sessions: Arc<ManagedSessions>, command: String) -> Self {
+        Self {
+            sessions,
+            command,
+            active: None,
+            pending: None,
+            results: Results::default(),
+            owned_instance: None,
+            launch_uncertain: false,
+        }
+    }
+
+    fn stop_instance(&self, instance: &str) {
+        self.sessions.request_stop(instance);
+    }
+
+    fn running(&self, instance: &str) -> bool {
+        self.sessions
+            .get(instance)
+            .is_some_and(|s| s.state == SessionState::Running)
+    }
+
+    pub(crate) fn is_quiescent(&self) -> bool {
+        self.active.is_none()
+            && self.pending.is_none()
+            && self.owned_instance.is_none()
+            && !self.launch_uncertain
+    }
+
+    pub(crate) fn cancel(&mut self) {
+        if let Some(active) = self.active.take() {
+            self.stop_instance(&active.instance);
+        }
+        if let Some(pending) = &self.pending {
+            self.stop_instance(&pending.instance);
+        }
+    }
+
+    pub(crate) fn reconcile(&mut self, receipts: &mut ReceiptStore) -> Result<(), ReceiptError> {
+        self.results.expire();
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|a| !a.lease.is_active() || !self.running(&a.instance))
+        {
+            if let Some(active) = self.active.take() {
+                self.stop_instance(&active.instance);
+            }
+        }
+        if self.active.is_none() && self.pending.is_none() {
+            // Only the existing registry can settle ownership. Do not start
+            // another instance while old cleanup remains running or unknown.
+            if self.owned_instance.as_ref().is_some_and(|id| {
+                self.sessions.get(id).is_none_or(|s| {
+                    matches!(s.state, SessionState::Completed | SessionState::Failed)
+                })
+            }) {
+                self.owned_instance = None;
+            }
+        }
+        let Some(pending) = self.pending.as_ref() else {
+            return Ok(());
+        };
+        if !pending.lease.is_active() {
+            self.stop_instance(&pending.instance);
+        }
+        let finished = match pending.rx.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return Ok(()),
+            Err(TryRecvError::Disconnected) => Finished {
+                active: None,
+                result: Err(Error::Transport(std::io::Error::other(
+                    "MCP task response unavailable",
+                ))),
+            },
+        };
+        let pending = self.pending.take().expect("pending task");
+        let (state, summary, no_effect) = if pending.tool == CALL {
+            call_outcome(&finished.result)
+        } else if finished.result.is_ok() {
+            ("completed", "Upstream MCP returned a result.", false)
+        } else {
+            (
+                "unknown",
+                "MCP startup or catalog outcome unavailable.",
+                false,
+            )
+        };
+        let retained = match finished.result {
+            Ok(result) => self.results.insert(&pending.id, result),
+            Err(_) => false,
+        };
+        if let Err(error) = receipts.update(
+            &pending.id,
+            state,
+            summary,
+            Some(&pending.instance),
+            no_effect,
+        ) {
+            self.results.remove(&pending.id);
+            self.stop_instance(&pending.instance);
+            return Err(error.after_effect());
+        }
+        // A completed receipt is effect evidence, not a promise of retained
+        // content. Read returns result_unavailable for missing/evicted content.
+        if !retained {
+            self.results.remove(&pending.id);
+        }
+        self.active = finished
+            .active
+            .filter(|a| a.lease.is_active() && self.running(&a.instance));
+        if self.active.is_none() {
+            self.stop_instance(&pending.instance);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn settle_shutdown(
+        &mut self,
+        receipts: &mut ReceiptStore,
+    ) -> Result<(), ReceiptError> {
+        self.cancel();
+        let limit = Instant::now() + Duration::from_secs(2);
+        while self.pending.is_some() && Instant::now() < limit {
+            self.reconcile(receipts)?;
+            if self.pending.is_some() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        if let Some(pending) = self.pending.take() {
+            receipts.update(
+                &pending.id,
+                "unknown",
+                "MCP result unresolved after shutdown.",
+                Some(&pending.instance),
+                false,
+            )?;
+        }
+        self.cancel();
+        Ok(())
+    }
+
+    fn admission(
+        receipts: &mut ReceiptStore,
+        id: &str,
+        tool: &str,
+        intent: &Value,
+        pending: bool,
+    ) -> Result<Option<Value>, ReceiptError> {
+        match receipts.admit(id, tool, intent)? {
+            Admission::New(_) => Ok(None),
+            Admission::Conflict(r) => Ok(Some(operation_result(id, "conflict", Some(&r)))),
+            Admission::Full => Ok(Some(operation_result(id, "unavailable", None))),
+            Admission::Same(mut r) => {
+                if matches!(r.state.as_str(), "admitted" | "running") && !pending {
+                    r = receipts.update(
+                        id,
+                        "unknown",
+                        "Effect cannot be established.",
+                        None,
+                        false,
+                    )?;
+                }
+                Ok(Some(operation_result(id, &r.state, Some(&r))))
+            }
+        }
+    }
+
+    pub(crate) fn execute(
+        &mut self,
+        receipts: &mut ReceiptStore,
+        id: &str,
+        tool: &str,
+        args: &Value,
+        lease: &ExecutionLease,
+        reply_deadline: Instant,
+    ) -> Result<Value, ReceiptError> {
+        self.reconcile(receipts)?;
+        if !lease.is_active() || Instant::now() >= reply_deadline || !receipts.available() {
+            return Ok(operation_result(id, "unavailable", None));
+        }
+        let old = receipts.get(id)?;
+        let same_pending = self.pending.as_ref().is_some_and(|p| p.id == id);
+        if tool == START {
+            if old.is_none()
+                && (self.pending.is_some()
+                    || self.launch_uncertain
+                    || (self.active.is_none() && self.owned_instance.is_some()))
+            {
+                return Ok(operation_result(id, "unavailable", None));
+            }
+            if let Some(result) = Self::admission(receipts, id, START, args, same_pending)? {
+                return Ok(result);
+            }
+            receipts.update(id, "running", "Starting built-in MCP.", None, false)?;
+            if !lease.is_active() {
+                let r =
+                    receipts.update(id, "failed", "Lease revoked before launch.", None, true)?;
+                return Ok(operation_result(id, "failed", Some(&r)));
+            }
+            if let Some(mut active) = self.active.take() {
+                let instance = active.instance.clone();
+                let r = receipts.update(
+                    id,
+                    "running",
+                    "Refreshing current MCP catalog.",
+                    Some(&instance),
+                    false,
+                )?;
+                let owned_lease = lease.clone();
+                let (tx, rx) = mpsc::sync_channel(1);
+                let spawned=std::thread::Builder::new().name("rca-builtin-mcp-list".into()).spawn(move || {
+                    let result=(|| {
+                        if !owned_lease.is_active() || active.deadline.set(Instant::now()+START_LIMIT).is_err() {
+                            return Err(Error::Unusable);
+                        }
+                        let tools=active.client.list_tools()?;
+                        Ok(json!({"instance_id":active.instance,"serverInfo":active.client.server_info(),"tools":tools}))
+                    })();
+                    let keep=result.is_ok();
+                    let _=tx.send(Finished{active:keep.then_some(active),result});
+                });
+                if spawned.is_err() {
+                    self.stop_instance(&instance);
+                    let r = receipts.update(
+                        id,
+                        "failed",
+                        "MCP catalog task unavailable.",
+                        Some(&instance),
+                        true,
+                    )?;
+                    return Ok(operation_result(id, "failed", Some(&r)));
+                }
+                self.pending = Some(Pending {
+                    id: id.into(),
+                    tool: START,
+                    instance,
+                    lease: lease.clone(),
+                    server: None,
+                    rx,
+                });
+                return Ok(operation_result(id, "running", Some(&r)));
+            }
+            let (started, io) = match self
+                .sessions
+                .start_protocol(&self.command, Instant::now() + START_LIMIT)
+            {
+                Ok(value) => value,
+                Err(_) => {
+                    // A failed supervisor handshake can follow a real spawn.
+                    // Without an instance identity, do not launch again.
+                    self.launch_uncertain = true;
+                    let r = receipts
+                        .update(id, "unknown", "MCP startup is uncertain.", None, false)
+                        .map_err(ReceiptError::after_effect)?;
+                    return Ok(operation_result(id, "unknown", Some(&r)));
+                }
+            };
+            let instance = started.session_id;
+            self.owned_instance = Some(instance.clone());
+            let r = match receipts.update(
+                id,
+                "running",
+                "Built-in MCP instance recorded.",
+                Some(&instance),
+                false,
+            ) {
+                Ok(r) => r,
+                Err(error) => {
+                    self.stop_instance(&instance);
+                    return Err(error.after_effect());
+                }
+            };
+            let (tx, rx) = mpsc::sync_channel(1);
+            let owned_instance = instance.clone();
+            let owned_lease = lease.clone();
+            let spawned=std::thread::Builder::new().name("rca-builtin-mcp-start".into()).spawn(move || {
+                let finished=(|| {
+                    let deadline=io.deadline;
+                    if !owned_lease.is_active() { return Err(Error::Unusable); }
+                    let mut client=Client::connect(BufReader::new(io.reader),io.writer)?;
+                    let tools=client.list_tools()?;
+                    let result=json!({"instance_id":owned_instance,"serverInfo":client.server_info(),"tools":tools});
+                    Ok(Finished{active:Some(Active{instance:owned_instance,lease:owned_lease,deadline,client}),result:Ok(result)})
+                })().unwrap_or_else(|error| Finished{active:None,result:Err(error)});
+                let _=tx.send(finished);
+            });
+            if spawned.is_err() {
+                self.stop_instance(&instance);
+                let r = receipts.update(
+                    id,
+                    "unknown",
+                    "MCP startup task unavailable.",
+                    Some(&instance),
+                    false,
+                )?;
+                return Ok(operation_result(id, "unknown", Some(&r)));
+            }
+            self.pending = Some(Pending {
+                id: id.into(),
+                tool: START,
+                instance,
+                lease: lease.clone(),
+                server: None,
+                rx,
+            });
+            return Ok(operation_result(id, "running", Some(&r)));
+        }
+        let instance = args["instance_id"].as_str().expect("validated instance");
+        let name = args["name"].as_str().expect("validated tool");
+        let server = self
+            .active
+            .as_ref()
+            .filter(|a| a.instance == instance)
+            .map(|a| a.client.server_info().clone())
+            .or_else(|| {
+                self.pending
+                    .as_ref()
+                    .filter(|p| p.instance == instance)
+                    .and_then(|p| p.server.clone())
+            });
+        let Some(server) = server else {
+            // An old instance is never silently rebound to a fresh process.
+            // Its original receipt remains available via get_operation_status.
+            return Ok(operation_result(id, "unavailable", old.as_ref()));
+        };
+        let intent = call_intent(instance, &server, name, &args["arguments"]);
+        if old.is_none() && self.pending.is_some() {
+            return Ok(operation_result(id, "unavailable", None));
+        }
+        if let Some(result) = Self::admission(receipts, id, CALL, &intent, same_pending)? {
+            return Ok(result);
+        }
+        let Some(mut active) = self.active.take() else {
+            let r = receipts.update(
+                id,
+                "failed",
+                "MCP instance unavailable before dispatch.",
+                None,
+                true,
+            )?;
+            return Ok(operation_result(id, "failed", Some(&r)));
+        };
+        let r = receipts.update(
+            id,
+            "running",
+            "MCP call in progress.",
+            Some(instance),
+            false,
+        )?;
+        let name = name.to_owned();
+        let args = args["arguments"].clone();
+        let owned_lease = lease.clone();
+        let (tx, rx) = mpsc::sync_channel(1);
+        let spawned = std::thread::Builder::new()
+            .name("rca-builtin-mcp-call".into())
+            .spawn(move || {
+                let result = if !owned_lease.is_active()
+                    || active.deadline.set(Instant::now() + CALL_LIMIT).is_err()
+                {
+                    Err(Error::Unusable)
+                } else {
+                    active.client.call_tool(&name, args)
+                };
+                let keep = matches!(
+                    &result,
+                    Ok(_) | Err(Error::Rpc(_) | Error::UnknownTool | Error::InvalidArguments)
+                );
+                let _ = tx.send(Finished {
+                    active: keep.then_some(active),
+                    result,
+                });
+            });
+        if spawned.is_err() {
+            self.stop_instance(instance);
+            let r = receipts.update(
+                id,
+                "failed",
+                "MCP call task unavailable before dispatch.",
+                Some(instance),
+                true,
+            )?;
+            return Ok(operation_result(id, "failed", Some(&r)));
+        }
+        self.pending = Some(Pending {
+            id: id.into(),
+            tool: CALL,
+            instance: instance.into(),
+            lease: lease.clone(),
+            server: Some(server),
+            rx,
+        });
+        Ok(operation_result(id, "running", Some(&r)))
+    }
+
+    pub(crate) fn result(
+        &mut self,
+        receipts: &ReceiptStore,
+        args: &Value,
+    ) -> Result<Value, ReceiptError> {
+        let id = args["operation_id"]
+            .as_str()
+            .expect("validated operation ID");
+        let offset = args["offset"].as_f64().expect("validated offset") as usize;
+        let receipt = receipts.get(id)?;
+        Ok(self.results.page(id, offset, receipt.as_ref()))
+    }
+}
+impl Drop for NativeMcp {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}

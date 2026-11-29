@@ -25,6 +25,7 @@ const ACTIVE_TOOLS: &[&str] = &[
     "interact_with_process",
     "force_terminate",
     "upgrade_agent",
+    "chrome_devtools_start",
     "chrome_devtools_call",
 ];
 const HISTORICAL_TOOLS: &[&str] = &[

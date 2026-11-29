@@ -196,14 +196,32 @@ impl DarwinSupervisorSession {
             .requests
             .as_mut()
             .ok_or_else(|| io::Error::new(ErrorKind::BrokenPipe, "Darwin control closed"))?;
-        control.write_all(b"T")?;
-        if read_ack(&mut self.responses, READY_LIMIT)? != b'O' {
-            return Err(io::Error::other("Darwin group TERM not acknowledged"));
+        let term = control.write_all(b"T").and_then(|()| {
+            if read_ack(&mut self.responses, READY_LIMIT)? == b'O' {
+                Ok(())
+            } else {
+                Err(io::Error::other("Darwin group TERM not acknowledged"))
+            }
+        });
+        if let Err(error) = term {
+            // Protocol stdin can close naturally just before TERM. The monitor
+            // may already be draining X/exit evidence rather than sending O.
+            // Only the independent monitor exit may settle cleanup here.
+            return self
+                .wait_bounded(grace)?
+                .map(DarwinSupervisorExit::observed)
+                .ok_or(error);
         }
         if let Some(status) = self.wait_bounded(grace)? {
             return Ok(DarwinSupervisorExit::observed(status));
         }
-        self.requests.as_mut().unwrap().write_all(b"K")?;
+        let kill = self.requests.as_mut().unwrap().write_all(b"K");
+        if let Err(error) = kill {
+            return self
+                .wait_bounded(KILL_LIMIT)?
+                .map(DarwinSupervisorExit::observed)
+                .ok_or(error);
+        }
         self.wait_bounded(KILL_LIMIT)?
             .map(DarwinSupervisorExit::observed)
             .ok_or_else(|| io::Error::new(ErrorKind::TimedOut, "Darwin cleanup unconfirmed"))

@@ -141,3 +141,23 @@ fn lost_owner_control_fails_closed_without_claiming_cleanup() {
     assert_eq!(outcome.group_cleanup, GroupCleanup::Unknown);
     assert_child_stopped(pid);
 }
+
+#[test]
+#[ignore = "requires existing C helper built only on a disposable macOS CI runner"]
+fn natural_stdin_eof_racing_term_retains_monitor_cleanup_evidence() {
+    for _ in 0..16 {
+        let mut session = DarwinSupervisorSession::start(
+            &helper(),
+            Path::new("/bin/sh"),
+            "printf 'ready\\n'; exec cat",
+        )
+        .unwrap();
+        assert_eq!(shell_line(&mut session), "ready\n");
+        // Match the protocol owner closing stdin concurrently with a stop.
+        drop(session.take_stdin().unwrap());
+        let outcome = session
+            .terminate_and_wait(Duration::from_millis(500))
+            .unwrap();
+        assert_eq!(outcome.group_cleanup, GroupCleanup::OwnedGroupStopped);
+    }
+}
