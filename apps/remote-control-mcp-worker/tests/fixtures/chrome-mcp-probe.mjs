@@ -110,6 +110,23 @@ try{
   const catalog=await payload(start.operation_id);
   assert.equal(catalog.serverInfo.name,"chrome_devtools");
   const instance_id=catalog.instance_id;
+  // Exercise the actual authenticated production entrypoint, not the two
+  // experiment adapters or fixture-only DO routing.
+  const publicStart=op();
+  const publicAdmission=await tool("builtin_mcp_discover",{device_id:device,operation_id:publicStart,mcp_id});
+  assert.equal(publicAdmission.status,"running");
+  assert.equal((await wait(publicStart)).status,"completed");
+  const publicCatalog=await rpc(endpoint+"/mcp","tools/call",{name:"builtin_mcp_result",arguments:{device_id:device,operation_id:publicStart}});
+  assert.equal(publicCatalog.body.result.structuredContent.instance_id,instance_id);
+  assert.deepEqual(publicCatalog.body.result.structuredContent.tools,catalog.tools);
+  const publicCall=op();
+  assert.equal((await tool("builtin_mcp_call",{device_id:device,operation_id:publicCall,mcp_id,instance_id,name:"list_pages",arguments:{}})).status,"running");
+  assert.equal((await wait(publicCall)).status,"completed");
+  const publicPages=await rpc(endpoint+"/mcp","tools/call",{name:"builtin_mcp_result",arguments:{device_id:device,operation_id:publicCall}});
+  assert.notEqual(publicPages.body.result.isError,true);
+  assert.ok(publicPages.body.result.content.length>0);
+  console.log("PUBLIC_RCA_PASS",JSON.stringify({tools:catalog.tools.length,discovery:true,call:true,nativeResult:true}));
+
   const byName=new Map(catalog.tools.map(t=>[t.name,t]));
   assert.equal(byName.size,catalog.tools.length);
   const routeProperties={device_id:{type:"string",description:"Exact isolated device ID"},operation_id:{type:"string",description:"Stable operation ID"}};
@@ -191,6 +208,9 @@ try{
   const wrong=await call("native","chrome_devtools_list_pages",{device_id:randomUUID(),operation_id:op()});assert.equal(wrong.isError,true);
   const shotOp=op(),shotArgs={device_id:device,operation_id:shotOp,name:"take_screenshot",arguments:{pageId:1}};
   const shot=await call("fixed","chrome_devtools_call",shotArgs);
+  const publicShot=await rpc(endpoint+"/mcp","tools/call",{name:"builtin_mcp_result",arguments:{device_id:device,operation_id:shotArgs.operation_id}});
+  assert.deepEqual(publicShot.body.result,shot);
+
   const image=shot.content.find(c=>c.type==="image");assert.equal(image.mimeType,"image/png");assert.ok(image.data.length>65536);
   const png=Buffer.from(image.data,"base64");assert.equal(png.subarray(0,8).toString("hex"),"89504e470d0a1a0a");
   const sha=createHash("sha256").update(png).digest("hex");

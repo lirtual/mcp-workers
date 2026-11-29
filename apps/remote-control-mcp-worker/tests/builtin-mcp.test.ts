@@ -45,14 +45,15 @@ test("native result reassembly validates identity, offsets, bounds, UTF-8 and co
 
 test("existing DO routes MCP operations and result reads only to current authorized socket", async () => {
   const device=randomUUID(), other=randomUUID(), epoch=randomUUID(), id=randomUUID();
+  const connected_at=Date.now();
   const rows=new Map<string,unknown>([
-    ["device:"+device,{device_id:device,revoked:false,last_verified_online_at:Date.now(),idle_window_ms:14*86_400_000}],
+    ["device:"+device,{device_id:device,revoked:false,last_verified_online_at:Date.now(),idle_window_ms:14*86_400_000,last_connected_at:connected_at,device_info:{builtin_mcp_protocol:"curated"}}],
     ["session:epoch:"+device,epoch],
   ]);
   const frames:Record<string,unknown>[]=[];
   let owner!:OwnerCoordinator;
   const socket={
-    readyState:WebSocket.OPEN, deserializeAttachment:()=>({device_id:device,epoch}),
+    readyState:WebSocket.OPEN, deserializeAttachment:()=>({device_id:device,epoch,connected_at,device_info_reported:true}),
     send(text:string) {
       const frame=JSON.parse(text);frames.push(frame);
       const reply=frame.kind==="operation"
@@ -71,6 +72,12 @@ test("existing DO routes MCP operations and result reads only to current authori
   assert.equal((await invoke("operation","mcp_start",{mcp_id:"chrome_devtools",command:"x"})).status,400);
   assert.equal((await invoke("operation","mcp_start",{mcp_id:"chrome_devtools"},other)).status,503);
   assert.equal(frames.length,0);
+  const supported=rows.get("device:"+device);
+  rows.set("device:"+device,{device_id:device,revoked:false,last_verified_online_at:Date.now(),idle_window_ms:14*86_400_000});
+  const old=await invoke("operation","mcp_start",{mcp_id:"chrome_devtools"});
+  assert.equal(old.status,503);assert.deepEqual(await old.json(),{error:"unsupported_agent"});
+  assert.equal(frames.length,0);
+  rows.set("device:"+device,supported);
   assert.equal((await invoke("operation","mcp_start",{mcp_id:"chrome_devtools"})).status,200);
   const args={mcp_id:"chrome_devtools",instance_id:randomUUID(),name:"list_pages",arguments:{}};
   assert.equal((await invoke("operation","mcp_call",args)).status,200);

@@ -1191,6 +1191,9 @@ fn run_native_managed_session_inner(
     let worker_stop = Arc::clone(stop);
     let worker_managed = Arc::clone(&managed);
     let builtin_mcp = options.builtin_mcp;
+    let builtin_mcp_supported = builtin_mcp
+        .as_ref()
+        .is_some_and(|entries| !entries.is_empty());
     // A one-shot barrier orders final receipt reconciliation strictly after
     // OS-owned process cleanup (including the Owner revoke acknowledgement).
     let (cleanup_notifier, cleanup_ready) = sync_channel(1);
@@ -1220,6 +1223,7 @@ fn run_native_managed_session_inner(
         &request_sender,
         &mut replies,
         session::ManagedTransportConfig {
+            builtin_mcp: builtin_mcp_supported,
             receipt_health: health,
             timing: options.timing,
             managed: Arc::clone(&managed),

@@ -1,6 +1,6 @@
 //! Internal curated MCP dispatch. The existing Agent executor owns all receipts;
 //! an owned protocol task performs only bounded upstream I/O. No public tool
-//! exposure or remote-provided installation/launch command.
+//! tool definitions or remote-provided installation/launch command.
 #![cfg(any(target_os = "linux", target_os = "macos", windows))]
 
 use crate::builtin_install::{self, InstallError, PreparedLaunch};

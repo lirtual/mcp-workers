@@ -362,6 +362,14 @@ export class OwnerCoordinator {
       } catch { /* Ignore malformed detached sessions. */ }
     }
     if (!active) return Response.json({ error: "offline" }, { status: 503 });
+    if (["mcp_start","mcp_call","mcp_result"].includes(arg.tool)) {
+      const metadata = active.deserializeAttachment() as { device_info_reported?: boolean; connected_at?: number };
+      if (metadata.device_info_reported !== true || !Number.isSafeInteger(metadata.connected_at) ||
+          metadata.connected_at !== device?.last_connected_at ||
+          device?.device_info?.builtin_mcp_protocol !== "curated") {
+        return Response.json({error:"unsupported_agent"}, {status:503});
+      }
+    }
     // Concurrent requests may all have passed the earlier cap before awaiting
     // SQLite. Enforce the limit again immediately before reserving a slot.
     if (this.pendingReads.size >= 4) return Response.json({ error: "busy" }, { status: 503 });

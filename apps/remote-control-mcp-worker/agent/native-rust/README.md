@@ -106,8 +106,15 @@ browser tool errors are not treated as package incompatibility. No live
 instance is replaced mid-call or unknown tool effect replayed.
 
 The existing Worker/DO routes internal `mcp_start`, `mcp_call` and
-`mcp_result` over the authorized device's signed WSS. These are not approved
-public MCP tools. The Agent uses its existing SQLite receipt owner and managed
+`mcp_result` over the authorized device's signed WSS. The public candidate uses
+`builtin_mcp_discover`, `builtin_mcp_call` and `builtin_mcp_result` at the
+existing authenticated endpoint. Recover pending operations through the
+existing receipt lookup, then read the original result without redispatch.
+The final public surface remains subject to real ChatGPT acceptance.
+A Worker handshake response advertises curated protocol support; only a
+configured, healthy Agent reports it back on that signed connection. The DO
+rejects an unreported or stale capability before dispatch. A new Agent
+connecting to an older Worker omits the new metadata field. The Agent uses its existing SQLite receipt owner and managed
 Unix supervisor or Windows Job; protocol stdio remains separate from Shell
 input and output. Calls bind the curated MCP ID, actual instance, server
 identity, tool and arguments. A fresh discovery operation refreshes a live
@@ -136,8 +143,8 @@ probe failures retain the stage and safe protocol reason. The most recent
 failed protocol exchange in an installed MCP also retains a bounded stderr
 prefix (base64) in its Owner-private `builtin-mcp/<id>/last-diagnostic.json`;
 not a durable receipt or automatically published tool result. It may contain
-sensitive browser or upstream details and can be incomplete. No production release or hosted Session policy change
-is implied.
+sensitive browser or upstream details and can be incomplete. Actual acceptance uses the existing production RCA connection after
+its release gates; no second Worker or hosted Session policy change.
 
 On a disposable ordinary-user Linux runner with Chrome and the Worker
 dependencies, use the independently built native supervisor. Network-dependent

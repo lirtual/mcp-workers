@@ -256,6 +256,7 @@ impl SecureInputRequest {
 
 pub struct AuthenticatedSocket {
     pub device_id: String,
+    builtin_mcp_supported: bool,
     runtime: Arc<Runtime>,
     socket: WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>,
     timing: HeartbeatTiming,
@@ -743,6 +744,7 @@ enum FramePolicy {
 }
 
 struct TransportMode {
+    builtin_mcp: bool,
     receipt_health: Option<Arc<AtomicBool>>,
     timing: HeartbeatTiming,
     policy: FramePolicy,
@@ -768,6 +770,7 @@ pub fn maintain_authenticated_transport(
         incoming,
         outgoing,
         TransportMode {
+            builtin_mcp: false,
             receipt_health: None,
             timing,
             policy: FramePolicy::Any,
@@ -797,6 +800,7 @@ pub fn maintain_native_read_transport(
         incoming,
         outgoing,
         TransportMode {
+            builtin_mcp: false,
             receipt_health: None,
             timing,
             policy: FramePolicy::ReadOnly,
@@ -826,6 +830,7 @@ pub fn maintain_native_file_transport(
         incoming,
         outgoing,
         TransportMode {
+            builtin_mcp: false,
             receipt_health: None,
             timing,
             policy: FramePolicy::NativeFiles,
@@ -838,6 +843,7 @@ pub fn maintain_native_file_transport(
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub struct ManagedTransportConfig {
+    pub builtin_mcp: bool,
     pub receipt_health: Arc<AtomicBool>,
     pub timing: HeartbeatTiming,
     pub managed: Arc<ManagedSessions>,
@@ -865,6 +871,7 @@ pub fn maintain_native_managed_transport(
         incoming,
         outgoing,
         TransportMode {
+            builtin_mcp: config.builtin_mcp,
             receipt_health: Some(config.receipt_health),
             timing: config.timing,
             policy: FramePolicy::NativeManaged {
@@ -907,7 +914,10 @@ fn maintain_transport_mode(
                     }
                     if let Some(health) = mode.receipt_health.as_ref() {
                         let info = crate::device_info::DeviceInfo::collect();
-                        socket.send_text(&info.frame(health.load(Ordering::Acquire)))?;
+                        socket.send_text(&info.frame(
+                            health.load(Ordering::Acquire),
+                            mode.builtin_mcp && socket.builtin_mcp_supported,
+                        ))?;
                     }
                     if let Some(on_connected) = mode.on_connected.as_ref() {
                         on_connected();
@@ -1120,6 +1130,11 @@ pub fn connect_authenticated(
         return Err(SessionError::Protocol);
     }
     let authenticated = AuthenticatedSocket {
+        builtin_mcp_supported: response
+            .headers()
+            .get("x-rca-builtin-mcp")
+            .and_then(|v| v.to_str().ok())
+            == Some("curated"),
         runtime,
         device_id: device_id.to_owned(),
         socket,

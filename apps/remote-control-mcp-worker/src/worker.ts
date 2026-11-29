@@ -6,6 +6,7 @@ import { handleSecureInput, isSecureInputPath } from "./secure-input-web.ts";
 import { clerkOwnerConfigured, clerkOwnerOrigin } from "./clerk-owner-session.ts";
 import type { ClerkOwnerConfig } from "./clerk-owner-session.ts";
 import { OwnerCoordinator } from "./pairing.ts";
+import { BUILTIN_TOOLS, BUILTIN_NAMES, callBuiltinTool } from "./builtin-mcp.ts";
 export class DeviceCoordinator extends OwnerCoordinator {}
 
 type WorkerEnv = Env & ClerkOwnerConfig & {
@@ -1021,6 +1022,7 @@ async function handleMcp(request: Request, env: Env): Promise<Response> {
             required: [...("required" in tool.inputSchema ? tool.inputSchema.required : []), "device_id"],
           },
         })),
+        ...BUILTIN_TOOLS,
         LIST_DEVICES_TOOL, DEVICE_RENAME_TOOL, REVOKE_DEVICE_TOOL,
         REQUEST_SECURE_INPUT_TOOL, GET_SECURE_INPUT_STATUS_TOOL, CANCEL_SECURE_INPUT_TOOL,
       ] });
@@ -1040,7 +1042,7 @@ async function handleMcp(request: Request, env: Env): Promise<Response> {
     const call = params as { name?: unknown; arguments?: unknown };
     if (pairedDeviceWorkerConfigured(env)) {
       const name = typeof call.name === "string" ? call.name : "";
-      const requiresDevice = DEVICE_READ_TOOLS.has(name) || DEVICE_OPERATION_TOOLS.has(name);
+      const requiresDevice = DEVICE_READ_TOOLS.has(name) || DEVICE_OPERATION_TOOLS.has(name) || BUILTIN_NAMES.has(name);
       const target = call.arguments && typeof call.arguments === "object" && !Array.isArray(call.arguments)
         ? (call.arguments as Record<string, unknown>).device_id : undefined;
       // Never fall back to the legacy VPC. A caller must choose a paired device.
@@ -1049,6 +1051,9 @@ async function handleMcp(request: Request, env: Env): Promise<Response> {
             !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(target)))) {
         return toolError(rpcMessage.id, "The requested tool call was rejected: a valid device_id is required.");
       }
+    }
+    if (typeof call.name === "string" && BUILTIN_NAMES.has(call.name) && deviceCoordinator(env)) {
+      return rpc(rpcMessage.id, await callBuiltinTool(deviceCoordinator(env)!,call.name,call.arguments));
     }
     if (typeof call.name === "string" && DEVICE_OPERATION_TOOLS.has(call.name) &&
         call.arguments && typeof call.arguments === "object" && !Array.isArray(call.arguments) &&

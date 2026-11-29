@@ -223,3 +223,31 @@ test("Remote Control Skill does not re-advertise retired GUI capabilities", asyn
   }
   assert.doesNotMatch(skill, /Operate an Agent-owned browser|Agent-owned browser:/);
 });
+
+test("curated MCP public candidate uses authenticated exact device routes and native result content",async()=>{
+  const operation_id="public-probe", instance_id=deviceId;
+  const result={content:[{type:"image",mimeType:"image/png",data:"iVBORw0KGgo="}],structuredContent:{value:1}};
+  const data=Buffer.from(JSON.stringify(result));
+  const f=fixture(async (url,init)=>{
+    const body=JSON.parse(String(init?.body));
+    if(url.endsWith("/operation")){
+      assert.equal(body.device_id,deviceId);
+      assert.equal(body.operation_id,operation_id);
+      return Response.json({status:"running",operation_id});
+    }
+    assert.equal(body.tool,"mcp_result");
+    return Response.json({status:"completed",text:JSON.stringify({status:"available",operation_id,offset:0,next_offset:data.length,total_bytes:data.length,eof:true,encoding:"base64",data:data.toString("base64")})});
+  });
+  const listed=(await rpc(f.env,"tools/list",{})).body.result?.tools??[];
+  for(const name of ["builtin_mcp_discover","builtin_mcp_call","builtin_mcp_result"])assert.ok(listed.some(t=>t.name===name&&t.inputSchema.required?.includes("device_id")));
+  const call=(name:string,args:unknown,token?:string)=>rpc(f.env,"tools/call",{name,arguments:args},{token});
+  const args={device_id:deviceId,operation_id,mcp_id:"chrome_devtools"};
+  assert.equal((await call("builtin_mcp_discover",args,"wrong")).status,401);
+  assert.equal((await call("builtin_mcp_discover",{...args,command:"no"})).body.result?.isError,true);
+  assert.equal(f.calls.length,0);
+  assert.equal((await call("builtin_mcp_discover",args)).body.result?.isError,false);
+  assert.equal((await call("builtin_mcp_call",{...args,instance_id,name:"take_screenshot",arguments:{pageId:1}})).body.result?.isError,false);
+  const recovered=await call("builtin_mcp_result",{device_id:deviceId,operation_id});
+  assert.deepEqual(recovered.body.result,result);
+  assert.equal(f.calls.length,3);
+});
