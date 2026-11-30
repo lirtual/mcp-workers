@@ -15,9 +15,6 @@ on:
       release_ready:
         description: Explicit success of all checks required for the selected Worker
         value: ${{ jobs.release-gate.outputs.release_ready }}
-      canonical_owner_email:
-        description: Repository-scoped Owner mailbox, captured from Repository Variables
-        value: ${{ jobs.checks.outputs.canonical_owner_email }}
       canonical_workflow_executor_repository:
         description: Sole repository-scoped Workflow GitHub executor, captured from Repository Variables
         value: ${{ jobs.checks.outputs.canonical_workflow_executor_repository }}
@@ -70,25 +67,12 @@ jobs:
     needs: scope
     runs-on: ubuntu-latest
     outputs:
-      canonical_owner_email: ${{ steps.canonical_owner.outputs.email }}
       canonical_workflow_executor_repository: ${{ steps.canonical_workflow_executor.outputs.repository }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: false
-
-      - name: Capture Repository Owner values
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (inputs.worker == 'browser-mcp-worker')
-        id: canonical_owner
-        shell: bash
-        env:
-          SOURCE_EMAIL: ${{ vars.OWNER_EMAIL }}
-        run: |
-          set -euo pipefail
-          [[ "$SOURCE_EMAIL" =~ ^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$ ]]
-          [[ ${#SOURCE_EMAIL} -le 256 ]]
-          printf 'email=%s\n' "$SOURCE_EMAIL" >> "$GITHUB_OUTPUT"
 
       - name: Capture sole Repository Workflow executor source
         if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.worker == 'workflow-mcp-worker'
@@ -104,17 +88,12 @@ jobs:
       - name: Verify release and read-only dispatch gates
         run: node scripts/verify-workflow-dispatch-gates.mjs
 
-      - name: Verify shared Owner configuration ownership (offline)
-        run: node --test scripts/check-shared-owner-vars.test.mjs
-
       - name: Verify static workflow references and release Worker fixtures
         run: node --test scripts/verify-workflow-dispatch-gates.test.mjs
 
       - name: Verify Workflow Portal registration contract (offline)
         run: node --test scripts/register-workflow-portal.test.mjs
 
-      - name: Verify Browser Portal registration contract (offline)
-        run: node --test scripts/register-browser-portal.test.mjs
       - name: Verify shared MCP Access policy registration gate (offline)
         run: node --test scripts/verify-mcp-access-policies.test.mjs
 

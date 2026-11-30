@@ -73,26 +73,10 @@ test('no Access credential or malformed target means no network request',async()
   assert.equal(reads,0);
 });
 
-const browserTarget={id:'browser',name:'Browser'};
-test('Browser shares the reviewed three-owner and two-token policy set',async()=>{
-  const verify=(apps,target=browserTarget)=>verifyMcpAccessPolicies(env,target,
-    async()=>fakeAccessAppResponse(apps));
-  assert.equal(await verify(fakeApps('Browser')),true);
-  for(const mutate of [
-    apps=>{apps[1].policies[1].id='07204847-0459-4197-b3c3-2dbe2a47a550';},
-    apps=>{apps[1].policies[1].name='MCP Portal and Browser Owners';},
-    apps=>{apps[1].policies[1].include.pop();},
-    apps=>{apps[1].policies[1].include.push({email:{email:'outsider@example.invalid'}});},
-    apps=>{apps[1].policies[1].include=[{everyone:{}}];},
-    apps=>{apps[1].policies[1].precedence=1;},
-    apps=>{apps[1].policies[0].id='33333333-3333-4333-8333-333333333333';},
-    apps=>{apps[0].policies[1].include.push({email:{email:'outsider@example.invalid'}});},
-  ]) {
-    const apps=fakeApps('Browser');mutate(apps);
-    await assert.rejects(()=>verify(apps),/portal_access_policy_/);
+test('retired Browser cannot be attached by the shared Access gate',async()=>{
+  for (const target of [{id:'browser',name:'Browser'}, {id:'browser',name:'Other'}, {id:'other',name:'Browser'}]) {
+    await assert.rejects(()=>verifyMcpAccessPolicies(env,target,async()=>{throw Error('unexpected request')}),/target_invalid/);
   }
-  await assert.rejects(()=>verify(fakeApps('Browser'),{id:'other',name:'Browser'}),/portal_access_policy_/);
-  await assert.rejects(()=>verify(fakeApps('Browser'),{id:'browser',name:'Other'}),/portal_access_policy_/);
 });
 
 test('Workflow requires the exact current policy IDs, owner emails and both independent service tokens',async()=>{
@@ -115,7 +99,7 @@ test('Workflow requires the exact current policy IDs, owner emails and both inde
     apps=>{apps[1].policies[1].include[0].everyone={};},
     apps=>{apps[1].policies[1].require=[{email:{email:'outsider@example.invalid'}}];},
     apps=>{apps[1].policies[1].exclude=[{everyone:{}}];},
-    apps=>{apps[0].policies[1].name='MCP Portal and Browser Owners';},
+    apps=>{apps[0].policies[1].name='Unexpected Owners';},
   ]) {
     const apps=fakeApps('Workflow');mutate(apps);
     await assert.rejects(()=>verify(apps),/portal_access_policy_/);

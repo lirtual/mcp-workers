@@ -5,7 +5,6 @@ All eight maintained MCP Workers use runtime Secret **name** `MCP_ACCESS_TOKEN` 
 | Worker | MCP entry Secret | Other Environment Secrets |
 | --- | --- | --- |
 | `database-mcp-worker` | `MCP_ACCESS_TOKEN` | Independent Secrets referenced by `DATABASE_CONNECTIONS` (see Database README) |
-| `browser-mcp-worker` | `MCP_ACCESS_TOKEN` (independent Environment override required by prior design, current source unverified) | 无 |
 | `ima-mcp-worker` | `MCP_ACCESS_TOKEN` | `IMA_API_KEY` |
 | `raindrop-mcp-worker` | `MCP_ACCESS_TOKEN` | `RAINDROP_ACCESS_TOKEN` |
 | `ssh-mcp-worker` | `MCP_ACCESS_TOKEN` | `SSH_ENCRYPTION_KEY` |

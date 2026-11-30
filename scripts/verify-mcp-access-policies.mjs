@@ -27,7 +27,7 @@ function one(items, predicate) {
 function signature(app, serviceFirst) {
   const policies = app?.policies;
   if (!Array.isArray(policies) || policies.length !== 2) fail('missing');
-  // Portal and Browser use service-first precedence; the other reviewed
+  // Portal uses service-first precedence; the reviewed
   // MCP applications use owner-first precedence. Both keep the same exact
   // reusable policy identities and selectors.
   const expected = serviceFirst ? [SERVICE_POLICY, OWNER_POLICY] : [OWNER_POLICY, SERVICE_POLICY];
@@ -55,7 +55,7 @@ function signature(app, serviceFirst) {
 export async function verifyMcpAccessPolicies(env, target, transport = fetch) {
   if (!target || !/^[a-z][a-z0-9-]{0,31}$/.test(target.id ?? '') ||
       typeof target.name !== 'string' || !target.name.trim() ||
-      (target.id === 'browser') !== (target.name === 'Browser'))
+      target.id === 'browser' || target.name === 'Browser')
     fail('target_invalid');
   const account = env.CLOUDFLARE_ACCOUNT_ID;
   const token = env.CLOUDFLARE_API_TOKEN;
@@ -83,6 +83,6 @@ export async function verifyMcpAccessPolicies(env, target, transport = fetch) {
   const application = one(data.result, app => app.name === target.name &&
     app.type === 'mcp');
   signature(portal,true);
-  signature(application,target.id === 'browser');
+  signature(application,false);
   return true;
 }

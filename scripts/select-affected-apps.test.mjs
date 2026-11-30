@@ -126,13 +126,11 @@ test('Workflow MCP Workflow is CI-checked and may only be manually released from
 });
 
 
-test('Browser MCP Worker and packaging changes select CI and the existing manual release gate', () => {
-  assert.deepEqual(selectAffectedApps(['apps/browser-mcp-worker/src/worker.ts']), ['browser-mcp-worker']);
-  assert.deepEqual(selectAffectedApps(['apps/browser-mcp-worker/extension/background.js']), ['browser-mcp-worker']);
-  assert.ok(selectAffectedApps(['pnpm-lock.yaml']).includes('browser-mcp-worker'));
-  assert.ok(RELEASE_WORKERS.includes('browser-mcp-worker'));
-  for (const file of ['scripts/build-browser-extension.py','scripts/browser-extension-manifest.json','docs/browser-extension/INSTALL.md','docs/browser-extension/NOTICES.md'])
-    assert.deepEqual(selectAffectedApps([file]), ['browser-mcp-worker']);
+test('retired Browser Worker is neither selected nor releasable', () => {
+  assert.ok(!APPLICATIONS.includes('browser-mcp-worker'));
+  assert.ok(!RELEASE_WORKERS.includes('browser-mcp-worker'));
+  assert.deepEqual(selectAffectedApps(['apps/browser-mcp-worker/src/worker.ts']), []);
+  assert.throws(() => selectionForEvent({EVENT_NAME:'workflow_dispatch',MANUAL_WORKER:'browser-mcp-worker',MANUAL_REF:'refs/heads/main'}), /Unsupported manual Worker selection/);
 });
 
 test('retired Email Worker is neither test-selected nor deployable', async () => {

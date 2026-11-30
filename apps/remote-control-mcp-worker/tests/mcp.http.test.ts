@@ -212,7 +212,7 @@ test("Remote Control Skill does not re-advertise retired GUI capabilities", asyn
   const skill = await readFile(new URL("../skills/remote-control/SKILL.md", import.meta.url), "utf8");
   assert.match(skill, /Spec #628 removed RCA-owned Browser\/Computer MCP tools/);
   assert.match(skill, /Cached ChatGPT tool definitions are not evidence of current support/);
-  assert.match(skill, /browser control use the independently authorized BrowserMCP Profile/);
+  assert.match(skill, /browser control use the official Chrome DevTools MCP through RCA/);
   for (const retiredTool of [
     "browser_start", "browser_status", "browser_navigate", "browser_snapshot",
     "browser_close", "browser_tabs", "browser_click", "browser_fill",

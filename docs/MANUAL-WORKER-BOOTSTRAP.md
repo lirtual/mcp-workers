@@ -10,19 +10,18 @@
 
 | 类型 | 名称 |
 | --- | --- |
-| Repository Variable | `CLOUDFLARE_ACCOUNT_ID`、`DATABASE_CONNECTIONS`、`OWNER_EMAIL`、`WORKFLOW_GITHUB_ACTION_REPOSITORY`、`IMA_CLIENT_ID`、`WORKFLOW_MCP_PORTAL_CLIENT_ID` |
+| Repository Variable | `CLOUDFLARE_ACCOUNT_ID`、`DATABASE_CONNECTIONS`、`WORKFLOW_GITHUB_ACTION_REPOSITORY`、`IMA_CLIENT_ID`、`WORKFLOW_MCP_PORTAL_CLIENT_ID` |
 | Repository Secret | `CLOUDFLARE_API_TOKEN`、`DATABASE_B2B_PASSWORD`、`DATABASE_SCRAPE_RELAY_PASSWORD`、`MCP_ACCESS_TOKEN`、`ACTIONS_GITHUB_DISPATCH_TOKENS`、`IMA_API_KEY`、`RAINDROP_ACCESS_TOKEN`、`SSH_ENCRYPTION_KEY`、`WORKFLOW_GITHUB_DISPATCH_TOKEN`、`WORKFLOW_MCP_PORTAL_CLIENT_SECRET` |
 
 当前有效配置由源码白名单及各 Worker 契约确定；#849 初始迁移清单不能作为后续配置数量上限。GitHub Environments 为 0。两个 Client ID 是非秘密输入；原值迁移证据保留在 #849，不得擅自轮换或替换现有凭据。
 
-`DATABASE_CONNECTIONS` 是现行 Database 连接清单；引用的密码依旧是独立 GitHub Repository Secrets，Hyperdrive 在 Cloudflare 原生管理，不能恢复旧 D1 Setup 方案。`OWNER_EMAIL` 为 Browser 唯一人工维护的 Owner 邮箱来源，Issuer/Audience/Origin 按现有 Cloudflare/发布脚本派生。`WORKFLOW_GITHUB_ACTION_REPOSITORY` 指向受控目标仓库，旧批准列表不再是配置源。
+`DATABASE_CONNECTIONS` 是现行 Database 连接清单；引用的密码依旧是独立 GitHub Repository Secrets，Hyperdrive 在 Cloudflare 原生管理，不能恢复旧 D1 Setup 方案。`WORKFLOW_GITHUB_ACTION_REPOSITORY` 指向受控目标仓库，旧批准列表不再是配置源。
 
 ## Worker 配置映射
 
 | Worker | Repository Secret（另加共享 `MCP_ACCESS_TOKEN`） | Repository Variable |
 | --- | --- | --- |
 | `database-mcp-worker` | `DATABASE_B2B_PASSWORD`、`DATABASE_SCRAPE_RELAY_PASSWORD` | `DATABASE_CONNECTIONS` |
-| `browser-mcp-worker` | 无额外 Secret | `OWNER_EMAIL` |
 | `ima-mcp-worker` | `IMA_API_KEY` | `IMA_CLIENT_ID` |
 | `raindrop-mcp-worker` | `RAINDROP_ACCESS_TOKEN` | 无必填 |
 | `ssh-mcp-worker` | `SSH_ENCRYPTION_KEY` | 无 |
@@ -41,7 +40,7 @@ Repository Secrets 对仓库内符合条件的工作流开放，不能再视为�
 
 打开 [Release Worker](https://github.com/lirtual/mcp-workers/actions/workflows/release.yml)，固定 `main`，选择一个 `worker`；生产发布需显式授权并设置 `deploy_to_production=true`。当前工作流持续执行 Owner/main/SHA/CI/互斥与 Worker 范围检查，先行校验必需配置，再只针对所选 Worker 上传其运行时 Secret / Variable。
 
-- 原有八个业务 Worker 使用共享 `MCP_ACCESS_TOKEN`；`CLOUDFLARE_API_TOKEN` 仅供必要的受控发布步骤使用。
+- 现行七个业务 Worker 使用共享 `MCP_ACCESS_TOKEN`；`CLOUDFLARE_API_TOKEN` 仅供必要的受控发布步骤使用。
 - IMA 必需 `IMA_CLIENT_ID`（Repository Variable）和 `IMA_API_KEY`（Repository Secret），运行时分别为 `plain_text` / `secret_text`。
 - Workflow 必需 `WORKFLOW_MCP_PORTAL_CLIENT_ID`（Repository Variable）和 `WORKFLOW_MCP_PORTAL_CLIENT_SECRET`、`WORKFLOW_GITHUB_DISPATCH_TOKEN`（Repository Secrets），原运行时绑定名不变。
 - SSH 继续用原始 `SSH_ENCRYPTION_KEY`；GitHub Actions MCP 继续用原始可多行 `ACTIONS_GITHUB_DISPATCH_TOKENS`；Raindrop 使用 `RAINDROP_ACCESS_TOKEN`。数据库继续使用现有命名密码 Secrets。
@@ -61,31 +60,9 @@ Production 原绑定和 GitHub 来源 Secret 仍存在并受保护，
 仅在单独授权的 Version Prepare/Publish 及回读验收后
 才可通过独立授权删除 GitHub 来源值。
 
-### Spec #804 Browser 发布输入（生产已切换，冗余 GitHub 来源已清理）
+### 独立 Browser MCP 退役
 
-Repository `OWNER_EMAIL` 是唯一人工维护的 Owner 身份 Variable。
-受保护 Release Runner 只读取得 Zero Trust Organization `auth_domain` 与
-固定 Browser Access App `aud`，与生产身份基线独立核对并保留必要的
-运行时 issuer、Audience、Owner、Origin 绑定。
-[生产 Release #42752829111](https://github.com/lirtual/mcp-workers/actions/runs/42752829111)
-于 2026-11-10 成功，100% 活跃版本与 Portal 已独立回读。
-Repository `ACCESS_TEAM_DOMAIN` 和 Browser Environment
-`BROWSER_ACTIVATION_AUDIENCE` 的**旧 GitHub 来源**随后分别获授权删除，
-各自回读 HTTP 404；不得把已退役来源重新设置为发布必需项。
-
-#804 发布当时仍采用 Owner-only 15m SSO+OTP，JWT 验证和同 Profile
-一次性证明未变。已观察到真实 SSO 登录、Owner 确认 OFF→ON 激活及在线可控的
-Edge Endpoint；这些证据不等于新的单次 Proof 消费或 Replay 拒绝物理验收。
-Owner 明确接受沿用 #531 既有真实物理测试，将本次未重跑的 Proof/Replay/
-跨 Profile 测试记为 **Waived（非 Pass）**，Spec #804 已关闭（[Spec #804 final Owner acceptance](https://github.com/lirtual/mcp-workers/issues/804#issuecomment-6760463590)）。
-历史 Weixin Access 应用已单独授权退役并回读不存在（[separately authorized Weixin retirement](https://github.com/lirtual/mcp-workers/issues/804#issuecomment-6760249436)）；
-Database Access 仍保护整个数据库域名，需继续保留。
-
-**2026-11-10 后续 Browser 认证变更：** 仅 Browser Activation Access 应用
-改为 `lirtual@qq.com` 单一 OTP 登录，并修正旧 Outlook Policy 显示名称；
-Access Application/Audience、Owner Allow 邮箱、15m、Worker 运行时绑定及同 Profile
-证明不变。现行 Browser Release 门禁要求且仅允许此 OTP IdP，拒绝重引入 SSO。
-上述 #804 SSO 实测属于历史证据，不代表本次 OTP-only 切换后的新 E2E。
+生产资源及历史数据已按 [#1096](https://github.com/lirtual/mcp-workers/issues/1096) 退役。历史 #804 验收及 Owner 身份迁移证据保留在 [#804](https://github.com/lirtual/mcp-workers/issues/804)，不再作为发布操作指引。
 
 ### Spec #878 Gateway 受控手动发布
 

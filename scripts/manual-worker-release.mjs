@@ -14,14 +14,12 @@ import { readFileSync, readdirSync } from "node:fs";
 import {checkNativeWorkflowRelease,requireIngressQuiescence} from "./actions-consumer-cutover-gate.mjs";
 import {readOnlyPrepare} from "./actions-cutover-prepare.mjs";
 import { join } from "node:path";
-import { collectWorkerVars, remoteControlClerkIdentity, BROWSER_ACCESS_VARIABLES, browserActivationOrigin, gatewayOriginFromConfig } from "./worker-release-variables.mjs";
+import { remoteControlClerkIdentity, gatewayOriginFromConfig } from "./worker-release-variables.mjs";
 import { verifyWorkflowGitHubExecutor,parseVerifiedExecutorIdentity } from "./workflow-github-executor.mjs";
-import { discoverBrowserActivationIdentity, verifyBrowserIdentityContinuity } from "./browser-owner-access.mjs";
 
-const WORKERS = new Set(["mcp-gateway-worker", "browser-mcp-worker", "raindrop-mcp-worker", "ima-mcp-worker", "database-mcp-worker", "ssh-mcp-worker", "remote-control-mcp-worker", "github-actions-mcp-worker", "workflow-mcp-worker"]);
+const WORKERS = new Set(["mcp-gateway-worker", "raindrop-mcp-worker", "ima-mcp-worker", "database-mcp-worker", "ssh-mcp-worker", "remote-control-mcp-worker", "github-actions-mcp-worker", "workflow-mcp-worker"]);
 export const REQUIRED_SECRETS = {
   "mcp-gateway-worker": ["CLERK_SECRET_KEY", "CF_ACCESS_CLIENT_SECRET"],
-  "browser-mcp-worker": ["MCP_ACCESS_TOKEN"],
   "raindrop-mcp-worker": ["MCP_ACCESS_TOKEN", "RAINDROP_ACCESS_TOKEN"],
   "ima-mcp-worker": ["MCP_ACCESS_TOKEN", "IMA_API_KEY"],
   "database-mcp-worker": ["MCP_ACCESS_TOKEN"],
@@ -57,7 +55,6 @@ export function expectedDatabaseLimits(sourceConfig, env) {
 
 const WORKER_ENTRIES = {
   "mcp-gateway-worker": "src/worker.ts",
-  "browser-mcp-worker": "src/worker.ts",
   "raindrop-mcp-worker": "src/worker.ts",
   "ima-mcp-worker": "src/index.ts",
   "database-mcp-worker": "src/index.ts",
@@ -153,7 +150,7 @@ export function verifyBindings(worker, settings, secrets, options = {}) {
         "SSH legacy broker binding or token remains");
     }
   } else {
-    const logs = ["remote-control-mcp-worker", "browser-mcp-worker"].includes(worker) ? false : true;
+    const logs = worker === "remote-control-mcp-worker" ? false : true;
     invariant(settings.observability?.enabled === true &&
       settings.observability?.logs?.invocation_logs === logs,
       "Unexpected Invocation Logs configuration");
@@ -374,83 +371,7 @@ export function verifyBindings(worker, settings, secrets, options = {}) {
         "Retired Remote Control approval bindings must be removed");
     }
   }
-  if (worker === "browser-mcp-worker") {
-    const coordinator = find("BROWSER_OWNER", "durable_object_namespace");
-    const assets = find("ASSETS", "assets");
-    // The existing published Worker has no Assets binding. Preserve that
-    // namespace through preflight, but require exact Assets after deployment.
-    invariant(!bindings.some(b => b.name === "ASSETS" && b.type !== "assets") &&
-      (options.mode !== "readback" || !!assets),
-      "Browser public Assets binding missing or changed");
-    // Transition preflight accepts only the previously reviewed legacy Review
-    // variables; the new published Worker must have none of them.
-    const legacyReview = ["BROWSER_APPROVAL_ORIGIN", "BROWSER_ACCESS_AUDIENCE",
-      "BROWSER_APPROVAL_ISOLATION"];
-    const names = BROWSER_ACCESS_VARIABLES;
-    const legacyPresent = legacyReview.filter(name => !!find(name, "plain_text"));
-    invariant(options.mode !== "preflight" || legacyPresent.length === 0 ||
-      legacyPresent.length === legacyReview.length,
-      "Browser legacy Review binding inventory incomplete");
-    if (legacyPresent.length) {
-      invariant(options.mode === "preflight",
-        "Retired Browser Review bindings remain after publication");
-      invariant(find("BROWSER_APPROVAL_ORIGIN", "plain_text")?.text === "https://browser.lirtual.dpdns.org" &&
-        /^[a-f0-9]{64}$/.test(find("BROWSER_ACCESS_AUDIENCE", "plain_text")?.text ?? "") &&
-        find("BROWSER_APPROVAL_ISOLATION", "plain_text")?.text === "isolated-owner-profile-and-mailbox-v1",
-        "Browser legacy Review binding inventory drift");
-    }
-    const runtimeNames = [...names, "BROWSER_REMEMBERED_IDLE_DAYS"];
-    const env = Object.fromEntries(runtimeNames.filter(name => !!find(name, "plain_text"))
-      .map(name => [name, find(name, "plain_text").text]));
-    if (options.mode === "preflight") {
-      const identity=options.browserIdentity;
-      invariant(identity && identity.accountId && identity.appId &&
-        identity.teamDomain===options.sharedAccessTeamDomain &&
-        identity.ownerEmail===options.sharedOwnerEmail &&
-        identity.audience===options.expectedBrowserActivationAudience &&
-        identity.origin===browserActivationOrigin(options.sourceConfig),
-        "Browser discovered identity baseline missing");
-      // Independently read the *active production* bindings, not just the
-      // newly discovered API response. No implicit trust-boundary migration.
-      invariant(names.every(name=>typeof env[name]==="string") &&
-        env.BROWSER_ACCESS_ISSUER==="https://"+identity.teamDomain &&
-        env.BROWSER_OWNER_EMAIL===identity.ownerEmail &&
-        env.BROWSER_ACTIVATION_ORIGIN===identity.origin &&
-        env.BROWSER_ACTIVATION_AUDIENCE===identity.audience,
-        "Browser active production identity differs from discovered candidate");
-    }
-    if (options.mode === "readback") {
-      const staged = collectWorkerVars("browser-mcp-worker", {
-        ACCESS_TEAM_DOMAIN: options.sharedAccessTeamDomain,
-        OWNER_EMAIL: options.sharedOwnerEmail,
-        BROWSER_ACTIVATION_AUDIENCE: options.expectedBrowserActivationAudience,
-        BROWSER_REMEMBERED_IDLE_DAYS: options.expectedBrowserRememberedDays,
-      }, { config: options.sourceConfig });
-      const expected = Object.fromEntries(staged.map(pair => [
-        pair.slice(0, pair.indexOf(":")), pair.slice(pair.indexOf(":") + 1)]));
-      invariant(JSON.stringify(Object.entries(env).sort()) ===
-        JSON.stringify(Object.entries(expected).sort()),
-        "Browser live bindings differ from reviewed identity, route or audience");
-      invariant(legacyPresent.length === 0, "Retired Browser Review bindings remain after publication");
-    }
-    const activationFields = ["BROWSER_ACTIVATION_ORIGIN", "BROWSER_ACTIVATION_AUDIENCE"];
-    const activationCount = activationFields.filter(name => Object.hasOwn(env, name)).length;
-    invariant(activationCount === 0 || activationCount === activationFields.length,
-      "Browser activation binding inventory incomplete");
-    invariant(coordinator?.class_name === "BrowserOwner" &&
-      typeof coordinator.namespace_id === "string" && coordinator.namespace_id.length > 0 &&
-      !coordinator.script_name && bindings.length === 2 + Object.keys(env).length + legacyPresent.length + (assets ? 1 : 0) &&
-      !!find("MCP_ACCESS_TOKEN", "secret_text") &&
-      !bindings.some(b => b.type === "plain_text" && !runtimeNames.includes(b.name) &&
-        !(options.mode === "preflight" && legacyReview.includes(b.name))),
-      "Browser binding inventory drift");
-    invariant(settings.observability?.logs?.head_sampling_rate === 0,
-      "Browser logs sampling must remain zero");
-    if (options.mode === "readback" && options.browserNamespaceId)
-      invariant(coordinator.namespace_id === options.browserNamespaceId,
-        "Browser namespace changed; preserve pairing and Unknown receipts");
-  }
-  const allowed = new Set(worker === "browser-mcp-worker" ? ["BROWSER_OWNER", "ASSETS"] : worker === "workflow-mcp-worker"
+  const allowed = new Set(worker === "workflow-mcp-worker"
     ? (options.mode === "preflight" ? ["DB", "WORKFLOW", "WORKFLOW_LEGACY", "WEIXIN_ACTION_PROVIDER", "BARK_ACTION_PROVIDER", "ACTIONS"] : ["DB", "WORKFLOW", "ACTIONS"]) :
     worker === "ima-mcp-worker"
     ? ["IMA_IMAGE_REFRESH_SHARD"]
@@ -1048,7 +969,7 @@ export function readConfiguration(worker, content, reviewedManifest) {
       conf.observability?.logs?.invocation_logs === true,
       "SSH observability and invocation logs must stay enabled");
   } else {
-    const logs = ["remote-control-mcp-worker", "browser-mcp-worker"].includes(worker) ? false : true;
+    const logs = worker === "remote-control-mcp-worker" ? false : true;
     invariant(conf.observability?.logs?.invocation_logs === logs,
       "Source Invocation Logs setting differs from production");
   }
@@ -1099,24 +1020,6 @@ export function readConfiguration(worker, content, reviewedManifest) {
       !bindings[0]?.script_name &&
       conf.exports?.DeviceCoordinator?.storage === "sqlite",
       "Production must declare a local SQLite DeviceCoordinator");
-  }
-  if (worker === "browser-mcp-worker") {
-    invariant(Object.keys(conf).every(k=>["$schema","name","main","compatibility_date","compatibility_flags","workers_dev","preview_urls","keep_vars","durable_objects","migrations","observability","secrets","routes","assets"].includes(k)) &&
-      conf.workers_dev === false && conf.preview_urls === false &&
-      JSON.stringify(conf.assets) === JSON.stringify({
-        directory:"./.build/public",binding:"ASSETS",run_worker_first:true,
-        html_handling:"none",not_found_handling:"none"}) &&
-      JSON.stringify(conf.compatibility_flags) === JSON.stringify(["nodejs_compat"]) &&
-      !conf.vars && !conf.services?.length && !conf.d1_databases?.length &&
-      !conf.kv_namespaces?.length && !conf.r2_buckets?.length && !conf.workflows?.length &&
-      !conf.vpc_services && !conf.ratelimits?.length &&
-      JSON.stringify(conf.durable_objects?.bindings) === JSON.stringify([
-        {name:"BROWSER_OWNER",class_name:"BrowserOwner"}]) &&
-      JSON.stringify(conf.migrations) === JSON.stringify([
-        {tag:"browser-v1",new_sqlite_classes:["BrowserOwner"]}]) &&
-      JSON.stringify(conf.secrets?.required) === JSON.stringify(["MCP_ACCESS_TOKEN"]) &&
-      conf.observability?.enabled === true && conf.observability.logs.head_sampling_rate === 0,
-      "Browser source resource or persistence drift");
   }
   return conf;
 }
@@ -1218,7 +1121,7 @@ async function current(account, worker, token, options) {
   }
   if (worker !== "ssh-mcp-worker") {
     invariant(scriptSettings?.observability?.logs?.invocation_logs ===
-      (["remote-control-mcp-worker", "browser-mcp-worker"].includes(worker) ? false : true),
+      (worker === "remote-control-mcp-worker" ? false : true),
       "Script-level Invocation Logs drift");
   }
   if (worker === "ima-mcp-worker") {
@@ -1226,7 +1129,6 @@ async function current(account, worker, token, options) {
   }
   return {
     ...activeVersion(deployments),
-    ...(worker === "browser-mcp-worker" ? {browserNamespaceId: settings.bindings.find(b=>b.name==="BROWSER_OWNER").namespace_id} : {}),
     ...(worker==="workflow-mcp-worker" && options.mode==="preflight" ? {
       workflowExecutorBaseline
     } : {}),
@@ -1250,18 +1152,6 @@ export async function retryReleaseReadback(read, pause = ms => new Promise(resol
   }
 }
 
-// A protected prepublication GET must observe both the same Access identity
-// and the same independently inventoried active Worker. A candidate must not
-// silently rebase itself onto a changed production trust boundary.
-export function verifyBrowserPrepublicationCandidate(previous, observed, discovered) {
-  invariant(previous?.worker==="browser-mcp-worker" &&
-    typeof previous?.version_id==="string" &&
-    previous.version_id===observed?.version_id &&
-    previous.deployment_id===observed?.deployment_id,
-    "Browser active production baseline changed before publication");
-  verifyBrowserIdentityContinuity(previous.browserIdentity,discovered);
-  return true;
-}
 
 // Read only the missing exact Task observations. The runtime collects the
 // same facts while native evidence is still available; ordinary release can
@@ -1390,14 +1280,9 @@ async function main() {
   const configPath = join(process.cwd(), "apps", worker, "wrangler.jsonc");
   const rawConfig = await readFile(configPath, "utf8");
   const sourceConfig = readConfiguration(worker, rawConfig);
-  if (worker === "browser-mcp-worker") {
-    invariant(sourceConfig.routes?.length === 1 && sourceConfig.routes[0].custom_domain === true &&
-      sourceConfig.routes[0].pattern === "browser.lirtual.dpdns.org",
-      "Browser release blocked: reviewed dedicated Custom Domain is not configured");
-  }
   invariant(account && token && statePath && sourceSha, "Required release environment missing");
   if(mode==="identity-recheck")
-    invariant([ "browser-mcp-worker", "workflow-mcp-worker" ].includes(worker) &&
+    invariant(worker === "workflow-mcp-worker" &&
       process.env.GITHUB_REPOSITORY==="lirtual/mcp-workers" &&
       process.env.GITHUB_REF==="refs/heads/main" &&
       process.env.GITHUB_ACTOR==="lirtual",
@@ -1407,16 +1292,6 @@ async function main() {
   if (previous) invariant(previous.worker === worker && previous.sourceSha === sourceSha,
     "Release source changed");
   const exists = mode === "preflight" ? await scriptExists(account, worker, token) : true;
-  // Browser must have a separately observed active baseline. No bootstrap or
-  // missing production identity may silently define a new trust boundary.
-  if(worker==="browser-mcp-worker" && mode==="preflight")
-    invariant(exists,"Browser active production identity baseline unavailable");
-  const discoveredBrowserIdentity=worker==="browser-mcp-worker" &&
-    ["preflight","identity-recheck"].includes(mode)
-      ? await discoverBrowserActivationIdentity(process.env) : undefined;
-  const browserIdentity=worker==="browser-mcp-worker"
-    ? mode==="preflight" ? discoveredBrowserIdentity : previous?.browserIdentity
-    : undefined;
   if(worker==="workflow-mcp-worker" && mode==="preflight") invariant(
     process.env.CANONICAL_WORKFLOW_EXECUTOR_REPOSITORY &&
     process.env.CANONICAL_WORKFLOW_EXECUTOR_REPOSITORY ===
@@ -1436,12 +1311,6 @@ async function main() {
       JSON.stringify(identity)===JSON.stringify(previous.workflowExecutorIdentity),
       "Workflow executor identity changed after preflight");
   }
-  if(worker==="browser-mcp-worker")
-    invariant(browserIdentity?.accountId===account &&
-      browserIdentity.ownerEmail===process.env.OWNER_EMAIL &&
-      /^[a-f0-9]{64}$/.test(browserIdentity.audience) &&
-      browserIdentity.origin===browserActivationOrigin(sourceConfig),
-      "Browser candidate identity state missing or changed");
   if (mode === "preflight" && process.env.WORKFLOW_CODE_ONLY === "true")
     invariant(worker === "workflow-mcp-worker" && exists,
       "Code-only release requires an existing Workflow Worker");
@@ -1451,21 +1320,14 @@ async function main() {
       sourceConfig,
       requireExistingSecrets: mode === "preflight" &&
         process.env.WORKFLOW_CODE_ONLY === "true",
-      browserNamespaceId: previous?.browserNamespaceId,
-      browserIdentity,
-      sharedAccessTeamDomain: browserIdentity?.teamDomain,
-      sharedOwnerEmail: browserIdentity?.ownerEmail,
       databaseConnections: worker === "database-mcp-worker" ? process.env.DATABASE_CONNECTIONS : undefined,
       databaseVariables: {DB_HOST:process.env.DB_HOST},
       expectedDatabaseLimits: worker === "database-mcp-worker"
         ? expectedDatabaseLimits(sourceConfig, process.env) : undefined,
-      expectedBrowserRememberedDays: worker === "browser-mcp-worker"
-        ? process.env.BROWSER_REMEMBERED_IDLE_DAYS : undefined,
       expectedWorkflowPortalClientId: worker === "workflow-mcp-worker"
         ? process.env.WORKFLOW_MCP_PORTAL_CLIENT_ID : undefined,
       expectedWorkflowIdentity: workflowExecutorIdentity,
       workflowExecutorBaseline: previous?.workflowExecutorBaseline,
-      expectedBrowserActivationAudience: browserIdentity?.audience,
       expectedRcaClerkIdentity: worker==="remote-control-mcp-worker" && mode==="readback"
         ? remoteControlClerkIdentity(process.env) : undefined,
     });
@@ -1479,22 +1341,16 @@ async function main() {
     : mode === "readback" && worker === "workflow-mcp-worker"
       ? await retryReleaseReadback(read) : await read();
   if (mode === "identity-recheck") {
-    if(worker==="browser-mcp-worker") {
-      verifyBrowserPrepublicationCandidate(previous, observed, discoveredBrowserIdentity);
-      console.log("Browser prepublication Access and active Worker identity: PASS");
-    }else{
       invariant(previous.version_id===observed.version_id &&
         previous.deployment_id===observed.deployment_id &&
         JSON.stringify(previous.workflowExecutorBaseline)===
           JSON.stringify(observed.workflowExecutorBaseline),
         "Workflow active production baseline changed before cutover");
       console.log("Workflow executor and active baseline prepublication recheck: PASS");
-    }
     return;
   }
   if (mode === "preflight") {
     await writeFile(statePath, JSON.stringify({ worker, sourceSha, ...observed,
-      ...(browserIdentity ? {browserIdentity} : {}),
       ...(workflowExecutorIdentity ? {workflowExecutorIdentity} : {}) }), { mode: 0o600 });
     if (process.env.GITHUB_OUTPUT) {
       await appendFile(process.env.GITHUB_OUTPUT, "bootstrap=" + (!exists) + "\n");
