@@ -43,3 +43,9 @@ Used by `/wayfinder`. The **map** is a single issue with **child** issues as tic
 - **Frontier query**: list the map's open children (`gh issue list --state open`, scoped to the map's sub-issues / task list), drop any with an open blocker (`issue_dependencies_summary.blocked_by > 0`, or an open issue in the `Blocked by` line) or an assignee; first in map order wins.
 - **Claim**: `gh issue edit <n> --add-assignee @me`, the session's first write.
 - **Resolve**: `gh issue comment <n> --body "<answer>"`, then `gh issue close <n>`, then append a context pointer (gist + link) to the map's Decisions-so-far.
+
+## Main merge admission
+
+Main is protected by the repository Ruleset `main CI merge gate` (#1095). Merge through a PR only after the GitHub Actions `Required checks gate` passes for the latest base; update the branch and revalidate when main advances. The gate requires every applicable CI result without requiring human approval, and is separate from production release authorization.
+
+If the gate itself prevents a necessary recovery, record the failed check, impact and recovery plan in the issue. Only the Owner's explicit authorization permits temporarily disabling the Ruleset; restore it and verify the active branch rules before ending recovery.
