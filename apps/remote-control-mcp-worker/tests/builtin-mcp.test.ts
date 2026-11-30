@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
-import { parseBuiltinStart, parseBuiltinCall, parseBuiltinResult, readBuiltinResult } from "../src/builtin-mcp.ts";
+import { BUILTIN_TOOLS, parseBuiltinStart, parseBuiltinCall, parseBuiltinResult, readBuiltinResult } from "../src/builtin-mcp.ts";
 import { OwnerCoordinator } from "../src/pairing.ts";
 
 test("curated MCP wire requests cannot specify software or launch commands", () => {
@@ -9,6 +9,9 @@ test("curated MCP wire requests cannot specify software or launch commands", () 
   assert.ok(parseBuiltinStart({ mcp_id: "chrome_devtools" }));
   assert.ok(parseBuiltinStart({ mcp_id: "other_curated" }));
   assert.ok(parseBuiltinStart({ mcp_id: "chrome_devtools", mode: "isolated" }));
+  assert.ok(parseBuiltinStart({ mcp_id: "chrome_devtools", mode: "existing-edge" }));
+  const discover=BUILTIN_TOOLS.find(tool=>tool.name==="builtin_mcp_discover");
+  assert.match(String(discover?.inputSchema.properties.mode.description), /existing-edge/);
   assert.equal(parseBuiltinStart({ mcp_id: "chrome_devtools", mode: "--arbitrary command" }), false);
   for (const args of [{mcp_id:".."},{mcp_id:"chrome_devtools",command:"x"},{mcp_id:"chrome_devtools",package:"x"}]) {
     assert.equal(parseBuiltinStart(args), false);

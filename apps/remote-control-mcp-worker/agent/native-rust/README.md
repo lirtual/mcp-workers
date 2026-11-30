@@ -140,8 +140,13 @@ the selected mode and supported modes. Chrome DevTools defaults to an MCP-owned 
 the official PWA, extension and virtual WebAuthn categories. Experimental WebMCP and third-party developer tool discovery remain off; PWA requires an MCP-owned pipe. Windows uses a visible window station when available
 and headless mode otherwise; Unix launches headless. Explicit `isolated` retains
 the temporary-profile behavior. On Windows, explicit `existing` uses official
-autoConnect with Chrome's own debugging approval, never a silent identity
-switch. To switch modes, stop the exact previous managed session and confirm
+autoConnect with Chrome's own debugging approval; `existing-edge` uses
+`--autoConnect` with the fixed standard Edge User Data directory and Edge's
+own remote-debugging approval. The Edge mode does not launch Edge, create a
+profile or copy data. Microsoft documents this Edge connection path, but the
+upstream MCP only guarantees Chrome / Chrome for Testing; Edge remains an
+explicit candidate until actual target-device acceptance. Neither mode silently
+switches browser identity. To switch modes, stop the exact previous managed session and confirm
 cleanup before rediscovery. Arbitrary flags, endpoints and commands are not
 accepted. The managed profile and home are outside installation slots so
 package replacement and fallback do not delete them. Browser session restoration
@@ -159,10 +164,13 @@ metadata-based file stamp for completed files. This detects ordinary file
 changes but is not an immutable snapshot. The loopback fixture validates a
 real official screenshot file exceeding the MCP frame limit by SHA-256.
 
-Windows managed and existing browser behavior, client-side catalog refresh,
-and real ChatGPT tool selection remain acceptance work. Linux abrupt interruption
-was exercised by killing the isolated update harness during actual npm
-installation, then restoring the previous official package; other OS crash
+#1079 production acceptance covers the default managed Chrome mode and real
+ChatGPT discovery/call. Client-side catalog refresh remains separate acceptance
+evidence. Existing daily Chrome remains unverified under #1092;
+the Windows `existing-edge` candidate requires a released Agent and actual
+RAY-WORKSPACE acceptance before it is treated as supported. Linux abrupt
+interruption was exercised by killing the isolated update harness during actual
+npm installation, then restoring the previous official package; other OS crash
 paths are not yet verified. Failed managed install
 commands expose their phase, exit code and existing session identifier;
 probe failures retain the stage and safe protocol reason. The most recent
