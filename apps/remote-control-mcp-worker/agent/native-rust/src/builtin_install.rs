@@ -35,6 +35,8 @@ pub enum InstallError {
     Account,
     #[error("unsafe or unavailable local installation state")]
     State,
+    #[error("existing browser unavailable: {0}")]
+    ExistingBrowser(&'static str),
     #[error("official npm latest metadata unavailable or invalid")]
     Metadata,
     #[error("compatible Node runtime unavailable")]
@@ -72,7 +74,7 @@ type Result<T> = std::result::Result<T, InstallError>;
 enum ProfileSource {
     Managed,
     #[cfg(windows)]
-    EdgeUserData,
+    SystemDefault,
 }
 
 /// The first curated descriptor. Identity and package source are shared with
@@ -82,7 +84,6 @@ struct LaunchMode {
     name: &'static str,
     args: &'static [&'static str],
     private_home: bool,
-    profile_option: Option<&'static str>,
     profile_source: Option<ProfileSource>,
 }
 #[derive(Clone, Copy)]
@@ -92,7 +93,6 @@ struct Config {
     probe_args: &'static [&'static str],
     launch_args: &'static [&'static str],
     launch_private_home: bool,
-    launch_profile_option: Option<&'static str>,
     launch_profile_source: Option<ProfileSource>,
     modes: &'static [LaunchMode],
     probe_tool: &'static str,
@@ -131,7 +131,6 @@ const CHROME: Config = Config {
     probe_args: ISOLATED,
     launch_args: CHROME_MANAGED,
     launch_private_home: true,
-    launch_profile_option: Some("--userDataDir"),
     launch_profile_source: Some(ProfileSource::Managed),
     modes: &[
         // Retain the explicit temporary-profile behavior for existing callers.
@@ -139,7 +138,6 @@ const CHROME: Config = Config {
             name: "isolated",
             args: CHROME_ISOLATED,
             private_home: true,
-            profile_option: None,
             profile_source: None,
         },
         #[cfg(windows)]
@@ -153,22 +151,7 @@ const CHROME: Config = Config {
                 "--no-performance-crux",
             ],
             private_home: false,
-            profile_option: None,
-            profile_source: None,
-        },
-        #[cfg(windows)]
-        LaunchMode {
-            name: "existing-edge",
-            args: &[
-                "--autoConnect",
-                "--categoryExtensions",
-                "--categoryWebauthn",
-                "--no-usage-statistics",
-                "--no-performance-crux",
-            ],
-            private_home: false,
-            profile_option: Some("--user-data-dir"),
-            profile_source: Some(ProfileSource::EdgeUserData),
+            profile_source: Some(ProfileSource::SystemDefault),
         },
     ],
     probe_tool: "list_pages",
@@ -188,7 +171,6 @@ fn mode_config(id: &str, mode: &str) -> Option<Config> {
             .find(|candidate| candidate.name == mode)?;
         config.launch_args = selected.args;
         config.launch_private_home = selected.private_home;
-        config.launch_profile_option = selected.profile_option;
         config.launch_profile_source = selected.profile_source;
     }
     Some(config)
@@ -1222,19 +1204,84 @@ fn visible_window_station() -> bool {
             && flags.dwFlags & WSF_VISIBLE as u32 != 0
     }
 }
+// Only the current user's HTTPS association selects a supported browser.
 #[cfg(any(windows, test))]
-fn resolve_edge_user_data_dir(local_app_data: &Path) -> Result<PathBuf> {
+fn existing_browser_args(prog_id: &str, local_app_data: &Path) -> Result<Vec<String>> {
+    let relative = if prog_id.eq_ignore_ascii_case("ChromeHTML") {
+        "Google/Chrome/User Data"
+    } else if prog_id.eq_ignore_ascii_case("MSEdgeHTM") {
+        "Microsoft/Edge/User Data"
+    } else {
+        return Err(InstallError::ExistingBrowser(
+            "default HTTPS browser is not a supported Chrome or Edge Stable association",
+        ));
+    };
     if !local_app_data.is_absolute() {
-        return Err(InstallError::State);
+        return Err(InstallError::ExistingBrowser(
+            "current user data directory is unavailable",
+        ));
     }
-    let path = local_app_data
-        .join("Microsoft")
-        .join("Edge")
-        .join("User Data");
+    let path = relative
+        .split('/')
+        .fold(local_app_data.to_path_buf(), |path, part| path.join(part));
     if !path.is_dir() || !path.join("Local State").is_file() {
-        return Err(InstallError::State);
+        return Err(InstallError::ExistingBrowser(
+            "default browser standard user data directory does not exist",
+        ));
     }
-    Ok(path)
+    Ok(vec![
+        "--user-data-dir".into(),
+        path.to_str()
+            .ok_or(InstallError::ExistingBrowser(
+                "browser data directory cannot be represented as UTF-8",
+            ))?
+            .into(),
+    ])
+}
+
+#[cfg(windows)]
+fn default_https_prog_id() -> Result<String> {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+    let key: Vec<u16> =
+        r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice"
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+    let name: Vec<u16> = "ProgId".encode_utf16().chain(Some(0)).collect();
+    let mut value = [0u16; 256];
+    let mut bytes = std::mem::size_of_val(&value) as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            value.as_mut_ptr().cast(),
+            &mut bytes,
+        )
+    };
+    let error =
+        || InstallError::ExistingBrowser("current user default HTTPS association unavailable");
+    if status != 0 || bytes < 2 || bytes & 1 != 0 || bytes as usize > std::mem::size_of_val(&value)
+    {
+        return Err(error());
+    }
+    let units = &value[..bytes as usize / 2];
+    let units = units.strip_suffix(&[0]).ok_or_else(error)?;
+    if units.is_empty() || units.contains(&0) {
+        return Err(error());
+    }
+    String::from_utf16(units).map_err(|_| error())
+}
+
+#[cfg(windows)]
+fn system_default_browser_args() -> Result<Vec<String>> {
+    let prog_id = default_https_prog_id()?;
+    let local = std::env::var_os("LOCALAPPDATA").ok_or(InstallError::ExistingBrowser(
+        "current user LOCALAPPDATA unavailable",
+    ))?;
+    existing_browser_args(&prog_id, &PathBuf::from(local))
 }
 
 fn launch(dir: &Path, config: Config, slot: &Slot, probe: bool) -> Result<String> {
@@ -1277,32 +1324,22 @@ fn launch(dir: &Path, config: Config, slot: &Slot, probe: bool) -> Result<String
     // Probes and explicitly isolated runs never access the managed profile.
     // The private home and profile for managed runs survive package replacement.
     let private_home = if !probe {
-        if let Some(option) = config.launch_profile_option {
-            match config.launch_profile_source {
-                Some(ProfileSource::Managed) => {
-                    let home = dir.join("managed-home");
-                    private_directory(&home)?;
-                    let profile = dir.join("browser-profile");
-                    private_directory(&profile)?;
-                    args.push(option.to_owned());
-                    args.push(text(&profile)?.to_owned());
-                    home
-                }
-                #[cfg(windows)]
-                Some(ProfileSource::EdgeUserData) => {
-                    let local = std::env::var_os("LOCALAPPDATA").ok_or(InstallError::State)?;
-                    let profile = resolve_edge_user_data_dir(&PathBuf::from(local))?;
-                    args.push(option.to_owned());
-                    args.push(text(&profile)?.to_owned());
-                    probe_home
-                }
-                None => return Err(InstallError::State),
+        match config.launch_profile_source {
+            Some(ProfileSource::Managed) => {
+                let home = dir.join("managed-home");
+                private_directory(&home)?;
+                let profile = dir.join("browser-profile");
+                private_directory(&profile)?;
+                args.push("--userDataDir".into());
+                args.push(text(&profile)?.to_owned());
+                home
             }
-        } else {
-            if config.launch_profile_source.is_some() {
-                return Err(InstallError::State);
+            #[cfg(windows)]
+            Some(ProfileSource::SystemDefault) => {
+                args.extend(system_default_browser_args()?);
+                probe_home
             }
-            probe_home
+            None => probe_home,
         }
     } else {
         probe_home
@@ -1667,6 +1704,7 @@ fn prepare_latest(
             e @ (InstallError::Cancelled
             | InstallError::Owned(_)
             | InstallError::State
+            | InstallError::ExistingBrowser(_)
             | InstallError::NotEnabled
             | InstallError::LegacyPolicy
             | InstallError::Account),
@@ -1735,6 +1773,10 @@ pub(crate) fn prepare_mode(
         return Err(InstallError::NotEnabled);
     }
     active(&check)?;
+    #[cfg(windows)]
+    if config.launch_profile_source == Some(ProfileSource::SystemDefault) {
+        system_default_browser_args()?;
+    }
     if let Some((instance, _)) = rollback {
         settled(sessions, instance, Instant::now() + Duration::from_secs(7))?;
         active(&check)?;
@@ -1803,53 +1845,69 @@ mod tests {
         assert!(curated("arbitrary-package").is_none());
     }
     #[test]
-    fn edge_user_data_directory_must_already_exist_under_local_app_data() {
+    fn default_browser_arguments_follow_association_without_fallback() {
         let local = tempfile::tempdir().unwrap();
-        let profile = local
+        let chrome = local.path().join("Google").join("Chrome").join("User Data");
+        let edge = local
             .path()
             .join("Microsoft")
             .join("Edge")
             .join("User Data");
-        fs::create_dir_all(&profile).unwrap();
-        fs::write(profile.join("Local State"), "{}").unwrap();
-
-        assert_eq!(resolve_edge_user_data_dir(local.path()).unwrap(), profile);
-
-        let missing = tempfile::tempdir().unwrap();
-        assert!(resolve_edge_user_data_dir(missing.path()).is_err());
-        assert!(!missing
-            .path()
-            .join("Microsoft")
-            .join("Edge")
-            .join("User Data")
-            .exists());
-        assert!(resolve_edge_user_data_dir(Path::new("relative")).is_err());
+        for path in [&chrome, &edge] {
+            fs::create_dir_all(path).unwrap();
+            fs::write(path.join("Local State"), "{}").unwrap();
+        }
+        for (id, path) in [("ChromeHTML", &chrome), ("MSEdgeHTM", &edge)] {
+            assert_eq!(
+                existing_browser_args(id, local.path()).unwrap(),
+                vec![
+                    "--user-data-dir".to_string(),
+                    path.to_str().unwrap().to_owned()
+                ]
+            );
+        }
+        assert!(matches!(
+            existing_browser_args("FirefoxURL", local.path()),
+            Err(InstallError::ExistingBrowser(_))
+        ));
+        assert!(matches!(
+            existing_browser_args("ChromeBHTML", local.path()),
+            Err(InstallError::ExistingBrowser(_))
+        ));
+        fs::remove_file(edge.join("Local State")).unwrap();
+        assert!(matches!(
+            existing_browser_args("MSEdgeHTM", local.path()),
+            Err(InstallError::ExistingBrowser(_))
+        ));
+        assert!(!edge.join("Local State").exists());
+        assert!(existing_browser_args("ChromeHTML", Path::new("relative")).is_err());
     }
 
     #[cfg(windows)]
     #[test]
-    fn existing_edge_mode_is_curated_and_keeps_chrome_existing_unchanged() {
-        let edge = mode_config(CHROME_DEVTOOLS.id, "existing-edge").unwrap();
-        assert_eq!(edge.launch_args.first().copied(), Some("--autoConnect"));
-        assert_eq!(edge.launch_profile_option, Some("--user-data-dir"));
+    fn existing_mode_selects_system_default() {
+        let existing = mode_config(CHROME_DEVTOOLS.id, "existing").unwrap();
+        assert_eq!(existing.launch_args.first().copied(), Some("--autoConnect"));
         assert_eq!(
-            edge.launch_profile_source,
-            Some(ProfileSource::EdgeUserData)
+            existing.launch_profile_source,
+            Some(ProfileSource::SystemDefault)
         );
-        assert!(!edge.launch_private_home);
-        assert!(supported_modes(CHROME_DEVTOOLS.id).contains(&"existing-edge"));
-
-        let chrome = mode_config(CHROME_DEVTOOLS.id, "existing").unwrap();
-        assert_eq!(chrome.launch_args.first().copied(), Some("--autoConnect"));
-        assert_eq!(chrome.launch_profile_option, None);
-        assert_eq!(chrome.launch_profile_source, None);
+        assert!(!existing.launch_private_home);
+        assert_eq!(
+            supported_modes(CHROME_DEVTOOLS.id),
+            vec!["default", "isolated", "existing"]
+        );
+        assert!(mode_config(CHROME_DEVTOOLS.id, "existing-edge").is_none());
     }
 
     #[cfg(not(windows))]
     #[test]
-    fn existing_edge_mode_is_not_advertised_off_windows() {
-        assert!(!supported_modes(CHROME_DEVTOOLS.id).contains(&"existing-edge"));
-        assert!(mode_config(CHROME_DEVTOOLS.id, "existing-edge").is_none());
+    fn existing_mode_is_not_advertised_off_windows() {
+        assert_eq!(
+            supported_modes(CHROME_DEVTOOLS.id),
+            vec!["default", "isolated"]
+        );
+        assert!(mode_config(CHROME_DEVTOOLS.id, "existing").is_none());
     }
 
     #[cfg(windows)]

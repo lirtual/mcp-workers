@@ -139,14 +139,16 @@ instance in the same mode. Discovery accepts an optional curated mode and return
 the selected mode and supported modes. Chrome DevTools defaults to an MCP-owned persistent private profile, with
 the official PWA, extension and virtual WebAuthn categories. Experimental WebMCP and third-party developer tool discovery remain off; PWA requires an MCP-owned pipe. Windows uses a visible window station when available
 and headless mode otherwise; Unix launches headless. Explicit `isolated` retains
-the temporary-profile behavior. On Windows, explicit `existing` uses official
-autoConnect with Chrome's own debugging approval; `existing-edge` uses
-`--autoConnect` with the fixed standard Edge User Data directory and Edge's
-own remote-debugging approval. The Edge mode does not launch Edge, create a
-profile or copy data. Microsoft documents this Edge connection path, but the
-upstream MCP only guarantees Chrome / Chrome for Testing; Edge remains an
-explicit candidate until actual target-device acceptance. Neither mode silently
-switches browser identity. To switch modes, stop the exact previous managed session and confirm
+the temporary-profile behavior. On Windows, explicit `existing` reads the current user's HTTPS UserChoice
+association at launch, selects Chrome or Edge Stable's standard User Data directory,
+and passes it to the official `--autoConnect` flow. Native browser debugging
+approval is required. An unsupported/missing association or profile fails explicitly;
+there is no fallback to another browser, profile creation, or browser launch.
+Custom profile locations, other Chromium distributions and non-Windows existing
+mode are not yet supported. Older Agents implement existing Chrome only.
+Microsoft documents Edge's connection path, but upstream only guarantees
+Chrome / Chrome for Testing. A new launch reads the current association; a
+live instance stays bound until stopped. To switch modes, stop the exact previous managed session and confirm
 cleanup before rediscovery. Arbitrary flags, endpoints and commands are not
 accepted. The managed profile and home are outside installation slots so
 package replacement and fallback do not delete them. Browser session restoration
@@ -167,8 +169,8 @@ real official screenshot file exceeding the MCP frame limit by SHA-256.
 #1079 production acceptance covers the default managed Chrome mode and real
 ChatGPT discovery/call. Client-side catalog refresh remains separate acceptance
 evidence. Existing daily Chrome remains unverified under #1092;
-the Windows `existing-edge` candidate requires a released Agent and actual
-RAY-WORKSPACE acceptance before it is treated as supported. Linux abrupt
+the unified Windows system-default `existing` candidate (#1096) requires a
+released Agent and actual RAY-WORKSPACE Edge acceptance before production support. Linux abrupt
 interruption was exercised by killing the isolated update harness during actual
 npm installation, then restoring the previous official package; other OS crash
 paths are not yet verified. Failed managed install
