@@ -33,9 +33,7 @@ jobs:
       matrix:
         probe: [success, failure]
     steps:
-      - run: |
-          if [[ "${{ matrix.probe }}" == failure ]]; then sleep 180; fi
-          exit 0
+      - run: test "${{ matrix.probe }}" = success
   agent-native-candidates:
     needs: scope
     if: needs.scope.outputs.agent_native_changed == 'true'

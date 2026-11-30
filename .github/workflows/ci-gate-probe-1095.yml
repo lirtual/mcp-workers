@@ -5,7 +5,7 @@ jobs:
   deliberate-failure:
     runs-on: ubuntu-latest
     steps:
-      - run: echo synthetic-success
+      - run: exit 1
   deliberate-success:
     runs-on: ubuntu-latest
     steps:
