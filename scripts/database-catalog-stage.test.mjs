@@ -55,8 +55,11 @@ test('reusable CI retains its independent fail-closed application/database relea
   const ci=readFileSync('.github/workflows/ci.yml','utf8');
   assert.match(ci,/\n  release-gate:\n/);
   const gate=ci.slice(ci.indexOf('\n  release-gate:'));
-  assert.match(gate,/needs: \[checks, database-integration\]/);
+  assert.match(gate,/needs: \[scope, checks, database-integration\]/);
   assert.match(gate,/if: \$\{\{ always\(\) \}\}/);
+  assert.match(gate,/APP_RESULT: \$\{\{ needs\.checks\.result \}\}/);
+  assert.match(gate,/DATABASE_CHANGED: \$\{\{ needs\.scope\.outputs\.database_changed \}\}/);
+  assert.match(gate,/\[\[ "\$APP_RESULT" == 'success' \]\]/);
   assert.match(gate,/release_ready: \$\{\{ steps.gate.outputs.release_ready \}\}/);
   assert.match(gate,/true:success\|false:skipped/);
 });
