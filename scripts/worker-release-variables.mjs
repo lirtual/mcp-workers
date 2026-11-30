@@ -15,13 +15,7 @@ const INTEGER_LIMITS = Object.freeze({
   DATABASE_MAX_WRITE_AFFECTED_ROWS: [1, 100],
 });
 
-export const BROWSER_ACCESS_VARIABLES = Object.freeze([
-  "BROWSER_ACCESS_ISSUER", "BROWSER_OWNER_EMAIL",
-  "BROWSER_ACTIVATION_ORIGIN", "BROWSER_ACTIVATION_AUDIENCE",
-]);
-
 export const WORKER_VARIABLES = Object.freeze({
-  "browser-mcp-worker": ["BROWSER_ACTIVATION_AUDIENCE", "BROWSER_REMEMBERED_IDLE_DAYS"],
   "mcp-gateway-worker": [],
   "raindrop-mcp-worker": ["RAINDROP_RATE_LIMIT_MAX_RETRIES"],
   "ima-mcp-worker": ["IMA_CLIENT_ID", "IMA_BASE_URL"],
@@ -49,17 +43,6 @@ export function remoteControlInstallOrigin(config) {
       !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(host)) {
     throw new Error("Invalid Remote Control Custom Domain hostname");
   }
-  return "https://" + host;
-}
-
-export function browserActivationOrigin(config) {
-  const routes = config?.routes;
-  if (!Array.isArray(routes) || routes.length !== 1 ||
-      routes[0]?.custom_domain !== true || typeof routes[0]?.pattern !== "string")
-    throw Error("Browser requires exactly one reviewed Custom Domain");
-  const host = routes[0].pattern;
-  if (host.length > 253 || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(host))
-    throw Error("Invalid Browser Custom Domain hostname");
   return "https://" + host;
 }
 
@@ -113,27 +96,6 @@ export function collectWorkerVars(worker, env, options = {}) {
       "PORTAL_MCP_URL:https://mcp-portal.lirtual.dpdns.org/mcp",
       "CF_ACCESS_CLIENT_ID:" + values[3],
     );
-  }
-  if (worker === "browser-mcp-worker") {
-    if (["BROWSER_ACCESS_ISSUER", "BROWSER_OWNER_EMAIL", "BROWSER_ACTIVATION_ORIGIN"]
-      .some(name => env[name] != null && env[name] !== ""))
-      throw Error("Browser independent identity or origin configuration is obsolete");
-    const domain = env.ACCESS_TEAM_DOMAIN;
-    const owner = env.OWNER_EMAIL;
-    if (typeof domain !== "string" || !/^[a-z0-9-]+\.cloudflareaccess\.com$/.test(domain) ||
-        typeof owner !== "string" || owner.length > 256 ||
-        !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(owner))
-      throw Error("Browser shared Access identity missing or invalid");
-    variables.push("BROWSER_ACCESS_ISSUER:https://" + domain, "BROWSER_OWNER_EMAIL:" + owner);
-    if (env.BROWSER_ACTIVATION_AUDIENCE != null && env.BROWSER_ACTIVATION_AUDIENCE !== "") {
-      if (!/^[a-f0-9]{64}$/i.test(env.BROWSER_ACTIVATION_AUDIENCE))
-        throw Error("Browser activation Access audience invalid");
-      variables.push("BROWSER_ACTIVATION_ORIGIN:" + browserActivationOrigin(options.config));
-    }
-  }
-  if (worker === "browser-mcp-worker" && env.BROWSER_REMEMBERED_IDLE_DAYS !== undefined && env.BROWSER_REMEMBERED_IDLE_DAYS !== "") {
-    const days=env.BROWSER_REMEMBERED_IDLE_DAYS;
-    if (typeof days !== "string" || !/^(?:[1-9]|[1-8][0-9]|90)$/.test(days)) throw Error("Invalid BROWSER_REMEMBERED_IDLE_DAYS: expected integer 1..90");
   }
   if (worker === "remote-control-mcp-worker" && env.RCA_PERMANENT_IDLE_DAYS != null && env.RCA_PERMANENT_IDLE_DAYS !== "") {
     if (typeof env.RCA_PERMANENT_IDLE_DAYS !== "string" ||
@@ -214,24 +176,12 @@ async function main() {
     throw new Error("Worker vars must be staged inside runner temporary directory");
   }
   // Source config drives the single trusted origin; no extra GitHub Variable is required.
-  const config = ["remote-control-mcp-worker", "browser-mcp-worker", "mcp-gateway-worker"].includes(worker)
+  const config = ["remote-control-mcp-worker", "mcp-gateway-worker"].includes(worker)
     ? JSON.parse((await readFile(join(process.cwd(), "apps", worker, "wrangler.jsonc"), "utf8"))
       .replace(/^\s*\/\/.*$/gm, "")) : undefined;
   // The Provider is verified at runtime and release; no persistent
   // deployment-UUID pin is staged for the Workflow Consumer.
-  let effective=process.env;
-  if(worker==="browser-mcp-worker") {
-    if(!process.env.RELEASE_STATE_FILE) throw Error("Browser release state required");
-    const state=JSON.parse(await readFile(process.env.RELEASE_STATE_FILE,"utf8"));
-    const identity=state?.browserIdentity;
-    if(state.worker!==worker || state.sourceSha!==process.env.GITHUB_SHA ||
-       state.sourceSha?.length!==40 || identity?.accountId!==process.env.CLOUDFLARE_ACCOUNT_ID ||
-       identity?.ownerEmail!==process.env.OWNER_EMAIL ||
-       !/^[a-f0-9]{64}$/.test(identity?.audience??""))
-      throw Error("Browser candidate identity state missing or mismatched");
-    effective={...process.env,ACCESS_TEAM_DOMAIN:identity.teamDomain,
-      BROWSER_ACTIVATION_AUDIENCE:identity.audience};
-  }
+  const effective=process.env;
   let workflowExecutorIdentity;
   if(worker==="workflow-mcp-worker"){
     if(!process.env.RELEASE_STATE_FILE)throw Error("Workflow release state required");

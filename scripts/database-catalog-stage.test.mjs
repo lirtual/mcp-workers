@@ -18,7 +18,7 @@ test('selected Database release keeps unresolved catalog and independent secret_
   const vars=collectWorkerVars('database-mcp-worker',env);
   assert.deepEqual(vars,['DATABASE_CONNECTIONS:'+catalog,'DB_HOST:8.8.8.8']);
   assert.ok(!vars.join().includes(env.DATABASE_B2B_PASSWORD));
-  assert.deepEqual(collectBootstrapSecrets('browser-mcp-worker',env),{MCP_ACCESS_TOKEN:env.MCP_ACCESS_TOKEN});
+  assert.deepEqual(collectBootstrapSecrets('remote-control-mcp-worker',env),{MCP_ACCESS_TOKEN:env.MCP_ACCESS_TOKEN});
 });
 test('missing, unapproved, recursive or malformed references fail before publication',()=>{
   for (const change of [

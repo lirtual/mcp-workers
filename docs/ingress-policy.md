@@ -4,7 +4,6 @@ Ingress and authorization belong to each independently deployed Worker. Use its 
 
 Maintained ingress owners:
 
-- `browser-mcp-worker`: authenticated MCP and Profile activation; public extension download is read-only, not a pairing grant.
 - `database-mcp-worker`: authenticated database operations with independent database permissions.
 - `github-actions-mcp-worker`: authenticated GitHub API operations, not GitHub job authorization.
 - `ima-mcp-worker`: authenticated knowledge/notes operations.

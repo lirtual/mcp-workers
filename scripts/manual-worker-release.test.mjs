@@ -901,44 +901,6 @@ test("Database Hyperdrive config readback is fail-closed before and after releas
   }
 });
 
-test('Browser release retains identity, DO, Assets and Bearer under canonical owner settings', async()=>{
-  const worker='browser-mcp-worker';
-  const conf=readConfiguration(worker, readFileSync(new URL('../apps/browser-mcp-worker/wrangler.jsonc',import.meta.url),'utf8'));
-  const fixed=[{name:'MCP_ACCESS_TOKEN',type:'secret_text'},
-    {name:'BROWSER_OWNER',type:'durable_object_namespace',class_name:'BrowserOwner',namespace_id:'browser-original'},
-    {name:'ASSETS',type:'assets'}];
-  const identity={BROWSER_ACCESS_ISSUER:'https://lirtualzero.cloudflareaccess.com',BROWSER_OWNER_EMAIL:'lirtual@outlook.com'};
-  const audience='b'.repeat(64);
-  const activation={BROWSER_ACTIVATION_ORIGIN:'https://browser.lirtual.dpdns.org',BROWSER_ACTIVATION_AUDIENCE:audience};
-  const secret=[{name:'MCP_ACCESS_TOKEN'}];
-  const settings=vars=>({bindings:[...fixed,...Object.entries(vars).map(([name,text])=>({name,type:'plain_text',text}))],
-    observability:{enabled:true,logs:{invocation_logs:false,head_sampling_rate:0}}});
-  const options={mode:'readback',sourceConfig:conf,browserNamespaceId:'browser-original',
-    sharedAccessTeamDomain:'lirtualzero.cloudflareaccess.com',sharedOwnerEmail:'lirtual@outlook.com'};
-  assert.equal(verifyBindings(worker,settings(identity),secret,options),true);
-  assert.throws(()=>verifyBindings(worker,settings({}),secret,options),/Browser live bindings differ/);
-  assert.throws(()=>verifyBindings(worker,settings({}),secret,{...options,mode:'preflight'}),/identity baseline/);
-  const browserIdentity={accountId:'c'.repeat(32),appId:'77945f97-e1ea-4b2b-b89a-ec71c0472afa',
-    teamDomain:'lirtualzero.cloudflareaccess.com',ownerEmail:'lirtual@outlook.com',
-    audience,origin:'https://browser.lirtual.dpdns.org'};
-  assert.equal(verifyBindings(worker,settings({...identity,...activation}),secret,
-    {...options,mode:'preflight',browserIdentity,expectedBrowserActivationAudience:audience}),true);
-  assert.throws(()=>verifyBindings(worker,settings({...identity,...activation,BROWSER_ACTIVATION_AUDIENCE:'c'.repeat(64)}),secret,
-    {...options,mode:'preflight',browserIdentity,expectedBrowserActivationAudience:audience}),/production identity/);
-  assert.equal(verifyBindings(worker,settings({...identity,...activation}),secret,
-    {...options,expectedBrowserActivationAudience:audience}),true);
-  assert.throws(()=>verifyBindings(worker,settings({...identity,BROWSER_OWNER_EMAIL:'wrong@example.com'}),secret,options),/Browser live bindings differ/);
-  assert.throws(()=>verifyBindings(worker,settings({...identity,...activation}),secret,
-    {...options,expectedBrowserActivationAudience:'c'.repeat(64)}),/Browser live bindings differ/);
-  const noAssets={...settings(identity),bindings:settings(identity).bindings.filter(x=>x.name!=='ASSETS')};
-  assert.throws(()=>verifyBindings(worker,noAssets,secret,options),/Assets binding/);
-  assert.throws(()=>verifyBindings(worker,settings(identity),[],options),/Secret missing/);
-  assert.throws(()=>verifyBindings(worker,settings(identity),secret,{...options,browserNamespaceId:'changed'}),/namespace changed/);
-  const {collectBootstrapSecrets}=await import('./bootstrap-worker-secrets.mjs');
-  assert.deepEqual(collectBootstrapSecrets(worker,{MCP_ACCESS_TOKEN:'independent',IMA_API_KEY:'unused'}),{MCP_ACCESS_TOKEN:'independent'});
-  assert.throws(()=>readConfiguration(worker,JSON.stringify({...conf,migrations:[]})),/persistence drift/);
-});
-
 test('production release external actions use immutable commit SHAs', () => {
   const workflow = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
   const references = [...workflow.matchAll(/^\s*(?:-\s*)?uses:\s*([^\s#]+)/gm)]
@@ -1033,30 +995,6 @@ test('Workflow intentional executor migration preserves old baseline but require
   assert.throws(()=>verify(next,{mode:'readback',expectedWorkflowPortalClientId:''}),/Portal client identity/);
 });
 
-test('Spec #804 prepublication gate rejects Access and active Worker drift without resetting state',async()=>{
-  const {verifyBrowserPrepublicationCandidate}=await import('./manual-worker-release.mjs');
-  const {readFileSync}=await import('node:fs');
-  const source=readFileSync(new URL('../.github/workflows/release.yml',import.meta.url),'utf8');
-  const candidate={worker:'browser-mcp-worker',version_id:'12345678-1234-1234-1234-123456789abc',
-    deployment_id:'original-100-percent',browserIdentity:{
-      accountId:'c'.repeat(32),appId:'77945f97-e1ea-4b2b-b89a-ec71c0472afa',
-      teamDomain:'owner.cloudflareaccess.com',ownerEmail:'owner@example.com',
-      audience:'a'.repeat(64),origin:'https://browser.lirtual.dpdns.org',
-      policyId:'a9ad0c55-9533-4391-ad59-60018b264401',
-      identityProviders:['otp-id']
-    }};
-  assert.equal(verifyBrowserPrepublicationCandidate(candidate,{
-    version_id:candidate.version_id,deployment_id:candidate.deployment_id
-  },{...candidate.browserIdentity}),true);
-  assert.throws(()=>verifyBrowserPrepublicationCandidate(candidate,{
-    version_id:'another',deployment_id:candidate.deployment_id
-  },candidate.browserIdentity),/production baseline/);
-  assert.throws(()=>verifyBrowserPrepublicationCandidate(candidate,{
-    version_id:candidate.version_id,deployment_id:candidate.deployment_id
-  },{...candidate.browserIdentity,audience:'b'.repeat(64)}),/identity_drift/);
-  assert.ok(source.indexOf('manual-worker-release.mjs identity-recheck')<
-    source.indexOf('Publish exactly selected Worker'));
-});
 
 test('Gateway source and live bindings are verified by the same protected release gate', () => {
   const path = new URL('../apps/mcp-gateway-worker/wrangler.jsonc', import.meta.url);

@@ -15,6 +15,6 @@ export function accessApplications(name='OpenList MCP',withPolicies=true) {
   return [
     {id:'portal',name:'MCP Portal',type:'mcp_portal',
       domain:'mcp-portal.lirtual.dpdns.org',policies:accessPolicies(true)},
-    {id:'app',name,type:'mcp',policies:withPolicies?accessPolicies(name==='Browser'):[]},
+    {id:'app',name,type:'mcp',policies:withPolicies?accessPolicies(false):[]},
   ];
 }

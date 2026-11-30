@@ -41,48 +41,7 @@
 
 正常版本回退需重新审核代码并人工发布，不要在不确定性操作发生后盲目重试或擦除状态。`MCP_ACCESS_TOKEN` 来自 Repository Secret（无 Environment 覆盖），并在被选 Worker 每次手动发布时同步。修改 Repository Secret 不会自动部署全部 Worker；需要协调逐个手动发布与 Portal 客户端凭据切换，尤其共享的 `MCP_ACCESS_TOKEN` 和 SSH 的 `SSH_ENCRYPTION_KEY`（EdgeSSH 与 SSH MCP 需与既有加密记录对应并分别验收），以及 GitHub Actions MCP 的 `ACTIONS_GITHUB_DISPATCH_TOKENS`。发布前确认 GitHub 中的 IMA 等凭据已与现网有效值一致，否则会覆盖现有生效 Secret。IMA 的 `IMA_CLIENT_ID` 改由必填 Repository Variable 提供，`IMA_API_KEY` 仍保密。当前 IMA 生产绑定已是 `IMA_CLIENT_ID` 的 `plain_text`，正常发布仍须通过绑定读回，不能把失败当成迁移完成。
 
-Browser 当前使用已审核的 Custom Domain `browser.lirtual.dpdns.org` 和 Owner Access 激活配置；旧独立 Unknown Review / `BROWSER_APPROVAL_*` 运行时配置已退役。既有 Browser 独立 `MCP_ACCESS_TOKEN` 要求不因仓库级默认 Token 机制而自动豁免。参见 [runtime configuration](./runtime-configuration.md) 的当前配置与历史候选清单；本文档修改不触发 Worker 发布或凭据更新。
-
-### Spec #804 Browser Owner Access identity discovery (release code)
-
-The selected Browser Release Worker first reads Cloudflare Zero Trust
-Organization `auth_domain` and the known, fixed Browser Activation Access
-Application `aud` with its **existing** `CLOUDFLARE_API_TOKEN`. On the
-*actual protected Release Runner*, a token missing **Access: Organizations Read** (or an accepted equivalent),
-or the existing application/policy/identity-provider GET permissions, blocks
-before staging or publishing; another connector's permission is not evidence
-of Runner access. App/policy/IdP inventories must be complete and match the
-reviewed Browser hostname/path, Owner-only email, SSO + OTP and 15m session.
-
-The existing Release Worker `browser_access_readonly=true` with `deploy_to_production=false` offers a GET-only protected Runner preflight without publishing; select Browser and keep all cleanup inputs at defaults. The preflight also compares the discovered identity against the independently
-read **currently active Browser Worker bindings**. Release staging and the
-post-release readback use the same candidate in the existing
-`RELEASE_STATE_FILE`; a fresh Access discovery recheck immediately precedes
-publication. Normal unrelated Worker binding changes remain subject to
-existing inventory gates. `OWNER_EMAIL` is the sole maintained GitHub Owner
-Variable, while `BROWSER_ACCESS_ISSUER`,
-`BROWSER_ACTIVATION_AUDIENCE`, `BROWSER_OWNER_EMAIL` and
-`BROWSER_ACTIVATION_ORIGIN` remain required runtime bindings.
-
-**Current delivery state (2026-11-10):** the protected Runner Organization read
-permission proved Pass in [read-only Run #42748869402](https://github.com/lirtual/mcp-workers/actions/runs/42748869402).
-After a variable-stage wiring fix in PR #815, the separately authorized
-[Release Worker #42752829111](https://github.com/lirtual/mcp-workers/actions/runs/42752829111)
-successfully published Browser Version `bd556e57-2c60-4fca-840c-e3091339abba`
-to 100%; its identity bindings and existing Portal were independently
-read back. Post-release real SSO login, Owner-confirmed OFF→ON and an online,
-control-ready Edge Endpoint were observed. They do not attest a fresh one-use
-same-Profile proof commit or replay rejection. The Owner reused #531 native
-physical evidence and explicitly classified fresh post-#804 physical
-proof/replay/cross-Profile retests as **Waived, not Pass** ([Owner-approved final acceptance](https://github.com/lirtual/mcp-workers/issues/804#issuecomment-6760463590));
-Spec #804 is closed/completed. The historical Weixin Access app was separately
-retired ([independent Weixin retirement receipt](https://github.com/lirtual/mcp-workers/issues/804#issuecomment-6760249436)); the Database Access app remains required.
-The former GitHub Repository `ACCESS_TEAM_DOMAIN` and Browser Environment
-`BROWSER_ACTIVATION_AUDIENCE` were separately authorized for deletion
-on 2026-11-10; each is now absent under independently verified HTTP 404
-readback. Current release workflows derive the same runtime identity from
-Cloudflare. Preserve `OWNER_EMAIL`, the active runtime identity bindings,
-all Secrets and the reviewed Access Application; do not repurpose Access apps.
+独立 Browser MCP 已按 [#1096](https://github.com/lirtual/mcp-workers/issues/1096) 退役，不再提供独立发布入口。
 
 ### Spec #733 / #849 canonical release sources
 

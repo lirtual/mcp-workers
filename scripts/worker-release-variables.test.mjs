@@ -167,52 +167,6 @@ test("Workflow release never injects a deployment UUID from GitHub Variables",()
 });
 
 
-const sharedBrowser = {ACCESS_TEAM_DOMAIN:'owner.cloudflareaccess.com', OWNER_EMAIL:'owner@example.com'};
-const browserConfig = {routes:[{pattern:'browser.lirtual.dpdns.org',custom_domain:true}]};
-const browserBase = [
-  'BROWSER_ACCESS_ISSUER:https://owner.cloudflareaccess.com',
-  'BROWSER_OWNER_EMAIL:owner@example.com'
-];
-
-test('Browser activation is derived from the reviewed Custom Domain and rejects stale inputs',()=>{
-  const env = {...sharedBrowser, BROWSER_ACTIVATION_AUDIENCE:'b'.repeat(64)};
-  assert.deepEqual(collectWorkerVars('browser-mcp-worker',env,{config:browserConfig}),
-    [...browserBase, 'BROWSER_ACTIVATION_ORIGIN:https://browser.lirtual.dpdns.org',
-      'BROWSER_ACTIVATION_AUDIENCE:'+'b'.repeat(64)]);
-  for(const bad of [
-    {...env,BROWSER_ACTIVATION_AUDIENCE:'bad'},
-    {...env,BROWSER_ACTIVATION_ORIGIN:'https://evil.example'},
-    {...env,BROWSER_OWNER_EMAIL:'someone@example.com'},
-    {...env,ACCESS_TEAM_DOMAIN:'https://owner.cloudflareaccess.com'},
-    {...env,OWNER_EMAIL:'invalid'},
-  ]) assert.throws(()=>collectWorkerVars('browser-mcp-worker',bad,{config:browserConfig}),
-    /activation|shared|obsolete/i);
-  assert.throws(()=>collectWorkerVars('browser-mcp-worker',env), /Custom Domain/);
-});
-
-test('legacy review isolation input cannot alter new browser identity',()=>{
-  const input={...sharedBrowser,BROWSER_ACTIVATION_AUDIENCE:'c'.repeat(64)};
-  assert.deepEqual(collectWorkerVars('browser-mcp-worker',{
-    ...input,BROWSER_APPROVAL_ORIGIN:'https://wrong.example'}, {config:browserConfig}),
-    [...browserBase,'BROWSER_ACTIVATION_ORIGIN:https://browser.lirtual.dpdns.org',
-      'BROWSER_ACTIVATION_AUDIENCE:'+'c'.repeat(64)]);
-});
-
-test('Browser remembered idle setting is optional, scoped and validated',()=>{
-  assert.deepEqual(collectWorkerVars('browser-mcp-worker',sharedBrowser,{config:browserConfig}),browserBase);
-  assert.deepEqual(collectWorkerVars('browser-mcp-worker',
-    {...sharedBrowser,BROWSER_REMEMBERED_IDLE_DAYS:''},{config:browserConfig}),browserBase);
-  for(const days of ['1','7','14','30','90']){
-    assert.deepEqual(collectWorkerVars('browser-mcp-worker',
-      {...sharedBrowser,BROWSER_REMEMBERED_IDLE_DAYS:days},{config:browserConfig}),
-      [...browserBase,'BROWSER_REMEMBERED_IDLE_DAYS:'+days]);
-  }
-  for(const days of ['0','91','-1','1.0',' 14','14 ','bad','001']){
-    assert.throws(()=>collectWorkerVars('browser-mcp-worker',
-      {...sharedBrowser,BROWSER_REMEMBERED_IDLE_DAYS:days},{config:browserConfig}), /BROWSER_REMEMBERED_IDLE_DAYS/);
-  }
-  assert.deepEqual(collectWorkerVars('ssh-mcp-worker',{BROWSER_REMEMBERED_IDLE_DAYS:'30'}),[]);
-});
 
 test('RCA idle release duration is selected-worker scoped, validated and never permissive', () => {
   const expected = rcaBase;
@@ -227,61 +181,10 @@ test('RCA idle release duration is selected-worker scoped, validated and never p
   }
 });
 
-test('Spec 733: Browser derives Access identity and activation origin from shared source and reviewed route', () => {
-  const browser = { routes: [{pattern: 'browser.lirtual.dpdns.org', custom_domain: true}] };
-  assert.deepEqual(collectWorkerVars('browser-mcp-worker', {
-    ACCESS_TEAM_DOMAIN: 'owner.cloudflareaccess.com', OWNER_EMAIL: 'owner@example.com',
-    BROWSER_ACTIVATION_AUDIENCE: 'a'.repeat(64),
-  }, {config:browser}), [
-    'BROWSER_ACCESS_ISSUER:https://owner.cloudflareaccess.com',
-    'BROWSER_OWNER_EMAIL:owner@example.com',
-    'BROWSER_ACTIVATION_ORIGIN:https://browser.lirtual.dpdns.org',
-    'BROWSER_ACTIVATION_AUDIENCE:'+'a'.repeat(64),
-  ]);
-  assert.throws(() => collectWorkerVars('browser-mcp-worker', {
-    ACCESS_TEAM_DOMAIN:'owner.cloudflareaccess.com', OWNER_EMAIL:'owner@example.com',
-    BROWSER_ACCESS_ISSUER:'https://wrong.cloudflareaccess.com'
-  }, {config:browser}), /independent|obsolete|source/i);
-});
 
 test('Database retains prefixed limits while removing Setup Access variables', () => {
   assert.deepEqual(collectWorkerVars('database-mcp-worker',dbVars({DATABASE_MAX_ROWS:'35'})),
     ['DATABASE_CONNECTIONS:{}','DATABASE_MAX_ROWS:35']);
-});
-
-test('Spec #804 stages Browser runtime values only from protected candidate state',async()=>{
-  const {mkdtempSync,writeFileSync,readFileSync,rmSync}=await import('node:fs');
-  const {tmpdir}=await import('node:os');
-  const {join}=await import('node:path');
-  const {spawnSync}=await import('node:child_process');
-  const root=mkdtempSync(join(tmpdir(),'spec804-browser-'));
-  try {
-    const sha='a'.repeat(40), account='c'.repeat(32);
-    const state=join(root,'release.json'),output=join(root,'stage.txt');
-    const env={...process.env,RUNNER_TEMP:root,RELEASE_STATE_FILE:state,
-      GITHUB_SHA:sha,CLOUDFLARE_ACCOUNT_ID:account,OWNER_EMAIL:'owner@example.com'};
-    delete env.ACCESS_TEAM_DOMAIN;
-    delete env.BROWSER_ACTIVATION_AUDIENCE;
-    const candidate={worker:'browser-mcp-worker',sourceSha:sha,browserIdentity:{
-      accountId:account,appId:'77945f97-e1ea-4b2b-b89a-ec71c0472afa',
-      teamDomain:'owner.cloudflareaccess.com',ownerEmail:env.OWNER_EMAIL,
-      audience:'a'.repeat(64),origin:'https://browser.lirtual.dpdns.org'
-    }};
-    const run=()=>spawnSync(process.execPath,['scripts/worker-release-variables.mjs',
-      'browser-mcp-worker',output],{cwd:new URL('..',import.meta.url),env,encoding:'utf8'});
-    writeFileSync(state,JSON.stringify(candidate));
-    assert.equal(run().status,0);
-    assert.deepEqual(readFileSync(output,'utf8').trim().split('\n'),[
-      'BROWSER_ACCESS_ISSUER:https://owner.cloudflareaccess.com',
-      'BROWSER_OWNER_EMAIL:owner@example.com',
-      'BROWSER_ACTIVATION_ORIGIN:https://browser.lirtual.dpdns.org',
-      'BROWSER_ACTIVATION_AUDIENCE:'+'a'.repeat(64)
-    ]);
-    rmSync(output);
-    writeFileSync(state,JSON.stringify({...candidate,sourceSha:'b'.repeat(40)}));
-    assert.notEqual(run().status,0);
-    assert.throws(()=>readFileSync(output,'utf8'));
-  } finally {rmSync(root,{recursive:true,force:true});}
 });
 
 test("Raindrop release excludes legacy direct-Clerk pilot Variables", () => {
