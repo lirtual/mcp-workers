@@ -35,7 +35,7 @@ fn tool() -> Value {
 
 #[test]
 fn discovers_full_schema_and_preserves_native_result() {
-    let expected = json!({"content":[{"type":"text","text":"screenshot"},{"type":"image","mimeType":"image/png","data":"iVBORw0KGgo="},{"type":"resource_link","uri":"file:///trace.json","name":"Trace"}],"structuredContent":{"pageId":1,"nested":[true,null]},"isError":false});
+    let expected = json!({"content":[{"type":"text","text":"screenshot"},{"type":"image","mimeType":"image/png","data":"iVBORw0KGgo="},{"type":"resource_link","uri":"file:///trace.json","name":"Trace"},{"type":"audio","data":"YWJj","mimeType":"audio/wav"},{"type":"resource","resource":{"uri":"file:///text","text":"example"}},{"type":"resource","resource":{"uri":"file:///blob","blob":"YWJj"}},{"type":"text","text":"extension","_meta":{"example":true}}],"structuredContent":{"pageId":1,"nested":[true,null]},"isError":false});
     let mut sent = Vec::new();
     {
         let mut client=Client::connect(CHROME_DEVTOOLS, wire(&[
@@ -425,23 +425,48 @@ fn revoked_lease_prevents_dispatch_and_tool_error_preserves_actual_response() {
 fn malformed_tool_result_cannot_be_recorded_as_success() {
     use rca_native_agent::mcp_client::RecordedCall;
     use rca_native_agent::receipts::ReceiptStore;
-    let tmp = receipt_root();
-    let mut receipts = ReceiptStore::open(&tmp.path().join("receipts")).unwrap();
-    let mut sent = Vec::new();
-    let mut client = Client::connect(
-        CHROME_DEVTOOLS,
-        wire(&[
-            init(),
-            json!({"jsonrpc":"2.0","id":2,"result":{"tools":[tool()]}}),
-            json!({"jsonrpc":"2.0","id":3,"result":{"content":[],"isError":"false"}}),
-        ]),
-        &mut sent,
-    )
-    .unwrap();
-    client.list_tools().unwrap();
-    assert!(
-        matches!(client.call_recorded(&mut receipts, "malformed", "11111111-1111-4111-8111-111111111111", "take_screenshot", json!({"pageId":1}), || true).unwrap(), RecordedCall::Uncertain {receipt, error: Error::Protocol} if receipt.state == "unknown")
-    );
+    for result in [
+        json!({"content":[],"isError":"false"}),
+        json!({"content":[123, null, {}]}),
+        json!({"content":[{"type":"text","text":42}]}),
+        json!({"content":[{"type":"image","data":"YWJj"}]}),
+        json!({"content":[{"type":"audio","data":false,"mimeType":"audio/wav"}]}),
+        json!({"content":[{"type":"resource_link","uri":"file:///trace.json"}]}),
+        json!({"content":[{"type":"resource","resource":{"uri":"file:///trace.json"}}]}),
+        json!({"content":[{"type":"unknown"}]}),
+    ] {
+        let tmp = receipt_root();
+        let mut receipts = ReceiptStore::open(&tmp.path().join("receipts")).unwrap();
+        let mut sent = Vec::new();
+        {
+            let mut client = Client::connect(
+                CHROME_DEVTOOLS,
+                wire(&[
+                    init(),
+                    json!({"jsonrpc":"2.0","id":2,"result":{"tools":[tool()]}}),
+                    json!({"jsonrpc":"2.0","id":3,"result":result}),
+                ]),
+                &mut sent,
+            )
+            .unwrap();
+            client.list_tools().unwrap();
+            assert!(
+                matches!(client.call_recorded(&mut receipts, "malformed", "11111111-1111-4111-8111-111111111111", "take_screenshot", json!({"pageId":1}), || true).unwrap(), RecordedCall::Uncertain {receipt, error: Error::Protocol} if receipt.state == "unknown"),
+                "{result}"
+            );
+            assert!(matches!(
+                client.call_tool("take_screenshot", json!({"pageId":1})),
+                Err(Error::Unusable)
+            ));
+        }
+        assert_eq!(
+            String::from_utf8(sent)
+                .unwrap()
+                .matches("\"tools/call\"")
+                .count(),
+            1
+        );
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -720,6 +745,10 @@ fn dynamic_catalog_check_failure_is_known_before_effect() {
 fn rejects_unusable_tool_catalog_without_publishing_partial_or_stale_tools() {
     let malformed = [
         json!({"name":"bad","inputSchema":{}}),
+        json!({"name":"bad","description":123,"inputSchema":{"type":"object"}}),
+        json!({"name":"bad","title":false,"inputSchema":{"type":"object"}}),
+        json!({"name":"bad","inputSchema":{"type":"object","properties":{"pageId":123}}}),
+        json!({"name":"bad","inputSchema":{"type":"object"},"outputSchema":{"type":"array"}}),
         json!({"name":"bad","inputSchema":{"type":"string"}}),
         json!({"name":"bad","inputSchema":{"type":["object"]}}),
         json!({"name":"bad","inputSchema":{"type":"object","properties":[]}}),
