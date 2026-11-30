@@ -84,16 +84,19 @@ struct LaunchMode {
     name: &'static str,
     args: &'static [&'static str],
     private_home: bool,
+    probe_browser: bool,
     profile_source: Option<ProfileSource>,
 }
 #[derive(Clone, Copy)]
-struct Config {
+struct Config<'a> {
     builtin: BuiltinMcp,
     bin: &'static str,
     probe_args: &'static [&'static str],
+    probe_browser: bool,
     launch_args: &'static [&'static str],
     launch_private_home: bool,
     launch_profile_source: Option<ProfileSource>,
+    existing_args: &'a [String],
     modes: &'static [LaunchMode],
     probe_tool: &'static str,
     node_compatible: fn(&str) -> bool,
@@ -125,19 +128,22 @@ const CHROME_ISOLATED: &[&str] = &[
     "--no-usage-statistics",
     "--no-performance-crux",
 ];
-const CHROME: Config = Config {
+const CHROME: Config<'static> = Config {
     builtin: CHROME_DEVTOOLS,
     bin: "chrome-devtools-mcp",
     probe_args: ISOLATED,
+    probe_browser: true,
     launch_args: CHROME_MANAGED,
     launch_private_home: true,
     launch_profile_source: Some(ProfileSource::Managed),
+    existing_args: &[],
     modes: &[
         // Retain the explicit temporary-profile behavior for existing callers.
         LaunchMode {
             name: "isolated",
             args: CHROME_ISOLATED,
             private_home: true,
+            probe_browser: true,
             profile_source: None,
         },
         #[cfg(windows)]
@@ -151,18 +157,19 @@ const CHROME: Config = Config {
                 "--no-performance-crux",
             ],
             private_home: false,
+            probe_browser: false,
             profile_source: Some(ProfileSource::SystemDefault),
         },
     ],
     probe_tool: "list_pages",
     node_compatible: compatible_node,
 };
-const CURATED: &[Config] = &[CHROME];
-fn curated(id: &str) -> Option<Config> {
+const CURATED: &[Config<'static>] = &[CHROME];
+fn curated(id: &str) -> Option<Config<'static>> {
     CURATED.iter().copied().find(|c| c.builtin.id == id)
 }
 // Connection modes are release-owned configuration, not remote commands.
-fn mode_config(id: &str, mode: &str) -> Option<Config> {
+fn mode_config(id: &str, mode: &str) -> Option<Config<'static>> {
     let mut config = curated(id)?;
     if mode != "default" {
         let selected = config
@@ -171,6 +178,7 @@ fn mode_config(id: &str, mode: &str) -> Option<Config> {
             .find(|candidate| candidate.name == mode)?;
         config.launch_args = selected.args;
         config.launch_private_home = selected.private_home;
+        config.probe_browser = selected.probe_browser;
         config.launch_profile_source = selected.profile_source;
     }
     Some(config)
@@ -598,6 +606,10 @@ struct Slot {
     runtime: NodeRuntime,
     #[serde(default)]
     incompatible: bool,
+    // Interpreted from a private per-package marker. Keep the legacy record
+    // shape and make unverified slots ineligible to legacy readers.
+    #[serde(skip)]
+    browser_probe_pending: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -605,6 +617,50 @@ struct Installed {
     current: Slot,
     previous: Option<Slot>,
 }
+impl Slot {
+    fn rejected(&self) -> bool {
+        self.incompatible && !self.browser_probe_pending
+    }
+    fn pending_marker(&self, dir: &Path) -> PathBuf {
+        dir.join(&self.directory).join("browser-probe-pending.json")
+    }
+}
+
+fn read_installed(dir: &Path) -> Result<Option<Installed>> {
+    let Some(mut record) = read_record::<Installed>(&dir.join("active.json"))? else {
+        return Ok(None);
+    };
+    if !valid_slot(&record.current.directory)
+        || record
+            .previous
+            .as_ref()
+            .is_some_and(|p| !valid_slot(&p.directory) || p.directory == record.current.directory)
+    {
+        return Err(InstallError::State);
+    }
+    for slot in std::iter::once(&mut record.current).chain(record.previous.iter_mut()) {
+        if slot.incompatible {
+            slot.browser_probe_pending = match read_record::<bool>(&slot.pending_marker(dir))? {
+                None => false,
+                Some(true) => true,
+                Some(false) => return Err(InstallError::State),
+            };
+        }
+    }
+    Ok(Some(record))
+}
+
+// Keep the last fully verified candidate; prefer the newest within that class.
+fn previous_candidates(old: Option<&Installed>) -> Vec<&Slot> {
+    let mut candidates: Vec<_> = old
+        .into_iter()
+        .flat_map(|s| std::iter::once(&s.current).chain(s.previous.iter()))
+        .filter(|s| !s.rejected())
+        .collect();
+    candidates.sort_by_key(|slot| slot.browser_probe_pending);
+    candidates
+}
+
 #[derive(Debug, Deserialize)]
 struct Latest {
     name: String,
@@ -1284,6 +1340,50 @@ fn system_default_browser_args() -> Result<Vec<String>> {
     existing_browser_args(&prog_id, &PathBuf::from(local))
 }
 
+/// A start owns this local selection through installation and recovery.
+#[derive(Clone)]
+pub(crate) struct LaunchSelection {
+    mode: String,
+    existing_args: Vec<String>,
+}
+impl LaunchSelection {
+    pub(crate) fn resolve(id: &str, mode: &str) -> Result<Self> {
+        #[cfg(windows)]
+        return Self::resolve_windows(id, mode, system_default_browser_args);
+        #[cfg(not(windows))]
+        {
+            mode_config(id, mode).ok_or(InstallError::Mode)?;
+            Ok(Self {
+                mode: mode.into(),
+                existing_args: Vec::new(),
+            })
+        }
+    }
+
+    #[cfg(windows)]
+    fn resolve_windows(
+        id: &str,
+        mode: &str,
+        resolve: impl FnOnce() -> Result<Vec<String>>,
+    ) -> Result<Self> {
+        let config = mode_config(id, mode).ok_or(InstallError::Mode)?;
+        let existing_args = if config.launch_profile_source == Some(ProfileSource::SystemDefault) {
+            resolve()?
+        } else {
+            Vec::new()
+        };
+        Ok(Self {
+            mode: mode.into(),
+            existing_args,
+        })
+    }
+    fn config(&self, id: &str) -> Result<Config<'_>> {
+        let mut config = mode_config(id, &self.mode).ok_or(InstallError::Mode)?;
+        config.existing_args = &self.existing_args;
+        Ok(config)
+    }
+}
+
 fn launch(dir: &Path, config: Config, slot: &Slot, probe: bool) -> Result<String> {
     let script = entry(dir, config, slot)?;
     if !slot
@@ -1336,7 +1436,12 @@ fn launch(dir: &Path, config: Config, slot: &Slot, probe: bool) -> Result<String
             }
             #[cfg(windows)]
             Some(ProfileSource::SystemDefault) => {
-                args.extend(system_default_browser_args()?);
+                if config.existing_args.is_empty() {
+                    return Err(InstallError::ExistingBrowser(
+                        "default browser target not resolved",
+                    ));
+                }
+                args.extend_from_slice(config.existing_args);
                 probe_home
             }
             None => probe_home,
@@ -1406,6 +1511,84 @@ pub(crate) fn record_installed_failure(
     }
 }
 
+// Installation preparation holds the existing installation lock. Promote
+// the exact selected slot only after the original full probe has succeeded.
+fn ensure_browser_probe(
+    dir: &Path,
+    config: Config,
+    slot: &Slot,
+    verify: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    if !config.probe_browser || !slot.browser_probe_pending {
+        return Ok(());
+    }
+    verify()?;
+    let path = dir.join("active.json");
+    let mut record = read_installed(dir)?.ok_or(InstallError::State)?;
+    let selected = std::iter::once(&mut record.current)
+        .chain(record.previous.iter_mut())
+        .find(|candidate| candidate.directory == slot.directory)
+        .ok_or(InstallError::State)?;
+    if selected.version != slot.version
+        || selected.integrity != slot.integrity
+        || !selected.browser_probe_pending
+    {
+        return Err(InstallError::State);
+    }
+    // Clear the marker before publishing the full-probe state. Interruption
+    // can reject this slot but cannot admit it without a full probe.
+    fs::remove_file(selected.pending_marker(dir)).map_err(|_| InstallError::State)?;
+    selected.browser_probe_pending = false;
+    selected.incompatible = false;
+    write_record(&path, &record)
+}
+
+fn probe_catalog<R: io::BufRead, W: Write>(
+    config: Config,
+    client: &mut Client<R, W>,
+    check: &impl Fn() -> bool,
+) -> Result<()> {
+    active(check)?;
+    let tools = client.list_tools().map_err(|error| {
+        #[cfg(test)]
+        eprintln!("probe protocol: {error:?}");
+        InstallError::ProbeStage {
+            stage: "tool discovery",
+            reason: error.safe_summary(),
+        }
+    })?;
+    if !tools.iter().any(|t| t["name"] == config.probe_tool) {
+        return Err(InstallError::ProbeStage {
+            stage: "tool discovery",
+            reason: "required probe tool not present",
+        });
+    }
+    // Initialization and discovery do not claim browser attachment.
+    // Never call a browser tool for an existing-mode installation.
+    if !config.probe_browser {
+        return active(check);
+    }
+    let reply = client
+        .call_tool(config.probe_tool, json!({}))
+        .map_err(|error| {
+            #[cfg(test)]
+            eprintln!("probe protocol: {error:?}");
+            InstallError::ProbeStage {
+                stage: "read-only probe",
+                reason: error.safe_summary(),
+            }
+        })?;
+    if reply["isError"] == true {
+        #[cfg(test)]
+        eprintln!("probe tool failure: {reply}");
+        return Err(InstallError::ProbeStage {
+            stage: "read-only probe",
+            reason: "upstream tool reported failure",
+        });
+    }
+    active(check)
+}
+
 fn probe(
     dir: &Path,
     config: Config,
@@ -1432,40 +1615,7 @@ fn probe(
                     reason: error.safe_summary(),
                 }
             })?;
-        active(check)?;
-        let tools = client.list_tools().map_err(|error| {
-            #[cfg(test)]
-            eprintln!("probe protocol: {error:?}");
-            InstallError::ProbeStage {
-                stage: "tool discovery",
-                reason: error.safe_summary(),
-            }
-        })?;
-        if !tools.iter().any(|t| t["name"] == config.probe_tool) {
-            return Err(InstallError::ProbeStage {
-                stage: "tool discovery",
-                reason: "required probe tool not present",
-            });
-        }
-        let reply = client
-            .call_tool(config.probe_tool, json!({}))
-            .map_err(|error| {
-                #[cfg(test)]
-                eprintln!("probe protocol: {error:?}");
-                InstallError::ProbeStage {
-                    stage: "read-only probe",
-                    reason: error.safe_summary(),
-                }
-            })?;
-        if reply["isError"] == true {
-            #[cfg(test)]
-            eprintln!("probe tool failure: {reply}");
-            return Err(InstallError::ProbeStage {
-                stage: "read-only probe",
-                reason: "upstream tool reported failure",
-            });
-        }
-        active(check)
+        probe_catalog(config, &mut client, check)
     })();
     sessions.request_stop(&id);
     settled(sessions, &id, Instant::now() + Duration::from_secs(7))?;
@@ -1495,7 +1645,8 @@ fn install(
         version: latest.version,
         integrity: latest.dist.integrity,
         runtime,
-        incompatible: false,
+        incompatible: !config.probe_browser,
+        browser_probe_pending: !config.probe_browser,
     };
     let base = dir.join(&slot.directory);
     private_directory(&base)?;
@@ -1536,6 +1687,9 @@ fn install(
         )?;
         entry(dir, config, &slot)?;
         probe(dir, config, &slot, sessions, check)?;
+        if slot.browser_probe_pending {
+            write_record(&slot.pending_marker(dir), &true)?;
+        }
         // npm cache is not a usable rollback version.
         let _ = fs::remove_dir_all(base.join("npm-cache"));
         Ok(slot.clone())
@@ -1569,21 +1723,27 @@ pub(crate) fn startup_fallback(
         return Err(InstallError::NotEnabled);
     }
     let _lock = installation_lock(&identity_parent.join("builtin-mcp"))?;
-    let path = package_dir(identity_parent, config.builtin).join("active.json");
-    let Some(mut record) = read_record::<Installed>(&path)? else {
+    let dir = package_dir(identity_parent, config.builtin);
+    let path = dir.join("active.json");
+    let Some(mut record) = read_installed(&dir)? else {
         return Ok(false);
     };
-    if record.current.directory != slot || record.current.incompatible {
+    if record.current.directory != slot || record.current.rejected() {
         return Ok(false);
     }
     if incompatible {
+        if record.current.browser_probe_pending {
+            fs::remove_file(record.current.pending_marker(&dir))
+                .map_err(|_| InstallError::State)?;
+            record.current.browser_probe_pending = false;
+        }
         record.current.incompatible = true;
         write_record(&path, &record)?;
     }
     Ok(record
         .previous
         .as_ref()
-        .is_some_and(|previous| !previous.incompatible))
+        .is_some_and(|previous| !previous.rejected()))
 }
 
 // Only an admitted preparation with no active/uncertain previous instance
@@ -1616,6 +1776,14 @@ fn clean_abandoned_packages(
     Ok(())
 }
 
+fn cached_launch(dir: &Path, config: Config, slot: &Slot) -> Result<Option<String>> {
+    match launch(dir, config, slot, false) {
+        Ok(command) => Ok(Some(command)),
+        Err(error @ InstallError::ExistingBrowser(_)) => Err(error),
+        Err(_) => Ok(None),
+    }
+}
+
 fn prepare_latest(
     dir: &Path,
     config: Config,
@@ -1624,33 +1792,31 @@ fn prepare_latest(
     metadata: Result<Latest>,
 ) -> Result<PreparedLaunch> {
     active(check)?;
-    let old: Option<Installed> = read_record(&dir.join("active.json"))?;
-    if old.as_ref().is_some_and(|old| {
-        !valid_slot(&old.current.directory)
-            || old
-                .previous
-                .as_ref()
-                .is_some_and(|p| !valid_slot(&p.directory) || p.directory == old.current.directory)
-    }) {
-        return Err(InstallError::State);
-    }
+    let old = read_installed(dir)?;
     clean_abandoned_packages(dir, old.as_ref(), check)?;
     let current = old.as_ref().map(|s| &s.current);
+    let mut failed_browser_probe = None;
     let result = (|| {
         let metadata = metadata?;
         if let Some(slot) = current
             .filter(|s| s.version == metadata.version && s.integrity == metadata.dist.integrity)
         {
-            if slot.incompatible {
+            if slot.rejected() {
                 return Err(InstallError::Probe);
             }
-            if let Ok(command) = launch(dir, config, slot, false) {
+            if let Some(command) = cached_launch(dir, config, slot)? {
                 if slot.runtime.compatible(
                     dir.parent().ok_or(InstallError::State)?,
                     config,
                     sessions,
                     check,
                 )? {
+                    if let Err(error) = ensure_browser_probe(dir, config, slot, || {
+                        probe(dir, config, slot, sessions, check)
+                    }) {
+                        failed_browser_probe = Some(slot.directory.clone());
+                        return Err(error);
+                    }
                     return Ok((slot.clone(), command));
                 }
             }
@@ -1667,12 +1833,8 @@ fn prepare_latest(
         active(check)?;
         // Preserve a usable previous slot, not a rejected or broken current.
         let mut previous = None;
-        for old_slot in old
-            .iter()
-            .flat_map(|s| std::iter::once(&s.current).chain(s.previous.iter()))
-        {
-            if !old_slot.incompatible
-                && launch(dir, config, old_slot, false).is_ok()
+        for old_slot in previous_candidates(old.as_ref()) {
+            if launch(dir, config, old_slot, false).is_ok()
                 && old_slot.runtime.compatible(
                     dir.parent().ok_or(InstallError::State)?,
                     config,
@@ -1709,7 +1871,7 @@ fn prepare_latest(
             | InstallError::LegacyPolicy
             | InstallError::Account),
         ) => Err(e),
-        Err(error) => {
+        Err(mut error) => {
             active(check)?;
             // The last verified version remains physically installed even
             // when the npm cache, network or candidate is unavailable.
@@ -1717,10 +1879,10 @@ fn prepare_latest(
                 .iter()
                 .flat_map(|s| std::iter::once(&s.current).chain(s.previous.iter()))
             {
-                if slot.incompatible {
+                if slot.rejected() || failed_browser_probe.as_ref() == Some(&slot.directory) {
                     continue;
                 }
-                if let Ok(command) = launch(dir, config, slot, false) {
+                if let Some(command) = cached_launch(dir, config, slot)? {
                     if !slot.runtime.compatible(
                         dir.parent().ok_or(InstallError::State)?,
                         config,
@@ -1728,6 +1890,18 @@ fn prepare_latest(
                         check,
                     )? {
                         continue;
+                    }
+                    match ensure_browser_probe(dir, config, slot, || {
+                        probe(dir, config, slot, sessions, check)
+                    }) {
+                        Ok(()) => (),
+                        Err(
+                            probe_error @ (InstallError::Probe | InstallError::ProbeStage { .. }),
+                        ) => {
+                            error = probe_error;
+                            continue;
+                        }
+                        Err(error) => return Err(error),
                     }
                     return Ok(PreparedLaunch {
                         command,
@@ -1752,7 +1926,7 @@ pub fn prepare(
         identity_parent,
         device_id,
         id,
-        "default",
+        &LaunchSelection::resolve(id, "default")?,
         None,
         sessions,
         check,
@@ -1762,21 +1936,17 @@ pub(crate) fn prepare_mode(
     identity_parent: &Path,
     device_id: &str,
     id: &str,
-    mode: &str,
+    selection: &LaunchSelection,
     rollback: Option<(&str, &str)>,
     sessions: &ManagedSessions,
     check: impl Fn() -> bool,
 ) -> Result<PreparedLaunch> {
     ordinary_account()?;
-    let config = mode_config(id, mode).ok_or(InstallError::Mode)?;
+    let config = selection.config(id)?;
     if !is_enabled(identity_parent, device_id, config.builtin) {
         return Err(InstallError::NotEnabled);
     }
     active(&check)?;
-    #[cfg(windows)]
-    if config.launch_profile_source == Some(ProfileSource::SystemDefault) {
-        system_default_browser_args()?;
-    }
     if let Some((instance, _)) = rollback {
         settled(sessions, instance, Instant::now() + Duration::from_secs(7))?;
         active(&check)?;
@@ -1786,14 +1956,13 @@ pub(crate) fn prepare_mode(
     clean_node_stages(&shared, &check)?;
     let dir = package_dir(identity_parent, config.builtin);
     if let Some((_, rejected_slot)) = rollback {
-        let record =
-            read_record::<Installed>(&dir.join("active.json"))?.ok_or(InstallError::State)?;
+        let record = read_installed(&dir)?.ok_or(InstallError::State)?;
         if record.current.directory != rejected_slot {
             return Err(InstallError::State);
         }
         let previous = record
             .previous
-            .filter(|s| !s.incompatible && s.directory != rejected_slot)
+            .filter(|s| !s.rejected() && s.directory != rejected_slot)
             .ok_or(InstallError::Probe)?;
         active(&check)?;
         let command = launch(&dir, config, &previous, false)?;
@@ -1803,6 +1972,9 @@ pub(crate) fn prepare_mode(
         {
             return Err(InstallError::Runtime);
         }
+        ensure_browser_probe(&dir, config, &previous, || {
+            probe(&dir, config, &previous, sessions, &check)
+        })?;
         active(&check)?;
         return Ok(PreparedLaunch {
             command,
@@ -1820,6 +1992,124 @@ pub(crate) fn prepare_mode(
 mod tests {
     use super::*;
     const DEVICE: &str = "123e4567-e89b-42d3-a456-426614174001";
+    #[test]
+    fn protocol_only_probe_never_calls_browser() {
+        let initialized = json!({"jsonrpc":"2.0","id":1,"result":{
+            "protocolVersion":"2025-11-25","capabilities":{"tools":{}},
+            "serverInfo":{"name":CHROME_DEVTOOLS.server_name,"version":"1.0.0"}}});
+        let catalog = json!({"jsonrpc":"2.0","id":2,"result":{"tools":[
+            {"name":"list_pages","inputSchema":{"type":"object"}}]}});
+        let replies = format!("{initialized}\n{catalog}\n");
+        let mut protocol_only = CHROME;
+        protocol_only.probe_browser = false;
+        let mut sent = Vec::new();
+        {
+            let mut client = Client::connect(
+                CHROME_DEVTOOLS,
+                io::Cursor::new(replies.as_bytes()),
+                &mut sent,
+            )
+            .unwrap();
+            probe_catalog(protocol_only, &mut client, &|| true).unwrap();
+        }
+        let requests = String::from_utf8(sent).unwrap();
+        assert!(!requests.contains("tools/call"));
+        assert!(requests.contains("tools/list"));
+        let mut sent = Vec::new();
+        {
+            let mut client = Client::connect(
+                CHROME_DEVTOOLS,
+                io::Cursor::new(replies.as_bytes()),
+                &mut sent,
+            )
+            .unwrap();
+            assert!(probe_catalog(CHROME, &mut client, &|| true).is_err());
+        }
+        assert!(String::from_utf8(sent).unwrap().contains("tools/call"));
+    }
+
+    #[test]
+    fn protocol_only_slot_requires_browser_probe_before_managed_reuse() {
+        let temp = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        let root = fs::canonicalize(temp.path()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        #[cfg(windows)]
+        let root = temp.path().to_path_buf();
+        #[cfg(windows)]
+        crate::seal_new_windows_private_directory(&root).unwrap();
+        let mut slot = Slot {
+            directory: random_name("package-").unwrap(),
+            version: "1.0.0".into(),
+            integrity: "fixture".into(),
+            runtime: NodeRuntime {
+                node: root.join("node"),
+                npm: root.join("npm"),
+            },
+            incompatible: false,
+            browser_probe_pending: false,
+        };
+        let path = root.join("active.json");
+        private_directory(&root.join(&slot.directory)).unwrap();
+        ensure_browser_probe(&root, CHROME, &slot, || panic!("legacy slot reprobed")).unwrap();
+        let full = slot.clone();
+        slot.directory = random_name("package-").unwrap();
+        private_directory(&root.join(&slot.directory)).unwrap();
+        slot.browser_probe_pending = true;
+        slot.incompatible = true;
+        write_record(&slot.pending_marker(&root), &true).unwrap();
+        let pending = Installed {
+            current: slot.clone(),
+            previous: Some(full.clone()),
+        };
+        write_record(&path, &pending).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        let legacy = read_record::<Installed>(&path).unwrap().unwrap();
+        assert!(legacy.current.incompatible);
+        assert!(!legacy.previous.as_ref().unwrap().incompatible);
+        assert!(serde_json::to_value(&slot)
+            .unwrap()
+            .get("browser_probe_pending")
+            .is_none());
+        let loaded = read_installed(&root).unwrap().unwrap();
+        assert!(!loaded.current.rejected());
+        assert!(loaded.current.browser_probe_pending);
+        assert_eq!(
+            previous_candidates(Some(&loaded))[0].directory,
+            full.directory
+        );
+        let mut existing = CHROME;
+        existing.probe_browser = false;
+        ensure_browser_probe(&root, existing, &slot, || {
+            panic!("existing requires no Chrome")
+        })
+        .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert!(ensure_browser_probe(&root, CHROME, &slot, || Err(InstallError::Probe)).is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert!(slot.pending_marker(&root).is_file());
+        ensure_browser_probe(&root, CHROME, &slot, || Ok(())).unwrap();
+        let verified = read_installed(&root).unwrap().unwrap();
+        assert!(!verified.current.browser_probe_pending);
+        assert!(!verified.current.incompatible);
+        assert!(!slot.pending_marker(&root).exists());
+        ensure_browser_probe(&root, CHROME, &verified.current, || {
+            panic!("verified slot reprobed")
+        })
+        .unwrap();
+        assert_eq!(
+            previous_candidates(Some(&verified))[0].directory,
+            slot.directory
+        );
+        // An interrupted promotion or proven rejection cannot be revived.
+        write_record(&path, &pending).unwrap();
+        assert!(read_installed(&root).unwrap().unwrap().current.rejected());
+    }
+
     #[test]
     fn curated_node_requirements_and_exact_assets() {
         for v in ["v20.19.0", "v22.12.0", "v24.22.3"] {
@@ -1898,6 +2188,51 @@ mod tests {
             vec!["default", "isolated", "existing"]
         );
         assert!(mode_config(CHROME_DEVTOOLS.id, "existing-edge").is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_new_start_resolves_once_and_recovery_keeps_its_original_browser() {
+        let local = tempfile::tempdir().unwrap();
+        for relative in ["Google/Chrome/User Data", "Microsoft/Edge/User Data"] {
+            let path = local.path().join(relative);
+            fs::create_dir_all(&path).unwrap();
+            fs::write(path.join("Local State"), "{}").unwrap();
+        }
+        let association = std::cell::Cell::new("MSEdgeHTM");
+        let resolutions = std::cell::Cell::new(0);
+        let resolve = || {
+            resolutions.set(resolutions.get() + 1);
+            existing_browser_args(association.get(), local.path())
+        };
+        let first =
+            LaunchSelection::resolve_windows(CHROME_DEVTOOLS.id, "existing", resolve).unwrap();
+        association.set("ChromeHTML");
+        let recovery = first.clone();
+        let config = recovery.config(CHROME_DEVTOOLS.id).unwrap();
+        assert!(config.existing_args[1].contains("Edge"));
+        assert_eq!(resolutions.get(), 1);
+        let next =
+            LaunchSelection::resolve_windows(CHROME_DEVTOOLS.id, "existing", resolve).unwrap();
+        assert!(next.config(CHROME_DEVTOOLS.id).unwrap().existing_args[1].contains("Chrome"));
+        assert_eq!(resolutions.get(), 2);
+        association.set("FirefoxURL");
+        assert!(matches!(
+            LaunchSelection::resolve_windows(CHROME_DEVTOOLS.id, "existing", resolve),
+            Err(InstallError::ExistingBrowser(_))
+        ));
+        assert_eq!(resolutions.get(), 3);
+        for mode in ["default", "isolated"] {
+            let selected = LaunchSelection::resolve_windows(CHROME_DEVTOOLS.id, mode, || {
+                panic!("managed modes must not resolve the system default")
+            })
+            .unwrap();
+            assert!(selected
+                .config(CHROME_DEVTOOLS.id)
+                .unwrap()
+                .existing_args
+                .is_empty());
+        }
     }
 
     #[cfg(not(windows))]
