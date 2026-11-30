@@ -13,6 +13,22 @@ const PROTOCOL: &str = "2025-11-25";
 pub(crate) const MAX_FRAME_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const MAX_CATALOG_BYTES: usize = MAX_FRAME_BYTES;
 const MAX_PAGES: usize = 64;
+// Match the public Worker call adapter's UTF-8 byte limit.
+const MAX_TOOL_NAME_BYTES: usize = 256;
+
+// Validate the negotiated MCP tool-schema envelope, not every JSON Schema
+// keyword or the call arguments (the upstream server owns that validation).
+fn valid_input_schema(schema: &Value) -> bool {
+    schema.is_object()
+        && schema["type"] == "object"
+        && schema.get("$schema").is_none_or(Value::is_string)
+        && schema.get("properties").is_none_or(Value::is_object)
+        && schema.get("required").is_none_or(|required| {
+            required
+                .as_array()
+                .is_some_and(|names| names.iter().all(Value::is_string))
+        })
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -175,9 +191,9 @@ impl<R: BufRead, W: Write> Client<R, W> {
             for tool in page {
                 let name = tool["name"]
                     .as_str()
-                    .filter(|s| !s.is_empty())
+                    .filter(|s| !s.is_empty() && s.len() <= MAX_TOOL_NAME_BYTES)
                     .ok_or(Error::Incompatible)?;
-                if !tool["inputSchema"].is_object() || !names.insert(name.to_owned()) {
+                if !valid_input_schema(&tool["inputSchema"]) || !names.insert(name.to_owned()) {
                     return Err(Error::Incompatible);
                 }
                 size = size.saturating_add(tool.to_string().len() + usize::from(!tools.is_empty()));

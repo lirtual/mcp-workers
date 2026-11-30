@@ -717,6 +717,71 @@ fn dynamic_catalog_check_failure_is_known_before_effect() {
 }
 
 #[test]
+fn rejects_unusable_tool_catalog_without_publishing_partial_or_stale_tools() {
+    let malformed = [
+        json!({"name":"bad","inputSchema":{}}),
+        json!({"name":"bad","inputSchema":{"type":"string"}}),
+        json!({"name":"bad","inputSchema":{"type":["object"]}}),
+        json!({"name":"bad","inputSchema":{"type":"object","properties":[]}}),
+        json!({"name":"bad","inputSchema":{"type":"object","required":[42]}}),
+        json!({"name":"bad","inputSchema":{"type":"object","$schema":42}}),
+        json!({"name":"a".repeat(257),"inputSchema":{"type":"object"}}),
+        json!({"name":"中".repeat(86),"inputSchema":{"type":"object"}}),
+    ];
+    for bad in malformed {
+        let mut sent = Vec::new();
+        {
+            let mut client = Client::connect(
+                CHROME_DEVTOOLS,
+                wire(&[
+                    init(),
+                    json!({"jsonrpc":"2.0","id":2,"result":{"tools":[tool()]}}),
+                    json!({"jsonrpc":"2.0","id":3,"result":{"tools":[{"name":"partial","inputSchema":{"type":"object"}}],"nextCursor":"next"}}),
+                    json!({"jsonrpc":"2.0","id":4,"result":{"tools":[bad]}}),
+                ]),
+                &mut sent,
+            ).unwrap();
+            client.list_tools().unwrap();
+            assert!(
+                matches!(client.list_tools(), Err(Error::Incompatible)),
+                "{bad}"
+            );
+            for name in ["take_screenshot", "partial"] {
+                assert!(matches!(
+                    client.call_tool(name, json!({})),
+                    Err(Error::UnknownTool)
+                ));
+            }
+        }
+        assert!(!String::from_utf8(sent).unwrap().contains("\"tools/call\""));
+    }
+}
+
+#[test]
+fn accepts_callable_name_byte_boundaries_and_preserves_schema() {
+    for name in ["a".repeat(256), format!("{}a", "中".repeat(85))] {
+        let schema = json!({"type":"object","$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"pageId":{"type":"number"}},"required":["pageId"],"additionalProperties":false});
+        let definition = json!({"name":name,"inputSchema":schema});
+        let mut sent = Vec::new();
+        let mut client = Client::connect(
+            CHROME_DEVTOOLS,
+            wire(&[
+                init(),
+                json!({"jsonrpc":"2.0","id":2,"result":{"tools":[definition]}}),
+                json!({"jsonrpc":"2.0","id":3,"result":{"content":[]}}),
+            ]),
+            &mut sent,
+        )
+        .unwrap();
+        assert_eq!(client.list_tools().unwrap(), vec![definition]);
+        assert_eq!(
+            client.call_tool(&name, json!({"pageId":1})).unwrap(),
+            json!({"content":[]})
+        );
+    }
+}
+
+#[test]
 fn incompatible_catalog_is_distinct_from_transient_failure() {
     for result in [
         json!({"tools":null}),

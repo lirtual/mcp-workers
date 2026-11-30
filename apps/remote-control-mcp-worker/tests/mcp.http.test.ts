@@ -224,7 +224,7 @@ test("Remote Control Skill does not re-advertise retired GUI capabilities", asyn
   assert.doesNotMatch(skill, /Operate an Agent-owned browser|Agent-owned browser:/);
 });
 
-test("curated MCP public candidate uses authenticated exact device routes and native result content",async()=>{
+test("curated MCP public adapters use authenticated exact device routes and native result content",async()=>{
   const operation_id="public-probe", instance_id=deviceId;
   const result={content:[{type:"image",mimeType:"image/png",data:"iVBORw0KGgo="}],structuredContent:{value:1}};
   const data=Buffer.from(JSON.stringify(result));
