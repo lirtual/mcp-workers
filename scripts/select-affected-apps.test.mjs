@@ -178,3 +178,31 @@ test('Gateway runs shared CI and requires manual main-branch release admission',
   const release = await readFile(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
   assert.equal(release.includes('\n          - mcp-gateway-worker\n'), true);
 });
+
+
+test('independent validation jobs run from the selected scope, not from application-check success', async () => {
+  const workflow = await readFile(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  const block = (name, next) => workflow.split(`  ${name}:\n`)[1]?.split(`  ${next}:\n`)[0] ?? '';
+  const scope = block('scope', 'checks');
+  const checks = block('checks', 'agent-native-candidates');
+  const native = block('agent-native-candidates', 'agent-legacy-candidate');
+  const legacy = block('agent-legacy-candidate', 'rust-agent-candidate');
+  const rust = block('rust-agent-candidate', 'database-integration');
+  const database = block('database-integration', 'release-gate');
+  const gate = workflow.split('  release-gate:\n')[1] ?? '';
+  assert.ok(scope.includes('node scripts/select-affected-apps.mjs'));
+  assert.ok(checks.includes('needs: scope'));
+  assert.ok(checks.includes('needs.scope.outputs.apps'));
+  assert.ok(native.includes('needs: scope'));
+  assert.ok(native.includes('needs.scope.outputs.agent_native_changed'));
+  assert.ok(legacy.includes('needs: scope'));
+  assert.ok(legacy.includes('needs.scope.outputs.agent_legacy_changed'));
+  assert.ok(rust.includes('needs: scope'));
+  assert.ok(rust.includes('needs.scope.outputs.rust_candidate_changed'));
+  assert.ok(database.includes('needs: scope'));
+  assert.ok(database.includes('needs.scope.outputs.database_changed'));
+  assert.ok(gate.includes('needs: [scope, checks, database-integration]'));
+  assert.ok(gate.includes('needs.checks.result'));
+  assert.ok(gate.includes('needs.scope.outputs.database_changed'));
+  assert.ok(gate.includes('APP_RESULT'));
+});
