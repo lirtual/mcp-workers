@@ -1,6 +1,6 @@
 ---
 name: remote-control
-description: Use with the lirtual/mcp-workers Remote Control MCP plugin to inspect paired devices, read or modify their files, run OS commands and managed sessions, diagnose unknown operation receipts, or manage device pairing and revocation. RCA-owned Browser/Computer tools are retired; distinguish the device-authorized curated MCP candidate from separate BrowserMCP extension automation.
+description: Use with the lirtual/mcp-workers Remote Control MCP plugin to inspect paired devices, read or modify their files, run OS commands and managed sessions, diagnose unknown operation receipts, or manage device pairing and revocation. RCA-owned Browser/Computer tools are retired; distinguish the device-authorized curated MCP from separate BrowserMCP extension automation.
 ---
 
 # Remote Control operator
@@ -18,7 +18,7 @@ Use the current **Remote Control** MCP tools as the authority for available oper
 | Diagnose uncertain work | `get_operation_status` with the original ID; inspect an existing session if present | The operation's confirmed state and remaining uncertainty are reported |
 | Pair or revoke | Use the current official Agent installer. The Owner opens the Agent authorization link and explicitly confirms its fingerprint and grant. MCP pairing tools are retired. Use `list_devices` for existing grants/revocation. | Exact device key/ID, grant and resulting cloud state are verified |
 
-**Retired GUI boundary:** Spec #628 removed RCA-owned Browser/Computer MCP tools from production discovery and execution. Cached ChatGPT tool definitions are not evidence of current support; do not invoke them. For browser control use the independently authorized BrowserMCP Profile when using extension automation. The #1079 curated MCP candidate is a distinct official upstream integration, not a revival of those tools. Use it when the current connection exposes its reviewed interface and the exact device has a valid grant and supported runtime. First use installs on demand without separate local enablement; respect explicit local opt-out and Chrome approval for existing-browser mode. Otherwise do not claim browser support. RCA Shell still runs with the selected OS user's permissions; removing GUI-specific MCP tools does not sandbox Shell.
+**Retired GUI boundary:** Spec #628 removed RCA-owned Browser/Computer MCP tools from production discovery and execution. Cached ChatGPT tool definitions are not evidence of current support; do not invoke them. For browser control use the independently authorized BrowserMCP Profile when using extension automation. The curated MCP integration (#1079) uses official upstream tools through RCA, distinct from the retired tools. Default managed Chrome is production-verified on Windows; actual daily Chrome attachment (`existing`) remains unverified (see #1092). Use it when the current connection exposes its reviewed interface and the exact device has a valid grant and supported runtime. First use installs on demand without separate local enablement; respect explicit local opt-out and Chrome approval for existing-browser mode. Otherwise do not claim browser support. RCA Shell still runs with the selected OS user's permissions; removing GUI-specific MCP tools does not sandbox Shell.
 
 ## Establish the target
 
