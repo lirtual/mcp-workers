@@ -1,0 +1,12 @@
+name: Synthetic failure for #1095
+on:
+  workflow_call:
+jobs:
+  deliberate-failure:
+    runs-on: ubuntu-latest
+    steps:
+      - run: exit 1
+  deliberate-success:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo 'Independent success'
