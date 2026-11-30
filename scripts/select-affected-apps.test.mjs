@@ -202,7 +202,8 @@ test('independent validation jobs run from the selected scope, not from applicat
   assert.ok(database.includes('needs: scope'));
   assert.ok(database.includes('needs.scope.outputs.database_changed'));
   assert.ok(gate.includes('needs: [scope, checks, database-integration]'));
-  assert.ok(gate.includes('needs.checks.result'));
-  assert.ok(gate.includes('needs.scope.outputs.database_changed'));
-  assert.ok(gate.includes('APP_RESULT'));
+  assert.ok(gate.includes('APP_RESULT: ${{ needs.checks.result }}'));
+  assert.ok(gate.includes('DATABASE_CHANGED: ${{ needs.scope.outputs.database_changed }}'));
+  assert.ok(gate.includes('[[ "$APP_RESULT" == \'success\' ]]'));
+  assert.ok(gate.includes('true:success|false:skipped'));
 });
