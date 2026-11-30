@@ -10,7 +10,7 @@ use crate::darwin_managed::{DarwinManagedSessions as ManagedSessions, SessionSta
 #[cfg(target_os = "linux")]
 use crate::linux_managed::{LinuxManagedSessions as ManagedSessions, SessionState};
 use crate::mcp_client::{
-    call_intent, call_outcome, Client, Error, MAX_CATALOG_BYTES, MAX_FRAME_BYTES,
+    call_intent, call_outcome, valid_tool_name, Client, Error, MAX_CATALOG_BYTES, MAX_FRAME_BYTES,
 };
 use crate::protocol_io::{ProtocolDeadline, ProtocolDiagnostics, ProtocolReader, ProtocolWriter};
 use crate::receipts::{Admission, Receipt, ReceiptError, ReceiptStore};
@@ -64,9 +64,7 @@ pub(crate) fn valid_operation(tool: &str, args: &Value) -> bool {
                 && args["instance_id"]
                     .as_str()
                     .is_some_and(crate::identity::valid_device_id)
-                && args["name"]
-                    .as_str()
-                    .is_some_and(|v| !v.is_empty() && v.len() <= 256)
+                && args["name"].as_str().is_some_and(valid_tool_name)
                 && args["arguments"].is_object()
         }
         _ => false,

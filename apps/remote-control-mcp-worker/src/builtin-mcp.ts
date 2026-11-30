@@ -1,9 +1,11 @@
-// Curated Agent protocol and candidate public adapters. Final tool exposure
-// is a separate client acceptance decision; the DO owns device/grant/epoch routing.
+// Curated Agent protocol and fixed public adapters.
+// The DO owns device/grant/epoch routing.
 import { parseOperationId } from "./local-read.ts";
 
 const MAX_RESULT_BYTES = 4 * 1024 * 1024 + 4096;
 const PAGE_BYTES = 32 * 1024;
+// Keep discovery in mcp_client.rs aligned with this UTF-8 byte limit.
+const MAX_TOOL_NAME_BYTES = 256;
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const encoder = new TextEncoder();
 function object(value: unknown): Record<string, unknown> | null {
@@ -25,7 +27,7 @@ export function parseBuiltinCall(input: unknown): boolean {
   const args = object(input);
   return !!args && exact(args, ["mcp_id", "instance_id", "name", "arguments"]) &&
     identifier(args.mcp_id) && typeof args.instance_id === "string" && UUID.test(args.instance_id) &&
-    typeof args.name === "string" && args.name.length > 0 && encoder.encode(args.name).byteLength <= 256 &&
+    typeof args.name === "string" && args.name.length > 0 && encoder.encode(args.name).byteLength <= MAX_TOOL_NAME_BYTES &&
     object(args.arguments) !== null;
 }
 export function parseBuiltinResult(input: unknown): boolean {
@@ -77,7 +79,7 @@ export async function readBuiltinResult(
   return unavailable;
 }
 
-// Candidate public surface for real client acceptance; no catalog copy,
+// Fixed public surface; no catalog copy,
 // remote package configuration, polling loop or automatic replay.
 const DEVICE = {type:"string", description:"Exact paired device UUID"} as const;
 const OPERATION = {type:"string", description:"Stable operation ID; reuse only for the same intent"} as const;

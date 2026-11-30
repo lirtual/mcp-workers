@@ -13,6 +13,49 @@ const PROTOCOL: &str = "2025-11-25";
 pub(crate) const MAX_FRAME_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const MAX_CATALOG_BYTES: usize = MAX_FRAME_BYTES;
 const MAX_PAGES: usize = 64;
+// Match the public Worker call adapter's UTF-8 byte limit.
+const MAX_TOOL_NAME_BYTES: usize = 256;
+pub(crate) fn valid_tool_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= MAX_TOOL_NAME_BYTES
+}
+
+// Validate the negotiated MCP tool-schema envelope, not every JSON Schema
+// keyword or the call arguments (the upstream server owns that validation).
+fn valid_tool_schema(schema: &Value) -> bool {
+    schema.is_object()
+        && schema["type"] == "object"
+        && schema.get("$schema").is_none_or(Value::is_string)
+        && schema.get("properties").is_none_or(|properties| {
+            properties
+                .as_object()
+                .is_some_and(|fields| fields.values().all(|v| v.is_object() || v.is_boolean()))
+        })
+        && schema.get("required").is_none_or(|required| {
+            required
+                .as_array()
+                .is_some_and(|names| names.iter().all(Value::is_string))
+        })
+}
+
+// Validate only the negotiated content block envelope. Leave media decoding,
+// resource access and the semantics of structured results to their consumers.
+fn valid_content_block(block: &Value) -> bool {
+    match block["type"].as_str() {
+        Some("text") => block["text"].is_string(),
+        Some("image" | "audio") => block["data"].is_string() && block["mimeType"].is_string(),
+        Some("resource_link") => block["uri"].is_string() && block["name"].is_string(),
+        Some("resource") => {
+            let resource = &block["resource"];
+            resource["uri"].is_string()
+                && match (resource.get("text"), resource.get("blob")) {
+                    (Some(text), None) => text.is_string(),
+                    (None, Some(blob)) => blob.is_string(),
+                    _ => false,
+                }
+        }
+        _ => false,
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -175,9 +218,14 @@ impl<R: BufRead, W: Write> Client<R, W> {
             for tool in page {
                 let name = tool["name"]
                     .as_str()
-                    .filter(|s| !s.is_empty())
+                    .filter(|s| valid_tool_name(s))
                     .ok_or(Error::Incompatible)?;
-                if !tool["inputSchema"].is_object() || !names.insert(name.to_owned()) {
+                if !valid_tool_schema(&tool["inputSchema"])
+                    || !tool.get("outputSchema").is_none_or(valid_tool_schema)
+                    || !tool.get("description").is_none_or(Value::is_string)
+                    || !tool.get("title").is_none_or(Value::is_string)
+                    || !names.insert(name.to_owned())
+                {
                     return Err(Error::Incompatible);
                 }
                 size = size.saturating_add(tool.to_string().len() + usize::from(!tools.is_empty()));
@@ -227,7 +275,9 @@ impl<R: BufRead, W: Write> Client<R, W> {
             }
         }
         let result = self.request("tools/call", json!({"name":name,"arguments":args}))?;
-        if !result["content"].is_array()
+        if !result["content"]
+            .as_array()
+            .is_some_and(|blocks| blocks.iter().all(valid_content_block))
             || result
                 .get("isError")
                 .is_some_and(|value| !value.is_boolean())

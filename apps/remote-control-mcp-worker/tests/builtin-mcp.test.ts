@@ -15,6 +15,12 @@ test("curated MCP wire requests cannot specify software or launch commands", () 
   }
   const call={mcp_id:"chrome_devtools",instance_id:instance,name:"take_screenshot",arguments:{pageId:1}};
   assert.ok(parseBuiltinCall(call));
+  for (const name of ["a".repeat(256), "中".repeat(85)+"a"]) {
+    assert.ok(parseBuiltinCall({...call,name}));
+  }
+  for (const name of ["", "a".repeat(257), "中".repeat(86)]) {
+    assert.equal(parseBuiltinCall({...call,name}), false);
+  }
   for (const args of [{...call,instance_id:"bad"},{...call,arguments:[]},{...call,name:"中".repeat(86)},{...call,command:"x"}]) {
     assert.equal(parseBuiltinCall(args),false);
   }
