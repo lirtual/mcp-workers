@@ -16,7 +16,7 @@ test('five native candidate jobs are scheduled only by a nested Agent change and
   const release = read('.github/workflows/release.yml');
 
   assert.match(ci, /agent_native_changed: \$\{\{ steps\.scope\.outputs\.agent_native_changed \}\}/);
-  assert.match(ci, /needs: checks\n    if: needs\.checks\.outputs\.agent_native_changed == 'true'\n    uses: \.\/\.github\/workflows\/agent-native-candidates\.yml\n    with:\n      candidate_tag: v0\.1\.61/);
+  assert.match(ci, /needs: scope\n    if: needs\.scope\.outputs\.agent_native_changed == 'true'\n    uses: \.\/\.github\/workflows\/agent-native-candidates\.yml\n    with:\n      candidate_tag: v0\.1\.61/);
   assert.doesNotMatch(ci, /\bgh release create\b/);
   assert.doesNotMatch(release, /\bgh release create\b|agent-native-candidates|release-pins/);
   assert.doesNotMatch(candidates, /^  push:/m);
@@ -150,7 +150,7 @@ test('Legacy candidate is isolated from the Standard release gate and built on s
   const release = read('.github/workflows/agent-release.yml');
   assert.doesNotMatch(standard, /linux-legacy-candidate|linux-x64-legacy-glibc/);
   assert.doesNotMatch(release, /agent-legacy-candidate|linux-x64-legacy-glibc/);
-  assert.match(ci, /agent-legacy-candidate:\n    name: Independent Legacy candidate\n    needs: checks\n    if: needs\.checks\.outputs\.agent_legacy_changed == 'true'\n    uses: \.\/\.github\/workflows\/agent-legacy-candidate\.yml/);
+  assert.match(ci, /agent-legacy-candidate:\n    name: Independent Legacy candidate\n    needs: scope\n    if: needs\.scope\.outputs\.agent_legacy_changed == 'true'\n    uses: \.\/\.github\/workflows\/agent-legacy-candidate\.yml/);
   assert.match(legacy, /Manual Legacy candidates are built from main only/);
   assert.match(legacy, /Save independent unpublished Legacy candidate\n        if: github.event_name == 'workflow_dispatch'/);
   assert.match(legacy, /name: \$\{\{ inputs\.candidate_tag \}\}-linux-x64-legacy-glibc/);
