@@ -106,9 +106,18 @@ operation ID and never replays a prior call. Remote requests cannot supply an
 arbitrary package, registry or launch command. First authorized use
 resolves npm latest, reuses compatible Node or installs a checksum-verified
 official archive privately, installs the exact package, and checks the
-candidate protocol and a read-only tool in an isolated profile before publishing
-its installation pointer. The previous usable package is retained independently
-of npm cache. A private OS file lock serializes preparation across built-ins and reconnects;
+candidate protocol before publishing its installation pointer. Managed and
+isolated modes also require the read-only browser probe in an isolated profile.
+For system-default existing mode, installation checks initialization and tool
+discovery without launching or connecting to a daily browser or requiring Chrome.
+A slot that has passed only protocol checks must pass the isolated browser probe
+before managed/isolated reuse, including fallback. Its pending state is part of
+the existing private installation record and a per-package marker. Older
+Agents see a protocol-only candidate as ineligible and can use the retained
+fully verified previous slot. Subsequent updates prioritize retaining that
+last fully verified slot. If no such slot exists, a downgrade cannot promise
+managed-browser recovery; upgrading back preserves the new contract.
+The previous usable package is retained independently of npm cache. A private OS file lock serializes preparation across built-ins and reconnects;
 fresh preparation recovers unreferenced private package and Node staging slots.
 The lock is released on process death without unlinking its file.
 An explicit incompatible server identity, negotiated protocol or malformed
@@ -139,9 +148,21 @@ instance in the same mode. Discovery accepts an optional curated mode and return
 the selected mode and supported modes. Chrome DevTools defaults to an MCP-owned persistent private profile, with
 the official PWA, extension and virtual WebAuthn categories. Experimental WebMCP and third-party developer tool discovery remain off; PWA requires an MCP-owned pipe. Windows uses a visible window station when available
 and headless mode otherwise; Unix launches headless. Explicit `isolated` retains
-the temporary-profile behavior. On Windows, explicit `existing` uses official
-autoConnect with Chrome's own debugging approval, never a silent identity
-switch. To switch modes, stop the exact previous managed session and confirm
+the temporary-profile behavior. On Windows, explicit `existing` reads the current user's HTTPS UserChoice
+association at launch, selects Chrome or Edge Stable's standard User Data directory,
+and passes it to the official `--autoConnect` flow. Native browser debugging
+approval is required. An unsupported/missing association or profile fails explicitly;
+there is no fallback to another browser, profile creation, or browser launch.
+Custom profile locations, other Chromium distributions and non-Windows existing
+mode are not yet supported. The compatible Worker translates public existing
+to a distinct internal start intent; old Agents reject it and their discovery
+catalog does not advertise that public mode. The new Agent refuses a fresh
+legacy Chrome-only start. Historical results remain readable with their
+legacy meaning identified. Discovery only confirms the tool catalog; a
+successful browser tool such as list_pages is needed to confirm attachment.
+Microsoft documents Edge's connection path, but upstream only guarantees
+Chrome / Chrome for Testing. A new launch reads the current association; a
+live instance stays bound until stopped. To switch modes, stop the exact previous managed session and confirm
 cleanup before rediscovery. Arbitrary flags, endpoints and commands are not
 accepted. The managed profile and home are outside installation slots so
 package replacement and fallback do not delete them. Browser session restoration
@@ -159,10 +180,13 @@ metadata-based file stamp for completed files. This detects ordinary file
 changes but is not an immutable snapshot. The loopback fixture validates a
 real official screenshot file exceeding the MCP frame limit by SHA-256.
 
-Windows managed and existing browser behavior, client-side catalog refresh,
-and real ChatGPT tool selection remain acceptance work. Linux abrupt interruption
-was exercised by killing the isolated update harness during actual npm
-installation, then restoring the previous official package; other OS crash
+#1079 production acceptance covers the default managed Chrome mode and real
+ChatGPT discovery/call. Client-side catalog refresh remains separate acceptance
+evidence. Existing daily Chrome remains unverified under #1092;
+the unified Windows system-default `existing` candidate (#1096) requires a
+released Agent and actual RAY-WORKSPACE Edge acceptance before production support. Linux abrupt
+interruption was exercised by killing the isolated update harness during actual
+npm installation, then restoring the previous official package; other OS crash
 paths are not yet verified. Failed managed install
 commands expose their phase, exit code and existing session identifier;
 probe failures retain the stage and safe protocol reason. The most recent

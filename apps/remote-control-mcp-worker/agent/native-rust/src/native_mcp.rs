@@ -3,7 +3,7 @@
 //! tool definitions or remote-provided installation/launch command.
 #![cfg(any(target_os = "linux", target_os = "macos", windows))]
 
-use crate::builtin_install::{self, InstallError, PreparedLaunch};
+use crate::builtin_install::{self, InstallError, LaunchSelection, PreparedLaunch};
 use crate::builtin_mcp::{BuiltinMcp, BuiltinMcpLaunch};
 #[cfg(target_os = "macos")]
 use crate::darwin_managed::{DarwinManagedSessions as ManagedSessions, SessionState};
@@ -42,6 +42,16 @@ const CALL_LIMIT: Duration = Duration::from_secs(120);
 const START_LIMIT: Duration = Duration::from_secs(60);
 // Idle protocol instances own processes too. Recycle only between operations.
 const IDLE_LIMIT: Duration = Duration::from_secs(10 * 60);
+
+// Public existing is translated by the compatible Worker. Refuse the
+// legacy wire intent on a new start; its target meant daily Chrome only.
+fn start_mode(requested: &str) -> Option<&str> {
+    match requested {
+        "existing-system-default" => Some("existing"),
+        "existing" => None,
+        other => Some(other),
+    }
+}
 
 pub(crate) fn valid_operation(tool: &str, args: &Value) -> bool {
     let Some(object) = args.as_object() else {
@@ -160,6 +170,9 @@ impl Active {
     ) -> Result<Value, Error> {
         let tools = self.client.list_tools()?;
         let mut result = json!({"mcp_id":builtin.id,"mode":mode,"supported_modes":supported_modes,"instance_id":self.instance,"serverInfo":self.client.server_info(),"tools":tools});
+        if supported_modes.contains(&"existing") {
+            result["existing_contract"] = json!("system-default");
+        }
         if let Some((version, fallback)) = &self.installation {
             result["installation"] = json!({"version":version,"fallback":fallback});
         }
@@ -205,6 +218,7 @@ struct McpInstance {
     pending: Option<Pending>,
     owned_instance: Option<String>,
     mode: String,
+    selection: Option<LaunchSelection>,
     idle_since: Instant,
     consent_generation: Option<String>,
 }
@@ -219,6 +233,7 @@ impl McpInstance {
             pending: None,
             owned_instance: None,
             mode: "default".into(),
+            selection: None,
             idle_since: Instant::now(),
             consent_generation: None,
         }
@@ -616,7 +631,10 @@ impl McpInstance {
         let parent = identity_parent.clone();
         let device_id = device_id.clone();
         let builtin_id = self.builtin.id;
-        let mode = self.mode.clone();
+        let selection = self
+            .selection
+            .clone()
+            .expect("admitted installed launch selection");
         let generation = self.consent_generation.clone();
         let builtin = self.builtin;
         let sessions = Arc::clone(&self.sessions);
@@ -632,7 +650,7 @@ impl McpInstance {
                     &parent,
                     &device_id,
                     builtin_id,
-                    &mode,
+                    &selection,
                     rollback_from
                         .as_ref()
                         .map(|(instance, slot)| (instance.as_str(), slot.as_str())),
@@ -833,13 +851,19 @@ impl McpInstance {
         let same_pending = self.pending.as_ref().is_some_and(|p| p.id == id)
             || self.preparing.as_ref().is_some_and(|p| p.id == id);
         if tool == START {
-            let mode = args["mode"].as_str().unwrap_or("default");
+            let requested = args["mode"].as_str().unwrap_or("default");
+            let decoded = start_mode(requested);
             let supported_modes = self.supported_modes();
-            if old.is_none() && !supported_modes.contains(&mode) {
-                return Ok(
-                    json!({"operation_id":id,"status":"unsupported_mode","supported_modes":supported_modes,"not_dispatched":true}),
-                );
+            if old.is_none() && !decoded.is_some_and(|mode| supported_modes.contains(&mode)) {
+                let mut result = json!({"operation_id":id,"status":"unsupported_mode","supported_modes":supported_modes,"not_dispatched":true});
+                if supported_modes.contains(&"existing") {
+                    result["existing_contract"] = json!("system-default");
+                }
+                return Ok(result);
             }
+            // Keep the raw intent for receipt matching. A replay of a
+            // legacy operation can recover its receipt, never launch.
+            let mode = decoded.unwrap_or(requested);
             if old.is_none() && self.active.is_some() && self.mode != mode {
                 return Ok(
                     json!({"operation_id":id,"status":"mode_conflict","active_mode":self.mode,"session_id":self.owned_instance,"not_dispatched":true}),
@@ -944,6 +968,14 @@ impl McpInstance {
                     return self.start_prepared(receipts, id, lease, &command, None);
                 }
                 BuiltinMcpLaunch::Installed { .. } => {
+                    self.selection = match LaunchSelection::resolve(self.builtin.id, mode) {
+                        Ok(selection) => Some(selection),
+                        Err(error) => {
+                            let r =
+                                receipts.update(id, "failed", &error.to_string(), None, true)?;
+                            return Ok(operation_result(id, "failed", Some(&r)));
+                        }
+                    };
                     return self.start_installation(receipts, id, lease, None);
                 }
             }
@@ -1132,6 +1164,20 @@ impl NativeMcp {
         let offset = args["offset"].as_f64().expect("validated offset") as usize;
         let receipt = receipts.get(id)?;
         Ok(self.results.page(id, offset, receipt.as_ref()))
+    }
+}
+
+#[cfg(test)]
+mod start_mode_tests {
+    #[test]
+    fn existing_wire_intent_never_reinterprets_legacy_chrome_requests() {
+        assert_eq!(super::start_mode("existing"), None);
+        assert_eq!(
+            super::start_mode("existing-system-default"),
+            Some("existing")
+        );
+        assert_eq!(super::start_mode("default"), Some("default"));
+        assert_eq!(super::start_mode("isolated"), Some("isolated"));
     }
 }
 
