@@ -12,7 +12,7 @@ jobs:
       agent_native_changed: 'true'
       agent_legacy_changed: 'false'
     steps:
-      - run: echo 'Synthetic scope for #1095; never merge'
+      - run: echo 'Synthetic scope - never merge'
   checks:
     needs: scope
     runs-on: ubuntu-latest
