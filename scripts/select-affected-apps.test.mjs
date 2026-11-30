@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { selectAffectedApps, selectionDetails, APPLICATIONS, RELEASE_WORKERS, selectionForEvent } from './select-affected-apps.mjs';
@@ -201,9 +205,72 @@ test('independent validation jobs run from the selected scope, not from applicat
   assert.ok(rust.includes('needs.scope.outputs.rust_candidate_changed'));
   assert.ok(database.includes('needs: scope'));
   assert.ok(database.includes('needs.scope.outputs.database_changed'));
-  assert.ok(gate.includes('needs: [scope, checks, database-integration]'));
+  assert.ok(gate.includes('needs: [scope, checks, database-integration, rust-agent-candidate, agent-native-candidates, agent-legacy-candidate]'));
   assert.ok(gate.includes('APP_RESULT: ${{ needs.checks.result }}'));
   assert.ok(gate.includes('DATABASE_CHANGED: ${{ needs.scope.outputs.database_changed }}'));
   assert.ok(gate.includes('[[ "$APP_RESULT" == \'success\' ]]'));
   assert.ok(gate.includes('true:success|false:skipped'));
+});
+
+test('the actual aggregate gate script admits only successful applicable checks', async () => {
+  const workflow = await readFile(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  const gate = workflow.split('  release-gate:\n')[1];
+  assert.ok(gate);
+  assert.match(gate, /name: Required checks gate/);
+  assert.ok(gate.includes('if: ${{ always() }}'));
+  assert.ok(gate.includes('WORKFLOW_CANCELLED: ${{ cancelled() }}'));
+  assert.ok(gate.includes('SCOPE_RESULT: ${{ needs.scope.result }}'));
+  const conditional = [
+    ['DATABASE', 'database_changed', 'database-integration'],
+    ['RUST', 'rust_candidate_changed', 'rust-agent-candidate'],
+    ['NATIVE', 'agent_native_changed', 'agent-native-candidates'],
+    ['LEGACY', 'agent_legacy_changed', 'agent-legacy-candidate'],
+  ];
+  for (const [prefix, scope, job] of conditional) {
+    assert.ok(gate.includes(prefix + '_CHANGED: ${{ needs.scope.outputs.' + scope + ' }}'));
+    assert.ok(gate.includes(prefix + '_RESULT: ${{ needs.' + job + '.result }}'));
+  }
+  // Execute the actual YAML shell body rather than a separately implemented gate.
+  const script = gate.split('        run: |\n')[1].split('\n')
+    .map(line => line.slice(10)).join('\n');
+  assert.ok(script.startsWith('set -euo pipefail'));
+  const dir = await mkdtemp(join(tmpdir(), 'ci-gate-'));
+  const output = join(dir, 'output');
+  const base = { WORKFLOW_CANCELLED: 'false', SCOPE_RESULT: 'success', APP_RESULT: 'success' };
+  for (const [prefix] of conditional) {
+    base[prefix + '_CHANGED'] = 'false';
+    base[prefix + '_RESULT'] = 'skipped';
+  }
+  const run = async (overrides, pass) => {
+    await writeFile(output, '');
+    const env = { PATH: process.env.PATH, ...base, ...overrides, GITHUB_OUTPUT: output };
+    const result = spawnSync('bash', ['-c', script], { env, encoding: 'utf8' });
+    assert.ifError(result.error);
+    assert.equal(result.status === 0, pass, JSON.stringify(overrides) + ': ' + result.stderr);
+    assert.equal(await readFile(output, 'utf8'), pass ? 'release_ready=true\n' : '');
+  };
+  try {
+    await run({}, true);
+    const all = {};
+    for (const [prefix] of conditional) {
+      all[prefix + '_CHANGED'] = 'true';
+      all[prefix + '_RESULT'] = 'success';
+    }
+    await run(all, true);
+    for (const [prefix] of conditional) {
+      for (const changed of ['true', 'false', '']) {
+        for (const result of ['success', 'skipped', 'failure', 'cancelled', '']) {
+          await run({ [prefix + '_CHANGED']: changed, [prefix + '_RESULT']: result },
+            (changed === 'true' && result === 'success') || (changed === 'false' && result === 'skipped'));
+        }
+      }
+    }
+    for (const field of ['SCOPE_RESULT', 'APP_RESULT']) {
+      for (const value of ['failure', 'cancelled', 'skipped', '']) await run({ [field]: value }, false);
+    }
+    await run({ WORKFLOW_CANCELLED: 'true' }, false);
+    await run({ WORKFLOW_CANCELLED: '' }, false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

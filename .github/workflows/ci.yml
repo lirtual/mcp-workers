@@ -355,28 +355,42 @@ jobs:
 
   release-gate:
     name: Required checks gate
-    needs: [scope, checks, database-integration]
+    needs: [scope, checks, database-integration, rust-agent-candidate, agent-native-candidates, agent-legacy-candidate]
     if: ${{ always() }}
     runs-on: ubuntu-latest
+    timeout-minutes: 2
     outputs:
       release_ready: ${{ steps.gate.outputs.release_ready }}
     steps:
-      - name: Verify application and conditional database checks
+      - name: Verify all applicable validation results
         id: gate
+        if: ${{ always() }}
         shell: bash
         env:
+          WORKFLOW_CANCELLED: ${{ cancelled() }}
+          SCOPE_RESULT: ${{ needs.scope.result }}
           APP_RESULT: ${{ needs.checks.result }}
           DATABASE_CHANGED: ${{ needs.scope.outputs.database_changed }}
           DATABASE_RESULT: ${{ needs.database-integration.result }}
+          RUST_CHANGED: ${{ needs.scope.outputs.rust_candidate_changed }}
+          RUST_RESULT: ${{ needs.rust-agent-candidate.result }}
+          NATIVE_CHANGED: ${{ needs.scope.outputs.agent_native_changed }}
+          NATIVE_RESULT: ${{ needs.agent-native-candidates.result }}
+          LEGACY_CHANGED: ${{ needs.scope.outputs.agent_legacy_changed }}
+          LEGACY_RESULT: ${{ needs.agent-legacy-candidate.result }}
         run: |
           set -euo pipefail
-          [[ "$APP_RESULT" == 'success' ]] || { echo 'Application checks did not succeed'; exit 1; }
-          case "$DATABASE_CHANGED:$DATABASE_RESULT" in
-            true:success|false:skipped)
-              echo 'release_ready=true' >> "$GITHUB_OUTPUT"
-              ;;
-            *)
-              echo 'Required database integration gate did not pass' >&2
-              exit 1
-              ;;
-          esac
+          [[ "$WORKFLOW_CANCELLED" == 'false' ]] || { echo 'Workflow cancelled or status unavailable' >&2; exit 1; }
+          [[ "$SCOPE_RESULT" == 'success' ]] || { echo 'Validation scope did not succeed' >&2; exit 1; }
+          [[ "$APP_RESULT" == 'success' ]] || { echo 'Application checks did not succeed' >&2; exit 1; }
+          check_conditional() {
+            case "$2:$3" in
+              true:success|false:skipped) ;;
+              *) echo "Required $1 gate did not pass: scope=$2 result=$3" >&2; return 1 ;;
+            esac
+          }
+          check_conditional Database "$DATABASE_CHANGED" "$DATABASE_RESULT"
+          check_conditional Rust "$RUST_CHANGED" "$RUST_RESULT"
+          check_conditional Native "$NATIVE_CHANGED" "$NATIVE_RESULT"
+          check_conditional Legacy "$LEGACY_CHANGED" "$LEGACY_RESULT"
+          echo 'release_ready=true' >> "$GITHUB_OUTPUT"
