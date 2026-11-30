@@ -218,7 +218,8 @@ test('the actual aggregate gate script admits only successful applicable checks'
   assert.ok(gate);
   assert.match(gate, /name: Required checks gate/);
   assert.ok(gate.includes('if: ${{ always() }}'));
-  assert.ok(gate.includes('WORKFLOW_CANCELLED: ${{ cancelled() }}'));
+  assert.ok(gate.includes('if: ${{ cancelled() }}\n        run: exit 1'));
+  assert.ok(gate.includes('id: gate\n        if: ${{ !cancelled() }}'));
   assert.ok(gate.includes('SCOPE_RESULT: ${{ needs.scope.result }}'));
   const conditional = [
     ['DATABASE', 'database_changed', 'database-integration'],
@@ -236,7 +237,7 @@ test('the actual aggregate gate script admits only successful applicable checks'
   assert.ok(script.startsWith('set -euo pipefail'));
   const dir = await mkdtemp(join(tmpdir(), 'ci-gate-'));
   const output = join(dir, 'output');
-  const base = { WORKFLOW_CANCELLED: 'false', SCOPE_RESULT: 'success', APP_RESULT: 'success' };
+  const base = { SCOPE_RESULT: 'success', APP_RESULT: 'success' };
   for (const [prefix] of conditional) {
     base[prefix + '_CHANGED'] = 'false';
     base[prefix + '_RESULT'] = 'skipped';
@@ -268,8 +269,6 @@ test('the actual aggregate gate script admits only successful applicable checks'
     for (const field of ['SCOPE_RESULT', 'APP_RESULT']) {
       for (const value of ['failure', 'cancelled', 'skipped', '']) await run({ [field]: value }, false);
     }
-    await run({ WORKFLOW_CANCELLED: 'true' }, false);
-    await run({ WORKFLOW_CANCELLED: '' }, false);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
