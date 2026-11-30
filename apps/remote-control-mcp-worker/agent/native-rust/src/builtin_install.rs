@@ -663,12 +663,20 @@ fn quote(value: &str) -> String {
 fn text(path: &Path) -> Result<&str> {
     path.to_str().ok_or(InstallError::State)
 }
+#[derive(Clone, Copy)]
+enum ChildHome {
+    Private,
+    // Windows Chrome must resolve its genuine OS known folders to prove
+    // the explicit browser data directory is not the default profile.
+    BrowserPrivate,
+    Existing,
+}
 fn command(
     executable: &Path,
     args: &[String],
     home: &Path,
     work: &Path,
-    clean_home: bool,
+    home_policy: ChildHome,
 ) -> Result<String> {
     let argv = args.iter().map(|v| quote(v)).collect::<Vec<_>>().join(" ");
     #[cfg(unix)]
@@ -678,7 +686,7 @@ fn command(
         // Do not pass inherited Agent credentials, NODE_OPTIONS or npm config.
         let home = text(home)?;
         let work = text(work)?;
-        let _ = clean_home;
+        let _ = home_policy;
         Ok(format!(
             "cd {} && exec /usr/bin/env -i PATH={} HOME={} TMPDIR=/tmp CI=1 LANG=C.UTF-8 {} {}",
             quote(work),
@@ -696,8 +704,15 @@ fn command(
         // machine-readable Node version output. Suppress only wrapper
         // progress, never child stderr or command failures.
         let mut cmd=format!("$ProgressPreference='SilentlyContinue'; $keep='{}' -split ','; Get-ChildItem Env: | Where-Object {{ $keep -notcontains $_.Name }} | ForEach-Object {{ [Environment]::SetEnvironmentVariable($_.Name,$null,'Process') }}; $env:PATH={}+';'+$env:SystemRoot+'\\System32'; $env:CI='1'; Set-Location -LiteralPath {}; ",allow,quote(bin),quote(text(work)?));
-        if clean_home {
-            cmd.push_str(&format!("$env:HOME={0}; $env:USERPROFILE={0}; $env:LOCALAPPDATA={0}; $env:APPDATA={0}; $env:TEMP={0}; $env:TMP={0}; ",quote(text(home)?)));
+        if !matches!(home_policy, ChildHome::Existing) {
+            cmd.push_str(&format!("$env:HOME={0}; $env:LOCALAPPDATA={0}; $env:APPDATA={0}; $env:TEMP={0}; $env:TMP={0}; ",quote(text(home)?)));
+            // Do not spoof USERPROFILE for Chrome. Doing so makes Chrome
+            // reject even an explicit non-default user-data directory and
+            // prevents its native CDP pipe from responding. Installation
+            // commands retain the fully private environment.
+            if matches!(home_policy, ChildHome::Private) {
+                cmd.push_str(&format!("$env:USERPROFILE={}; ", quote(text(home)?)));
+            }
         }
         cmd.push_str(&format!(
             "& {} {}; exit $LASTEXITCODE",
@@ -879,7 +894,13 @@ impl NodeRuntime {
         }
         let version = run(
             sessions,
-            &command(&self.node, &["--version".into()], root, root, true)?,
+            &command(
+                &self.node,
+                &["--version".into()],
+                root,
+                root,
+                ChildHome::Private,
+            )?,
             check,
             InstallError::RuntimeStage("Node runtime version command"),
         )?;
@@ -1052,7 +1073,7 @@ fn download_node(
                 ],
                 &stage,
                 &stage,
-                true,
+                ChildHome::Private,
             )?,
             check,
             InstallError::RuntimeStage("Node runtime archive extraction"),
@@ -1241,7 +1262,15 @@ fn launch(dir: &Path, config: Config, slot: &Slot, probe: bool) -> Result<String
         &args,
         &home,
         &base,
-        probe || config.launch_private_home,
+        if probe || config.launch_private_home {
+            if config.builtin.id == CHROME_DEVTOOLS.id {
+                ChildHome::BrowserPrivate
+            } else {
+                ChildHome::Private
+            }
+        } else {
+            ChildHome::Existing
+        },
     )
 }
 // Retain only the most recent failed exchange, in the existing private
@@ -1405,7 +1434,7 @@ fn install(
                 &args,
                 &base.join("probe-home"),
                 &base,
-                true,
+                ChildHome::Private,
             )?,
             check,
             InstallError::Package,
@@ -1729,7 +1758,7 @@ mod tests {
             &["/d".into(), "/c".into(), "echo v24.22.3".into()],
             root,
             root,
-            true,
+            ChildHome::Private,
         )
         .unwrap()
         .replacen(
@@ -1757,7 +1786,7 @@ mod tests {
             ],
             root,
             root,
-            true,
+            ChildHome::Private,
         )
         .unwrap();
         let error = run(
@@ -1780,6 +1809,42 @@ mod tests {
         assert_eq!(exit_code, Some(7));
         let output = sessions.read_output(&session_id, 0, 8192).unwrap().unwrap();
         assert!(output.page.output.contains("version-error"));
+        assert_eq!(
+            sessions.stop_all(Duration::from_secs(5)),
+            crate::windows_job::JobCleanup::Confirmed
+        );
+    }
+    #[cfg(windows)]
+    #[test]
+    fn windows_browser_private_home_preserves_real_userprofile() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let shell = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe");
+        let real_user = std::env::var("USERPROFILE").unwrap();
+        let private = text(root).unwrap();
+        let sessions = ManagedSessions::new(Duration::from_secs(30)).unwrap();
+        let args = [
+            "/d".into(),
+            "/c".into(),
+            "echo %USERPROFILE%&echo %HOME%&echo %LOCALAPPDATA%&echo %APPDATA%&echo %TEMP%&echo %TMP%".into(),
+        ];
+        for (policy, user) in [
+            (ChildHome::Private, private),
+            (ChildHome::BrowserPrivate, real_user.as_str()),
+        ] {
+            let cmd = command(&shell, &args, root, root, policy).unwrap();
+            let output = run(
+                &sessions,
+                &cmd,
+                &|| true,
+                InstallError::RuntimeStage("private environment fixture"),
+            )
+            .unwrap();
+            assert_eq!(
+                output.lines().map(str::trim).collect::<Vec<_>>(),
+                vec![user, private, private, private, private, private]
+            );
+        }
         assert_eq!(
             sessions.stop_all(Duration::from_secs(5)),
             crate::windows_job::JobCleanup::Confirmed
