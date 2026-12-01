@@ -49,7 +49,7 @@ test("request_secure_input forwards explicit production classification and rejec
 async function secureInputPageFixture(
   target: Record<string, unknown> = { kind: "task_process", session_id: "bbbbbbbb-cccc-dddd-eeee-ffffffffffff", name: "API_TOKEN" },
   auth: "signed-in" | "signed-out" | "missing" | "load-failed" | "rejected" = "signed-in",
-  options: { production?: boolean; deviceName?: string; execution?: Record<string, unknown>; principal?: Record<string, unknown>; hiddenInputSupported?: boolean } = {},
+  options: { production?: boolean; deviceName?: string; execution?: Record<string, unknown>; principal?: Record<string, unknown>; hiddenInputSupported?: boolean; submitExpired?: boolean; submitCancelled?: boolean; cancelExpired?: boolean } = {},
 ) {
   target ??= { kind: "task_process", session_id: "bbbbbbbb-cccc-dddd-eeee-ffffffffffff", name: "API_TOKEN" };
   const id = randomUUID();
@@ -106,10 +106,16 @@ async function secureInputPageFixture(
       if (auth === "rejected") return Response.json({ error: "unauthorized" }, { status: 401 });
       if (action === "submit") {
         submissions++;
+        if (options.submitExpired) return Response.json({ error: "expired" }, { status: 410 });
+        if (options.submitCancelled) {
+          cancelled = true;
+          return Response.json({ error: "already_consumed" }, { status: 409 });
+        }
         throw new Error("synthetic lost response");
       }
       if (action === "cancel") {
         assert.equal(init.body, "{}");
+        if (options.cancelExpired) return Response.json({ error: "expired" }, { status: 410 });
         cancelled = true;
         return Response.json({ request_id: id, state: "cancelled" });
       }
@@ -194,11 +200,43 @@ test("secure input page obtains a current Owner token per action and never re-en
   assert.equal(counts().submissions, 1);
   assert.equal(element("cancel").disabled, false);
   await invoke("cancel", "click");
-  assert.match(element("status").textContent, /can no longer accept input/);
+  assert.match(element("status").textContent, /cancelled/i);
   assert.equal(element("secure-form").hidden, true);
   assert.equal(element("refresh").hidden, true);
   assert.deepEqual(actions, ["details", "details", "submit", "details", "cancel"]);
   assert.equal(counts().tokens, actions.length);
+});
+
+test("secure input page distinguishes expiry before and during submission", async () => {
+  const opened = await secureInputPageFixture();
+  opened.setResult({ state: "expired" });
+  await opened.invoke("refresh", "click");
+  assert.match(opened.element("status").textContent, /expired/i);
+  assert.equal(opened.element("submit").disabled, true);
+  assert.equal(opened.element("secure-form").hidden, true);
+
+  const late = await secureInputPageFixture(undefined, "signed-in", { submitExpired: true });
+  late.element("secret").value = "synthetic-expired-marker";
+  await late.invoke("secure-form", "submit");
+  assert.match(late.element("status").textContent, /expired/i);
+  assert.equal(late.element("secret").value, "");
+  assert.equal(late.element("secure-form").hidden, true);
+  await late.invoke("secure-form", "submit");
+  assert.equal(late.counts().submissions, 1);
+});
+
+test("secure input page reconciles a cancelled request and an expiry during cancellation", async () => {
+  const cancelled = await secureInputPageFixture(undefined, "signed-in", { submitCancelled: true });
+  cancelled.element("secret").value = "synthetic-cancelled-marker";
+  await cancelled.invoke("secure-form", "submit");
+  assert.match(cancelled.element("status").textContent, /cancelled/i);
+  assert.equal(cancelled.element("secret").value, "");
+  assert.equal(cancelled.element("secure-form").hidden, true);
+  assert.deepEqual(cancelled.actions, ["details", "submit", "details"]);
+  const expired = await secureInputPageFixture(undefined, "signed-in", { cancelExpired: true });
+  await expired.invoke("cancel", "click");
+  assert.match(expired.element("status").textContent, /expired/i);
+  assert.equal(expired.element("secure-form").hidden, true);
 });
 
 test("secure input page keeps production authorization independent of target confirmation", async () => {
