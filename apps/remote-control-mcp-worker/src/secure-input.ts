@@ -1,5 +1,5 @@
 /** Metadata-only, one-time secure input lifecycle for the existing RCA owner DO. */
-export const SECURE_INPUT_TTL_MS = 5 * 60_000;
+export const SECURE_INPUT_TTL_MS = 30 * 60_000;
 export const SECURE_INPUT_RETENTION_MS = 24 * 60 * 60_000;
 export const SECURE_INPUT_STALE_MS = 2 * 60_000;
 export const MAX_SECURE_INPUT_BYTES = 8_192;
@@ -159,7 +159,7 @@ export async function createSecureInputRecord(
   };
   const record: SecureInputRecord = {
     ...base, target_binding: await secureInputTargetBinding(base), state: "pending",
-    created_at: now, updated_at: now, expires_at: now + SECURE_INPUT_TTL_MS,
+    created_at: now, updated_at: now, expires_at: Math.min(now + SECURE_INPUT_TTL_MS, execution.expires_at ?? Infinity),
   };
   await store.transaction(async tx => {
     const rows = await tx.list<SecureInputRecord>({ prefix: "secure-input:", limit: SECURE_INPUT_MAX_RECORDS + 1 });

@@ -11,7 +11,7 @@ test("request_secure_input forwards explicit production classification and rejec
     async fetch(input: RequestInfo | URL, init?: RequestInit) {
       const request = input instanceof Request ? input : new Request(input, init);
       forwarded.push(await request.json());
-      return Response.json({ request_id: requestId, expires_at: Date.now() + 300_000, state: "pending" });
+      return Response.json({ request_id: requestId, expires_at: Date.now() + 1_800_000, state: "pending" });
     },
   };
   const env = {
@@ -114,7 +114,7 @@ async function secureInputPageFixture(
         return Response.json({ request_id: id, state: "cancelled" });
       }
       return Response.json({ ...(resultState ?? { state: cancelled ? "cancelled" : "pending" }), purpose: "Synthetic input",
-        target, execution, is_production: options.production === true, expires_at: Date.now() + 300_000,
+        target, execution, is_production: options.production === true, expires_at: Date.now() + 1_800_000,
         ...(options.deviceName ? { device_name: options.deviceName } : {}),
         ...(options.principal ? { provider_principal: options.principal } : {}),
       });

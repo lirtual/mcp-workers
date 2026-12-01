@@ -72,13 +72,34 @@ test("request metadata binds target and execution epoch without storing credenti
   assert.equal(record.execution.epoch, "current-epoch");
   assert.equal(record.provider_principal?.identity, "lirtual");
   assert.equal(record.is_production, true);
-  assert.equal(record.expires_at, now + 5 * MINUTE);
+  assert.equal(record.expires_at, now + 30 * MINUTE);
   assert.match(record.target_binding, /^[a-f0-9]{64}$/);
   assert.equal(await secureInputTargetBinding(record), record.target_binding);
   const stored = store.rows.get("secure-input:" + record.request_id) as Record<string, unknown>;
   assert.ok(stored);
   for (const key of ["secret", "secret_digest", "ciphertext"]) assert.equal(Object.hasOwn(stored, key), false);
   assert.equal(JSON.stringify(stored).includes("DEPLOY_TOKEN_VALUE"), false);
+});
+
+test("pending input remains usable beyond five minutes until its 30-minute deadline", async () => {
+  const store = makeStore(), now = 1_800_000_000_000;
+  const record = await createPending(store, now);
+  const later = now + 30 * MINUTE - 1;
+  const observed = await getSecureInputRecord(store as never, record.request_id, "owner_user_1", later);
+  assert.equal((observed.body as SecureInputRecord).state, "pending");
+  assert.equal((await consumeSecureInputRecord(store as never, record.request_id, "owner_user_1", confirmed, later)).status, 200);
+  assert.equal((await consumeSecureInputRecord(store as never, record.request_id, "owner_user_1", confirmed, later)).status, 409);
+});
+
+test("a new request cannot outlive the target's earlier grant deadline", async () => {
+  const store = makeStore(), now = 1_800_000_000_000;
+  const parsed = parseSecureInputRequest(githubInput());
+  assert.ok(parsed);
+  const expiresAt = now + 12 * MINUTE;
+  const record = await createSecureInputRecord(store as never, parsed, "owner_user_1",
+    { ...execution, grant_type: "temporary", expires_at: expiresAt }, undefined, now);
+  assert.equal(record.expires_at, expiresAt);
+  assert.equal((await consumeSecureInputRecord(store as never, record.request_id, "owner_user_1", confirmed, expiresAt)).status, 410);
 });
 
 test("secret validation rejects empty, NUL and oversized values", () => {
