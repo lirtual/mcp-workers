@@ -1,6 +1,6 @@
 ---
 name: remote-control
-description: Use with the lirtual/mcp-workers Remote Control MCP plugin to inspect paired devices, read or modify their files, run OS commands and managed sessions, diagnose unknown operation receipts, or manage device pairing and revocation. RCA-owned Browser/Computer tools are retired; use the device-authorized curated MCP for browser control.
+description: Use with the lirtual/mcp-workers Remote Control MCP plugin to inspect paired devices, read or modify their files, run OS commands and managed sessions, request Secure Input, diagnose unknown operation receipts, or manage device pairing and revocation. RCA-owned Browser/Computer tools are retired; use the device-authorized curated MCP for browser control.
 ---
 
 # Remote Control operator
@@ -15,6 +15,7 @@ Use the current **Remote Control** MCP tools as the authority for available oper
 | Read local files | `stat_file`, `list_directory`, `read_file` / `read_files`, or `search_files` | Requested contents or metadata are obtained; pagination and truncation are accounted for |
 | Change files | Read current path and content, then `write_file`, `replace_text`, `move_file`, `create_directory` or `delete_file` | The exact authorized change and its final receipt are independently checked |
 | Run or inspect a command | `run_command` → `read_session_output` / `list_sessions` | Command exit, bounded output, and intended resulting state are verified |
+| Secure Input | Prepare the exact target and authorized operation before `request_secure_input`; see below | Original request and non-sensitive business result reconciled |
 | Diagnose uncertain work | `get_operation_status` with the original ID; inspect an existing session if present | The operation's confirmed state and remaining uncertainty are reported |
 | Pair or revoke | Use the current official Agent installer. The Owner opens the Agent authorization link and explicitly confirms its fingerprint and grant. MCP pairing tools are retired. Use `list_devices` for existing grants/revocation. | Exact device key/ID, grant and resulting cloud state are verified |
 
@@ -40,6 +41,12 @@ Use the current **Remote Control** MCP tools as the authority for available oper
 - **Effects:** For each authorized file mutation, command start or session input, assign one stable `operation_id` to that **exact intent**. If the call times out or its outcome is uncertain, first call `get_operation_status` with the **original device/account/operation ID**. Distinguish `completed`, `failed`, `running` and `unknown`; an absent or stale receipt does not prove the action never occurred. Do not submit a fresh intent while the prior effect is unresolved.
 - **Managed commands:** `run_command` starts a command under the selected Agent's OS user, not a sandbox. On Linux/macOS use the Agent's configured shell; native Windows uses its supported PowerShell path. An `operation_id` identifies the start, while `session_id` identifies the Agent-owned command session. For a running command, page `read_session_output` by its returned offset and check EOF, exit code and actual effects; `stop_session` is an explicit process-control action, not proof that unrelated descendants ended.
 - **Identity actions:** Browser approval grants the reviewed identity, not unconditional Shell or write approval. `revoke_device` is a separate irreversible cloud authorization change and does not confirm all local processes stopped. Verify exact identity and user authorization before either action.
+
+## Secure Input
+
+- Before requesting a credential, complete non-sensitive setup, dependency/authentication-path checks and target preparation. Combine consecutive operations requiring the same credential within the same authorized task and trusted process where practical. Prepare a result allowlist (for example HTTP status, resource ID, count) independent of suppressed process output; never emit the credential or a guessable digest.
+- For task-process delivery, verify the exact managed session is alive and can receive input, with enough time remaining on its process and grant. Use the returned request deadline, not an assumed TTL; request only when ready to receive. Give the Owner the original link and purpose. Keep the credential in the trusted process only as long as needed; do not persist it or reuse it across tasks by default.
+- Read the original request with `get_secure_input_status` and allowlisted result evidence before claiming completion. A confirmed delivery does not prove the downstream operation succeeded. On timeout/Unknown, reconcile the original request and effects before deciding whether a new request is needed; never blindly resend or ask the Owner to paste a credential into chat.
 
 ## Authorization and completion
 

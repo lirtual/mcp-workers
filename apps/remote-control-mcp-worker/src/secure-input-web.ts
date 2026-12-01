@@ -81,12 +81,13 @@ function effectAndRecovery(target) {
     return "Set or replace the Secret in an inactive version. The prior value cannot be read back; replace it to recover. Deployment requires a separate action.";
   return "Unsupported target.";
 }
-function executionLabel(execution, deviceName) {
+function executionLabel(execution, deviceName, target) {
   const device = deviceName || execution.device_id;
   const session = [];
   if (execution.session_workflow_name) session.push(execution.session_workflow_name);
   if (execution.session_run_id != null) session.push("Run " + execution.session_run_id);
   if (execution.session_run_attempt != null) session.push("Attempt " + execution.session_run_attempt);
+  if (target.kind === "task_process") session.push("Process " + target.session_id.slice(0, 8));
   return session.length ? device + " · " + session.join(" · ") : device;
 }
 function exactTarget(value) {
@@ -107,28 +108,57 @@ function exactTarget(value) {
     ...(target.name ? [(target.kind === "task_process" ? "Input name: " : "Name: ") + target.name] : []),
   ].join("\\n");
 }
-function showState(value) {
-  if (reviewed) reviewed.state = value.state;
-  text("error-code", value.error_code || "");
-  document.getElementById("error-code").hidden = !value.error_code;
-  const pending = value.state === "pending";
-  form.hidden = !pending;
-  const canSubmit = pending && !busy && !inputAttempted && hiddenInputSupported;
+let expiryTimer, needsStatus = false;
+const refreshButton = document.getElementById("refresh");
+function isExpired() {
+  return reviewed && reviewed.state === "pending" && (!Number.isFinite(reviewed.expires_at) || Date.now() >= reviewed.expires_at);
+}
+function updateControls() {
+  const pending = reviewed?.state === "pending";
+  const expired = isExpired();
+  const canSubmit = pending && !expired && !busy && !inputAttempted && !needsStatus && hiddenInputSupported;
+  form.hidden = !pending || expired;
   field.disabled = !canSubmit;
   submit.disabled = !canSubmit;
-  cancel.disabled = !pending || busy;
-  document.getElementById("refresh").hidden = !inputAttempted && pending;
-  if (["succeeded", "failed", "cancelled", "expired"].includes(value.state)) document.getElementById("refresh").hidden = true;
-  if (pending && !hiddenInputSupported) {
+  cancel.disabled = !pending || expired || busy || needsStatus;
+  refreshButton.disabled = busy;
+  refreshButton.hidden = !reviewed ||
+    ["succeeded", "failed", "cancelled", "expired"].includes(reviewed.state);
+  document.getElementById("pending-info").hidden = !pending || expired;
+  document.getElementById("target-summary").hidden = !pending || expired;
+  if (!pending || expired) field.value = "";
+  if (expired) {
+    if (!inputAttempted && !busy) status.textContent = "Input deadline reached. Check status or request a new input.";
+  }
+}
+function scheduleExpiry() {
+  clearTimeout(expiryTimer);
+  if (reviewed?.state === "pending" && !isExpired()) {
+    expiryTimer = setTimeout(updateControls, Math.max(0, reviewed.expires_at - Date.now()));
+  }
+}
+function showState(value) {
+  if (reviewed) reviewed.state = value.state;
+  needsStatus = false;
+  text("error-code", value.error_code || "");
+  document.getElementById("error-code").hidden = !value.error_code;
+  if (value.state === "pending" && !hiddenInputSupported) {
     status.textContent = "This browser cannot hide secure input. Use the Owner CLI or a supported browser; no input was sent.";
-  } else if (pending && !inputAttempted) {
+  } else if (value.state === "pending" && inputAttempted) {
+    status.textContent = "Request still pending. Do not submit again; check the original ChatGPT request.";
+  } else if (value.state === "pending") {
     status.textContent = "Review the exact target before submitting.";
   }
   if (value.state === "accepted" || value.state === "running") status.textContent = "Input submitted once. Waiting for the target Agent.";
   if (value.state === "unknown") status.textContent = "Outcome uncertain. Do not submit again; check the original ChatGPT request.";
-  if (value.state === "succeeded") status.textContent = "The target Agent confirmed completion.";
-  if (value.state === "failed") status.textContent = "The target Agent reported failure. Do not reuse this request.";
-  if (value.state === "cancelled" || value.state === "expired") status.textContent = "This request can no longer accept input.";
+  if (value.state === "succeeded") status.textContent = reviewed.target.kind === "task_process"
+    ? "The target Agent confirmed input delivery. Check the original request for the task result."
+    : "The target Agent confirmed completion.";
+  if (value.state === "failed") status.textContent = "The target Agent reported failure. Check the original request before recovery.";
+  if (value.state === "cancelled") status.textContent = "Request cancelled.";
+  if (value.state === "expired") status.textContent = "Request expired. Request a new input if still needed.";
+  updateControls();
+  scheduleExpiry();
 }
 async function ownerPost(action, body) {
   // Clerk Session JWTs are short-lived; request the current token on each action.
@@ -142,16 +172,17 @@ async function ownerPost(action, body) {
 }
 async function details() {
   const response = await ownerPost("details", {});
-  if (!response.ok) throw new Error("Request unavailable or not authorized.");
+  if (response.status === 401) throw new Error("Owner authorization failed.");
+  if (!response.ok) throw new Error("Request unavailable.");
   return await response.json();
 }
-async function refresh() {
-  const value = await details();
+async function refresh() { renderDetails(await bounded(details)); }
+function renderDetails(value) {
   reviewed = value;
   text("purpose", value.purpose);
   text("target", describeTarget(value.target));
   const execution = value.execution;
-  text("execution", executionLabel(execution, value.device_name));
+  text("execution", executionLabel(execution, value.device_name, value.target));
   const principal = value.provider_principal;
   document.getElementById("principal-row").hidden = !principal;
   text("principal", principal ? principal.identity + (principal.account_name ? " · " + principal.account_name : "") : "");
@@ -159,66 +190,86 @@ async function refresh() {
   text("scope", value.is_production ? "Production" : "Marked non-production by requester; verify the resource");
   document.getElementById("production-authorization").hidden = !value.is_production;
   text("exact-target", exactTarget(value));
-  text("expires", new Date(value.expires_at).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}));
+  text("expires", new Date(value.expires_at).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"}));
   showState(value);
 }
-(async () => {
+const signinPanel = document.getElementById("signin-panel");
+const recovery = document.getElementById("recovery");
+async function bounded(action) {
+  let timer;
   try {
+    return await Promise.race([action(), new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("Check timed out.")), 15000);
+    })]);
+  } finally { clearTimeout(timer); }
+}
+async function checkOwner() {
+  try {
+    if (!window.Clerk) {
+      await bounded(() => new Promise((resolve, reject) => {
+        const sdk = document.getElementById("clerk-sdk");
+        sdk.addEventListener("load", resolve, { once: true });
+        sdk.addEventListener("error", reject, { once: true });
+        if (window.Clerk) resolve();
+      }));
+    }
     if (!window.Clerk) throw new Error("Owner sign-in unavailable.");
-    await window.Clerk.load();
-    if (!window.Clerk.isSignedIn || !window.Clerk.session) {
-      status.textContent = "Sign in with Clerk to review this request.";
+    await bounded(() => window.Clerk.load());
+    if (window.Clerk.isSignedIn === false && !window.Clerk.session) {
+      signinPanel.hidden = false;
+      status.textContent = "Sign in to continue.";
       return;
     }
+    if (window.Clerk.isSignedIn !== true || !window.Clerk.session) throw new Error("Owner session unavailable.");
     await refresh();
-    document.getElementById("signin-panel").hidden = true;
     document.getElementById("details").hidden = false;
-  } catch {
-    status.textContent = "Owner verification failed or sign-in unavailable. No input was sent. Sign in with the configured Owner account or reopen this page.";
+  } catch (error) {
+    status.textContent = error?.message === "Owner authorization failed."
+      ? "Owner authorization failed. Check the configured Owner account and retry. This page has not submitted input."
+      : "Unable to verify Owner session or load request. This page has not submitted input.";
+    recovery.hidden = false;
   }
-})();
+}
+void checkOwner();
+document.addEventListener("visibilitychange", () => { updateControls(); scheduleExpiry(); });
 form.addEventListener("submit", async event => {
   event.preventDefault();
-  if (submit.disabled || busy || inputAttempted || !reviewed || reviewed.state !== "pending") return;
+  updateControls();
+  if (submit.disabled) return;
   const value = field.value;
   if (!value.trim()) { status.textContent = "Enter a non-empty value."; return; }
   const productionAuthorized = reviewed.is_production && document.getElementById("production-authorized").checked;
   if (reviewed.is_production && !productionAuthorized) {
     status.textContent = "Authorize the production operation before submitting."; return;
   }
-  field.value = ""; busy = true; inputAttempted = true;
-  submit.disabled = true; cancel.disabled = true;
-  document.getElementById("refresh").hidden = false;
+  field.value = ""; busy = true; inputAttempted = true; needsStatus = true;
+  updateControls();
   status.textContent = "Submitting…";
   try {
     const response = await ownerPost("submit", { secret: value, target_confirmed: true, production_authorized: productionAuthorized });
     const result = await response.json();
-    if (!response.ok) { status.textContent = "Input not accepted or request already consumed. Do not retry."; return; }
+    if (!response.ok) { status.textContent = "Submission not confirmed. Do not retry; check the original request."; return; }
     showState(result);
   } catch { status.textContent = "Response lost; outcome may be unknown. Do not retry."; }
-  finally { busy = false; }
+  finally { busy = false; updateControls(); }
 });
 cancel.addEventListener("click", async () => {
-  if (cancel.disabled || busy) return;
-  field.value = ""; busy = true; inputAttempted = true;
-  submit.disabled = true; cancel.disabled = true;
-  document.getElementById("refresh").hidden = false;
+  updateControls();
+  if (cancel.disabled) return;
+  field.value = ""; busy = true; inputAttempted = true; needsStatus = true;
+  updateControls();
   try {
     const response = await ownerPost("cancel", {});
     if (!response.ok) { status.textContent = "Cancellation not confirmed. Check the original request."; return; }
     showState(await response.json());
   } catch { status.textContent = "Cancellation not confirmed. Check the original request."; }
-  finally { busy = false; }
+  finally { busy = false; updateControls(); }
 });
 document.getElementById("refresh").addEventListener("click", async () => {
-  if (busy) return;
-  busy = true;
-  try { await refresh(); } catch { status.textContent = "Status is temporarily unavailable."; }
-  finally { busy = false; }
-  // Re-enable only controls permitted by the latest known state.
-  if (reviewed?.state === "pending") {
-    submit.disabled = inputAttempted; cancel.disabled = false;
-  }
+  if (busy || refreshButton.hidden) return;
+  busy = true; updateControls();
+  try { await refresh(); } catch { needsStatus = true; status.textContent = "Status is temporarily unavailable. Check again before taking action."; }
+  finally { busy = false; updateControls(); }
 });
   `;
   const body = `<!doctype html>
@@ -229,8 +280,8 @@ body{font:16px system-ui,sans-serif;max-width:460px;margin:36px auto;padding:0 2
 h1{font-size:1.6rem;margin:0 0 8px}h2{font-size:1.15rem;margin:0 0 16px;overflow-wrap:anywhere}
 section{border:1px solid #d6dbe0;border-radius:12px;padding:20px;margin:18px 0}
 [hidden]{display:none!important}
-dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 16px;margin:0 0 14px}
-dt,small,summary{color:#58636f;font-size:.875rem}dd{margin:0;overflow-wrap:anywhere}
+small,summary{color:#58636f;font-size:.875rem}
+#target-summary p{margin:6px 0;overflow-wrap:anywhere}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.8rem}
 textarea{box-sizing:border-box;width:100%;min-height:76px;font:16px system-ui,sans-serif;-webkit-text-security:disc;border:1px solid #aeb8c3;border-radius:8px;padding:10px;margin:8px 0}
 button,a{font:inherit;padding:10px 14px}button{cursor:pointer;border:1px solid #aeb8c3;border-radius:8px;background:white}
@@ -240,26 +291,28 @@ button:disabled{opacity:.5}#cancel,#refresh{border:0;background:transparent}
 #effect,#status{font-size:.9rem}
 </style></head><body>
 <h1>RCA Secure Input</h1>
-<section id="signin-panel"><p>Sign in to continue.</p><a id="signin" href="${clerkOwnerSignInUrl("/secure-input/" + requestId)}">Sign in with Clerk</a></section>
+<section id="signin-panel" hidden><a id="signin" href="${clerkOwnerSignInUrl("/secure-input/" + requestId)}">Sign in with Clerk</a></section>
 <p id="status" role="status" aria-live="polite">Checking Owner session…</p>
+<a id="recovery" hidden href="/secure-input/${requestId}">Retry check</a>
 <section id="details" hidden>
 <h2 id="purpose"></h2>
-<dl><dt>Target</dt><dd id="target"></dd><dt>Device</dt><dd id="execution"></dd></dl>
-<p id="principal-row" hidden><small>Account: </small><span id="principal"></span></p>
+<div id="target-summary"><p id="target"></p>
+<p id="execution"></p>
+<p id="principal-row" hidden><small>Account: </small><span id="principal"></span></p></div>
 <details><summary>Exact target details</summary><pre id="exact-target"></pre></details>
-<p id="effect"></p>
-<small><span id="scope"></span> · Expires at <span id="expires"></span></small>
+<div id="pending-info" hidden><p id="effect"></p>
+<small><span id="scope"></span> · Expires at <span id="expires"></span></small></div>
 <form id="secure-form" hidden>
 <label for="secret">Value</label>
-<textarea id="secret" autocomplete="off" autocapitalize="off" spellcheck="false" required></textarea>
+<textarea id="secret" disabled autocomplete="off" autocapitalize="off" spellcheck="false" required></textarea>
 <div id="production-authorization" hidden><label class="warning"><input id="production-authorized" type="checkbox"> I authorize this production operation.</label></div>
 <button id="submit" type="submit" disabled>Confirm &amp; submit</button>
-<button id="cancel" type="button">Cancel</button>
+<button id="cancel" type="button" disabled>Cancel</button>
 </form>
 <p id="error-code" hidden></p>
 <button id="refresh" type="button" hidden>Check status</button>
 </section>
-<script src="${clerkBrowserSdk}" crossorigin="anonymous" data-clerk-publishable-key="${config.CLERK_PUBLISHABLE_KEY}"></script>
+<script id="clerk-sdk" async src="${clerkBrowserSdk}" crossorigin="anonymous" data-clerk-publishable-key="${config.CLERK_PUBLISHABLE_KEY}"></script>
 <script nonce="${token}">${script}</script>
 </body></html>`;
   const csp = [
