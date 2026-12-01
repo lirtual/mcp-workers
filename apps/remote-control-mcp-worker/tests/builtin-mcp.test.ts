@@ -8,10 +8,12 @@ test("curated MCP wire requests cannot specify software or launch commands", () 
   const instance = randomUUID();
   assert.ok(parseBuiltinStart({ mcp_id: "chrome_devtools" }));
   assert.ok(parseBuiltinStart({ mcp_id: "other_curated" }));
-  assert.ok(parseBuiltinStart({ mcp_id: "chrome_devtools", mode: "isolated" }));
-  assert.ok(parseBuiltinStart({ mcp_id: "chrome_devtools", mode: "existing" }));
+  assert.equal(parseBuiltinStart({ mcp_id: "chrome_devtools", mode: "isolated" }), false);
+  assert.equal(parseBuiltinStart({ mcp_id: "chrome_devtools", mode: "existing" }), false);
+  assert.ok(parseBuiltinStart({ mcp_id: "chrome_devtools", mode: "default" }));
   const discover=BUILTIN_TOOLS.find(tool=>tool.name==="builtin_mcp_discover");
-  assert.match(String(discover?.inputSchema.properties.mode.description), /default supported browser/);
+  assert.ok(discover);
+  assert.equal(Object.hasOwn(discover.inputSchema.properties, "mode"), false);
   assert.equal(parseBuiltinStart({ mcp_id: "chrome_devtools", mode: "--arbitrary command" }), false);
   for (const args of [{mcp_id:".."},{mcp_id:"chrome_devtools",command:"x"},{mcp_id:"chrome_devtools",package:"x"}]) {
     assert.equal(parseBuiltinStart(args), false);
@@ -82,6 +84,9 @@ test("existing DO routes MCP operations and result reads only to current authori
   }));
   assert.equal((await invoke("operation","mcp_start",{mcp_id:"chrome_devtools",command:"x"})).status,400);
   assert.equal((await invoke("operation","mcp_start",{mcp_id:"chrome_devtools"},other)).status,503);
+  for (const mode of ["existing", "isolated", "existing-system-default"]) {
+    assert.equal((await invoke("operation","mcp_start",{mcp_id:"chrome_devtools",mode})).status,400);
+  }
   assert.equal(frames.length,0);
   const supported=rows.get("device:"+device);
   rows.set("device:"+device,{device_id:device,revoked:false,last_verified_online_at:Date.now(),idle_window_ms:14*86_400_000});
@@ -105,47 +110,35 @@ test("existing DO routes MCP operations and result reads only to current authori
   assert.equal(frames.length,3);
 });
 
-test("public existing mode uses a distinct internal start intent; legacy Agents cannot silently attach Chrome", async () => {
+test("retired modes cannot reach either old or new Agent; default preserves wire identity", async () => {
   const device_id=randomUUID(), operation_id=randomUUID();
   const calls: Record<string,unknown>[]=[];
-  let modern=false;
   const owner = {fetch: async (_url:string, init:RequestInit) => {
     const body=JSON.parse(String(init.body));
     calls.push(body);
-    // Represent the two installed start-mode contracts independently.
-    const mode=body.arguments.mode;
-    const supported=modern ? ["default","isolated","existing-system-default"] : ["default","isolated","existing"];
-    const accepted=supported.includes(mode);
-    return Response.json({operation_id:body.operation_id,status:accepted?"running":"unsupported_mode",
-      ...(!accepted ? {not_dispatched:true} : {})});
+    return Response.json({operation_id:body.operation_id,status:"running"});
   }} as unknown as DurableObjectStub;
-  const input={device_id,operation_id,mcp_id:"chrome_devtools",mode:"existing"};
-  const old=await callBuiltinTool(owner,"builtin_mcp_discover",input);
-  assert.equal(old.isError,true);
-  assert.deepEqual(JSON.parse((old.content as {text:string}[])[0]!.text),{
-    operation_id,status:"unsupported_mode",not_dispatched:true});
-  assert.deepEqual(calls[0]?.arguments,{mcp_id:"chrome_devtools",mode:"existing-system-default"});
-  modern=true;
-  const current=await callBuiltinTool(owner,"builtin_mcp_discover",input);
-  assert.equal(current.isError,false);
-  assert.deepEqual(calls[1]?.arguments,calls[0]?.arguments);
-  const internal=await callBuiltinTool(owner,"builtin_mcp_discover",{...input,mode:"existing-system-default"});
-  assert.equal(internal.isError,true);
-  assert.equal(calls.length,2,"the wire discriminator is not a public mode");
+  const input={device_id,operation_id,mcp_id:"chrome_devtools"};
+  for(const mode of ["existing","isolated","existing-system-default","unknown"]){
+    const rejected=await callBuiltinTool(owner,"builtin_mcp_discover",{...input,mode});
+    assert.equal(rejected.isError,true);
+    assert.deepEqual(JSON.parse((rejected.content as {text:string}[])[0]!.text),{
+      operation_id,status:"unsupported_mode",not_dispatched:true});
+  }
+  assert.equal(calls.length,0);
+  assert.equal((await callBuiltinTool(owner,"builtin_mcp_discover",input)).isError,false);
+  assert.equal((await callBuiltinTool(owner,"builtin_mcp_discover",{...input,mode:"default"})).isError,false);
+  assert.deepEqual(calls.map(call=>call.arguments),[{mcp_id:"chrome_devtools"},{mcp_id:"chrome_devtools",mode:"default"}]);
 });
 
-test("mixed-version discovery advertises only usable public modes and preserves historical results", async () => {
+test("retained discovery receipts and native upstream results remain unchanged", async () => {
   const device_id=randomUUID(), operation_id=randomUUID();
   const base={mcp_id:"chrome_devtools",mode:"default",instance_id:randomUUID(),
     supported_modes:["default","isolated","existing"],serverInfo:{name:"chrome-devtools-mcp"},tools:[]};
   let payload:Record<string,unknown>=base;
-  let modern=false;
   const owner={fetch:async (_url:string,init:RequestInit)=>{
     const request=JSON.parse(String(init.body));
-    if(request.tool==="mcp_start"){
-      return Response.json({operation_id,status:"unsupported_mode",not_dispatched:true,
-        supported_modes:base.supported_modes,...(modern?{existing_contract:"system-default"}:{})});
-    }
+    assert.equal(request.tool,"mcp_result");
     const bytes=Buffer.from(JSON.stringify(payload));
     return Response.json({status:"completed",text:JSON.stringify({
       status:"available",operation_id,offset:0,next_offset:bytes.length,
@@ -153,21 +146,10 @@ test("mixed-version discovery advertises only usable public modes and preserves 
     })});
   }} as unknown as DurableObjectStub;
   const read=()=>callBuiltinTool(owner,"builtin_mcp_result",{device_id,operation_id});
-  const start=()=>callBuiltinTool(owner,"builtin_mcp_discover",{device_id,operation_id,mcp_id:"chrome_devtools",mode:"existing"});
-  const old=await read();
-  assert.deepEqual((old.structuredContent as Record<string,unknown>).supported_modes,["default","isolated"]);
-  const refused=await start();
-  assert.deepEqual(JSON.parse((refused.content as {text:string}[])[0]!.text).supported_modes,["default","isolated"]);
-  payload={...base,mode:"existing"};
-  const historical=(await read()).structuredContent as Record<string,unknown>;
-  assert.equal(historical.mode,"existing");
-  assert.equal(historical.existing_contract,"legacy-chrome");
-  assert.equal(historical.instance_id,base.instance_id);
-  modern=true;
-  payload={...base,existing_contract:"system-default"};
-  assert.deepEqual((await read()).structuredContent,payload);
-  const current=await start();
-  assert.deepEqual(JSON.parse((current.content as {text:string}[])[0]!.text).supported_modes,base.supported_modes);
+  for(const receipt of [base,{...base,mode:"existing"},{...base,existing_contract:"system-default"}]){
+    payload=receipt;
+    assert.deepEqual((await read()).structuredContent,payload);
+  }
   payload={content:[{type:"text",text:"native"}],structuredContent:{supported_modes:["existing"]}};
   assert.deepEqual(await read(),payload,"native upstream tool results are not rewritten");
 });
