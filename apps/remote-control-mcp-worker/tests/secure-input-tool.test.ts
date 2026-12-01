@@ -49,7 +49,7 @@ test("request_secure_input forwards explicit production classification and rejec
 async function secureInputPageFixture(
   target: Record<string, unknown> = { kind: "task_process", session_id: "bbbbbbbb-cccc-dddd-eeee-ffffffffffff", name: "API_TOKEN" },
   auth: "signed-in" | "signed-out" | "missing" | "load-failed" | "load-stalled" | "indeterminate" | "rejected" = "signed-in",
-  options: { production?: boolean; deviceName?: string; execution?: Record<string, unknown>; principal?: Record<string, unknown>; hiddenInputSupported?: boolean; initialState?: string; expiresIn?: number; submitState?: string; submitExpired?: boolean; submitCancelled?: boolean; submitInterrupted?: boolean; submitStalled?: boolean; submitTargetChanged?: boolean; detailsStalled?: boolean; cancelExpired?: boolean } = {},
+  options: { production?: boolean; deviceName?: string; execution?: Record<string, unknown>; principal?: Record<string, unknown>; hiddenInputSupported?: boolean; initialState?: string; expiresIn?: number; submitState?: string; submitExpired?: boolean; submitCancelled?: boolean; submitInterrupted?: boolean; submitStalled?: boolean; submitTargetChanged?: boolean; detailsStalled?: boolean; cancelExpired?: boolean; cancelStalled?: boolean } = {},
 ) {
   target ??= { kind: "task_process", session_id: "bbbbbbbb-cccc-dddd-eeee-ffffffffffff", name: "API_TOKEN" };
   const id = randomUUID();
@@ -82,6 +82,9 @@ async function secureInputPageFixture(
   const event = { preventDefault() {} };
   const invoke = (id: string, type: string) => handlers.get(id + ":" + type)!(event);
   let tokens = 0, submissions = 0, cancelled = false;
+  let nextToken: Promise<string> | undefined;
+  const issuedTokens = new Set<string>();
+  const signals: (AbortSignal | null | undefined)[] = [];
   let resultState: { state: string; error_code?: string } | undefined = options.initialState ? { state: options.initialState } : undefined;
   let now = Date.now();
   const expiresAt = now + (options.expiresIn ?? 1_800_000);
@@ -96,7 +99,13 @@ async function secureInputPageFixture(
   const clerk = auth === "missing" ? undefined : {
     load: async () => { if (auth === "load-failed") throw Error("SDK initialization failure"); if (auth === "load-stalled") await new Promise(() => {}); },
     isSignedIn: auth === "indeterminate" ? undefined : auth !== "signed-out",
-    session: auth === "signed-out" || auth === "indeterminate" ? null : { getToken: async () => "fixture-token-" + ++tokens },
+    session: auth === "signed-out" || auth === "indeterminate" ? null : { getToken: async () => {
+      const token = "fixture-token-" + ++tokens;
+      const pending = nextToken; nextToken = undefined;
+      const resolved = await (pending ?? token);
+      issuedTokens.add(resolved);
+      return resolved;
+    } },
   };
   const execution = options.execution ?? {
     device_id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", grant_type: "permanent",
@@ -107,7 +116,7 @@ async function secureInputPageFixture(
     setTimeout: (callback: () => void, delay: number) => { const id = ++nextTimer; timers.set(id, { at: now + delay, callback }); return id; },
     clearTimeout: (id: number) => timers.delete(id),
     location: { href: origin + "/secure-input/" + id + "?untrusted=1#fragment" },
-    window: { Clerk: clerk },
+    window: { Clerk: clerk }, AbortController,
     CSS: { supports: (property: string, value: string) =>
       property === "-webkit-text-security" && value === "disc" && options.hiddenInputSupported !== false },
     fetch: async (url: string, init: RequestInit) => {
@@ -115,7 +124,9 @@ async function secureInputPageFixture(
       actions.push(action);
       assert.equal(init.redirect, "manual");
       assert.equal(init.credentials, "omit");
-      assert.equal(new Headers(init.headers).get("authorization"), "Bearer fixture-token-" + actions.length);
+      const authorization = new Headers(init.headers).get("authorization") ?? "";
+      assert.ok(authorization.startsWith("Bearer ") && issuedTokens.delete(authorization.slice(7)), "use a fresh token for each request");
+      signals.push(init.signal);
       const body = init.body ? JSON.parse(String(init.body)) : undefined;
       if (body !== undefined) bodies.push(body);
       if (auth === "rejected") return Response.json({ error: "unauthorized" }, { status: 401 });
@@ -134,6 +145,7 @@ async function secureInputPageFixture(
       }
       if (action === "cancel") {
         assert.equal(init.body, "{}");
+        if (options.cancelStalled) await new Promise(() => {});
         if (options.cancelExpired) return Response.json({ error: "expired" }, { status: 410 });
         cancelled = true;
         return Response.json({ request_id: id, state: "cancelled" });
@@ -147,7 +159,7 @@ async function secureInputPageFixture(
     },
   });
   await new Promise(resolve => setImmediate(resolve));
-  return { html, headers: page.headers, id, element, invoke, actions, bodies, advance, setResult: (value: typeof resultState) => { resultState = value; }, counts: () => ({ tokens, submissions }) };
+  return { html, headers: page.headers, id, element, invoke, actions, bodies, signals, advance, stallToken: (value: Promise<string>) => { nextToken = value; }, setResult: (value: typeof resultState) => { resultState = value; }, counts: () => ({ tokens, submissions }) };
 }
 
 test("secure input hides sign-in during initialization and uses a fixed canonical recovery link", async () => {
@@ -524,4 +536,78 @@ test("a stalled submit response is reconciled by status without another submissi
   assert.match(f.element("status").textContent, /confirmed input delivery/);
   assert.deepEqual(f.actions, ["details", "submit", "details"]);
   assert.equal(f.counts().submissions, 1);
+});
+
+
+test("a timed-out token acquisition cannot dispatch a late secret submission", async () => {
+  const f = await secureInputPageFixture();
+  let release!: (token: string) => void;
+  f.stallToken(new Promise(resolve => { release = resolve; }));
+  f.element("secret").value = "synthetic-late-token";
+  const submission = f.invoke("secure-form", "submit");
+  await new Promise(resolve => setImmediate(resolve));
+  f.advance(15000);
+  await submission;
+  release("fixture-token-2");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.counts().submissions, 0);
+  assert.match(f.element("status").textContent, /not submitted/i);
+  assert.equal(f.element("secret").value, "");
+  assert.equal(f.element("submit").disabled, true);
+  assert.equal(f.element("refresh").disabled, false);
+  assert.deepEqual(f.actions, ["details"]);
+});
+
+test("a stalled cancellation releases controls at the deadline and permits read-only reconciliation", async () => {
+  const f = await secureInputPageFixture(undefined, "signed-in", { cancelStalled: true });
+  let finished = false;
+  const cancellation = f.invoke("cancel", "click").then(() => { finished = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.actions, ["details", "cancel"]);
+  f.advance(15000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(finished, true, "cancellation must stop waiting at the deadline");
+  await cancellation;
+  assert.equal(f.signals[1]?.aborted, true);
+  assert.match(f.element("status").textContent, /cancellation.*unknown/i);
+  assert.equal(f.element("refresh").disabled, false);
+  assert.equal(f.element("submit").disabled, true);
+  f.setResult({ state: "cancelled" });
+  await f.invoke("refresh", "click");
+  assert.match(f.element("status").textContent, /request cancelled/i);
+  assert.deepEqual(f.actions, ["details", "cancel", "details"]);
+});
+
+test("a timed-out cancellation token cannot dispatch a late cancellation", async () => {
+  const f = await secureInputPageFixture();
+  let release!: (token: string) => void;
+  f.stallToken(new Promise(resolve => { release = resolve; }));
+  let finished = false;
+  const cancellation = f.invoke("cancel", "click").then(() => { finished = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  f.advance(15000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(finished, true);
+  await cancellation;
+  assert.match(f.element("status").textContent, /cancellation not submitted/i);
+  release("fixture-token-2");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.actions, ["details"]);
+  assert.equal(f.element("refresh").disabled, false);
+});
+
+
+test("a token resolving after the request expires cannot send the secret even before timers fire", async () => {
+  const f = await secureInputPageFixture(undefined, "signed-in", { expiresIn: 1000 });
+  let release!: (token: string) => void;
+  f.stallToken(new Promise(resolve => { release = resolve; }));
+  f.element("secret").value = "synthetic-expired-token";
+  const submission = f.invoke("secure-form", "submit");
+  await new Promise(resolve => setImmediate(resolve));
+  f.advance(1000, false);
+  release("fixture-token-2");
+  await submission;
+  assert.deepEqual(f.actions, ["details"]);
+  assert.equal(f.element("secret").value, "");
+  assert.equal(f.element("submit").disabled, true);
 });

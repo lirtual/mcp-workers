@@ -165,18 +165,21 @@ function showState(value) {
   updateControls();
   scheduleExpiry();
 }
-async function ownerPost(action, body) {
+async function ownerPost(action, body, signal, deadline, onDispatch) {
   // Clerk Session JWTs are short-lived; request the current token on each action.
   const ownerToken = window.Clerk.session ? await window.Clerk.session.getToken() : null;
   if (!ownerToken) throw new Error("Owner sign-in unavailable.");
+  if (signal.aborted || Date.now() >= deadline || (action !== "details" && isExpired()))
+    throw new Error("Request no longer eligible.");
+  if (onDispatch) onDispatch();
   return fetch("/secure-input/" + requestId + "/" + action, {
-    method: "POST", cache: "no-store", credentials: "omit", redirect: "manual",
+    method: "POST", cache: "no-store", credentials: "omit", redirect: "manual", signal,
     headers: { authorization: "Bearer " + ownerToken, "content-type": "application/json" },
     body: JSON.stringify(body)
   });
 }
-async function details() {
-  const response = await ownerPost("details", {});
+async function details(signal, deadline) {
+  const response = await ownerPost("details", {}, signal, deadline);
   if (response.status === 401) throw new Error("Owner authorization failed.");
   if (!response.ok) throw new Error("Request unavailable.");
   return await response.json();
@@ -220,11 +223,12 @@ function renderDetails(value) {
 const signinPanel = document.getElementById("signin-panel");
 const recovery = document.getElementById("recovery");
 async function bounded(action, timeout = 15000) {
+  const controller = new AbortController(), deadline = Date.now() + timeout;
   let timer;
   try {
-    return await Promise.race([action(), new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error("Check timed out.")), timeout);
-    })]);
+    return await Promise.race([new Promise((_, reject) => {
+      timer = setTimeout(() => { controller.abort(); reject(new Error("Check timed out.")); }, timeout);
+    }), action(controller.signal, deadline)]);
   } finally { clearTimeout(timer); }
 }
 async function checkOwner() {
@@ -269,9 +273,11 @@ form.addEventListener("submit", async event => {
   field.value = ""; busy = true; inputAttempted = true; needsStatus = true;
   updateControls();
   status.textContent = "Submitting…";
+  let dispatched = false;
   try {
-    const [response, result] = await bounded(async () => {
-      const response = await ownerPost("submit", { secret: value, target_confirmed: true, production_authorized: productionAuthorized });
+    const [response, result] = await bounded(async (signal, deadline) => {
+      const response = await ownerPost("submit", { secret: value, target_confirmed: true, production_authorized: productionAuthorized },
+        signal, deadline, () => { dispatched = true; });
       return [response, await response.json()];
     });
     if (!response.ok) {
@@ -282,9 +288,12 @@ form.addEventListener("submit", async event => {
       return;
     }
     showState(result);
-  } catch { status.textContent = "Response lost; outcome may be unknown. Do not retry."; }
-  finally {
-    if (isTerminal()) { busy = false; updateControls(); }
+  } catch {
+    status.textContent = dispatched
+      ? "Response lost; outcome may be unknown. Do not retry."
+      : "Input not submitted. Check status or reopen the request if still pending.";
+  } finally {
+    if (!dispatched || isTerminal()) { busy = false; updateControls(); }
     else void followDelivery();
   }
 });
@@ -293,9 +302,13 @@ cancel.addEventListener("click", async () => {
   if (cancel.disabled) return;
   field.value = ""; busy = true; inputAttempted = true; needsStatus = true;
   updateControls();
+  let dispatched = false;
+  status.textContent = "Cancelling…";
   try {
-    const response = await ownerPost("cancel", {});
-    const result = await response.json();
+    const [response, result] = await bounded(async (signal, deadline) => {
+      const response = await ownerPost("cancel", {}, signal, deadline, () => { dispatched = true; });
+      return [response, await response.json()];
+    });
     if (!response.ok) {
       status.textContent = "Cancellation not confirmed. Check the original request.";
       if (response.status === 410 && result.error === "expired") showState({ state: "expired" });
@@ -305,8 +318,11 @@ cancel.addEventListener("click", async () => {
       return;
     }
     showState(result);
-  } catch { status.textContent = "Cancellation not confirmed. Check the original request."; }
-  finally { busy = false; updateControls(); }
+  } catch {
+    status.textContent = dispatched
+      ? "Cancellation outcome unknown. Check status or the original request."
+      : "Cancellation not submitted. Check status or reopen the request if still pending.";
+  } finally { busy = false; updateControls(); }
 });
 document.getElementById("refresh").addEventListener("click", async () => {
   if (busy || refreshButton.hidden) return;
