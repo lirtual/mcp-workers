@@ -128,7 +128,8 @@ function showState(value) {
   if (value.state === "unknown") status.textContent = "Outcome uncertain. Do not submit again; check the original ChatGPT request.";
   if (value.state === "succeeded") status.textContent = "The target Agent confirmed completion.";
   if (value.state === "failed") status.textContent = "The target Agent reported failure. Do not reuse this request.";
-  if (value.state === "cancelled" || value.state === "expired") status.textContent = "This request can no longer accept input.";
+  if (value.state === "cancelled") status.textContent = "This request was cancelled. Ask ChatGPT for a new request if needed.";
+  if (value.state === "expired") status.textContent = "This request has expired. Ask ChatGPT for a new request.";
 }
 async function ownerPost(action, body) {
   // Clerk Session JWTs are short-lived; request the current token on each action.
@@ -193,7 +194,14 @@ form.addEventListener("submit", async event => {
   try {
     const response = await ownerPost("submit", { secret: value, target_confirmed: true, production_authorized: productionAuthorized });
     const result = await response.json();
-    if (!response.ok) { status.textContent = "Input not accepted or request already consumed. Do not retry."; return; }
+    if (!response.ok) {
+      status.textContent = "Input not accepted or request already consumed. Do not retry.";
+      if (response.status === 410 && result.error === "expired") showState({ state: "expired" });
+      else if (response.status === 409 && result.error === "already_consumed") {
+        try { await refresh(); } catch { /* keep the safe fallback */ }
+      }
+      return;
+    }
     showState(result);
   } catch { status.textContent = "Response lost; outcome may be unknown. Do not retry."; }
   finally { busy = false; }
@@ -205,8 +213,16 @@ cancel.addEventListener("click", async () => {
   document.getElementById("refresh").hidden = false;
   try {
     const response = await ownerPost("cancel", {});
-    if (!response.ok) { status.textContent = "Cancellation not confirmed. Check the original request."; return; }
-    showState(await response.json());
+    const result = await response.json();
+    if (!response.ok) {
+      status.textContent = "Cancellation not confirmed. Check the original request.";
+      if (response.status === 410 && result.error === "expired") showState({ state: "expired" });
+      else if (response.status === 409 && result.error === "already_consumed") {
+        try { await refresh(); } catch { /* keep the safe fallback */ }
+      }
+      return;
+    }
+    showState(result);
   } catch { status.textContent = "Cancellation not confirmed. Check the original request."; }
   finally { busy = false; }
 });

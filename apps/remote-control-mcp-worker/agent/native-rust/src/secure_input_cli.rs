@@ -385,7 +385,33 @@ fn run_owner_flow(
         return Err(SecureInputCliError);
     }
     let secret = read_hidden_secret()?;
-    match client.secure_input_owner_intent(pem, device_id, &challenge, &secret, true, production) {
+    // Human review and typing must not consume the short signing window.
+    // Refresh only before submission and keep every confirmed binding unchanged.
+    let fresh = client
+        .secure_input_challenge(pem, device_id, request_id)
+        .map_err(|_| {
+            eprintln!("Request unavailable or expired. No input was sent.");
+            SecureInputCliError
+        })?;
+    if [
+        "action",
+        "device_id",
+        "request_id",
+        "generation",
+        "target_binding",
+        "purpose",
+        "target",
+        "execution",
+        "provider_principal",
+        "is_production",
+    ]
+    .iter()
+    .any(|field| challenge[*field] != fresh[*field])
+    {
+        eprintln!("Request target or authorization changed. No input was sent.");
+        return Err(SecureInputCliError);
+    }
+    match client.secure_input_owner_intent(pem, device_id, &fresh, &secret, true, production) {
         Ok(()) => {
             println!("Submitted once. Check status for this same request ID: {request_id}");
             Ok(())
@@ -448,11 +474,24 @@ mod terminal_tests {
             "fixture stdout is not a terminal"
         );
         let client = crate::device_pairing::PairingClient::loopback_test_client(port);
-        run_owner_flow(&client, &pem, &owner, &request).unwrap();
+        let result = run_owner_flow(&client, &pem, &owner, &request);
+        assert_eq!(
+            result.is_err(),
+            std::env::var_os("RCA_TEST_CHANGED_TARGET").is_some()
+        );
     }
 
     #[test]
     fn real_pty_owner_flow_displays_target_hides_secret_and_submits_once() {
+        exercise_owner_flow(false);
+    }
+
+    #[test]
+    fn real_pty_owner_flow_rejects_changed_target_without_submission() {
+        exercise_owner_flow(true);
+    }
+
+    fn exercise_owner_flow(changed_target: bool) {
         use crate::session_recovery::tests::{recv_request, reply};
         use serde_json::json;
         use std::net::TcpListener;
@@ -462,6 +501,7 @@ mod terminal_tests {
         const REQUEST: &str = "123e4567-e89b-42d3-a456-426614174002";
         const TARGET: &str = "123e4567-e89b-42d3-a456-426614174003";
         const NONCE: &str = "AAAAAAAAAAAAAAAAAAAAAAAA";
+        const FRESH_NONCE: &str = "BBBBBBBBBBBBBBBBBBBBBBBB";
         const BINDING: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         const SECRET: &str = "synthetic-secure-input-pty-1039";
 
@@ -474,6 +514,8 @@ mod terminal_tests {
             .unwrap()
             .as_millis() as u64
             + 60_000;
+        let input_finished = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let server_input_finished = input_finished.clone();
         let server = std::thread::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
             let (route, request) = recv_request(&mut socket);
@@ -499,12 +541,47 @@ mod terminal_tests {
 
             let (mut socket, _) = listener.accept().unwrap();
             let (route, request) = recv_request(&mut socket);
+            assert_eq!(route, "POST /agent/owner/intent/challenge HTTP/1.1");
+            assert!(server_input_finished.load(std::sync::atomic::Ordering::Acquire));
+            assert_eq!(
+                request,
+                json!({"action":"secure_input","device_id":OWNER,"request_id":REQUEST})
+            );
+            reply(
+                &mut socket,
+                "200 OK",
+                json!({
+                    "action":"secure_input","device_id":OWNER,"request_id":REQUEST,
+                    "nonce":FRESH_NONCE,"generation":3,"expires_at":expiry+1,"target_binding":BINDING,
+                    "purpose":"Synthetic task input",
+                    "target":{"kind":"task_process","session_id":TARGET,"name":if changed_target {"CHANGED_TARGET"} else {"SECURE_INPUT_FIXTURE"}},
+                    "execution":{"device_id":TARGET,"grant_type":"session","session_attempt_id":REQUEST,
+                        "session_run_id":123,"session_run_attempt":1,"session_workflow_name":"ubuntu",
+                        "expires_at":expiry},
+                    "is_production":false
+                }),
+            );
+            if changed_target {
+                listener.set_nonblocking(true).unwrap();
+                let deadline = Instant::now() + Duration::from_millis(500);
+                while Instant::now() < deadline {
+                    match listener.accept() {
+                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        _ => panic!("changed target must not submit"),
+                    }
+                }
+                return;
+            }
+            let (mut socket, _) = listener.accept().unwrap();
+            let (route, request) = recv_request(&mut socket);
             assert_eq!(route, "POST /agent/owner/intent HTTP/1.1");
             let proof = crate::identity::signed_secure_input_owner_intent_proof(
                 &expected_pem,
                 REQUEST,
                 OWNER,
-                NONCE,
+                FRESH_NONCE,
                 3,
                 BINDING,
                 true,
@@ -515,7 +592,7 @@ mod terminal_tests {
                 request,
                 json!({
                     "action":"secure_input","device_id":OWNER,"request_id":REQUEST,
-                    "nonce":NONCE,"generation":3,"target_confirmed":true,
+                    "nonce":FRESH_NONCE,"generation":3,"target_confirmed":true,
                     "production_authorized":false,"proof":proof,"secret":SECRET
                 })
             );
@@ -541,8 +618,12 @@ mod terminal_tests {
         );
         let mut master = unsafe { File::from_raw_fd(master_fd) };
         let slave = unsafe { File::from_raw_fd(slave_fd) };
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        if changed_target {
+            command.env("RCA_TEST_CHANGED_TARGET", "1");
+        }
         let mut child = ScopedChild(
-            Command::new(std::env::current_exe().unwrap())
+            command
                 .args([
                     "--exact",
                     "secure_input_cli::terminal_tests::owner_flow_fixture",
@@ -594,6 +675,7 @@ mod terminal_tests {
                     if confirmed && !secret_sent && visible.contains("Secret (input hidden): ") {
                         assert_eq!(terminal_flags(&slave) & (libc::ECHO | libc::ECHONL), 0);
                         master.write_all(SECRET.as_bytes()).unwrap();
+                        input_finished.store(true, std::sync::atomic::Ordering::Release);
                         master.write_all(b"\n").unwrap();
                         secret_sent = true;
                     }
@@ -621,7 +703,10 @@ mod terminal_tests {
         let output = String::from_utf8_lossy(&output);
         assert!(output.contains("Synthetic task input"));
         assert!(output.contains("SECURE_INPUT_FIXTURE"));
-        assert!(output.contains("Submitted once."));
+        assert_eq!(output.contains("Submitted once."), !changed_target);
+        if changed_target {
+            assert!(output.contains("No input was sent."));
+        }
         assert!(
             !output.contains(SECRET),
             "secret appeared in terminal output"
