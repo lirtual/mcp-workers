@@ -43,14 +43,9 @@ const START_LIMIT: Duration = Duration::from_secs(60);
 // Idle protocol instances own processes too. Recycle only between operations.
 const IDLE_LIMIT: Duration = Duration::from_secs(10 * 60);
 
-// Public existing is translated by the compatible Worker. Refuse the
-// legacy wire intent on a new start; its target meant daily Chrome only.
-fn start_mode(requested: &str) -> Option<&str> {
-    match requested {
-        "existing-system-default" => Some("existing"),
-        "existing" => None,
-        other => Some(other),
-    }
+// Explicit default remains wire-compatible during the rolling upgrade.
+fn start_mode(requested: &str) -> bool {
+    requested == "default"
 }
 
 // Valid MCP tool errors are failures even when the protocol exchange succeeds.
@@ -179,17 +174,9 @@ struct Active {
     installation: Option<(String, Option<String>)>,
 }
 impl Active {
-    fn catalog(
-        &mut self,
-        builtin: BuiltinMcp,
-        mode: &str,
-        supported_modes: &[&str],
-    ) -> Result<Value, Error> {
+    fn catalog(&mut self, builtin: BuiltinMcp) -> Result<Value, Error> {
         let tools = self.client.list_tools()?;
-        let mut result = json!({"mcp_id":builtin.id,"mode":mode,"supported_modes":supported_modes,"instance_id":self.instance,"serverInfo":self.client.server_info(),"tools":tools});
-        if supported_modes.contains(&"existing") {
-            result["existing_contract"] = json!("system-default");
-        }
+        let mut result = json!({"mcp_id":builtin.id,"instance_id":self.instance,"serverInfo":self.client.server_info(),"tools":tools});
         if let Some((version, fallback)) = &self.installation {
             result["installation"] = json!({"version":version,"fallback":fallback});
         }
@@ -234,7 +221,6 @@ struct McpInstance {
     active: Option<Active>,
     pending: Option<Pending>,
     owned_instance: Option<String>,
-    mode: String,
     selection: Option<LaunchSelection>,
     idle_since: Instant,
     consent_generation: Option<String>,
@@ -249,7 +235,6 @@ impl McpInstance {
             active: None,
             pending: None,
             owned_instance: None,
-            mode: "default".into(),
             selection: None,
             idle_since: Instant::now(),
             consent_generation: None,
@@ -264,12 +249,6 @@ impl McpInstance {
                 device_id,
                 ..
             } => builtin_install::consent_generation(identity_parent, device_id, self.builtin),
-        }
-    }
-    fn supported_modes(&self) -> Vec<&'static str> {
-        match &self.launch {
-            BuiltinMcpLaunch::Fixture { .. } => vec!["default"],
-            BuiltinMcpLaunch::Installed { .. } => builtin_install::supported_modes(self.builtin.id),
         }
     }
     fn stop_instance(&self, instance: &str) {
@@ -380,10 +359,7 @@ impl McpInstance {
                     let no_effect = !p.rollback
                         && matches!(
                             error,
-                            InstallError::NotEnabled
-                                | InstallError::Account
-                                | InstallError::Busy
-                                | InstallError::Mode
+                            InstallError::NotEnabled | InstallError::Account | InstallError::Busy
                         );
                     let summary = error.to_string();
                     let (state, owned, diagnostic_session) = match error {
@@ -660,7 +636,7 @@ impl McpInstance {
         if std::thread::Builder::new()
             .name("rca-mcp-prepare".into())
             .spawn(move || {
-                let result = builtin_install::prepare_mode(
+                let result = builtin_install::prepare_selected(
                     &parent,
                     &device_id,
                     builtin_id,
@@ -790,8 +766,6 @@ impl McpInstance {
         let builtin = self.builtin;
         let owned_lease = lease.clone();
         let startup_slot = installation.as_ref().map(|(slot, _, _)| slot.clone());
-        let mode = self.mode.clone();
-        let supported_modes = self.supported_modes();
         let diagnostics = io.diagnostics();
         let active_diagnostics = diagnostics.clone();
         let spawned = std::thread::Builder::new()
@@ -812,7 +786,7 @@ impl McpInstance {
                         installation: installation
                             .map(|(_, version, fallback)| (version, fallback)),
                     };
-                    let result = active.catalog(builtin, &mode, &supported_modes)?;
+                    let result = active.catalog(builtin)?;
                     Ok(Finished {
                         active: Some(active),
                         result: Ok(result),
@@ -866,23 +840,13 @@ impl McpInstance {
             || self.preparing.as_ref().is_some_and(|p| p.id == id);
         if tool == START {
             let requested = args["mode"].as_str().unwrap_or("default");
-            let decoded = start_mode(requested);
-            let supported_modes = self.supported_modes();
-            if old.is_none() && !decoded.is_some_and(|mode| supported_modes.contains(&mode)) {
-                let mut result = json!({"operation_id":id,"status":"unsupported_mode","supported_modes":supported_modes,"not_dispatched":true});
-                if supported_modes.contains(&"existing") {
-                    result["existing_contract"] = json!("system-default");
-                }
-                return Ok(result);
-            }
-            // Keep the raw intent for receipt matching. A replay of a
-            // legacy operation can recover its receipt, never launch.
-            let mode = decoded.unwrap_or(requested);
-            if old.is_none() && self.active.is_some() && self.mode != mode {
+            if old.is_none() && !start_mode(requested) {
                 return Ok(
-                    json!({"operation_id":id,"status":"mode_conflict","active_mode":self.mode,"session_id":self.owned_instance,"not_dispatched":true}),
+                    json!({"operation_id":id,"status":"unsupported_mode","not_dispatched":true}),
                 );
             }
+            // Preserve the original raw arguments for receipt matching. A
+            // replay of a historical operation recovers its receipt only.
             if old.is_none()
                 && (self.pending.is_some()
                     || self.preparing.is_some()
@@ -900,7 +864,6 @@ impl McpInstance {
                 return Ok(operation_result(id, "failed", Some(&r)));
             }
             if let Some(mut active) = self.active.take() {
-                let mode = self.mode.clone();
                 let instance = active.instance.clone();
                 let r = receipts.update(
                     id,
@@ -922,7 +885,7 @@ impl McpInstance {
                             {
                                 return Err(Error::Unusable);
                             }
-                            active.catalog(builtin, &mode, &supported_modes)
+                            active.catalog(builtin)
                         })();
                         let keep = result.is_ok();
                         let _ = tx.send(Finished {
@@ -975,14 +938,13 @@ impl McpInstance {
                     }
                 }
             };
-            self.mode = mode.to_owned();
             match &self.launch {
                 BuiltinMcpLaunch::Fixture { command, .. } => {
                     let command = command.clone();
                     return self.start_prepared(receipts, id, lease, &command, None);
                 }
                 BuiltinMcpLaunch::Installed { .. } => {
-                    self.selection = match LaunchSelection::resolve(self.builtin.id, mode) {
+                    self.selection = match LaunchSelection::resolve(self.builtin.id) {
                         Ok(selection) => Some(selection),
                         Err(error) => {
                             let r =
@@ -1184,14 +1146,11 @@ impl NativeMcp {
 #[cfg(test)]
 mod start_mode_tests {
     #[test]
-    fn existing_wire_intent_never_reinterprets_legacy_chrome_requests() {
-        assert_eq!(super::start_mode("existing"), None);
-        assert_eq!(
-            super::start_mode("existing-system-default"),
-            Some("existing")
-        );
-        assert_eq!(super::start_mode("default"), Some("default"));
-        assert_eq!(super::start_mode("isolated"), Some("isolated"));
+    fn fresh_starts_only_admit_the_managed_contract() {
+        assert!(super::start_mode("default"));
+        for mode in ["existing", "existing-system-default", "isolated", "unknown"] {
+            assert!(!super::start_mode(mode));
+        }
     }
 }
 

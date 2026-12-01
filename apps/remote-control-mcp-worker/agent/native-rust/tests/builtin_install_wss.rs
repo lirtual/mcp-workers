@@ -269,8 +269,8 @@ fn signed_installed_mcp_starts_on_demand_and_calls_official_server() {
         assert_eq!(installed["status"], "completed", "{installed}");
         let catalog = payload(&mut socket, "install");
         assert_eq!(catalog["serverInfo"]["name"], CHROME_DEVTOOLS.server_name);
-        assert_eq!(catalog["mode"], "default");
-        assert_eq!(catalog["supported_modes"], json!(["default", "isolated"]));
+        assert!(catalog.get("mode").is_none());
+        assert!(catalog.get("supported_modes").is_none());
         assert!(catalog["tools"]
             .as_array()
             .unwrap()
@@ -295,8 +295,7 @@ fn signed_installed_mcp_starts_on_demand_and_calls_official_server() {
                 json!({"mcp_id":CHROME_DEVTOOLS.id,"mode":"isolated"}),
             ),
         );
-        assert_eq!(conflict["result"]["status"], "mode_conflict");
-        assert_eq!(conflict["result"]["session_id"], catalog["instance_id"]);
+        assert_eq!(conflict["result"]["status"], "unsupported_mode");
         assert_eq!(conflict["result"]["not_dispatched"], true);
         assert!(catalog["installation"]["version"].is_string(), "{catalog}");
         assert!(catalog["tools"]
@@ -499,7 +498,8 @@ rl.on('line', line => {
         let recovered = wait(&mut socket, "recover-mode");
         assert_eq!(recovered["status"], "completed", "{recovered}");
         let new_catalog = payload(&mut socket, "recover-mode");
-        assert_eq!(new_catalog["mode"], "default");
+        assert!(new_catalog.get("mode").is_none());
+        assert!(new_catalog.get("supported_modes").is_none());
         assert_eq!(
             new_catalog["serverInfo"]["name"],
             CHROME_DEVTOOLS.server_name
