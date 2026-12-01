@@ -57,9 +57,7 @@ fn start_mode(requested: &str) -> Option<&str> {
 // Keep only the same safe summary and bounded private stderr as protocol errors.
 fn failure_diagnostic_summary(tool: &str, result: &Result<Value, Error>) -> Option<&'static str> {
     match result {
-        Ok(value) if tool == CALL && value["isError"] == true => {
-            Some(call_outcome(result).1)
-        }
+        Ok(value) if tool == CALL && value["isError"] == true => Some(call_outcome(result).1),
         Err(error)
             if !matches!(
                 error,
@@ -1221,7 +1219,11 @@ mod failure_diagnostic_tests {
             failure_diagnostic_summary(CALL, &Ok(json!({"content": []}))),
             None
         );
-        for error in [Error::UnknownTool, Error::InvalidArguments, Error::CatalogChanged] {
+        for error in [
+            Error::UnknownTool,
+            Error::InvalidArguments,
+            Error::CatalogChanged,
+        ] {
             assert_eq!(failure_diagnostic_summary(CALL, &Err(error)), None);
         }
     }
