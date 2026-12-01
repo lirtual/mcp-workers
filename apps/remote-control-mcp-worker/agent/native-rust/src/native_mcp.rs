@@ -53,6 +53,25 @@ fn start_mode(requested: &str) -> Option<&str> {
     }
 }
 
+// Valid MCP tool errors are failures even when the protocol exchange succeeds.
+// Keep only the same safe summary and bounded private stderr as protocol errors.
+fn failure_diagnostic_summary(tool: &str, result: &Result<Value, Error>) -> Option<&'static str> {
+    match result {
+        Ok(value) if tool == CALL && value["isError"] == true => {
+            Some(call_outcome(result).1)
+        }
+        Err(error)
+            if !matches!(
+                error,
+                Error::UnknownTool | Error::InvalidArguments | Error::CatalogChanged
+            ) =>
+        {
+            Some(error.safe_summary())
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn valid_operation(tool: &str, args: &Value) -> bool {
     let Some(object) = args.as_object() else {
         return false;
@@ -409,34 +428,31 @@ impl McpInstance {
         let pending = self.pending.take().expect("pending task");
         if pending.lease.is_active() {
             if let (
-                Err(error),
+                Some(summary),
                 BuiltinMcpLaunch::Installed {
                     identity_parent,
                     device_id,
                     ..
                 },
-            ) = (&finished.result, &self.launch)
-            {
-                if !matches!(
-                    error,
-                    Error::UnknownTool | Error::InvalidArguments | Error::CatalogChanged
-                ) {
-                    builtin_install::record_installed_failure(
-                        identity_parent,
-                        device_id,
-                        self.builtin,
-                        if pending.startup_slot.is_some() {
-                            "startup"
-                        } else if pending.tool == START {
-                            "tool discovery"
-                        } else {
-                            "tool call"
-                        },
-                        &pending.instance,
-                        error.safe_summary(),
-                        &pending.diagnostics.excerpt(),
-                    );
-                }
+            ) = (
+                failure_diagnostic_summary(pending.tool, &finished.result),
+                &self.launch,
+            ) {
+                builtin_install::record_installed_failure(
+                    identity_parent,
+                    device_id,
+                    self.builtin,
+                    if pending.startup_slot.is_some() {
+                        "startup"
+                    } else if pending.tool == START {
+                        "tool discovery"
+                    } else {
+                        "tool call"
+                    },
+                    &pending.instance,
+                    summary,
+                    &pending.diagnostics.excerpt(),
+                );
             }
         }
         if enabled
@@ -1178,6 +1194,44 @@ mod start_mode_tests {
         );
         assert_eq!(super::start_mode("default"), Some("default"));
         assert_eq!(super::start_mode("isolated"), Some("isolated"));
+    }
+}
+
+#[cfg(test)]
+mod failure_diagnostic_tests {
+    use super::*;
+
+    #[test]
+    fn upstream_tool_failure_has_safe_private_diagnostic() {
+        let result = Ok(json!({
+            "isError": true,
+            "content": [{"type":"text","text":"private upstream detail"}]
+        }));
+        assert_eq!(
+            failure_diagnostic_summary(CALL, &result),
+            Some("Upstream MCP returned a tool error.")
+        );
+        assert_eq!(call_outcome(&result).0, "failed");
+        assert_eq!(failure_diagnostic_summary(START, &result), None);
+    }
+
+    #[test]
+    fn successful_calls_and_local_rejections_do_not_replace_diagnostic() {
+        assert_eq!(
+            failure_diagnostic_summary(CALL, &Ok(json!({"content": []}))),
+            None
+        );
+        for error in [Error::UnknownTool, Error::InvalidArguments, Error::CatalogChanged] {
+            assert_eq!(failure_diagnostic_summary(CALL, &Err(error)), None);
+        }
+    }
+
+    #[test]
+    fn protocol_failures_keep_existing_safe_diagnostic() {
+        assert_eq!(
+            failure_diagnostic_summary(START, &Err(Error::Protocol)),
+            Some("MCP protocol response invalid or incompatible.")
+        );
     }
 }
 
