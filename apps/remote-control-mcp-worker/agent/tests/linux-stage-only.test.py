@@ -127,7 +127,7 @@ class LinuxStageOnly(unittest.TestCase):
                   mock.patch.object(bootstrap, "fetch", side_effect=AssertionError("no GitHub download")),
                   mock.patch.object(bootstrap, "inspect_archive", return_value=[]),
                   mock.patch.object(bootstrap, "unpack_verified", unpack),
-                  mock.patch.object(bootstrap, "confirm_owner", return_value=True),
+                  mock.patch.object(bootstrap, "confirm_owner", side_effect=AssertionError("explicit action must not prompt again")),
                   mock.patch.object(bootstrap, "native_pair_or_install", pair),
                   contextlib.redirect_stdout(io.StringIO())):
                 with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
@@ -217,7 +217,7 @@ class LinuxStageOnly(unittest.TestCase):
                   mock.patch.object(bootstrap, "fetch", side_effect=AssertionError("no GitHub download")),
                   mock.patch.object(bootstrap, "inspect_archive", return_value=[]),
                   mock.patch.object(bootstrap, "unpack_verified"),
-                  mock.patch.object(bootstrap, "confirm_owner", return_value=True),
+                  mock.patch.object(bootstrap, "confirm_owner", side_effect=AssertionError("explicit action must not prompt again")),
                   mock.patch.object(bootstrap, "native_cutover", cutover),
                   mock.patch.object(bootstrap, "native_pair_or_install",
                                     side_effect=AssertionError("upgrade must not pair")),

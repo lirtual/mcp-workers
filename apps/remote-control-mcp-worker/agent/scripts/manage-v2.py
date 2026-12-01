@@ -140,8 +140,7 @@ def pair(root, bootstrap, arguments):
     if temporary:
         return bootstrap.native_temporary(bootstrap.account_home(), root, endpoint,
                                           root_authorized=root_authorized)
-    if not bootstrap.confirm_owner("Pair/activate the permanent Agent at " + endpoint + "?"):
-        raise ValueError("Native installation not confirmed")
+    print("Pair/activate the permanent Agent at " + endpoint + ".", flush=True)
     print(json.dumps(bootstrap.native_pair_or_install(bootstrap.account_home(), root, endpoint,
                                                       root_authorized=root_authorized), indent=2))
     return 0
@@ -161,7 +160,7 @@ def upgrade(bootstrap, arguments, legacy=False):
         raise ValueError("Legacy requires an explicit reviewed tag, commit and asset SHA-256")
     if not arguments:
         if not (sys.stdin.isatty() and sys.stdout.isatty()):
-            raise ValueError("Upgrade requires local interactive confirmation.")
+            raise ValueError("Upgrade requires a local interactive terminal.")
         endpoint = installed_endpoint(bootstrap)
         if not endpoint:
             raise ValueError("No installer-owned permanent service available to upgrade.")
@@ -171,7 +170,7 @@ def upgrade(bootstrap, arguments, legacy=False):
             or not ASSET_SHA.fullmatch(arguments[2])):
         raise ValueError("Usage: rca upgrade <published-tag> <reviewed-40-char-commit> <reviewed-64-char-asset-sha256>")
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        raise ValueError("Upgrade requires local interactive confirmation.")
+        raise ValueError("Upgrade requires a local interactive terminal.")
     endpoint = installed_endpoint(bootstrap)
     if not endpoint:
         raise ValueError("No installer-owned permanent service available to upgrade.")

@@ -280,6 +280,11 @@ pub fn read_hidden_secret() -> Result<Zeroizing<String>, SecureInputCliError> {
     }
     eprintln!();
     let mut value = read?;
+    // Submitting the completed line is the explicit target confirmation.
+    // EOF or a partial read is not a submission on any platform.
+    if !value.ends_with('\n') {
+        return Err(SecureInputCliError);
+    }
     while value.ends_with(['\r', '\n']) {
         value.pop();
     }
@@ -370,12 +375,6 @@ fn run_owner_flow(
             "caller marked non-production; verify the exact resource"
         }
     );
-    if !crate::owner_prompt::confirm("Confirm the exact target above?")
-        .map_err(|_| SecureInputCliError)?
-    {
-        eprintln!("Target confirmation declined; nothing submitted.");
-        return Err(SecureInputCliError);
-    }
     let production = challenge["is_production"] == true;
     if production
         && !crate::owner_prompt::confirm("Authorize this production write?")
@@ -384,6 +383,9 @@ fn run_owner_flow(
         eprintln!("Production authorization declined; nothing submitted.");
         return Err(SecureInputCliError);
     }
+    // Entering the hidden value after reviewing the exact target is the
+    // Owner's confirmation. Ctrl+C cancels without submitting.
+    println!("Enter the value to confirm and submit to the displayed target; Ctrl+C cancels.");
     let secret = read_hidden_secret()?;
     match client.secure_input_owner_intent(pem, device_id, &challenge, &secret, true, production) {
         Ok(()) => {
@@ -453,6 +455,15 @@ mod terminal_tests {
 
     #[test]
     fn real_pty_owner_flow_displays_target_hides_secret_and_submits_once() {
+        verify_owner_flow(false);
+    }
+
+    #[test]
+    fn real_pty_production_owner_flow_requires_only_production_authorization() {
+        verify_owner_flow(true);
+    }
+
+    fn verify_owner_flow(production: bool) {
         use crate::session_recovery::tests::{recv_request, reply};
         use serde_json::json;
         use std::net::TcpListener;
@@ -493,7 +504,7 @@ mod terminal_tests {
                     "execution":{"device_id":TARGET,"grant_type":"session","session_attempt_id":REQUEST,
                         "session_run_id":123,"session_run_attempt":1,"session_workflow_name":"ubuntu",
                         "expires_at":expiry},
-                    "is_production":false
+                    "is_production":production
                 }),
             );
 
@@ -508,7 +519,7 @@ mod terminal_tests {
                 3,
                 BINDING,
                 true,
-                false,
+                production,
             )
             .unwrap();
             assert_eq!(
@@ -516,7 +527,7 @@ mod terminal_tests {
                 json!({
                     "action":"secure_input","device_id":OWNER,"request_id":REQUEST,
                     "nonce":NONCE,"generation":3,"target_confirmed":true,
-                    "production_authorized":false,"proof":proof,"secret":SECRET
+                    "production_authorized":production,"proof":proof,"secret":SECRET
                 })
             );
             reply(
@@ -562,7 +573,7 @@ mod terminal_tests {
 
         let deadline = Instant::now() + Duration::from_secs(8);
         let mut output = Vec::new();
-        let mut confirmed = false;
+        let mut confirmed = !production;
         let mut secret_sent = false;
         loop {
             assert!(Instant::now() < deadline, "Owner CLI PTY timed out");
@@ -583,15 +594,20 @@ mod terminal_tests {
                     output.extend_from_slice(&buffer[..count]);
                     assert!(output.len() < 64 * 1024);
                     let visible = String::from_utf8_lossy(&output);
-                    if !confirmed && visible.contains("Confirm the exact target above? [y/N]: ") {
+                    assert!(!visible.contains("Confirm the exact target above?"));
+                    if !confirmed && visible.contains("Authorize this production write? [y/N]: ") {
+                        assert!(visible.contains(OWNER));
+                        assert!(visible.contains(TARGET));
+                        assert!(visible.contains("SECURE_INPUT_FIXTURE"));
+                        master.write_all(b"y\n").unwrap();
+                        confirmed = true;
+                    }
+                    if !secret_sent && visible.contains("Secret (input hidden): ") {
+                        assert!(confirmed);
                         assert!(visible.contains(OWNER));
                         assert!(visible.contains(TARGET));
                         assert!(visible.contains("SECURE_INPUT_FIXTURE"));
                         assert!(visible.contains("\"session_run_id\":123"));
-                        master.write_all(b"y\n").unwrap();
-                        confirmed = true;
-                    }
-                    if confirmed && !secret_sent && visible.contains("Secret (input hidden): ") {
                         assert_eq!(terminal_flags(&slave) & (libc::ECHO | libc::ECHONL), 0);
                         master.write_all(SECRET.as_bytes()).unwrap();
                         master.write_all(b"\n").unwrap();
@@ -622,6 +638,7 @@ mod terminal_tests {
         assert!(output.contains("Synthetic task input"));
         assert!(output.contains("SECURE_INPUT_FIXTURE"));
         assert!(output.contains("Submitted once."));
+        assert_eq!(output.matches("[y/N]").count(), usize::from(production));
         assert!(
             !output.contains(SECRET),
             "secret appeared in terminal output"

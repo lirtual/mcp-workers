@@ -54,8 +54,8 @@ function launcher(exe) {
 const pty = [
   "import errno, os, pty, select, subprocess, sys, time",
   "master, slave = pty.openpty()",
-  "child = subprocess.Popen(sys.argv[2:], stdin=slave, stdout=slave, stderr=slave)",
-  "out = b''; sent = False; deadline = time.monotonic() + 10",
+  "child = subprocess.Popen(sys.argv[1:], stdin=slave, stdout=slave, stderr=slave)",
+  "out = b''; deadline = time.monotonic() + 10",
   "try:",
   "    while time.monotonic() < deadline:",
   "        if select.select([master], [], [], 0.1)[0]:",
@@ -65,8 +65,7 @@ const pty = [
   "                break",
   "            if not chunk: break",
   "            out += chunk",
-  "        if not sent and b'Confirm [y/N]:' in out and child.poll() is None:",
-  "            os.write(master, (sys.argv[1] + '\\n').encode()); sent = True",
+  "        if b'Confirm [y/N]:' in out: raise AssertionError('redundant confirmation')",
   "        if child.poll() is not None:",
   "            if not select.select([master], [], [], 0)[0]: break",
   "    code = child.wait(timeout=max(0.1, deadline - time.monotonic()))",
@@ -102,7 +101,7 @@ test("native-only STOP upgrade and interrupted-switch recovery", async t => {
   const oldExe = path.join(oldRoot,entry), nextExe = path.join(nextRoot,entry);
   const exe = path.join(candidate,entry);
   const local = (file,args) => run(file,args,{env:{...process.env,HOME:home}});
-  const owner = (answer,file,args) => local("python3",["-c",pty,answer,file,...args]);
+  const owner = (file,args) => local("python3",["-c",pty,file,...args]);
   assert.equal(ok(local(oldExe,["--verify-bundle",oldVersion,meta.target])).trim(),meta.source_commit);
   assert.equal(ok(local(exe,["--verify-bundle",meta.version,meta.target])).trim(),meta.source_commit);
   const keyPath = path.join(base,"v2-identity.pem");
@@ -145,13 +144,13 @@ test("native-only STOP upgrade and interrupted-switch recovery", async t => {
     keyHash:digest(key), idHash:digest(device),
   }));
   const args=["--upgrade-local",endpoint,meta.version,meta.source_commit,binding];
-  const refusedBinding=owner("y",exe,["--upgrade-local",endpoint,meta.version,meta.source_commit,"0".repeat(64)]);
+  const refusedBinding=owner(exe,["--upgrade-local",endpoint,meta.version,meta.source_commit,"0".repeat(64)]);
   assert.equal(refusedBinding.status,1,refusedBinding.stdout+refusedBinding.stderr);
   assert.doesNotMatch(refusedBinding.stdout,/Confirm \[y\/N\]/);
   await noJournal();
-  const refused=owner("n",exe,args);
+  const refused=local(exe,args);
   assert.equal(refused.status,1,refused.stdout+refused.stderr);
-  assert.match(refused.stdout,/Confirm \[y\/N\]/,refused.stdout+refused.stderr);
+  assert.doesNotMatch(refused.stdout,/Confirm \[y\/N\]/,refused.stdout+refused.stderr);
   assert.equal(await readFile(config,"utf8"),previous);
   assert.equal(await readFile(cli,"utf8"),oldCli);
   await noJournal();
@@ -164,7 +163,7 @@ test("native-only STOP upgrade and interrupted-switch recovery", async t => {
   const updater=path.join(candidate,"apps/remote-control-agent/scripts/macos-update.sh");
   const shellArgs=[updater,candidateArchive,digest(bytes),String(bytes.length),
     meta.version,meta.target,endpoint,binding];
-  const corrupt=owner("y","/bin/sh",[
+  const corrupt=owner("/bin/sh",[
     updater,candidateArchive,"0".repeat(64),String(bytes.length),
     meta.version,meta.target,endpoint,binding,
   ]);
@@ -172,8 +171,8 @@ test("native-only STOP upgrade and interrupted-switch recovery", async t => {
   assert.doesNotMatch(corrupt.stdout,/Confirm \[y\/N\]/);
   assert.equal(await readFile(config,"utf8"),previous);
   await noJournal();
-  const upgraded=ok(owner("y","/bin/sh",shellArgs));
-  assert.match(upgraded,/Confirm \[y\/N\]/);
+  const upgraded=ok(owner("/bin/sh",shellArgs));
+  assert.doesNotMatch(upgraded,/Confirm \[y\/N\]/);
   assert.match(upgraded,/"status":"stopped_preserved"/);
   const installed=await readFile(config,"utf8");
   const generation=installed.match(/<string>([0-9a-f-]{36})<\/string><\/array>/)?.[1];
@@ -209,7 +208,7 @@ test("native-only STOP upgrade and interrupted-switch recovery", async t => {
   await preserved();
   await writeFile(cli,oldCli);
   await writeFile(config,"<foreign/>");
-  const unknown=owner("y",cli,["recover"]);
+  const unknown=owner(cli,["recover"]);
   assert.equal(unknown.status,1,unknown.stdout+unknown.stderr);
   assert.match(unknown.stdout,/Switch outcome unconfirmed/,unknown.stdout+unknown.stderr);
   assert.doesNotMatch(unknown.stdout,/Confirm \[y\/N\]/);
@@ -218,8 +217,8 @@ test("native-only STOP upgrade and interrupted-switch recovery", async t => {
   assert.equal(await readFile(cli,"utf8"),oldCli);
   await preserved();
   await writeFile(config,installed);
-  const recovered=ok(owner("y",cli,["recover"]));
-  assert.match(recovered,/Confirm \[y\/N\]/);
+  const recovered=ok(owner(cli,["recover"]));
+  assert.doesNotMatch(recovered,/Confirm \[y\/N\]/);
   assert.match(recovered,/Switch reconciled/);
   assert.equal(ok(local(cli,["--version"])).trim(),meta.version);
   assert.equal(await readFile(cli,"utf8"),launcher(nextExe));

@@ -1016,9 +1016,7 @@ if ($Action -eq 'Uninstall') {
     Assert-UninstallAvailable
     $programs = @(Get-UninstallPrograms)
     if ($programs.Count -eq 0) { throw 'No reviewed installed software' }
-    Write-Host ("Uninstall {0} reviewed Agent version(s) and startup mechanism? Identity, receipts and cloud authorization are retained." -f $programs.Count)
-    $answer = Read-Host 'Confirm [y/N]'
-    if ($answer -notmatch '^\s*(y|yes)\s*$') { throw 'Owner declined' }
+    Write-Host ("Uninstalling {0} reviewed Agent version(s) and startup mechanism. Identity, receipts and cloud authorization are retained." -f $programs.Count)
     Assert-UninstallAvailable
     if (((@((Get-UninstallPrograms).Tag) | Sort-Object) -join ',') -cne ((@($programs.Tag) | Sort-Object) -join ',')) {
       throw 'Installed inventory changed'

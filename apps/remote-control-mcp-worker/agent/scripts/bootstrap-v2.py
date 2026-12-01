@@ -193,7 +193,7 @@ def root_opt_in(allow_root, stage_only=False, temporary=False, upgrade=False):
         if root_managed_unit(unit) or identity_modes:
             # Uninstall intentionally preserves the private identity and its
             # original first-use authorization. Reinstall still performs the
-            # ordinary pairing confirmation and signed Owner Grant flow.
+            # signed browser Owner Grant flow.
             root_user_manager_environment()
             return True
         raise ValueError("Root installation requires --allow-root and local confirmation")
@@ -725,7 +725,7 @@ def native_upgrade_latest(endpoint, *, detached_upgrade=False, expected_root=Non
         if not approved_native_detached_worker() or expected_root is None:
             raise ValueError("Detached native upgrade requires an admitted systemd worker")
     elif not (sys.stdin.isatty() and sys.stdout.isatty()):
-        raise ValueError("Upgrade requires local interactive confirmation")
+        raise ValueError("Upgrade requires a local interactive terminal")
     info, binding = native_latest_context(endpoint, expected_root)
     if detached_upgrade and not approved_native_detached_worker(binding[1]):
         raise ValueError("Detached worker belongs to a different device")
@@ -938,8 +938,7 @@ def install(tag, commit, endpoint, name=None, upgrade=False,
             if temporary:
                 return native_temporary(account_home(), version, endpoint, name,
                                         root_authorized=os.geteuid() == 0)
-            if not confirm_owner("Pair/activate the permanent Agent at " + endpoint + "?"):
-                raise ValueError("Native installation not confirmed")
+            print("Pair/activate the permanent Agent at " + endpoint + ".", flush=True)
             result = native_pair_or_install(account_home(), version, endpoint, name,
                                              root_authorized=os.geteuid() == 0)
             print(json.dumps(result, indent=2))
@@ -962,8 +961,8 @@ def install(tag, commit, endpoint, name=None, upgrade=False,
             if detached_upgrade:
                 if not approved_native_detached_worker(expected_binding[1]):
                     raise ValueError("Detached worker admission lost")
-            elif not confirm_owner("Switch the local Agent to " + tag + "?"):
-                raise ValueError("Native service switch not confirmed")
+            else:
+                print("Switch the local Agent to " + tag + ".", flush=True)
             if detached_upgrade:
                 result = native_cutover_when_idle(account_home(), version, endpoint,
                                                  automatic=automatic, expected_binding=expected_binding)
@@ -1710,8 +1709,7 @@ def native_temporary(home, root, endpoint, name=None, process_check=None, root_a
     if not (process_check or no_running_programs)(versions):
         raise ValueError("Running or uncertain Agent owns the local runtime; no temporary pairing")
     native_receipts_compatible(home)
-    if not confirm_owner("Start a 24h foreground Agent at " + endpoint + " (no service installed)?"):
-        raise ValueError("Temporary pairing not confirmed")
+    print("Start a 24h foreground Agent at " + endpoint + ".", flush=True)
     print("Foreground only; no service will be installed. Closing the terminal disconnects, not revokes.")
     print("Reviewed local manager: " + str(root / APP / "scripts/rca.sh"), flush=True)
     print("Temporary mode does not install a new short command on PATH. "
@@ -2875,7 +2873,7 @@ def main():
                          help="owner-local native Rust signed WSS cutover")
     actions.add_argument("--uninstall", action="store_true")
     actions.add_argument("--recover-native", action="store_true",
-                         help="owner-confirmed recovery of one interrupted native upgrade")
+                         help="attended recovery of one interrupted native upgrade")
     actions.add_argument("--purge-local-identity", action="store_true",
                          help="separate explicit v2 key/ID purge after uninstall; shared SQLite retained")
     parser.add_argument("--temporary", action="store_true", help="native install in the foreground with a 24h grant")
@@ -2906,8 +2904,6 @@ def main():
             if os.geteuid() == 0:
                 root_recovery_preflight(account_home())
             print("Recover the previous local Agent service, or remove an interrupted first activation; identity retained.")
-            if not confirm_owner("Recover the local Agent service?"):
-                raise ValueError("Native recovery not confirmed")
             print(json.dumps(native_recover(account_home()), indent=2))
         elif args.uninstall:
             if not (sys.stdin.isatty() and sys.stdout.isatty()):
@@ -2916,8 +2912,6 @@ def main():
             print("Owned local v2 versions:", ", ".join(v.name for v in versions))
             print("Device IDs (cloud grants will NOT be revoked):", ids)
             print("Private keys and SQLite receipts will be retained; use MCP revoke_device separately.")
-            if not confirm_owner("Remove the listed local Agent installations?"):
-                raise ValueError("Local uninstall not confirmed")
             print(json.dumps(local_uninstall(str(account_home()), True, systemctl_user), indent=2))
         elif args.purge_local_identity:
             if not (sys.stdin.isatty() and sys.stdout.isatty()):
