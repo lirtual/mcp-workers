@@ -324,7 +324,7 @@ test('mobile home stays compact, uses semantic numbered steps and follows OS the
   assert.match(html, /class="command-scroll"/);
   assert.match(html, /overflow-x:auto/);
   assert.match(html, /white-space:pre/);
-  assert.match(html, /border-radius:24px/);
+  assert.match(html, /border-radius:calc\(var\(--radius\) \* 2\)/);
   assert.match(html, /aria-hidden="true" focusable="false"/);
   assert.match(html, /class="icon-copy"/);
   assert.match(html, /class="icon-check"/);
@@ -342,17 +342,17 @@ test('mobile home stays compact, uses semantic numbered steps and follows OS the
 test('mobile install card uses compact proportional sizes and wraps complete commands', async () => {
   const {renderInstallHome}=await import('../src/install-home.ts');
   const html=renderInstallHome({windows:true,linux:true});
-  const mobile=html.match(/@media\(max-width:520px\)\{([\s\S]*?)\n\}/)?.[1];
+  const mobile=[...html.matchAll(/@media\(max-width:520px\)\{([\s\S]*?)\n\}/g)].map(match=>match[1]).join("\n");
   assert.ok(mobile, 'mobile rules required');
   assert.match(mobile,/h1\{font-size:27px/);
   assert.match(mobile,/min-height:100svh;display:flex;flex-direction:column/);
-  assert.match(mobile,/main\{margin:auto\}/);
+  assert.match(mobile,/\.wide main\{margin:auto\}/);
   assert.match(mobile,/\.command\{border-radius:20px;padding:16px 17px 18px\}/);
   assert.match(mobile,/\.command-label\{font-size:15px\}/);
-  assert.match(mobile,/button\.copy\{width:36px;height:36px/);
+  assert.match(mobile,/button\.copy\{width:44px;height:44px/);
   assert.match(mobile,/button\.copy svg\{width:22px;height:22px\}/);
   assert.match(mobile,/\.command-scroll\{overflow-x:visible\}/);
-  assert.match(mobile,/code\{width:auto;max-width:100%;font-size:13px;line-height:1\.6;white-space:normal;overflow-wrap:normal;word-break:normal\}/);
+  assert.match(mobile,/code\{width:auto;max-width:100%;font-size:13px;line-height:1\.6;white-space:normal;overflow-wrap:anywhere;word-break:normal\}/);
   assert.match(mobile,/ol\{grid-template-columns:1fr;gap:13px/);
   assert.match(html,/@media\(prefers-color-scheme:dark\)/);
   assert.match(html,/--surface:#23242a/);

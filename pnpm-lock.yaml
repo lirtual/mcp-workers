@@ -211,6 +211,9 @@ importers:
       '@mcp-workers/portal-auth':
         specifier: workspace:*
         version: link:../../packages/portal-auth
+      '@mcp-workers/ui':
+        specifier: workspace:*
+        version: link:../../packages/ui
       jose:
         specifier: 6.2.12
         version: 6.2.12
@@ -306,6 +309,12 @@ importers:
         version: 4.151.0(@cloudflare/workers-types@5.20261006.1)(@types/node@24.10.4)
 
   packages/portal-auth:
+    devDependencies:
+      typescript:
+        specifier: 6.0.3
+        version: 6.0.3
+
+  packages/ui:
     devDependencies:
       typescript:
         specifier: 6.0.3

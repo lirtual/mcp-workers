@@ -23,7 +23,7 @@ function requiresAllApps(file) {
     || file === 'pnpm-lock.yaml'
     || file === 'pnpm-workspace.yaml'
     || file === '.npmrc'
-    || file.startsWith('packages/')
+    || (file.startsWith('packages/') && !file.startsWith('packages/ui/'))
     || ['ci.yml', 'release.yml', 'acceptance.yml'].some(name => file === '.github/workflows/' + name)
     || file.startsWith('scripts/select-affected-apps')
     || file.startsWith('scripts/manual-worker-release')
@@ -37,6 +37,7 @@ const AGENT_RELEASE_WORKFLOW = '.github/workflows/agent-release.yml';
 
 function selectsRemoteControl(file) {
   return file.startsWith('apps/remote-control-mcp-worker/')
+    || file.startsWith('packages/ui/')
     || file === AGENT_NATIVE_WORKFLOW
     || file === AGENT_LEGACY_WORKFLOW
     || file === AGENT_RELEASE_WORKFLOW;
@@ -46,7 +47,7 @@ export function selectAffectedApps(changedFiles) {
   if (changedFiles.some(requiresAllApps)) return [...APPLICATIONS];
   return APPLICATIONS.filter(app => changedFiles.some(file =>
     file.startsWith(`apps/${app}/`)
-    || (app === 'remote-control-mcp-worker' && (file === AGENT_NATIVE_WORKFLOW || file === AGENT_LEGACY_WORKFLOW || file === AGENT_RELEASE_WORKFLOW))));
+    || (app === 'remote-control-mcp-worker' && selectsRemoteControl(file))));
 }
 
 export function selectionDetails(changedFiles) {

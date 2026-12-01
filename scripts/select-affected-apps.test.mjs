@@ -271,3 +271,17 @@ test('the actual aggregate gate script admits only successful applicable checks'
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('UI-only changes select the real Worker consumer, not native Agent builds', async () => {
+  for (const file of ['packages/ui/src/index.ts', 'packages/ui/test/render.test.mjs', 'packages/ui/package.json']) {
+    const selected = selectionDetails([file]);
+    assert.deepEqual(selected.apps, ['remote-control-mcp-worker']);
+    assert.equal(selected.remoteControlChanged, true);
+    assert.equal(selected.agentNativeChanged, false);
+    assert.equal(selected.agentLegacyChanged, false);
+    assert.equal(selected.rustCandidateChanged, false);
+  }
+  const manifest = JSON.parse(await readFile(new URL('../apps/remote-control-mcp-worker/package.json', import.meta.url), 'utf8'));
+  assert.equal(manifest.dependencies['@mcp-workers/ui'], 'workspace:*');
+  assert.match(manifest.scripts.check, /pnpm --filter @mcp-workers\/ui check/);
+});

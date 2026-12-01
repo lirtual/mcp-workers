@@ -21,3 +21,7 @@ When removing or renaming an active Worker, workflow, credential, binding or rel
 ### Worker runtime compatibility
 
 For outbound HTTP requests and other platform APIs, check the target Cloudflare Workers runtime contract before release; Node.js Fetch mocks alone do not establish Workers compatibility. Encode confirmed platform differences as a targeted regression within existing application tests (for example, Workers rejects `redirect: 'error'` before network I/O); preserve `redirect: 'manual'` and explicitly reject 3xx when credentials must never be forwarded. For external side effects, test the non-mutating production path before any real changes and distinguish request acceptance from confirmed completion; do not automatically retry an unknown outcome.
+
+### Project-owned browser pages
+
+Use the internal `@mcp-workers/ui` page renderer and semantic styles for new or changed project-owned HTML pages. Keep routes, credentials, authorization, state transitions, CSP and secret handling in the owning application. Shared UI is a build-time source dependency: no hosted assets or additional frontend runtime. When adding a consumer, include its package check and affected-app selection in the same change.
