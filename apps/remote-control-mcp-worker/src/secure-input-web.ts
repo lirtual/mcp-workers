@@ -1,3 +1,4 @@
+import { escapeHtml, renderPage } from "@mcp-workers/ui";
 import { clerkIssuer, clerkBrowserSdk, clerkOwnerSignInUrl, clerkOwnerConfigured, clerkOwnerOrigin, verifyClerkOwner, type ClerkOwnerConfig } from "./clerk-owner-session.ts";
 import { validateSecureInputSecret } from "./secure-input.ts";
 
@@ -126,6 +127,7 @@ function updateControls() {
   refreshButton.hidden = !reviewed || checkingDelivery || isTerminal();
   document.getElementById("pending-info").hidden = !pending || expired;
   document.getElementById("target-summary").hidden = !pending || expired;
+  document.getElementById("exact-target-details").hidden = !pending || expired;
   if (!pending || expired) field.value = "";
   if (expired) {
     if (!inputAttempted && !busy) status.textContent = "Input deadline reached. Check status or request a new input.";
@@ -313,49 +315,32 @@ document.getElementById("refresh").addEventListener("click", async () => {
   finally { busy = false; updateControls(); }
 });
   `;
-  const body = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="referrer" content="no-referrer"><title>RCA Secure Input</title>
-<style nonce="${token}">
-body{font:16px system-ui,sans-serif;max-width:460px;margin:36px auto;padding:0 20px;color:#17202a}
-h1{font-size:1.6rem;margin:0 0 8px}h2{font-size:1.15rem;margin:0 0 16px;overflow-wrap:anywhere}
-section{border:1px solid #d6dbe0;border-radius:12px;padding:20px;margin:18px 0}
-[hidden]{display:none!important}
-small,summary{color:#58636f;font-size:.875rem}
-#target-summary p{margin:6px 0;overflow-wrap:anywhere}
-pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.8rem}
-textarea{box-sizing:border-box;width:100%;min-height:76px;font:16px system-ui,sans-serif;-webkit-text-security:disc;border:1px solid #aeb8c3;border-radius:8px;padding:10px;margin:8px 0}
-button,a{font:inherit;padding:10px 14px}button{cursor:pointer;border:1px solid #aeb8c3;border-radius:8px;background:white}
-button[type=submit]{background:#17202a;color:white;border:0;width:100%;margin:12px 0}
-button:disabled{opacity:.5}#cancel,#refresh{border:0;background:transparent}
-.warning{color:#8a3100;font-size:.875rem}
-#effect,#status{font-size:.9rem}
-</style></head><body>
-<h1>RCA Secure Input</h1>
-<section id="signin-panel" hidden><a id="signin" href="${clerkOwnerSignInUrl("/secure-input/" + requestId)}">Sign in with Clerk</a></section>
-<p id="status" role="status" aria-live="polite">Checking Owner session…</p>
-<a id="recovery" hidden href="/secure-input/${requestId}">Retry check</a>
-<section id="details" hidden>
+  const body = renderPage({title:"RCA Secure Input", label:"Remote Control Agent", heading:"Secure Input", nonce:token, noReferrer:true,
+    styles:`#target-summary p{margin:6px 0} #secret{-webkit-text-security:disc} #effect{font-size:.9rem} #refresh{margin-top:10px}`,
+    content:`
+<section id="signin-panel" hidden><a class="button primary" id="signin" href="${escapeHtml(clerkOwnerSignInUrl("/secure-input/" + requestId))}">Sign in with Clerk</a></section>
+<p id="status" class="status" role="status" aria-live="polite">Checking Owner session…</p>
+<a class="button" id="recovery" hidden href="/secure-input/${requestId}">Retry check</a>
+<section class="panel" id="details" hidden>
 <h2 id="purpose"></h2>
 <div id="target-summary"><p id="target"></p>
 <p id="execution"></p>
 <p id="principal-row" hidden><small>Account: </small><span id="principal"></span></p></div>
-<details><summary>Exact target details</summary><pre id="exact-target"></pre></details>
+<details id="exact-target-details"><summary>Exact target details</summary><pre id="exact-target"></pre></details>
 <div id="pending-info" hidden><p id="effect"></p>
 <small><span id="scope"></span> · Expires at <span id="expires"></span></small></div>
 <form id="secure-form" hidden>
 <label for="secret">Value</label>
 <textarea id="secret" disabled autocomplete="off" autocapitalize="off" spellcheck="false" required></textarea>
-<div id="production-authorization" hidden><label class="warning"><input id="production-authorized" type="checkbox"> I authorize this production operation.</label></div>
-<button id="submit" type="submit" disabled>Confirm &amp; submit</button>
-<button id="cancel" type="button" disabled>Cancel</button>
+<div id="production-authorization" hidden><label class="check warning"><input id="production-authorized" type="checkbox"> I authorize this production operation.</label></div>
+<div class="actions"><button class="button primary" id="submit" type="submit" disabled>Confirm &amp; submit</button>
+<button class="button" id="cancel" type="button" disabled>Cancel</button></div>
 </form>
 <p id="error-code" hidden></p>
-<button id="refresh" type="button" hidden>Check status</button>
+<button class="button" id="refresh" type="button" hidden>Check status</button>
 </section>
-<script id="clerk-sdk" async src="${clerkBrowserSdk}" crossorigin="anonymous" data-clerk-publishable-key="${config.CLERK_PUBLISHABLE_KEY}"></script>
-<script nonce="${token}">${script}</script>
-</body></html>`;
+<script id="clerk-sdk" async src="${clerkBrowserSdk}" crossorigin="anonymous" data-clerk-publishable-key="${escapeHtml(config.CLERK_PUBLISHABLE_KEY!)}"></script>
+`, script});
   const csp = [
     "default-src 'none'", "base-uri 'none'", "object-src 'none'", "frame-ancestors 'none'",
     "form-action 'self'", "script-src 'self' 'nonce-" + token + "' " + clerkIssuer,

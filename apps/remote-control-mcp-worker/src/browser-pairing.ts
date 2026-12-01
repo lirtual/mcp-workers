@@ -1,3 +1,4 @@
+import { renderPage } from "@mcp-workers/ui";
 import { clerkIssuer, clerkBrowserSdk, clerkOwnerSignInUrl, pairingOrigin, clerkOwnerConfigured, verifyClerkOwner } from "./clerk-owner-session.ts";
 import type { ClerkOwnerConfig } from "./clerk-owner-session.ts";
 import { approvalArgs, pairingCode, lookupOwnerPairing, approveOwnerPairing } from "./pairing-owner.ts";
@@ -26,21 +27,23 @@ function render(key: string): Response {
     login:clerkOwnerSignInUrl(pagePath),
     lookup:lookupPath,approve:approvePath,
   });
-  const html=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Authorize RCA device</title></head><body>
-<h1>Authorize RCA device</h1><p id="status" role="status">Preparing authorization…</p>
-<button id="login" hidden>Sign in with Clerk</button>
-<section id="details" hidden><dl><dt>Device</dt><dd id="name"></dd><dt>Fingerprint</dt><dd id="fingerprint"></dd><dt>Grant</dt><dd id="mode"></dd><dt>Expires</dt><dd id="expiry"></dd></dl>
+  const html=renderPage({title:"Authorize RCA device", label:"Remote Control Agent", heading:"Authorize device", nonce,
+    content:`
+<p id="status" class="status" role="status" aria-live="polite">Preparing authorization…</p>
+<button class="button primary" id="login" hidden>Sign in with Clerk</button>
+<section class="panel" id="details" hidden><dl><dt>Device</dt><dd id="name"></dd><dt>Fingerprint</dt><dd id="fingerprint"></dd><dt>Grant</dt><dd id="mode"></dd><dt>Expires</dt><dd id="expiry"></dd></dl>
 <p>Remote operations run with the Agent's local OS permissions. Approve only a device you recognize. Compare the fingerprint shown by your installer.</p>
-<label><input type="checkbox" id="match"> The fingerprint matches my terminal.</label>
-<button id="approve" disabled>Approve device</button></section>
-<button id="cancel">Cancel</button>
-<script nonce="${nonce}">
+<label class="check"><input type="checkbox" id="match"> The fingerprint matches my terminal.</label>
+<button class="button primary" id="approve" disabled>Approve device</button></section>
+<button class="button" id="cancel">Cancel</button>
+`,
+    script:`
 const config=${config};
 const el=id=>document.getElementById(id), status=el("status"), login=el("login"), details=el("details"), approve=el("approve"), match=el("match"), cancel=el("cancel");
 const storageKey="rca-pairing", codePattern=/^[A-Z2-7]{10}$/;
 let pending, reviewed, expiryTimer, stopped=false, submitted=false;
 const clear=()=>{pending=undefined;sessionStorage.removeItem(storageKey);};
-function finish(message){stopped=true;clearTimeout(expiryTimer);try{clear();}catch{}reviewed=undefined;details.hidden=true;login.hidden=true;cancel.disabled=true;status.textContent=message;}
+function finish(message){stopped=true;clearTimeout(expiryTimer);try{clear();}catch{}reviewed=undefined;details.hidden=true;login.hidden=true;cancel.disabled=true;cancel.hidden=true;status.textContent=message;}
 function expireAt(time){clearTimeout(expiryTimer);expiryTimer=setTimeout(()=>finish("Request expired. Check the installer."),Math.max(0,time-Date.now()));}
 try{
   const fragment=location.hash.slice(1);
@@ -85,7 +88,8 @@ if(!stopped){
   const script=document.createElement("script");script.src=config.sdk;script.crossOrigin="anonymous";script.setAttribute("data-clerk-publishable-key",config.key);
   script.onload=async()=>{try{
     await Clerk.load();if(stopped)return;
-    if(!Clerk.isSignedIn){status.textContent="Sign in to review the pending device.";login.hidden=false;login.onclick=()=>location.assign(config.login);return;}
+    if(Clerk.isSignedIn===false&&!Clerk.session){status.textContent="Sign in to review the pending device.";login.hidden=false;login.onclick=()=>location.assign(config.login);return;}
+    if(Clerk.isSignedIn!==true||!Clerk.session)throw Error("Owner session unavailable");
     const r=await post(config.lookup,{code:pending.code});if(stopped)return;
     if(!r.ok){
       if(r.status===401||r.status===403)finish("Owner authentication rejected. Sign in with the correct Clerk account; check the installer before reopening the authorization link.");
@@ -100,11 +104,11 @@ if(!stopped){
     el("mode").textContent=reviewed.grant_type;el("expiry").textContent=new Date(reviewed.expires_at).toLocaleString();
     details.hidden=false;status.textContent="Review this device before approving.";
     expireAt(reviewed.expires_at);
-  }catch{if(!stopped)finish("Unable to verify identity or load pending device.");}};
+  }catch{if(!stopped)finish("Unable to verify identity or load pending device. Check the installer and reopen its link if still valid.");}};
   script.onerror=()=>{if(!stopped)finish("Clerk unavailable — no device authorized.");};
   document.head.appendChild(script);
 }
-</script></body></html>`;
+`});
   return new Response(html,{headers:{...headers(),"content-type":"text/html; charset=utf-8",
     "content-security-policy":"default-src 'none'; script-src 'nonce-"+nonce+"' "+clerkIssuer+
       "; connect-src 'self' "+clerkIssuer+"; frame-src "+clerkIssuer+

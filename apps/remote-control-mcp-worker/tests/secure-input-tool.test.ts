@@ -154,13 +154,13 @@ test("secure input hides sign-in during initialization and uses a fixed canonica
   const { html, headers, id } = await secureInputPageFixture(undefined, "missing");
   const login = "https://accounts.lirtual.dpdns.org/sign-in?redirect_url=" +
     encodeURIComponent("https://rca.lirtual.dpdns.org/secure-input/" + id);
-  assert.ok(html.includes('<a id="signin" href="' + login + '">'));
+  assert.ok(html.includes('id="signin" href="' + login + '">'));
   assert.match(html, /<section id="signin-panel" hidden>/);
-  assert.ok(html.includes('<a id="recovery" hidden href="/secure-input/' + id + '">'));
+  assert.ok(html.includes('id="recovery" hidden href="/secure-input/' + id + '">'));
   assert.ok(html.indexOf('id="status"') < html.indexOf('id="details"'));
   assert.match(html, /<script[^>]+clerk-js@6\.46\.3[^>]+data-clerk-publishable-key="pk_live_/);
-  assert.match(html, /<button id="submit" type="submit" disabled>Confirm &amp; submit<\/button>/);
-  assert.match(html, /<button id="cancel" type="button" disabled>Cancel<\/button>/);
+  assert.match(html, /<button[^>]*id="submit"[^>]*type="submit"[^>]*disabled>Confirm &amp; submit<\/button>/);
+  assert.match(html, /<button[^>]*id="cancel"[^>]*type="button"[^>]*disabled>Cancel<\/button>/);
   assert.doesNotMatch(html, /target-confirmed/);
   assert.equal(headers.get("cache-control"), "no-store, max-age=0");
   assert.equal(headers.get("referrer-policy"), "no-referrer");

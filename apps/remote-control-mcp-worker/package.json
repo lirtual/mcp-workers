@@ -8,13 +8,14 @@
     "dev": "wrangler dev",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.test.json",
     "test": "bash scripts/run-tests.sh",
-    "check": "pnpm --filter remote-control-agent build:shell && pnpm run typecheck && pnpm test && pnpm run check:deploy-dry-run",
+    "check": "pnpm --filter @mcp-workers/ui check && pnpm --filter remote-control-agent build:shell && pnpm run typecheck && pnpm test && pnpm run check:deploy-dry-run",
     "check:deploy-dry-run": "wrangler deploy --dry-run --config wrangler.jsonc --outdir .build/deploy-dry-run",
     "types": "wrangler types"
   },
   "dependencies": {
     "@mcp-workers/portal-auth": "workspace:*",
-    "jose": "6.2.12"
+    "jose": "6.2.12",
+    "@mcp-workers/ui": "workspace:*"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261006.1",
