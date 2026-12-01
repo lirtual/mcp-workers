@@ -60,7 +60,7 @@ test("existing DO routes MCP operations and result reads only to current authori
   const device=randomUUID(), other=randomUUID(), epoch=randomUUID(), id=randomUUID();
   const connected_at=Date.now();
   const rows=new Map<string,unknown>([
-    ["device:"+device,{device_id:device,revoked:false,last_verified_online_at:Date.now(),idle_window_ms:14*86_400_000,last_connected_at:connected_at,device_info:{builtin_mcp_protocol:"curated-unattended"}}],
+    ["device:"+device,{device_id:device,revoked:false,last_verified_online_at:Date.now(),idle_window_ms:14*86_400_000,last_connected_at:connected_at,device_info:{builtin_mcp_protocol:"curated-managed"}}],
     ["session:epoch:"+device,epoch],
   ]);
   const frames:Record<string,unknown>[]=[];
@@ -93,21 +93,28 @@ test("existing DO routes MCP operations and result reads only to current authori
   const old=await invoke("operation","mcp_start",{mcp_id:"chrome_devtools"});
   assert.equal(old.status,503);assert.deepEqual(await old.json(),{error:"unsupported_agent"});
   assert.equal(frames.length,0);
-  // A pre-unattended connection may still be live; never reinterpret its default.
-  rows.set("device:"+device,{...(supported as object),device_info:{builtin_mcp_protocol:"curated"}});
-  const legacy=await invoke("operation","mcp_start",{mcp_id:"chrome_devtools"});
-  assert.equal(legacy.status,503);
-  assert.deepEqual(await legacy.json(),{error:"unsupported_agent"});
-  assert.equal(frames.length,0);
+  // Neither legacy protocol can start or call an old daily browser,
+  // but their original results remain readable.
+  const args={mcp_id:"chrome_devtools",instance_id:randomUUID(),name:"list_pages",arguments:{}};
+  for (const protocol of ["curated","curated-unattended"]) {
+    rows.set("device:"+device,{...(supported as object),device_info:{builtin_mcp_protocol:protocol}});
+    for (const [tool, input] of [["mcp_start",{mcp_id:"chrome_devtools"}],["mcp_call",args]] as const) {
+      const legacy=await invoke("operation",tool,input);
+      assert.equal(legacy.status,503);
+      assert.deepEqual(await legacy.json(),{error:"unsupported_agent"});
+    }
+    assert.equal((await invoke("read","mcp_result",{operation_id:id,offset:0})).status,200);
+  }
+  assert.equal(frames.length,2);
+  assert.ok(frames.every(frame=>frame.tool==="mcp_result"));
   rows.set("device:"+device,supported);
   assert.equal((await invoke("operation","mcp_start",{mcp_id:"chrome_devtools"})).status,200);
-  const args={mcp_id:"chrome_devtools",instance_id:randomUUID(),name:"list_pages",arguments:{}};
   assert.equal((await invoke("operation","mcp_call",args)).status,200);
-  assert.deepEqual(frames[1]?.arguments,args);
+  assert.deepEqual(frames[3]?.arguments,args);
   assert.equal((await invoke("read","mcp_result",{operation_id:id,offset:0})).status,200);
   rows.set("device:"+device,{device_id:device,revoked:true});
   assert.equal((await invoke("read","mcp_result",{operation_id:id,offset:0})).status,503);
-  assert.equal(frames.length,3);
+  assert.equal(frames.length,5);
 });
 
 test("retired modes cannot reach either old or new Agent; default preserves wire identity", async () => {

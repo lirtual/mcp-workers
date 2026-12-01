@@ -135,8 +135,7 @@ The final public surface remains subject to real ChatGPT acceptance.
 A Worker handshake advertises the unattended curated capability; only a
 configured, healthy compatible Agent reports it on the signed connection.
 The DO rejects unsupported or stale capability before starting an instance.
-Mixed releases continue ordinary RCA operations without silently changing the
-meaning of the old default browser mode. Deploy the compatible Worker before
+The new Worker advertises managed-browser negotiation in addition to the legacy curated handshake. Only a fresh signed managed-only report admits starts/calls; older Agent reports retain result reads. The new Agent reports the legacy contract to an older Worker but rejects retired starts. Ordinary RCA operations remain unchanged. Deploy the compatible Worker before
 issuing the corresponding Agent release. The Agent uses its existing SQLite receipt owner and managed
 Unix supervisor or Windows Job; protocol stdio remains separate from Shell
 input and output. Calls bind the curated MCP ID, actual instance, server
@@ -149,8 +148,7 @@ Windows uses a visible window station when available and headless otherwise.
 On Windows a new start resolves the current user's HTTPS UserChoice association
 and selects the installed Chrome or Edge Stable executable. A recognized but
 missing executable fails; an unsupported or unavailable association selects
-installed Chrome then Edge. The isolated probe uses the selected executable
-before cached reuse. Unix retains upstream headless Chrome resolution.
+installed Chrome then Edge. Linux/WSL2 queries the current user's HTTPS desktop association via a bounded xdg-mime lookup; macOS uses Launch Services. Both resolve standard installed Chrome or Edge paths and launch headlessly. On all platforms the isolated probe uses the selected executable before cached reuse. Unsupported or absent associations fall back to installed Chrome then Edge; a recognized default with no executable fails explicitly. Custom browser installation paths and other distributions are not claimed as supported.
 Chrome keeps the original managed-home and browser-profile; Edge uses separate
 managed-home-edge and browser-profile-edge directories. Daily browser data is
 not accessed, copied or attached. A new launch resolves the browser again; a

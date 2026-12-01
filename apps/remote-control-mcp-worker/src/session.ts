@@ -370,6 +370,7 @@ export async function acceptAuthenticatedSocket(
   return new Response(null, { status: 101, webSocket: client, headers: {
     "sec-websocket-protocol": "rc-v2",
     "x-rca-builtin-mcp": "curated-unattended",
+    "x-rca-managed-browser": "1",
   } });
 }
 

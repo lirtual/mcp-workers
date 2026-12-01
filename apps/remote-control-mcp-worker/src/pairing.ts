@@ -364,10 +364,13 @@ export class OwnerCoordinator {
     if (!active) return Response.json({ error: "offline" }, { status: 503 });
     if (["mcp_start","mcp_call","mcp_result"].includes(arg.tool)) {
       const metadata = active.deserializeAttachment() as { device_info_reported?: boolean; connected_at?: number };
+      const protocol = device?.device_info?.builtin_mcp_protocol;
+      // Only the negotiated managed contract may start/call an instance.
+      // Retain legacy result reads: they never dispatch a browser effect.
+      const compatible = protocol === "curated-managed" ||
+        (arg.tool === "mcp_result" && (protocol === "curated" || protocol === "curated-unattended"));
       if (metadata.device_info_reported !== true || !Number.isSafeInteger(metadata.connected_at) ||
-          metadata.connected_at !== device?.last_connected_at ||
-          (device?.device_info?.builtin_mcp_protocol !== "curated-unattended" &&
-           (arg.tool === "mcp_start" || device?.device_info?.builtin_mcp_protocol !== "curated"))) {
+          metadata.connected_at !== device?.last_connected_at || !compatible) {
         return Response.json({error:"unsupported_agent"}, {status:503});
       }
     }

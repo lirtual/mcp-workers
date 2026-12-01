@@ -49,6 +49,7 @@ pub enum InstallError {
     ProbeStage {
         stage: &'static str,
         reason: &'static str,
+        incompatible: bool,
     },
     #[error(
         "{phase} failed ({reason}, exit code {exit_code:?}); inspect managed session {session_id}"
@@ -1197,14 +1198,35 @@ fn visible_window_station() -> bool {
     }
 }
 // Resolve only an installed supported browser, never a daily profile.
-#[cfg(any(windows, test))]
 fn select_browser(
     association: Option<&str>,
     installed: impl Fn(BrowserKind) -> Option<PathBuf>,
 ) -> Result<ManagedBrowser> {
     let default = match association {
-        Some(value) if value.eq_ignore_ascii_case("ChromeHTML") => Some(BrowserKind::Chrome),
-        Some(value) if value.eq_ignore_ascii_case("MSEdgeHTM") => Some(BrowserKind::Edge),
+        Some(value)
+            if [
+                "ChromeHTML",
+                "google-chrome.desktop",
+                "google-chrome-stable.desktop",
+                "com.google.Chrome",
+            ]
+            .iter()
+            .any(|id| value.eq_ignore_ascii_case(id)) =>
+        {
+            Some(BrowserKind::Chrome)
+        }
+        Some(value)
+            if [
+                "MSEdgeHTM",
+                "microsoft-edge.desktop",
+                "microsoft-edge-stable.desktop",
+                "com.microsoft.edgemac",
+            ]
+            .iter()
+            .any(|id| value.eq_ignore_ascii_case(id)) =>
+        {
+            Some(BrowserKind::Edge)
+        }
         _ => None,
     };
     let resolve = |kind| {
@@ -1277,6 +1299,125 @@ fn windows_executable(kind: BrowserKind) -> Option<PathBuf> {
     .find(|path| path.is_absolute() && path.is_file())
 }
 
+#[cfg(unix)]
+fn browser_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.is_absolute()
+        && fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(target_os = "linux")]
+fn platform_default_browser() -> Option<String> {
+    // Query the current user's desktop association; never execute an Exec
+    // field from a desktop file or run a browser to discover its identity.
+    let output = std::process::Command::new("/usr/bin/timeout")
+        .args([
+            "2s",
+            "/usr/bin/xdg-mime",
+            "query",
+            "default",
+            "x-scheme-handler/https",
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() || output.stdout.len() > 1024 {
+        return None;
+    }
+    Some(String::from_utf8(output.stdout).ok()?.trim().to_owned())
+}
+
+#[cfg(target_os = "linux")]
+fn platform_executable(kind: BrowserKind) -> Option<PathBuf> {
+    let candidates: &[&str] = match kind {
+        BrowserKind::Chrome => &[
+            "/usr/bin/google-chrome-stable",
+            "/usr/bin/google-chrome",
+            "/opt/google/chrome/chrome",
+        ],
+        BrowserKind::Edge => &[
+            "/usr/bin/microsoft-edge-stable",
+            "/usr/bin/microsoft-edge",
+            "/opt/microsoft/msedge/msedge",
+        ],
+    };
+    candidates
+        .iter()
+        .map(PathBuf::from)
+        .find(|path| browser_executable(path))
+}
+
+#[cfg(target_os = "macos")]
+fn platform_default_browser() -> Option<String> {
+    use std::ffi::{c_char, c_void};
+    type CFString = *const c_void;
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFStringCreateWithCString(
+            allocator: *const c_void,
+            bytes: *const c_char,
+            encoding: u32,
+        ) -> CFString;
+        fn CFStringGetCString(
+            value: CFString,
+            buffer: *mut c_char,
+            size: isize,
+            encoding: u32,
+        ) -> u8;
+        fn CFRelease(value: *const c_void);
+    }
+    #[link(name = "CoreServices", kind = "framework")]
+    extern "C" {
+        fn LSCopyDefaultHandlerForURLScheme(scheme: CFString) -> CFString;
+    }
+    const UTF8: u32 = 0x08000100;
+    unsafe {
+        let scheme = CFStringCreateWithCString(std::ptr::null(), c"https".as_ptr(), UTF8);
+        if scheme.is_null() {
+            return None;
+        }
+        let handler = LSCopyDefaultHandlerForURLScheme(scheme);
+        CFRelease(scheme);
+        if handler.is_null() {
+            return None;
+        }
+        let mut buffer = [0 as c_char; 1024];
+        let ok = CFStringGetCString(handler, buffer.as_mut_ptr(), buffer.len() as isize, UTF8);
+        CFRelease(handler);
+        if ok == 0 {
+            return None;
+        }
+        std::ffi::CStr::from_ptr(buffer.as_ptr())
+            .to_str()
+            .ok()
+            .map(str::to_owned)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn platform_executable(kind: BrowserKind) -> Option<PathBuf> {
+    let relative = match kind {
+        BrowserKind::Chrome => "Google Chrome.app/Contents/MacOS/Google Chrome",
+        BrowserKind::Edge => "Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    };
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .map(|home| home.join("Applications"))
+        .into_iter()
+        .chain([PathBuf::from("/Applications")])
+        .map(|base| base.join(relative))
+        .find(|path| browser_executable(path))
+}
+
+#[cfg(windows)]
+fn platform_default_browser() -> Option<String> {
+    default_https_prog_id().ok()
+}
+#[cfg(windows)]
+fn platform_executable(kind: BrowserKind) -> Option<PathBuf> {
+    windows_executable(kind)
+}
+
 /// Resolve once per new instance; installation fallback retains this target.
 #[derive(Clone)]
 pub(crate) struct LaunchSelection {
@@ -1285,14 +1426,8 @@ pub(crate) struct LaunchSelection {
 impl LaunchSelection {
     pub(crate) fn resolve(id: &str) -> Result<Self> {
         curated(id).ok_or(InstallError::NotEnabled)?;
-        #[cfg(windows)]
-        let browser = {
-            let association = default_https_prog_id().ok();
-            Some(select_browser(association.as_deref(), windows_executable)?)
-        };
-        // Preserve the upstream installed Chrome resolution on non-Windows.
-        #[cfg(not(windows))]
-        let browser = None;
+        let association = platform_default_browser();
+        let browser = Some(select_browser(association.as_deref(), platform_executable)?);
         Ok(Self { browser })
     }
     fn config(&self, id: &str) -> Result<Config<'_>> {
@@ -1326,6 +1461,22 @@ fn launch(dir: &Path, config: Config, slot: &Slot, probe: bool) -> Result<String
     if !probe && !visible_window_station() {
         args.push("--headless".into());
     }
+    let home = browser_launch_args(dir, config, probe, probe_home, &mut args)?;
+    command(
+        &slot.runtime.node,
+        &args,
+        &home,
+        &base,
+        ChildHome::BrowserPrivate,
+    )
+}
+fn browser_launch_args(
+    dir: &Path,
+    config: Config,
+    probe: bool,
+    probe_home: PathBuf,
+    args: &mut Vec<String>,
+) -> Result<PathBuf> {
     if let Some(browser) = config.browser {
         if !browser.executable.is_file() {
             return Err(InstallError::ManagedBrowser(
@@ -1336,7 +1487,7 @@ fn launch(dir: &Path, config: Config, slot: &Slot, probe: bool) -> Result<String
         args.push(text(&browser.executable)?.to_owned());
     }
     // Probe uses an isolated profile and never loads managed browser data.
-    let home = if probe {
+    Ok(if probe {
         probe_home
     } else {
         let kind = config
@@ -1350,15 +1501,9 @@ fn launch(dir: &Path, config: Config, slot: &Slot, probe: bool) -> Result<String
         args.push("--userDataDir".into());
         args.push(text(&profile)?.to_owned());
         home
-    };
-    command(
-        &slot.runtime.node,
-        &args,
-        &home,
-        &base,
-        ChildHome::BrowserPrivate,
-    )
+    })
 }
+
 // Retain only the most recent failed exchange, in the existing private
 // per-MCP directory. Never return raw stderr through receipts or tool results.
 pub(crate) fn record_protocol_failure(
@@ -1399,6 +1544,15 @@ pub(crate) fn record_installed_failure(
 
 // Installation preparation holds the existing installation lock. Promote
 // the exact selected slot only after the original full probe has succeeded.
+fn reject_slot(dir: &Path, slot: &mut Slot) -> Result<()> {
+    if slot.browser_probe_pending {
+        fs::remove_file(slot.pending_marker(dir)).map_err(|_| InstallError::State)?;
+        slot.browser_probe_pending = false;
+    }
+    slot.incompatible = true;
+    Ok(())
+}
+
 fn ensure_browser_probe(
     dir: &Path,
     config: Config,
@@ -1410,9 +1564,18 @@ fn ensure_browser_probe(
     if !slot.browser_probe_pending && config.browser.is_none() {
         return Ok(());
     }
-    verify()?;
-    if !slot.browser_probe_pending {
-        return Ok(());
+    let result = verify();
+    // A cached slot now also goes through the isolated probe. Preserve the
+    // former startup rule: only proven protocol incompatibility fences it.
+    let reject = matches!(
+        result,
+        Err(InstallError::ProbeStage {
+            incompatible: true,
+            ..
+        })
+    );
+    if !reject && (result.is_err() || !slot.browser_probe_pending) {
+        return result;
     }
     let path = dir.join("active.json");
     let mut record = read_installed(dir)?.ok_or(InstallError::State)?;
@@ -1422,9 +1585,15 @@ fn ensure_browser_probe(
         .ok_or(InstallError::State)?;
     if selected.version != slot.version
         || selected.integrity != slot.integrity
-        || !selected.browser_probe_pending
+        || selected.browser_probe_pending != slot.browser_probe_pending
+        || selected.rejected()
     {
         return Err(InstallError::State);
+    }
+    if reject {
+        reject_slot(dir, selected)?;
+        write_record(&path, &record)?;
+        return result;
     }
     // Clear the marker before publishing the full-probe state. Interruption
     // can reject this slot but cannot admit it without a full probe.
@@ -1446,12 +1615,14 @@ fn probe_catalog<R: io::BufRead, W: Write>(
         InstallError::ProbeStage {
             stage: "tool discovery",
             reason: error.safe_summary(),
+            incompatible: matches!(error, crate::mcp_client::Error::Incompatible),
         }
     })?;
     if !tools.iter().any(|t| t["name"] == config.probe_tool) {
         return Err(InstallError::ProbeStage {
             stage: "tool discovery",
             reason: "required probe tool not present",
+            incompatible: true,
         });
     }
     // Initialization and discovery do not establish browser launch.
@@ -1463,6 +1634,7 @@ fn probe_catalog<R: io::BufRead, W: Write>(
             InstallError::ProbeStage {
                 stage: "read-only probe",
                 reason: error.safe_summary(),
+                incompatible: false,
             }
         })?;
     if reply["isError"] == true {
@@ -1471,6 +1643,7 @@ fn probe_catalog<R: io::BufRead, W: Write>(
         return Err(InstallError::ProbeStage {
             stage: "read-only probe",
             reason: "upstream tool reported failure",
+            incompatible: false,
         });
     }
     active(check)
@@ -1500,6 +1673,7 @@ fn probe(
                 InstallError::ProbeStage {
                     stage: "initialization",
                     reason: error.safe_summary(),
+                    incompatible: matches!(error, crate::mcp_client::Error::Incompatible),
                 }
             })?;
         probe_catalog(config, &mut client, check)
@@ -1616,12 +1790,7 @@ pub(crate) fn startup_fallback(
         return Ok(false);
     }
     if incompatible {
-        if record.current.browser_probe_pending {
-            fs::remove_file(record.current.pending_marker(&dir))
-                .map_err(|_| InstallError::State)?;
-            record.current.browser_probe_pending = false;
-        }
-        record.current.incompatible = true;
+        reject_slot(&dir, &mut record.current)?;
         write_record(&path, &record)?;
     }
     Ok(record
@@ -1904,6 +2073,14 @@ mod tests {
         let path = root.join("active.json");
         private_directory(&root.join(&slot.directory)).unwrap();
         ensure_browser_probe(&root, CHROME, &slot, || panic!("legacy slot reprobed")).unwrap();
+        let browser = ManagedBrowser {
+            kind: BrowserKind::Edge,
+            executable: root.join("edge"),
+        };
+        let mut selected = CHROME;
+        selected.browser = Some(&browser);
+        assert!(ensure_browser_probe(&root, selected, &slot, || Err(InstallError::Probe)).is_err());
+        ensure_browser_probe(&root, selected, &slot, || Ok(())).unwrap();
         let full = slot.clone();
         slot.directory = random_name("package-").unwrap();
         private_directory(&root.join(&slot.directory)).unwrap();
@@ -1992,6 +2169,26 @@ mod tests {
         let first = select_browser(Some("MSEdgeHTM"), installed).unwrap();
         assert_eq!(first.kind, BrowserKind::Edge);
         assert_eq!(first.executable, edge);
+        for association in [
+            "microsoft-edge.desktop",
+            "microsoft-edge-stable.desktop",
+            "com.microsoft.edgemac",
+        ] {
+            assert_eq!(
+                select_browser(Some(association), installed).unwrap().kind,
+                BrowserKind::Edge
+            );
+        }
+        for association in [
+            "google-chrome.desktop",
+            "google-chrome-stable.desktop",
+            "com.google.Chrome",
+        ] {
+            assert_eq!(
+                select_browser(Some(association), installed).unwrap().kind,
+                BrowserKind::Chrome
+            );
+        }
         let next = select_browser(Some("ChromeHTML"), installed).unwrap();
         assert_eq!(next.kind, BrowserKind::Chrome);
         assert_eq!(
@@ -2014,6 +2211,77 @@ mod tests {
         );
         fs::remove_file(&edge).unwrap();
         assert!(select_browser(None, installed).is_err());
+    }
+
+    #[test]
+    fn managed_launch_and_isolated_probe_use_distinct_private_directories() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        #[cfg(windows)]
+        crate::seal_new_windows_private_directory(&root).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let executable = root.join("browser");
+        fs::write(&executable, "").unwrap();
+        let probe_home = root.join("probe-home");
+        private_directory(&probe_home).unwrap();
+        let chrome = ManagedBrowser {
+            kind: BrowserKind::Chrome,
+            executable: executable.clone(),
+        };
+        let edge = ManagedBrowser {
+            kind: BrowserKind::Edge,
+            executable: executable.clone(),
+        };
+        let mut config = CHROME;
+        config.browser = Some(&chrome);
+        let mut args = vec![];
+        let home =
+            browser_launch_args(&root, config, false, probe_home.clone(), &mut args).unwrap();
+        assert_eq!(home, root.join("managed-home"));
+        assert_eq!(
+            args,
+            vec![
+                "--executablePath",
+                text(&executable).unwrap(),
+                "--userDataDir",
+                text(&root.join("browser-profile")).unwrap()
+            ]
+        );
+        let sentinel = root.join("browser-profile").join("synthetic-session");
+        fs::write(&sentinel, "preserve").unwrap();
+        config.browser = Some(&edge);
+        let mut probe_args = ISOLATED.iter().map(|s| s.to_string()).collect();
+        assert_eq!(
+            browser_launch_args(&root, config, true, probe_home.clone(), &mut probe_args).unwrap(),
+            probe_home
+        );
+        assert!(probe_args.contains(&"--isolated".into()));
+        assert!(!probe_args
+            .iter()
+            .any(|arg| arg == "--userDataDir" || arg == "--autoConnect"));
+        assert!(!root.join("browser-profile-edge").exists());
+        let mut args = vec![];
+        let edge_home =
+            browser_launch_args(&root, config, false, probe_home.clone(), &mut args).unwrap();
+        assert_eq!(edge_home, root.join("managed-home-edge"));
+        assert_eq!(
+            args.last().unwrap(),
+            text(&root.join("browser-profile-edge")).unwrap()
+        );
+        assert_eq!(fs::read_to_string(&sentinel).unwrap(), "preserve");
+        config.browser = Some(&chrome);
+        let mut args = vec![];
+        assert_eq!(
+            browser_launch_args(&root, config, false, probe_home.clone(), &mut args).unwrap(),
+            home
+        );
+        assert_eq!(fs::read_to_string(&sentinel).unwrap(), "preserve");
+        fs::remove_file(executable).unwrap();
+        assert!(browser_launch_args(&root, config, false, probe_home, &mut vec![]).is_err());
     }
 
     #[cfg(windows)]
