@@ -489,6 +489,7 @@ test("#1018/#1039 actual Worker browser authorization preserves enrollment and c
     target:{kind:"task_process",session_id:crypto.randomUUID(),name:"SYNTHETIC_INPUT"},
   });
   assert.ok(request);
+  f.rows.set("session:epoch:"+deviceId,"fixture-epoch");
   const input=await createSecureInputRecord(f.store as never,request,"user_fixture",{
     device_id:deviceId,epoch:"fixture-epoch",grant_type:"permanent",
   });
@@ -498,7 +499,9 @@ test("#1018/#1039 actual Worker browser authorization preserves enrollment and c
   assert.match(inputPage.headers.get("cache-control")??"",/no-store/);
   assert.equal(inputPage.headers.get("referrer-policy"),"no-referrer");
   assert.match(inputPage.headers.get("content-security-policy")??"",/frame-ancestors 'none'/);
-  assert.equal((await post(route+"/details",{})).status,200);
+  const pendingInput=await post(route+"/details",{});
+  assert.equal(pendingInput.status,200);
+  assert.equal((await pendingInput.json() as {state:string}).state,"pending");
   const beforeCancel=f.dispatches();
   assert.equal((await post(route+"/cancel",{},await mint({sub:"user_other"}))).status,401);
   assert.equal((await post(route+"/cancel",{},token,"https://other.example")).status,403);

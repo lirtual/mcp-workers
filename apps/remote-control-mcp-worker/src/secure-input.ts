@@ -176,24 +176,36 @@ const reject = (status: number, error: string) => ({ status, body: { error } });
 const terminal = (state: SecureInputState) =>
   state === "succeeded" || state === "failed" || state === "cancelled" || state === "expired";
 
+/** A replaced or removed authenticated connection can never regain its bound epoch. */
+async function settlePending(
+  tx: Pick<SecureInputStore, "get" | "put">, current: SecureInputRecord, now: number,
+): Promise<SecureInputRecord> {
+  if (current.state !== "pending") return current;
+  let next: SecureInputRecord = current;
+  if (current.expires_at <= now) next = { ...current, state: "expired", updated_at: now };
+  else if (await tx.get<string>("session:epoch:" + current.execution.device_id) !== current.execution.epoch) {
+    next = { ...current, state: "failed", error_code: "target_changed", updated_at: now };
+  }
+  if (next !== current) await tx.put(keyFor(current.request_id), next);
+  return next;
+}
+
 export async function getSecureInputRecord(
   store: SecureInputStore, requestId: string, ownerUserId: string, now = Date.now(),
 ): Promise<{ status: number; body: SecureInputRecord | object }> {
   if (!ID.test(requestId)) return reject(400, "bad_request");
-  const current = await store.get<SecureInputRecord>(keyFor(requestId));
-  if (!current || current.owner_user_id !== ownerUserId) return reject(404, "not_found");
-  if (current.state === "pending" && current.expires_at <= now) {
-    const expired = { ...current, state: "expired" as const, updated_at: now };
-    await store.put(keyFor(requestId), expired);
-    return { status: 200, body: expired };
-  }
-  if ((current.state === "accepted" || current.state === "running") &&
-      now - current.updated_at > SECURE_INPUT_STALE_MS) {
-    const unknown = { ...current, state: "unknown" as const, error_code: "execution_interrupted", updated_at: now };
-    await store.put(keyFor(requestId), unknown);
-    return { status: 200, body: unknown };
-  }
-  return { status: 200, body: current };
+  return store.transaction(async tx => {
+    const stored = await tx.get<SecureInputRecord>(keyFor(requestId));
+    if (!stored || stored.owner_user_id !== ownerUserId) return reject(404, "not_found");
+    const current = await settlePending(tx, stored, now);
+    if ((current.state === "accepted" || current.state === "running") &&
+        now - current.updated_at > SECURE_INPUT_STALE_MS) {
+      const unknown = { ...current, state: "unknown" as const, error_code: "execution_interrupted", updated_at: now };
+      await tx.put(keyFor(requestId), unknown);
+      return { status: 200, body: unknown };
+    }
+    return { status: 200, body: current };
+  });
 }
 
 export async function cancelSecureInputRecord(
@@ -222,14 +234,16 @@ export async function consumeSecureInputRecord(
   return store.transaction(async tx => {
     const current = await tx.get<SecureInputRecord>(keyFor(requestId));
     if (!current || current.owner_user_id !== ownerUserId) return reject(404, "not_found");
+    if (current.state === "failed" && current.error_code === "target_changed" && current.consumed_at === undefined) {
+      return reject(409, "target_changed");
+    }
     if (current.state !== "pending") return reject(409, "already_consumed");
     if (!confirmation.target_confirmed || (current.is_production && !confirmation.production_authorized)) {
       return reject(403, current.is_production ? "production_authorization_required" : "target_confirmation_required");
     }
-    if (current.expires_at <= now) {
-      await tx.put(keyFor(requestId), { ...current, state: "expired", updated_at: now });
-      return reject(410, "expired");
-    }
+    const settled = await settlePending(tx, current, now);
+    if (settled.state === "expired") return reject(410, "expired");
+    if (settled.state === "failed") return reject(409, "target_changed");
     const consumed: SecureInputRecord = {
       ...current, state: "unknown", consumed_at: now, updated_at: now,
       ...(current.is_production ? { production_authorized_at: now } : {}),

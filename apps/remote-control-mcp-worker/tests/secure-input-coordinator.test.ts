@@ -156,4 +156,21 @@ test("secure task input requires the same live Workflow physical Attempt at crea
   assert.equal(viewed.execution.session_attempt_id, attempt);
   assert.equal((await submit(requestId)).status, 409);
   assert.equal(dispatchCount(), 1, "consumed request cannot send twice");
+
+  const viewedStale = await create();
+  const submittedStale = await create();
+  rows.set("session:epoch:" + id, "replacement-epoch");
+  const stale = await (await post("status", {request_id: viewedStale})).json() as {state: string; error_code?: string; consumed_at?: number};
+  assert.equal(stale.state, "failed");
+  assert.equal(stale.error_code, "target_changed");
+  assert.equal(stale.consumed_at, undefined);
+  const rejected = await submit(submittedStale);
+  assert.equal(rejected.status, 409);
+  assert.deepEqual(await rejected.json(), {error: "target_changed"});
+  const rejectedState = await (await post("status", {request_id: submittedStale})).json() as {state: string; error_code?: string; consumed_at?: number};
+  assert.equal(rejectedState.state, "failed");
+  assert.equal(rejectedState.error_code, "target_changed");
+  assert.equal(rejectedState.consumed_at, undefined);
+  assert.equal((await submit(viewedStale)).status, 409);
+  assert.equal(dispatchCount(), 1, "a replaced connection cannot consume or dispatch stale requests");
 });
