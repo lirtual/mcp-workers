@@ -51,7 +51,7 @@ export async function issueOwnerIntentChallenge(store: Store, input: unknown, id
     crypto.getRandomValues(bytes);
     const nonce = btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
     const rec: Challenge = { nonce, action: "secure_input", request_id: request.request_id,
-      target_binding: request.target_binding, generation: gen(owner), expires_at: Date.now() + 60_000 };
+      target_binding: request.target_binding, generation: gen(owner), expires_at: request.expires_at };
     await store.put(keyFor(owner.device_id), rec);
     return { status: 200, body: {
       action: rec.action, device_id: owner.device_id, request_id: request.request_id,

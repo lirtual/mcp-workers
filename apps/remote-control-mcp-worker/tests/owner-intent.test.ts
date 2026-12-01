@@ -4,7 +4,7 @@ import {randomUUID,createPrivateKey,sign} from 'node:crypto';
 import {newEnrollment} from './fixtures/device-protocol.ts';
 import {signedSessionProof} from './fixtures/device-protocol.ts';
 import {ownerIntentTranscript,secureInputOwnerIntentTranscript,issueOwnerIntentChallenge,commitOwnerIntent} from '../src/owner-intent.ts';
-import {createSecureInputRecord,parseSecureInputRequest} from '../src/secure-input.ts';
+import {cancelSecureInputRecord,createSecureInputRecord,parseSecureInputRequest} from '../src/secure-input.ts';
 import {issueSessionChallenge,authorizeSocketSession,deviceIsAuthorized,listLiveGrants,listApprovedDevices} from '../src/session.ts';
 const DAY=86_400_000;
 test('signed local Stop fences old WSS, duplicate Stop cannot renew, owner Resume grants fresh epoch only',async()=>{
@@ -21,7 +21,8 @@ test('signed local Stop fences old WSS, duplicate Stop cannot renew, owner Resum
   const intent=async(action:'stop'|'resume')=>{
    const challenge=await issueOwnerIntentChallenge(store as never,{action,device_id:id});
    assert.equal(challenge.status,200);
-   const c=challenge.body as {nonce:string;generation:number};
+   const c=challenge.body as {nonce:string;generation:number;expires_at:number};
+   assert.equal(c.expires_at,now+60_000);
    const signature=Buffer.from(sign(null,Buffer.from(ownerIntentTranscript(action,id,c.nonce,c.generation,material.request.public_key)),
     createPrivateKey(material.privateKeyPem))).toString('base64url');
    const body={action,device_id:id,nonce:c.nonce,generation:c.generation,proof:signature};
@@ -93,7 +94,8 @@ test('secure input Owner Intent binds the exact request and atomically consumes 
    action:'secure_input',device_id:ownerId,request_id:record.request_id,
   });
   assert.equal(challenge.status,200);
-  const c=challenge.body as {nonce:string;generation:number;target_binding:string};
+  const c=challenge.body as {nonce:string;generation:number;target_binding:string;expires_at:number};
+  assert.equal(c.expires_at,record.expires_at);
   const proof=Buffer.from(sign(null,Buffer.from(secureInputOwnerIntentTranscript(
    record.request_id,ownerId,c.generation,c.target_binding,c.nonce,true,true,owner.public_key,
   )),createPrivateKey(material.privateKeyPem))).toString('base64url');
@@ -105,6 +107,7 @@ test('secure input Owner Intent binds the exact request and atomically consumes 
   const denied=await commitOwnerIntent(store as never,{...input,production_authorized:false,proof:nonProductionProof});
   assert.equal(denied.status,401);
   assert.equal((rows.get('secure-input:'+record.request_id) as {state:string}).state,'pending');
+  now+=29*60_000;
   const committed=await commitOwnerIntent(store as never,input);
   assert.equal(committed.status,200);
   assert.deepEqual(committed.body,{status:'unknown',request_id:record.request_id});
@@ -119,7 +122,8 @@ test('secure input Owner Intent binds the exact request and atomically consumes 
  }finally{Date.now=initial;}
 });
 
-test('secure input intent refuses a changed target epoch before consuming the request',async()=>{
+for(const invalidation of ['expired','cancelled','owner revoked','owner generation changed','target revoked','target epoch changed','superseded nonce','earlier grant expired','legacy request expired'] as const){
+test('secure input intent refuses '+invalidation+' before consuming the request',async()=>{
  const initial=Date.now,ownerId=randomUUID(),targetId=randomUUID(),material=newEnrollment('secure-input-owner');
  let now=1_820_000_000_000;Date.now=()=>now;
  try{
@@ -129,7 +133,11 @@ test('secure input intent refuses a changed target epoch before consuming the re
   const target={device_id:targetId,name:'target',revoked:false,grant_type:'permanent' as const,
    approved_at:now,public_key:newEnrollment('secure-input-target').request.public_key,
    fingerprint:'t'.repeat(24),last_verified_online_at:now,idle_window_ms:14*DAY};
-  const rows=new Map<string,unknown>([['device:'+ownerId,owner],['device:'+targetId,target],
+  const sessionGrant=invalidation==='earlier grant expired'?{
+   grant_type:'session' as const,expires_at:now+12*60_000,session_attempt_id:randomUUID(),
+   session_run_id:123,session_run_attempt:1,session_workflow_name:'ubuntu' as const,
+  }:undefined;
+  const rows=new Map<string,unknown>([['device:'+ownerId,owner],['device:'+targetId,{...target,...sessionGrant}],
    ['session:epoch:'+targetId,'target-epoch-1']]);
   const storage={get:async<T>(k:string)=>rows.get(k) as T,
    put:async(k:string,v:unknown)=>{rows.set(k,v)},delete:async(k:string)=>rows.delete(k),
@@ -139,19 +147,37 @@ test('secure input intent refuses a changed target epoch before consuming the re
    target:{kind:'task_process',session_id:targetId,name:'DEPLOY_TOKEN'}});
   assert.ok(parsed);
   const record=await createSecureInputRecord(store as never,parsed,'user_owner',{
-   device_id:targetId,epoch:'target-epoch-1',grant_type:'permanent',
+   device_id:targetId,epoch:'target-epoch-1',grant_type:'permanent',...sessionGrant,
   },undefined,now);
+  // Represent an existing request persisted under the former five-minute rule.
+  if(invalidation==='legacy request expired'){
+   record.expires_at=now+5*60_000;
+   rows.set('secure-input:'+record.request_id,record);
+  }
+  // A late challenge may never renew the original deadline.
+  now+=(invalidation==='legacy request expired'?4:10)*60_000;
   const challenge=await issueOwnerIntentChallenge(store as never,{action:'secure_input',device_id:ownerId,request_id:record.request_id});
   assert.equal(challenge.status,200);
-  const c=challenge.body as {nonce:string;generation:number;target_binding:string};
+  const c=challenge.body as {nonce:string;generation:number;target_binding:string;expires_at:number};
   const proof=Buffer.from(sign(null,Buffer.from(secureInputOwnerIntentTranscript(
    record.request_id,ownerId,c.generation,c.target_binding,c.nonce,true,true,owner.public_key,
   )),createPrivateKey(material.privateKeyPem))).toString('base64url');
-  rows.set('session:epoch:'+targetId,'target-epoch-2');
+  assert.equal(c.expires_at,record.expires_at);
+  switch(invalidation){
+   case 'expired': case 'earlier grant expired': case 'legacy request expired': now=record.expires_at;break;
+   case 'cancelled': assert.equal((await cancelSecureInputRecord(store as never,record.request_id,'user_owner',now)).status,200);break;
+   case 'owner revoked': rows.set('device:'+ownerId,{...owner,revoked:true});break;
+   case 'owner generation changed': rows.set('device:'+ownerId,{...owner,owner_generation:1});break;
+   case 'target revoked': rows.set('device:'+targetId,{...target,revoked:true});break;
+   case 'target epoch changed': rows.set('session:epoch:'+targetId,'target-epoch-2');break;
+   case 'superseded nonce': assert.equal((await issueOwnerIntentChallenge(store as never,{action:'secure_input',device_id:ownerId,request_id:record.request_id})).status,200);break;
+  }
   const result=await commitOwnerIntent(store as never,{action:'secure_input',device_id:ownerId,
    request_id:record.request_id,nonce:c.nonce,generation:c.generation,
    target_confirmed:true,production_authorized:true,proof,secret:'value'});
-  assert.equal(result.status,409);
-  assert.equal((rows.get('secure-input:'+record.request_id) as {state:string}).state,'pending');
+  assert.equal(result.status,['target revoked','target epoch changed'].includes(invalidation)?409:401);
+  assert.equal(result.secureInput,undefined);
+  assert.equal((rows.get('secure-input:'+record.request_id) as {state:string}).state,invalidation==='cancelled'?'cancelled':'pending');
  }finally{Date.now=initial;}
 });
+}
