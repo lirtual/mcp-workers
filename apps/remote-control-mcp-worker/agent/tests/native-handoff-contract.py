@@ -178,6 +178,26 @@ def verify_missing_pair_origin():
                 assert manager.pair(Path("/unused"), runtime, args) == 1
             assert usage in err.getvalue(), err.getvalue()
     assert not runtime.mock_calls
+    # Explicit pair intent proceeds to the existing signed grant path without
+    # a second local confirmation, but still requires a real terminal.
+    runtime.account_home.return_value = Path("/unused")
+    runtime.native_pair_or_install.return_value = {"status": "active"}
+    with (patch.object(manager, "installed_endpoint", return_value=ENDPOINT),
+          patch.object(sys.stdin, "isatty", return_value=True),
+          patch.object(sys.stdout, "isatty", return_value=True),
+          patch.object(bootstrap.os, "geteuid", return_value=1000),
+          patch("builtins.input", side_effect=AssertionError("explicit pair must not prompt again"))):
+        assert manager.pair(Path("/unused"), runtime, []) == 0
+    runtime.native_pair_or_install.assert_called_once_with(Path("/unused"), Path("/unused"), ENDPOINT,
+                                                          root_authorized=False)
+    runtime.confirm_owner.assert_not_called()
+    with patch.object(sys.stdin, "isatty", return_value=False):
+        try:
+            manager.pair(Path("/unused"), runtime, [])
+            raise AssertionError("Noninteractive pair must refuse")
+        except ValueError as error:
+            assert "real local terminal" in str(error)
+    assert runtime.native_pair_or_install.call_count == 1
     print("MISSING_PAIR_ORIGIN_CONTRACT_PASS")
 
 
@@ -188,7 +208,7 @@ def verify_temporary_install():
         calls = []
         with (patch.object(bootstrap.sys.stdin, "isatty", return_value=True),
               patch.object(bootstrap.sys.stdout, "isatty", return_value=True),
-              patch("builtins.input", return_value="y"),
+              patch("builtins.input", side_effect=AssertionError("temporary command must not prompt again")),
               patch.object(bootstrap, "native_pair_local", side_effect=lambda *a, **kw: calls.append((a,kw)))):
             # Worker origins must not be checked against GitHub download hosts.
             assert bootstrap.native_temporary(home,new,ENDPOINT,"test",

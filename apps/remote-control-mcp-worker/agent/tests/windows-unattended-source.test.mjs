@@ -17,7 +17,7 @@ test("unattended Windows opt-in is limited to a running, already-paired owner ta
     "-not $alreadyPaired -or -not $task",
     "$task.State -ne 'Running'",
     ".owner-stopped",
-    "-not $detachedUpgrade -and -not (Confirm-Upgrade",
+    "-not $detachedUpgrade -and -not $UpdateOnly -and -not (Confirm-Upgrade",
     "Local switch returned; independent signed-WSS verification required.",
     "if ($detachedUpgrade -and $StageOnly)",
     "https://api.github.com/repos/lirtual/mcp-workers/releases/latest",
@@ -101,4 +101,15 @@ test("attended Windows installer identifies the verified package manager without
   assert.ok(complete.includes('if (-not $detachedUpgrade) {\n    Write-Host "Local manager for this verified package: $managerCommand --help'));
   assert.ok(complete.includes('$managerCommand update --auto off'));
   assert.ok(complete.includes('$managerCommand status'));
+});
+
+
+test("explicit Windows update and uninstall do not require a second confirmation",()=>{
+  const task=readFileSync(fileURLToPath(new URL("../scripts/windows-user-task.ps1",import.meta.url)),"utf8");
+  assert.match(text,/if \(-not \$StageOnly -and -not \$detachedUpgrade -and -not \$UpdateOnly -and -not \(Confirm-Upgrade \$Host.UI\)\)/);
+  const uninstall=task.slice(task.indexOf("if ($Action -eq 'Uninstall')"),task.indexOf("if ($Action -eq 'Uninstall')")+5000);
+  assert.ok(uninstall.includes("[Console]::IsInputRedirected"));
+  assert.ok(uninstall.includes("Assert-UninstallAvailable"));
+  assert.ok(uninstall.includes("Installed inventory changed"));
+  assert.doesNotMatch(uninstall,/Read-Host|\[y\/N\]/);
 });

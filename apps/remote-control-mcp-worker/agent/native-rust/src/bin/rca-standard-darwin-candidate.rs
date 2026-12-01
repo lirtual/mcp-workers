@@ -853,11 +853,11 @@ mod darwin {
         let client = rca_native_agent::device_pairing::PairingClient::new(&current.endpoint)
             .map_err(|_| ())?;
         let prompt = if action == "start" {
-            "Resume the previously stopped LaunchAgent?"
+            "Resume the previously stopped LaunchAgent."
         } else {
-            "Intentionally stop this user LaunchAgent?"
+            "Stop this user LaunchAgent."
         };
-        owner_confirm(prompt)?;
+        attended_action(prompt)?;
         let rechecked = installed(&home, &base)?;
         if rechecked.executable != current.executable
             || rechecked.endpoint != current.endpoint
@@ -975,6 +975,17 @@ mod darwin {
             .map_err(|_| ())
     }
 
+    // Explicit local commands already express the operation intent. Keep the
+    // existing real-terminal boundary and show the effect without asking again.
+    fn attended_action(notice: &str) -> Result<(), ()> {
+        use std::io::IsTerminal;
+        if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+            return Err(());
+        }
+        println!("{notice}");
+        Ok(())
+    }
+
     fn owner_confirm(prompt: &str) -> Result<(), ()> {
         rca_native_agent::owner_prompt::confirm(&format!("{prompt} Confirm"))
             .map_err(|_| ())?
@@ -1027,8 +1038,8 @@ mod darwin {
         } else {
             ""
         };
-        owner_confirm(&format!(
-            "Install {version} as this user's login LaunchAgent?{notice}"
+        attended_action(&format!(
+            "Install {version} as this user's login LaunchAgent.{notice}"
         ))?;
         let home = fs::canonicalize(home()?).map_err(|_| ())?;
         unsafe {
@@ -1231,7 +1242,7 @@ mod darwin {
         if !connection_evidence(&current, &key, pid).is_some_and(|(_, _, online)| online) {
             return Err(());
         }
-        owner_confirm("Restart this Owner-ON LaunchAgent, retaining identity and receipts?")?;
+        attended_action("Restart this Owner-ON LaunchAgent, retaining identity and receipts.")?;
         if restart_binding(&home, &base, &current)? != binding
             || observe_registration(&current.executable) != Registration::Present(Some(pid))
         {
@@ -1356,12 +1367,12 @@ mod darwin {
         let outcome = evidence()?;
         let prompt = match outcome {
             (true, false) => {
-                "Retire the completed restart journal? Identity and receipts are retained."
+                "Retire the completed restart journal. Identity and receipts are retained."
             }
-            (false, true) => "Abandon the restart before dispatch and release the original Agent?",
+            (false, true) => "Abandon the restart before dispatch and release the original Agent.",
             _ => return Err(()),
         };
-        owner_confirm(prompt)?;
+        attended_action(prompt)?;
         if evidence()? != outcome {
             return Err(());
         }
@@ -1483,8 +1494,8 @@ mod darwin {
             }
         }
         if !automatic {
-            owner_confirm(&format!(
-                "Upgrade {} to {version}, retaining identity and receipts?",
+            attended_action(&format!(
+                "Upgrade {} to {version}, retaining identity and receipts.",
                 old.version
             ))?;
         }
@@ -1716,7 +1727,7 @@ mod darwin {
         let pem = read_private(&key, 8192)?.ok_or(())?;
         let id = read_private(&sidecar(&key, ".device-id"), 128)?.ok_or(())?;
         signed_session_proof(&pem, id.trim(), "ABCDEFGHIJKLMNOPQRSTUVWX").map_err(|_| ())?;
-        owner_confirm(&format!("Uninstall {} reviewed version(s)? Identity, receipts and cloud authorization are retained.",roots.len()))?;
+        attended_action(&format!("Uninstall {} reviewed version(s). Identity, receipts and cloud authorization are retained.",roots.len()))?;
         let unchanged = || -> Result<(), ()> {
             if read_private(&plist, 65536)?.as_deref() != Some(previous.as_str())
                 || read_executable(&cli)?.as_deref() != Some(launcher.as_str())
@@ -1964,17 +1975,17 @@ mod darwin {
         let outcome = observe()?;
         let prompt = match outcome {
             UninstallRecovery::RetainOnline | UninstallRecovery::RetainStopped => {
-                "Abandon the interrupted uninstall and retain the original installation?"
+                "Abandon the interrupted uninstall and retain the original installation."
             }
             UninstallRecovery::Restore => {
-                "Abandon the interrupted uninstall and restore the original Owner-ON service?"
+                "Abandon the interrupted uninstall and restore the original Owner-ON service."
             }
             UninstallRecovery::Unknown => {
                 eprintln!("Partial or unconfirmed uninstall; journal retained.");
                 return Err(());
             }
         };
-        owner_confirm(prompt)?;
+        attended_action(prompt)?;
         if observe()? != outcome {
             return Err(());
         }
@@ -2091,7 +2102,7 @@ mod darwin {
         };
         let configuration = read_private(&plist, 65536)?;
         if can_abandon(configuration.as_deref())? {
-            owner_confirm("Abandon the interrupted initial installation? Identity and package retained; rerun the installer.")?;
+            attended_action("Abandon the interrupted initial installation. Identity and package retained; rerun the installer.")?;
             if !can_abandon(configuration.as_deref())? {
                 return Err(());
             }
@@ -2217,7 +2228,7 @@ mod darwin {
             }
             let old = previous.as_ref().ok_or(())?;
             let old_raw = record.previous.as_deref().ok_or(())?;
-            owner_confirm("Restore the original version after the interrupted online switch?")?;
+            attended_action("Restore the original version after the interrupted online switch.")?;
             unregister_owned(
                 || observe_registration(&next.executable),
                 || false,
@@ -2244,7 +2255,7 @@ mod darwin {
             }
             restored = true;
         } else {
-            owner_confirm("Reconcile the proven service configuration and local command?")?;
+            attended_action("Reconcile the proven service configuration and local command.")?;
             if evidence()? != outcome {
                 return Err(());
             }

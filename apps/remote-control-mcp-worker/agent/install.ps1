@@ -856,9 +856,9 @@ try {
       Write-Output ("Agent: {0} -> {1}" -f $oldVersion, $Version)
       Write-Output 'Finish active operations before upgrading.'
       Write-Output ("Task: {0} (state preserved)" -f $task.State)
-      # Console key comes from RawUI, not redirected pipeline stdin.
-      # Any key other than Y (including Enter) is a safe cancellation.
-      if (-not $StageOnly -and -not $detachedUpgrade -and -not (Confirm-Upgrade $Host.UI)) {
+      # A generic installer invocation did not explicitly request an upgrade.
+      # The dedicated UpdateOnly path already expresses that intent.
+      if (-not $StageOnly -and -not $detachedUpgrade -and -not $UpdateOnly -and -not (Confirm-Upgrade $Host.UI)) {
         Write-Output 'Cancelled. No changes.'
         return
       }
