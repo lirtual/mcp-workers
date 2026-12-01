@@ -196,7 +196,7 @@ impl DeviceInfo {
         }
     }
 
-    pub(crate) fn frame(&self, healthy: bool, builtin_mcp: bool) -> String {
+    pub(crate) fn frame(&self, healthy: bool, builtin_mcp: Option<&str>) -> String {
         let os = if cfg!(target_os = "macos") {
             "darwin"
         } else {
@@ -213,8 +213,10 @@ impl DeviceInfo {
         if let Some(version) = &self.version {
             value["agent_version"] = json!(version);
         }
-        if healthy && builtin_mcp {
-            value["builtin_mcp_protocol"] = json!("curated-unattended");
+        if healthy {
+            if let Some(protocol) = builtin_mcp {
+                value["builtin_mcp_protocol"] = json!(protocol);
+            }
         }
         value.to_string()
     }
@@ -227,7 +229,7 @@ mod tests {
     fn report_matches_worker_bounds_and_runtime_mode() {
         let info = DeviceInfo::collect();
         for healthy in [true, false] {
-            let frame = info.frame(healthy, false);
+            let frame = info.frame(healthy, None);
             let value: Value = serde_json::from_str(&frame).unwrap();
             assert_eq!(value["kind"], "device_info");
             assert!(frame.encode_utf16().count() <= 1200);
@@ -243,12 +245,13 @@ mod tests {
             );
             assert!(value.get("upgrade_protocol").is_none());
             assert!(value.get("builtin_mcp_protocol").is_none());
-            let negotiated: Value = serde_json::from_str(&info.frame(healthy, true)).unwrap();
+            let negotiated: Value =
+                serde_json::from_str(&info.frame(healthy, Some("curated-managed"))).unwrap();
             assert_eq!(
                 negotiated
                     .get("builtin_mcp_protocol")
                     .and_then(Value::as_str),
-                healthy.then_some("curated-unattended")
+                healthy.then_some("curated-managed")
             );
         }
         assert_eq!(clean("  \u{0}a😀b\n", 3), "a😀");

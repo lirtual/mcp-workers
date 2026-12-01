@@ -261,7 +261,7 @@ impl SecureInputRequest {
 
 pub struct AuthenticatedSocket {
     pub device_id: String,
-    builtin_mcp_supported: bool,
+    builtin_mcp_protocol: Option<&'static str>,
     runtime: Arc<Runtime>,
     socket: WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>,
     timing: HeartbeatTiming,
@@ -921,7 +921,11 @@ fn maintain_transport_mode(
                         let info = crate::device_info::DeviceInfo::collect();
                         socket.send_text(&info.frame(
                             health.load(Ordering::Acquire),
-                            mode.builtin_mcp && socket.builtin_mcp_supported,
+                            if mode.builtin_mcp {
+                                socket.builtin_mcp_protocol
+                            } else {
+                                None
+                            },
                         ))?;
                     }
                     if let Some(on_connected) = mode.on_connected.as_ref() {
@@ -1135,11 +1139,7 @@ pub fn connect_authenticated(
         return Err(SessionError::Protocol);
     }
     let authenticated = AuthenticatedSocket {
-        builtin_mcp_supported: response
-            .headers()
-            .get("x-rca-builtin-mcp")
-            .and_then(|v| v.to_str().ok())
-            == Some("curated-unattended"),
+        builtin_mcp_protocol: negotiated_builtin_protocol(response.headers()),
         runtime,
         device_id: device_id.to_owned(),
         socket,
@@ -1152,9 +1152,45 @@ pub fn connect_authenticated(
     Ok(authenticated)
 }
 
+// Old Workers accept only the legacy signed report. New Workers advertise
+// the additional managed-only contract while retaining legacy result access.
+fn negotiated_builtin_protocol(headers: &tungstenite::http::HeaderMap) -> Option<&'static str> {
+    if headers
+        .get("x-rca-builtin-mcp")
+        .and_then(|v| v.to_str().ok())
+        != Some("curated-unattended")
+    {
+        return None;
+    }
+    if headers
+        .get("x-rca-managed-browser")
+        .and_then(|v| v.to_str().ok())
+        == Some("1")
+    {
+        Some("curated-managed")
+    } else {
+        Some("curated-unattended")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn negotiated_browser_contract_preserves_older_worker_reports() {
+        let mut headers = tungstenite::http::HeaderMap::new();
+        assert_eq!(negotiated_builtin_protocol(&headers), None);
+        headers.insert("x-rca-builtin-mcp", "curated-unattended".parse().unwrap());
+        assert_eq!(
+            negotiated_builtin_protocol(&headers),
+            Some("curated-unattended")
+        );
+        headers.insert("x-rca-managed-browser", "1".parse().unwrap());
+        assert_eq!(
+            negotiated_builtin_protocol(&headers),
+            Some("curated-managed")
+        );
+    }
     #[test]
     fn untrusted_urls_rejected_before_any_network_or_identity_effect() {
         for url in [

@@ -106,12 +106,9 @@ operation ID and never replays a prior call. Remote requests cannot supply an
 arbitrary package, registry or launch command. First authorized use
 resolves npm latest, reuses compatible Node or installs a checksum-verified
 official archive privately, installs the exact package, and checks the
-candidate protocol before publishing its installation pointer. Managed and
-isolated modes also require the read-only browser probe in an isolated profile.
-For system-default existing mode, installation checks initialization and tool
-discovery without launching or connecting to a daily browser or requiring Chrome.
+candidate protocol and read-only browser launch in an isolated profile before publishing its installation pointer.
 A slot that has passed only protocol checks must pass the isolated browser probe
-before managed/isolated reuse, including fallback. Its pending state is part of
+before managed reuse, including fallback. Its pending state is part of
 the existing private installation record and a per-package marker. Older
 Agents see a protocol-only candidate as ineligible and can use the retained
 fully verified previous slot. Subsequent updates prioritize retaining that
@@ -138,32 +135,26 @@ The final public surface remains subject to real ChatGPT acceptance.
 A Worker handshake advertises the unattended curated capability; only a
 configured, healthy compatible Agent reports it on the signed connection.
 The DO rejects unsupported or stale capability before starting an instance.
-Mixed releases continue ordinary RCA operations without silently changing the
-meaning of the old default browser mode. Deploy the compatible Worker before
+The new Worker advertises managed-browser negotiation in addition to the legacy curated handshake. Only a fresh signed managed-only report admits starts/calls; older Agent reports retain result reads. The new Agent reports the legacy contract to an older Worker but rejects retired starts. Ordinary RCA operations remain unchanged. Deploy the compatible Worker before
 issuing the corresponding Agent release. The Agent uses its existing SQLite receipt owner and managed
 Unix supervisor or Windows Job; protocol stdio remains separate from Shell
 input and output. Calls bind the curated MCP ID, actual instance, server
 identity, tool and arguments. A fresh discovery operation refreshes a live
-instance in the same mode. Discovery accepts an optional curated mode and returns
-the selected mode and supported modes. Chrome DevTools defaults to an MCP-owned persistent private profile, with
-the official PWA, extension and virtual WebAuthn categories. Experimental WebMCP and third-party developer tool discovery remain off; PWA requires an MCP-owned pipe. Windows uses a visible window station when available
-and headless mode otherwise; Unix launches headless. Explicit `isolated` retains
-the temporary-profile behavior. On Windows, explicit `existing` reads the current user's HTTPS UserChoice
-association at launch, selects Chrome or Edge Stable's standard User Data directory,
-and passes it to the official `--autoConnect` flow. Native browser debugging
-approval is required. An unsupported/missing association or profile fails explicitly;
-there is no fallback to another browser, profile creation, or browser launch.
-Custom profile locations, other Chromium distributions and non-Windows existing
-mode are not yet supported. The compatible Worker translates public existing
-to a distinct internal start intent; old Agents reject it and their discovery
-catalog does not advertise that public mode. The new Agent refuses a fresh
-legacy Chrome-only start. Historical results remain readable with their
-legacy meaning identified. Discovery only confirms the tool catalog; a
-successful browser tool such as list_pages is needed to confirm attachment.
-Microsoft documents Edge's connection path, but upstream only guarantees
-Chrome / Chrome for Testing. A new launch reads the current association; a
-live instance stays bound until stopped. To switch modes, stop the exact previous managed session and confirm
-cleanup before rediscovery. Arbitrary flags, endpoints and commands are not
+instance without changing its browser. The #1117 public discovery schema has no mode; the compatible Worker and Agent reject fresh retired-mode requests. An explicit legacy default is accepted during transition, with historical results left unchanged.
+Chrome DevTools owns a persistent private browser profile, with the official PWA,
+extension and virtual WebAuthn categories. Experimental WebMCP and third-party
+developer tool discovery remain off; PWA requires an MCP-owned pipe.
+Windows uses a visible window station when available and headless otherwise.
+On Windows a new start resolves the current user's HTTPS UserChoice association
+and selects the installed Chrome or Edge Stable executable. A recognized but
+missing executable fails; an unsupported or unavailable association selects
+installed Chrome then Edge. Linux/WSL2 queries the current user's HTTPS desktop association via a bounded xdg-mime lookup; macOS uses Launch Services. Both resolve standard installed Chrome or Edge paths and launch headlessly. On all platforms the isolated probe uses the selected executable before cached reuse. Unsupported or absent associations fall back to installed Chrome then Edge; a recognized default with no executable fails explicitly. Custom browser installation paths and other distributions are not claimed as supported.
+Chrome keeps the original managed-home and browser-profile; Edge uses separate
+managed-home-edge and browser-profile-edge directories. Daily browser data is
+not accessed, copied or attached. A new launch resolves the browser again; a
+live instance remains bound until stopped. The candidate is not evidence of
+physical Edge launch, native platform compatibility or production acceptance.
+Arbitrary flags, endpoints and commands are not
 accepted. The managed profile and home are outside installation slots so
 package replacement and fallback do not delete them. Browser session restoration
 and optional tools remain subject to host/browser support. For servers advertising listChanged, a pre-dispatch ping drains
