@@ -51,7 +51,7 @@ function deferred<T>() {
 }
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
 
-async function pairingFixture(state: "signed-out" | "unknown" | "signed-in" | "load-failed" = "signed-in") {
+async function pairingFixture(state: "signed-out" | "unknown" | "signed-in" | "load-failed" = "signed-in", validFor = 60000) {
   const { html } = await page("/pair");
   const source = /<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)?.[1];
   assert.ok(source);
@@ -65,11 +65,13 @@ async function pairingFixture(state: "signed-out" | "unknown" | "signed-in" | "l
   const pending = new Map<string, string>();
   const timers = new Map<number, { fn: () => void; delay: number }>();
   let timerId = 0;
+  let now = Date.now();
+  class Clock extends Date { static override now() { return now; } }
   const behavior = {
     getToken: async () => "synthetic",
     load: async () => { if (state === "load-failed") throw Error("Unavailable"); },
     fetch: async (path: string, _options: RequestInit): Promise<Response> => path === "/pair/lookup"
-      ? Response.json({ pairing_id: "synthetic-id", name: "<synthetic>", fingerprint: "abc", grant_type: "permanent", expires_at: Date.now() + 60000 })
+      ? Response.json({ pairing_id: "synthetic-id", name: "<synthetic>", fingerprint: "abc", grant_type: "permanent", expires_at: now + validFor })
       : Response.json({ status: "approved", grant_type: "permanent" }),
   };
   runInNewContext(source, {
@@ -77,7 +79,7 @@ async function pairingFixture(state: "signed-out" | "unknown" | "signed-in" | "l
     location: { hash: "#AAAAAAAAAA", search: "", pathname: "/pair" }, history: { replaceState() {} },
     sessionStorage: { getItem: (key: string) => pending.get(key), setItem: (key: string, value: string) => pending.set(key, value), removeItem: (key: string) => pending.delete(key) },
     setTimeout: (fn: () => void, delay: number) => { const id = ++timerId; timers.set(id, {fn, delay}); return id; },
-    clearTimeout: (id: number) => timers.delete(id), Date, AbortController,
+    clearTimeout: (id: number) => timers.delete(id), Date: Clock, AbortController,
     Clerk: { isSignedIn: state === "signed-out" ? false : state === "unknown" ? undefined : true,
       session: state === "signed-in" ? { getToken: () => behavior.getToken() } : null,
       load: () => behavior.load() },
@@ -96,7 +98,7 @@ async function pairingFixture(state: "signed-out" | "unknown" | "signed-in" | "l
     element("match").onchange!();
     return element("approve").onclick!();
   }
-  return { element, sdk, requests, behavior, fireDeadline, approve, timers };
+  return { element, sdk, requests, behavior, fireDeadline, approve, timers, advanceClock: (ms: number) => { now += ms; } };
 }
 
 test("pairing only displays sign-in for a confirmed signed-out Owner", async () => {
@@ -161,6 +163,49 @@ test("pairing approval deadline includes token acquisition and prevents a late a
   await flush();
   assert.equal(f.requests.length, 1, "only lookup may have been sent");
   assert.equal(f.element("details").hidden, true);
+  assert.equal(f.timers.size, 0);
+});
+
+test("pairing lookup does not dispatch a late token when the timeout callback is delayed", async () => {
+  const f = await pairingFixture();
+  const late = deferred<string>();
+  f.behavior.getToken = () => late.promise;
+  const loading = f.sdk.onload!();
+  await flush();
+  f.advanceClock(15001);
+  late.resolve("synthetic");
+  await loading;
+  assert.equal(f.requests.length, 0, "lookup must not start beyond the absolute deadline");
+  assert.equal(f.element("details").hidden, true);
+  assert.match(f.element("status").textContent, /reopen|installer/i);
+  assert.equal(f.timers.size, 0);
+});
+
+test("pairing approval does not dispatch a token after its absolute wait deadline", async () => {
+  const f = await pairingFixture();
+  await f.sdk.onload!();
+  const late = deferred<string>();
+  f.behavior.getToken = () => late.promise;
+  const approval = f.approve();
+  f.advanceClock(15001);
+  late.resolve("synthetic");
+  await approval;
+  assert.equal(f.requests.length, 1, "only lookup may have been sent");
+  assert.match(f.element("status").textContent, /Approval not submitted/i);
+  assert.equal(f.timers.size, 0);
+});
+
+test("pairing approval does not dispatch when the reviewed pairing expires during token acquisition", async () => {
+  const f = await pairingFixture("signed-in", 1000);
+  await f.sdk.onload!();
+  const late = deferred<string>();
+  f.behavior.getToken = () => late.promise;
+  const approval = f.approve();
+  f.advanceClock(1001);
+  late.resolve("synthetic");
+  await approval;
+  assert.equal(f.requests.length, 1, "only lookup may have been sent");
+  assert.match(f.element("status").textContent, /Approval not submitted|expired/i);
   assert.equal(f.timers.size, 0);
 });
 

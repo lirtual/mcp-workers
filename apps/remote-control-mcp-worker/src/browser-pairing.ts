@@ -57,16 +57,16 @@ try{
 cancel.onclick=()=>{if(!submitted)finish("Cancelled — no device authorized by this page.");};
 match.onchange=()=>{approve.disabled=!match.checked||stopped||submitted;};
 async function bounded(action){
-  const controller=new AbortController();let timer;
+  const controller=new AbortController(), deadline=Date.now()+15000;let timer;
   try{
     return await Promise.race([new Promise((_,reject)=>{
       timer=setTimeout(()=>{controller.abort();reject(Error("Timed out"));},15000);
-    }),action(controller.signal)]);
+    }),action(controller.signal,deadline)]);
   }finally{clearTimeout(timer);}
 }
-async function post(path,body,signal){
+async function post(path,body,signal,deadline,expiresAt){
   const token=await Clerk.session.getToken();
-  if(!token||stopped||signal.aborted)throw Error("unavailable");
+  if(!token||stopped||signal.aborted||Date.now()>=deadline||Date.now()>=expiresAt)throw Error("unavailable");
   if(path===config.approve)approvalDispatched=true;
   return fetch(path,{method:"POST",credentials:"omit",redirect:"manual",signal,
     headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify(body)});
@@ -78,8 +78,8 @@ approve.onclick=async()=>{
   try{clear();}catch{finish("Browser storage unavailable. No approval submitted.");return;}
   status.textContent="Submitting approval…";
   try{
-    const [r,data]=await bounded(async signal=>{
-      const response=await post(config.approve,{pairing_id:reviewed.pairing_id,expected_fingerprint:reviewed.fingerprint,expected_grant_type:reviewed.grant_type},signal);
+    const [r,data]=await bounded(async (signal,deadline)=>{
+      const response=await post(config.approve,{pairing_id:reviewed.pairing_id,expected_fingerprint:reviewed.fingerprint,expected_grant_type:reviewed.grant_type},signal,deadline,reviewed.expires_at);
       return [response,await response.json()];
     });
     if(r.ok&&data.status==="approved"&&data.grant_type===reviewed.grant_type){
@@ -104,8 +104,8 @@ if(!stopped){
     await bounded(()=>Clerk.load());if(stopped)return;
     if(Clerk.isSignedIn===false&&!Clerk.session){status.textContent="Sign in to review the pending device.";login.hidden=false;login.onclick=()=>location.assign(config.login);return;}
     if(Clerk.isSignedIn!==true||!Clerk.session)throw Error("Owner session unavailable");
-    const [r,data]=await bounded(async signal=>{
-      const response=await post(config.lookup,{code:pending.code},signal);
+    const [r,data]=await bounded(async (signal,deadline)=>{
+      const response=await post(config.lookup,{code:pending.code},signal,deadline,pending.expires);
       return [response,response.ok?await response.json():null];
     });if(stopped)return;
     if(!r.ok){
