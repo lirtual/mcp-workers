@@ -41,9 +41,9 @@ function render(key: string): Response {
 const config=${config};
 const el=id=>document.getElementById(id), status=el("status"), login=el("login"), details=el("details"), approve=el("approve"), match=el("match"), cancel=el("cancel");
 const storageKey="rca-pairing", codePattern=/^[A-Z2-7]{10}$/;
-let pending, reviewed, expiryTimer, stopped=false, submitted=false;
+let pending, reviewed, expiryTimer, sdkTimer, stopped=false, submitted=false, approvalDispatched=false;
 const clear=()=>{pending=undefined;sessionStorage.removeItem(storageKey);};
-function finish(message){stopped=true;clearTimeout(expiryTimer);try{clear();}catch{}reviewed=undefined;details.hidden=true;login.hidden=true;cancel.disabled=true;cancel.hidden=true;status.textContent=message;}
+function finish(message){stopped=true;clearTimeout(expiryTimer);clearTimeout(sdkTimer);try{clear();}catch{}reviewed=undefined;details.hidden=true;login.hidden=true;cancel.disabled=true;cancel.hidden=true;status.textContent=message;}
 function expireAt(time){clearTimeout(expiryTimer);expiryTimer=setTimeout(()=>finish("Request expired. Check the installer."),Math.max(0,time-Date.now()));}
 try{
   const fragment=location.hash.slice(1);
@@ -56,10 +56,19 @@ try{
 }catch{finish("Browser storage unavailable. No device authorized.");}
 cancel.onclick=()=>{if(!submitted)finish("Cancelled — no device authorized by this page.");};
 match.onchange=()=>{approve.disabled=!match.checked||stopped||submitted;};
-async function post(path,body){
+async function bounded(action){
+  const controller=new AbortController();let timer;
+  try{
+    return await Promise.race([new Promise((_,reject)=>{
+      timer=setTimeout(()=>{controller.abort();reject(Error("Timed out"));},15000);
+    }),action(controller.signal)]);
+  }finally{clearTimeout(timer);}
+}
+async function post(path,body,signal){
   const token=await Clerk.session.getToken();
-  if(!token||stopped)throw Error("unavailable");
-  return fetch(path,{method:"POST",credentials:"omit",redirect:"manual",
+  if(!token||stopped||signal.aborted)throw Error("unavailable");
+  if(path===config.approve)approvalDispatched=true;
+  return fetch(path,{method:"POST",credentials:"omit",redirect:"manual",signal,
     headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify(body)});
 }
 approve.onclick=async()=>{
@@ -69,8 +78,10 @@ approve.onclick=async()=>{
   try{clear();}catch{finish("Browser storage unavailable. No approval submitted.");return;}
   status.textContent="Submitting approval…";
   try{
-    const r=await post(config.approve,{pairing_id:reviewed.pairing_id,expected_fingerprint:reviewed.fingerprint,expected_grant_type:reviewed.grant_type});
-    const data=await r.json();
+    const [r,data]=await bounded(async signal=>{
+      const response=await post(config.approve,{pairing_id:reviewed.pairing_id,expected_fingerprint:reviewed.fingerprint,expected_grant_type:reviewed.grant_type},signal);
+      return [response,await response.json()];
+    });
     if(r.ok&&data.status==="approved"&&data.grant_type===reviewed.grant_type){
       finish("Device approved. Check the Agent for connection status.");
     }else if(r.status===401||r.status===403){
@@ -82,15 +93,21 @@ approve.onclick=async()=>{
     }else{
       finish("Approval not confirmed. Check the Agent status before trying again.");
     }
-  }catch{finish("Approval outcome unknown. Check the Agent status; do not repeat approval blindly.");}
+  }catch{finish(approvalDispatched
+    ?"Approval outcome unknown. Check the Agent status; do not repeat approval blindly."
+    :"Approval not submitted. Check the installer and reopen its link if still valid.");}
 };
 if(!stopped){
   const script=document.createElement("script");script.src=config.sdk;script.crossOrigin="anonymous";script.setAttribute("data-clerk-publishable-key",config.key);
-  script.onload=async()=>{try{
-    await Clerk.load();if(stopped)return;
+  sdkTimer=setTimeout(()=>finish("Clerk unavailable. Check the installer and reopen its link if still valid."),15000);
+  script.onload=async()=>{clearTimeout(sdkTimer);if(stopped)return;try{
+    await bounded(()=>Clerk.load());if(stopped)return;
     if(Clerk.isSignedIn===false&&!Clerk.session){status.textContent="Sign in to review the pending device.";login.hidden=false;login.onclick=()=>location.assign(config.login);return;}
     if(Clerk.isSignedIn!==true||!Clerk.session)throw Error("Owner session unavailable");
-    const r=await post(config.lookup,{code:pending.code});if(stopped)return;
+    const [r,data]=await bounded(async signal=>{
+      const response=await post(config.lookup,{code:pending.code},signal);
+      return [response,response.ok?await response.json():null];
+    });if(stopped)return;
     if(!r.ok){
       if(r.status===401||r.status===403)finish("Owner authentication rejected. Sign in with the correct Clerk account; check the installer before reopening the authorization link.");
       else if(r.status===404)finish("Pending device not found or expired. Check the installer.");
@@ -98,14 +115,14 @@ if(!stopped){
       else finish("Device lookup unavailable. Check the installer before retrying.");
       return;
     }
-    reviewed=await r.json();if(stopped)return;
+    reviewed=data;
     if(Date.now()>=reviewed.expires_at){finish("Request expired. Check the installer.");return;}
     el("name").textContent=reviewed.name;el("fingerprint").textContent=reviewed.fingerprint;
     el("mode").textContent=reviewed.grant_type;el("expiry").textContent=new Date(reviewed.expires_at).toLocaleString();
     details.hidden=false;status.textContent="Review this device before approving.";
     expireAt(reviewed.expires_at);
   }catch{if(!stopped)finish("Unable to verify identity or load pending device. Check the installer and reopen its link if still valid.");}};
-  script.onerror=()=>{if(!stopped)finish("Clerk unavailable — no device authorized.");};
+  script.onerror=()=>{if(!stopped)finish("Clerk unavailable. Check the installer and reopen its link if still valid.");};
   document.head.appendChild(script);
 }
 `});

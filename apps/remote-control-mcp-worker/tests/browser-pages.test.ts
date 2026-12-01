@@ -40,35 +40,166 @@ test("all three served pages use a shared shell and retain response security con
   }
 });
 
-test("pairing only displays sign-in for a confirmed signed-out Owner", async () => {
+type PairingElement = {
+  hidden: boolean; disabled: boolean; textContent: string; checked: boolean;
+  onclick?: () => Promise<void> | void; onchange?: () => void;
+};
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return { promise, resolve };
+}
+const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+
+async function pairingFixture(state: "signed-out" | "unknown" | "signed-in" | "load-failed" = "signed-in") {
   const { html } = await page("/pair");
   const source = /<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)?.[1];
   assert.ok(source);
+  const elements = new Map<string, PairingElement>();
+  const element = (id: string) => {
+    if (!elements.has(id)) elements.set(id, { hidden: ["details", "login"].includes(id), disabled: id === "approve", textContent: "", checked: false });
+    return elements.get(id)!;
+  };
+  let appended: { onload?: () => Promise<void>; onerror?: () => void } | undefined;
+  const requests: { path: string; options: RequestInit }[] = [];
+  const pending = new Map<string, string>();
+  const timers = new Map<number, { fn: () => void; delay: number }>();
+  let timerId = 0;
+  const behavior = {
+    getToken: async () => "synthetic",
+    load: async () => { if (state === "load-failed") throw Error("Unavailable"); },
+    fetch: async (path: string, _options: RequestInit): Promise<Response> => path === "/pair/lookup"
+      ? Response.json({ pairing_id: "synthetic-id", name: "<synthetic>", fingerprint: "abc", grant_type: "permanent", expires_at: Date.now() + 60000 })
+      : Response.json({ status: "approved", grant_type: "permanent" }),
+  };
+  runInNewContext(source, {
+    document: { getElementById: element, createElement: () => ({ setAttribute() {} }), head: { appendChild(value: typeof appended) { appended = value; } } },
+    location: { hash: "#AAAAAAAAAA", search: "", pathname: "/pair" }, history: { replaceState() {} },
+    sessionStorage: { getItem: (key: string) => pending.get(key), setItem: (key: string, value: string) => pending.set(key, value), removeItem: (key: string) => pending.delete(key) },
+    setTimeout: (fn: () => void, delay: number) => { const id = ++timerId; timers.set(id, {fn, delay}); return id; },
+    clearTimeout: (id: number) => timers.delete(id), Date, AbortController,
+    Clerk: { isSignedIn: state === "signed-out" ? false : state === "unknown" ? undefined : true,
+      session: state === "signed-in" ? { getToken: () => behavior.getToken() } : null,
+      load: () => behavior.load() },
+    fetch: (path: string, options: RequestInit) => { requests.push({path, options}); return behavior.fetch(path, options); },
+  });
+  assert.ok(appended?.onload);
+  const sdk = appended;
+  function fireDeadline() {
+    const entry = [...timers].find(([, timer]) => timer.delay === 15000);
+    assert.ok(entry, "expected an active 15-second deadline");
+    timers.delete(entry[0]);
+    entry[1].fn();
+  }
+  function approve() {
+    element("match").checked = true;
+    element("match").onchange!();
+    return element("approve").onclick!();
+  }
+  return { element, sdk, requests, behavior, fireDeadline, approve, timers };
+}
+
+test("pairing only displays sign-in for a confirmed signed-out Owner", async () => {
   for (const state of ["signed-out", "unknown", "signed-in", "load-failed"] as const) {
-    const elements = new Map<string, { hidden: boolean; disabled: boolean; textContent: string; checked: boolean }>();
-    const element = (id: string) => {
-      if (!elements.has(id)) elements.set(id, { hidden: ["details", "login"].includes(id), disabled: id === "approve", textContent: "", checked: false });
-      return elements.get(id)!;
-    };
-    let appended: { onload?: () => Promise<void> } | undefined;
-    let requests = 0;
-    const pending = new Map<string, string>();
-    runInNewContext(source, {
-      document: { getElementById: element, createElement: () => ({ setAttribute() {} }), head: { appendChild(value: typeof appended) { appended = value; } } },
-      location: { hash: "#AAAAAAAAAA", search: "", pathname: "/pair" }, history: { replaceState() {} },
-      sessionStorage: { getItem: (key: string) => pending.get(key), setItem: (key: string, value: string) => pending.set(key, value), removeItem: (key: string) => pending.delete(key) },
-      setTimeout: () => 1, clearTimeout() {}, Date,
-      Clerk: { isSignedIn: state === "signed-out" ? false : state === "unknown" ? undefined : true,
-        session: state === "signed-in" ? { getToken: async () => "synthetic" } : null,
-        load: async () => { if (state === "load-failed") throw Error("Unavailable"); } },
-      fetch: async () => { requests++; return Response.json({ name: "<synthetic>", fingerprint: "abc", grant_type: "permanent", expires_at: Date.now() + 10000 }); },
-    });
-    assert.ok(appended?.onload);
-    await appended.onload();
+    const { element, sdk, requests } = await pairingFixture(state);
+    await sdk.onload!();
     assert.equal(element("login").hidden, state !== "signed-out", state);
     assert.equal(element("details").hidden, state !== "signed-in", state);
-    assert.equal(requests, state === "signed-in" ? 1 : 0, state);
+    assert.equal(requests.length, state === "signed-in" ? 1 : 0, state);
     if (state === "signed-in") assert.equal(element("name").textContent, "<synthetic>");
     if (state === "unknown" || state === "load-failed") assert.match(element("status").textContent, /Unable to verify/);
   }
+});
+
+test("pairing SDK and Clerk initialization timeouts stop with recovery and no late lookup", async () => {
+  for (const phase of ["sdk", "clerk"] as const) {
+    const f = await pairingFixture();
+    const late = deferred<void>();
+    f.behavior.load = () => late.promise;
+    const loading = phase === "clerk" ? f.sdk.onload!() : undefined;
+    await flush();
+    f.fireDeadline();
+    await loading;
+    assert.match(f.element("status").textContent, /reopen|installer/i);
+    assert.equal(f.element("login").hidden, true);
+    assert.equal(f.element("details").hidden, true);
+    late.resolve();
+    if (phase === "sdk") await f.sdk.onload!();
+    await flush();
+    assert.equal(f.requests.length, 0);
+    assert.equal(f.timers.size, 0);
+  }
+});
+
+test("pairing lookup timeout ignores a late response and never displays an unconfirmed device", async () => {
+  const f = await pairingFixture();
+  const late = deferred<Response>();
+  f.behavior.fetch = () => late.promise;
+  const loading = f.sdk.onload!();
+  await flush();
+  assert.equal(f.requests.length, 1);
+  f.fireDeadline();
+  await loading;
+  assert.match(f.element("status").textContent, /reopen|installer/i);
+  assert.equal(f.requests[0]!.options.signal?.aborted, true);
+  late.resolve(Response.json({ pairing_id: "late", name: "late", fingerprint: "abc", grant_type: "permanent", expires_at: Date.now() + 60000 }));
+  await flush();
+  assert.equal(f.element("details").hidden, true);
+  assert.equal(f.timers.size, 0);
+});
+
+test("pairing approval deadline includes token acquisition and prevents a late approval dispatch", async () => {
+  const f = await pairingFixture();
+  await f.sdk.onload!();
+  const late = deferred<string>();
+  f.behavior.getToken = () => late.promise;
+  const approval = f.approve();
+  f.fireDeadline();
+  await approval;
+  assert.match(f.element("status").textContent, /Approval not submitted.*reopen/i);
+  late.resolve("synthetic");
+  await flush();
+  assert.equal(f.requests.length, 1, "only lookup may have been sent");
+  assert.equal(f.element("details").hidden, true);
+  assert.equal(f.timers.size, 0);
+});
+
+test("pairing approval timeout is Unknown, aborts the wait, and ignores late success without retry", async () => {
+  for (const phase of ["response", "body"] as const) {
+    const f = await pairingFixture();
+    await f.sdk.onload!();
+    const late = deferred<Response>();
+    const body = deferred<object>();
+    f.behavior.fetch = () => phase === "response" ? late.promise : Promise.resolve({
+      ok: true, status: 200, json: () => body.promise,
+    } as Response);
+    const approval = f.approve();
+    await flush();
+    assert.equal(f.requests.length, 2);
+    f.fireDeadline();
+    await approval;
+    const message = f.element("status").textContent;
+    assert.match(message, /unknown.*do not repeat/i);
+    assert.equal(f.requests[1]!.options.signal?.aborted, true);
+    late.resolve(Response.json({ status: "approved", grant_type: "permanent" }));
+    body.resolve({ status: "approved", grant_type: "permanent" });
+    await flush();
+    await f.approve();
+    assert.equal(f.element("status").textContent, message);
+    assert.equal(f.requests.length, 2);
+    assert.equal(f.timers.size, 0);
+  }
+});
+
+test("pairing successful approval sends the exact reviewed fingerprint and Grant once", async () => {
+  const f = await pairingFixture();
+  await f.sdk.onload!();
+  await f.approve();
+  await f.approve();
+  assert.match(f.element("status").textContent, /Device approved.*connection status/i);
+  assert.equal(f.requests.length, 2);
+  assert.deepEqual(JSON.parse(String(f.requests[1]!.options.body)), {
+    pairing_id: "synthetic-id", expected_fingerprint: "abc", expected_grant_type: "permanent",
+  });
+  assert.equal(f.timers.size, 0);
 });
