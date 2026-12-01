@@ -48,8 +48,8 @@ test("request_secure_input forwards explicit production classification and rejec
 // No browser account, live endpoint or secret is involved in this regression.
 async function secureInputPageFixture(
   target: Record<string, unknown> = { kind: "task_process", session_id: "bbbbbbbb-cccc-dddd-eeee-ffffffffffff", name: "API_TOKEN" },
-  auth: "signed-in" | "signed-out" | "missing" | "load-failed" | "rejected" = "signed-in",
-  options: { production?: boolean; deviceName?: string; execution?: Record<string, unknown>; principal?: Record<string, unknown>; hiddenInputSupported?: boolean; submitExpired?: boolean; submitCancelled?: boolean; cancelExpired?: boolean } = {},
+  auth: "signed-in" | "signed-out" | "missing" | "load-failed" | "load-stalled" | "indeterminate" | "rejected" = "signed-in",
+  options: { production?: boolean; deviceName?: string; execution?: Record<string, unknown>; principal?: Record<string, unknown>; hiddenInputSupported?: boolean; initialState?: string; expiresIn?: number; submitState?: string; submitExpired?: boolean; submitCancelled?: boolean; cancelExpired?: boolean } = {},
 ) {
   target ??= { kind: "task_process", session_id: "bbbbbbbb-cccc-dddd-eeee-ffffffffffff", name: "API_TOKEN" };
   const id = randomUUID();
@@ -71,27 +71,42 @@ async function secureInputPageFixture(
   const handlers = new Map<string, Handler>(), elements = new Map<string, Element>();
   const element = (id: string) => {
     if (!elements.has(id)) elements.set(id, {
-      hidden: id !== "signin-panel" && id !== "status", disabled: id !== "secret", checked: false, value: "", textContent: "",
-      addEventListener(type, handler) { handlers.set(id + ":" + type, handler); },
+      hidden: new RegExp('<[^>]+id="' + id + '"[^>]*\\bhidden\\b').test(html), disabled: id === "submit", checked: false, value: "", textContent: "",
+      addEventListener(type, handler) {
+          handlers.set(id + ":" + type, handler);
+          if (id === "clerk-sdk" && type === "error" && auth === "missing") queueMicrotask(() => handler({ preventDefault() {} }));
+        },
     });
     return elements.get(id)!;
   };
   const event = { preventDefault() {} };
   const invoke = (id: string, type: string) => handlers.get(id + ":" + type)!(event);
   let tokens = 0, submissions = 0, cancelled = false;
-  let resultState: { state: string; error_code?: string } | undefined;
+  let resultState: { state: string; error_code?: string } | undefined = options.initialState ? { state: options.initialState } : undefined;
+  let now = Date.now();
+  const expiresAt = now + (options.expiresIn ?? 1_800_000);
+  let nextTimer = 0;
+  const timers = new Map<number, { at: number; callback: () => void }>();
+  const advance = (ms: number, runTimers = true) => {
+    now += ms;
+    if (runTimers) for (const [id, timer] of [...timers]) if (timer.at <= now) { timers.delete(id); timer.callback(); }
+  };
   const actions: string[] = [];
   const bodies: unknown[] = [];
   const clerk = auth === "missing" ? undefined : {
-    load: async () => { if (auth === "load-failed") throw Error("SDK initialization failure"); },
-    isSignedIn: auth !== "signed-out",
-    session: auth === "signed-out" ? null : { getToken: async () => "fixture-token-" + ++tokens },
+    load: async () => { if (auth === "load-failed") throw Error("SDK initialization failure"); if (auth === "load-stalled") await new Promise(() => {}); },
+    isSignedIn: auth === "indeterminate" ? undefined : auth !== "signed-out",
+    session: auth === "signed-out" || auth === "indeterminate" ? null : { getToken: async () => "fixture-token-" + ++tokens },
   };
   const execution = options.execution ?? {
     device_id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", grant_type: "permanent",
   };
   runInNewContext(source, {
-    document: { getElementById: element }, location: { href: origin + "/secure-input/" + id + "?untrusted=1#fragment" },
+    document: { getElementById: element, addEventListener: (type: string, handler: Handler) => handlers.set("document:" + type, handler) },
+    Date: class extends Date { static override now() { return now; } },
+    setTimeout: (callback: () => void, delay: number) => { const id = ++nextTimer; timers.set(id, { at: now + delay, callback }); return id; },
+    clearTimeout: (id: number) => timers.delete(id),
+    location: { href: origin + "/secure-input/" + id + "?untrusted=1#fragment" },
     window: { Clerk: clerk },
     CSS: { supports: (property: string, value: string) =>
       property === "-webkit-text-security" && value === "disc" && options.hiddenInputSupported !== false },
@@ -106,6 +121,7 @@ async function secureInputPageFixture(
       if (auth === "rejected") return Response.json({ error: "unauthorized" }, { status: 401 });
       if (action === "submit") {
         submissions++;
+        if (options.submitState) return Response.json({ request_id: id, state: options.submitState });
         if (options.submitExpired) return Response.json({ error: "expired" }, { status: 410 });
         if (options.submitCancelled) {
           cancelled = true;
@@ -120,26 +136,27 @@ async function secureInputPageFixture(
         return Response.json({ request_id: id, state: "cancelled" });
       }
       return Response.json({ ...(resultState ?? { state: cancelled ? "cancelled" : "pending" }), purpose: "Synthetic input",
-        target, execution, is_production: options.production === true, expires_at: Date.now() + 1_800_000,
+        target, execution, is_production: options.production === true, expires_at: expiresAt,
         ...(options.deviceName ? { device_name: options.deviceName } : {}),
         ...(options.principal ? { provider_principal: options.principal } : {}),
       });
     },
   });
   await new Promise(resolve => setImmediate(resolve));
-  return { html, headers: page.headers, id, element, invoke, actions, bodies, setResult: (value: typeof resultState) => { resultState = value; }, counts: () => ({ tokens, submissions }) };
+  return { html, headers: page.headers, id, element, invoke, actions, bodies, advance, setResult: (value: typeof resultState) => { resultState = value; }, counts: () => ({ tokens, submissions }) };
 }
 
-test("secure input provides a static canonical Owner sign-in link and visible status before SDK initialization", async () => {
+test("secure input hides sign-in during initialization and uses a fixed canonical recovery link", async () => {
   const { html, headers, id } = await secureInputPageFixture(undefined, "missing");
   const login = "https://accounts.lirtual.dpdns.org/sign-in?redirect_url=" +
     encodeURIComponent("https://rca.lirtual.dpdns.org/secure-input/" + id);
   assert.ok(html.includes('<a id="signin" href="' + login + '">'));
-  assert.match(html, /<section id="signin-panel">/);
+  assert.match(html, /<section id="signin-panel" hidden>/);
+  assert.ok(html.includes('<a id="recovery" hidden href="/secure-input/' + id + '">'));
   assert.ok(html.indexOf('id="status"') < html.indexOf('id="details"'));
   assert.match(html, /<script[^>]+clerk-js@6\.46\.3[^>]+data-clerk-publishable-key="pk_live_/);
   assert.match(html, /<button id="submit" type="submit" disabled>Confirm &amp; submit<\/button>/);
-  assert.match(html, /<button id="cancel" type="button">Cancel<\/button>/);
+  assert.match(html, /<button id="cancel" type="button" disabled>Cancel<\/button>/);
   assert.doesNotMatch(html, /target-confirmed/);
   assert.equal(headers.get("cache-control"), "no-store, max-age=0");
   assert.equal(headers.get("referrer-policy"), "no-referrer");
@@ -148,12 +165,13 @@ test("secure input provides a static canonical Owner sign-in link and visible st
   assert.match(headers.get("content-security-policy") ?? "", /frame-ancestors 'none'/);
 });
 
-test("secure input leaves sign-in and failure status visible until Owner verification succeeds", async () => {
-  for (const auth of ["signed-out", "missing", "load-failed", "rejected"] as const) {
+test("secure input distinguishes signed-out, verification failure and authenticated entry", async () => {
+  for (const auth of ["signed-out", "missing", "load-failed", "indeterminate", "rejected"] as const) {
     const { element, actions } = await secureInputPageFixture(undefined, auth);
-    assert.equal(element("signin-panel").hidden, false, auth);
+    assert.equal(element("signin-panel").hidden, auth !== "signed-out", auth);
+    assert.equal(element("recovery").hidden, auth === "signed-out", auth);
     assert.equal(element("details").hidden, true, auth);
-    assert.match(element("status").textContent, /sign in|unavailable|failed|not authorized/i, auth);
+    assert.match(element("status").textContent, /sign in|unable to verify|authorization failed/i, auth);
     assert.deepEqual(actions, auth === "rejected" ? ["details"] : []);
   }
   const signedIn = await secureInputPageFixture();
@@ -174,14 +192,19 @@ test("secure input refuses web submission when the browser cannot mask the secre
   element("secret").value = marker;
   await invoke("secure-form", "submit");
   assert.equal(counts().submissions, 0);
-  assert.deepEqual(actions, ["details"]);
+  await invoke("refresh", "click");
+  assert.equal(element("submit").disabled, true);
+  assert.equal(element("secret").disabled, true);
+  await invoke("secure-form", "submit");
+  assert.equal(counts().submissions, 0);
+  assert.deepEqual(actions, ["details", "details"]);
 });
 
 test("secure input page obtains a current Owner token per action and never re-enables uncertain submission", async () => {
   const marker = "synthetic-marker";
   const { element, invoke, actions, bodies, counts } = await secureInputPageFixture(undefined, "signed-in", { deviceName: "RAY-WORKSPACE" });
   assert.equal(element("submit").disabled, false);
-  assert.equal(element("execution").textContent, "RAY-WORKSPACE");
+  assert.equal(element("execution").textContent, "RAY-WORKSPACE · Process bbbbbbbb");
   assert.match(element("exact-target").textContent, /Device ID: aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/);
   assert.match(element("exact-target").textContent, /Process session: bbbbbbbb-cccc-dddd-eeee-ffffffffffff/);
   assert.match(element("exact-target").textContent, /Input name: API_TOKEN/);
@@ -271,7 +294,7 @@ test("secure input page shows the safe status classification and clears it after
   assert.equal(element("error-code").textContent, "");
   assert.equal(element("error-code").hidden, true);
   assert.equal(element("submit").disabled, true);
-  assert.match(element("status").textContent, /confirmed completion/);
+  assert.match(element("status").textContent, /confirmed input delivery/);
 });
 
 test("secure input page distinguishes GitHub Variable and Secret recovery", async () => {
@@ -328,11 +351,67 @@ test("secure input page shows the hosted session identity separately from the de
       session_attempt_id: attempt,
     },
   });
-  assert.equal(element("execution").textContent, "session-ubuntu · ubuntu · Run 123 · Attempt 2");
+  assert.equal(element("execution").textContent, "session-ubuntu · ubuntu · Run 123 · Attempt 2 · Process bbbbbbbb");
   assert.match(element("exact-target").textContent, /Workflow: ubuntu/);
   assert.match(element("exact-target").textContent, /Run: 123/);
   assert.match(element("exact-target").textContent, /Run attempt: 2/);
   assert.match(element("exact-target").textContent, new RegExp("Workflow attempt ID: " + attempt));
   assert.match(element("exact-target").textContent, /Grant: session/);
   assert.match(element("scope").textContent, /Marked non-production by requester/);
+});
+
+test("secure input clears and disables an expired pending value without sending it", async () => {
+  for (const resume of [false, true]) {
+    const f = await secureInputPageFixture(undefined, "signed-in", { expiresIn: 1000 });
+    f.element("secret").value = "synthetic-expiry-marker";
+    f.advance(1000, !resume);
+    if (resume) await f.invoke("document", "visibilitychange");
+    assert.equal(f.element("secret").value, "");
+    assert.equal(f.element("submit").disabled, true);
+    assert.equal(f.element("secure-form").hidden, true);
+    assert.match(f.element("status").textContent, /deadline reached/);
+    await f.invoke("secure-form", "submit");
+    await f.invoke("refresh", "click");
+    assert.equal(f.element("submit").disabled, true);
+    assert.equal(f.counts().submissions, 0);
+  }
+});
+
+test("secure input rejects overdue submit even if the browser suspended its timer", async () => {
+  const f = await secureInputPageFixture(undefined, "signed-in", { expiresIn: 1000 });
+  f.element("secret").value = "synthetic-expiry-marker";
+  f.advance(1000, false);
+  await f.invoke("secure-form", "submit");
+  assert.equal(f.counts().submissions, 0);
+  assert.equal(f.element("secret").value, "");
+});
+
+test("secure input terminal states hide input and pending-only details, preserving distinct outcomes", async () => {
+  for (const state of ["succeeded", "failed", "cancelled", "expired", "unknown", "running"]) {
+    const f = await secureInputPageFixture(undefined, "signed-in", { initialState: state });
+    assert.equal(f.element("secure-form").hidden, true, state);
+    assert.equal(f.element("pending-info").hidden, true, state);
+    assert.equal(f.element("target-summary").hidden, true, state);
+    assert.equal(f.element("refresh").hidden, !["unknown", "running"].includes(state), state);
+    assert.match(f.element("exact-target").textContent, /API_TOKEN/);
+  }
+  const f = await secureInputPageFixture(undefined, "signed-in", { submitState: "succeeded" });
+  f.element("secret").value = "synthetic-success-marker";
+  await f.invoke("secure-form", "submit");
+  assert.match(f.element("status").textContent, /confirmed input delivery/);
+  assert.equal(f.element("secure-form").hidden, true);
+  assert.equal(f.counts().submissions, 1);
+});
+
+test("secure input gives bounded recovery without pretending a stalled Clerk check is signed out", async () => {
+  const f = await secureInputPageFixture(undefined, "load-stalled");
+  assert.equal(f.element("signin-panel").hidden, true);
+  assert.equal(f.element("recovery").hidden, true);
+  assert.equal(f.element("details").hidden, true);
+  f.advance(15000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.element("signin-panel").hidden, true);
+  assert.equal(f.element("recovery").hidden, false);
+  assert.equal(f.element("details").hidden, true);
+  assert.deepEqual(f.actions, []);
 });
