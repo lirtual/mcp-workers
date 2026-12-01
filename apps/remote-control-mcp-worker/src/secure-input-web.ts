@@ -108,7 +108,8 @@ function exactTarget(value) {
     ...(target.name ? [(target.kind === "task_process" ? "Input name: " : "Name: ") + target.name] : []),
   ].join("\\n");
 }
-let expiryTimer, needsStatus = false;
+let expiryTimer, needsStatus = false, checkingDelivery = false;
+const isTerminal = () => ["succeeded", "failed", "cancelled", "expired"].includes(reviewed?.state);
 const refreshButton = document.getElementById("refresh");
 function isExpired() {
   return reviewed && reviewed.state === "pending" && (!Number.isFinite(reviewed.expires_at) || Date.now() >= reviewed.expires_at);
@@ -122,8 +123,7 @@ function updateControls() {
   submit.disabled = !canSubmit;
   cancel.disabled = !pending || expired || busy || needsStatus;
   refreshButton.disabled = busy;
-  refreshButton.hidden = !reviewed ||
-    ["succeeded", "failed", "cancelled", "expired"].includes(reviewed.state);
+  refreshButton.hidden = !reviewed || checkingDelivery || isTerminal();
   document.getElementById("pending-info").hidden = !pending || expired;
   document.getElementById("target-summary").hidden = !pending || expired;
   if (!pending || expired) field.value = "";
@@ -138,7 +138,7 @@ function scheduleExpiry() {
   }
 }
 function showState(value) {
-  if (reviewed) reviewed.state = value.state;
+  if (reviewed) { reviewed.state = value.state; reviewed.error_code = value.error_code; }
   needsStatus = false;
   text("error-code", value.error_code || "");
   document.getElementById("error-code").hidden = !value.error_code;
@@ -154,9 +154,12 @@ function showState(value) {
   if (value.state === "succeeded") status.textContent = reviewed.target.kind === "task_process"
     ? "The target Agent confirmed input delivery. Check the original request for the task result."
     : "The target Agent confirmed completion.";
-  if (value.state === "failed") status.textContent = "The target Agent reported failure. Check the original request before recovery.";
+  if (value.state === "failed") status.textContent = value.error_code === "target_changed"
+    ? "The target connection changed. No input was delivered to the target. Ask ChatGPT for a new request."
+    : "The target Agent reported failure. Check the original request before recovery.";
   if (value.state === "cancelled") status.textContent = "Request cancelled. Ask ChatGPT for a new request if needed.";
   if (value.state === "expired") status.textContent = "Request expired. Ask ChatGPT for a new request if still needed.";
+  if (checkingDelivery && !isTerminal()) status.textContent = "Checking delivery status. Do not submit again.";
   updateControls();
   scheduleExpiry();
 }
@@ -176,7 +179,26 @@ async function details() {
   if (!response.ok) throw new Error("Request unavailable.");
   return await response.json();
 }
-async function refresh() { renderDetails(await bounded(details)); }
+async function refresh(timeout) { renderDetails(await bounded(details, timeout)); }
+async function followDelivery() {
+  checkingDelivery = true;
+  updateControls();
+  status.textContent = "Checking delivery status. Do not submit again.";
+  const deadline = Date.now() + 15000;
+  try {
+    for (const delay of [0, 1000, 2000, 4000, 4000]) {
+      if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      try { await refresh(remaining); } catch { needsStatus = true; break; }
+      if (isTerminal()) return;
+    }
+  } finally {
+    checkingDelivery = false; busy = false;
+    if (!isTerminal()) status.textContent = "Outcome uncertain. Do not submit again; check status or the original ChatGPT request.";
+    updateControls();
+  }
+}
 function renderDetails(value) {
   reviewed = value;
   text("purpose", value.purpose);
@@ -195,11 +217,11 @@ function renderDetails(value) {
 }
 const signinPanel = document.getElementById("signin-panel");
 const recovery = document.getElementById("recovery");
-async function bounded(action) {
+async function bounded(action, timeout = 15000) {
   let timer;
   try {
     return await Promise.race([action(), new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error("Check timed out.")), 15000);
+      timer = setTimeout(() => reject(new Error("Check timed out.")), timeout);
     })]);
   } finally { clearTimeout(timer); }
 }
@@ -246,19 +268,23 @@ form.addEventListener("submit", async event => {
   updateControls();
   status.textContent = "Submitting…";
   try {
-    const response = await ownerPost("submit", { secret: value, target_confirmed: true, production_authorized: productionAuthorized });
-    const result = await response.json();
+    const [response, result] = await bounded(async () => {
+      const response = await ownerPost("submit", { secret: value, target_confirmed: true, production_authorized: productionAuthorized });
+      return [response, await response.json()];
+    });
     if (!response.ok) {
       status.textContent = "Submission not confirmed. Do not retry; check the original request.";
       if (response.status === 410 && result.error === "expired") showState({ state: "expired" });
-      else if (response.status === 409 && result.error === "already_consumed") {
-        try { await refresh(); } catch { /* keep the safe fallback */ }
-      }
+      else if (response.status === 409 && result.error === "target_changed") showState({ state: "failed", error_code: "target_changed" });
+      else if (result.state === "unknown") showState(result);
       return;
     }
     showState(result);
   } catch { status.textContent = "Response lost; outcome may be unknown. Do not retry."; }
-  finally { busy = false; updateControls(); }
+  finally {
+    if (isTerminal()) { busy = false; updateControls(); }
+    else void followDelivery();
+  }
 });
 cancel.addEventListener("click", async () => {
   updateControls();

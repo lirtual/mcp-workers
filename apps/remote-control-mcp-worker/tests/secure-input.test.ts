@@ -45,6 +45,7 @@ function githubInput(overrides: Record<string, unknown> = {}) {
 async function createPending(store: ReturnType<typeof makeStore>, now = 1_800_000_000_000) {
   const parsed = parseSecureInputRequest(githubInput());
   assert.ok(parsed);
+  store.rows.set("session:epoch:" + deviceId, execution.epoch);
   return createSecureInputRecord(store as never, parsed, "owner_user_1", execution, {
     provider: "github", identity: "lirtual", repository: "lirtual/mcp-workers", permission: "admin",
   }, now);
@@ -209,7 +210,7 @@ test("the retained-record limit admits exactly 64 even under concurrent creation
   const results = await Promise.allSettled([createPending(store, now), createPending(store, now)]);
   assert.equal(results.filter(result => result.status === "fulfilled").length, 1);
   assert.equal(results.filter(result => result.status === "rejected").length, 1);
-  assert.equal(store.rows.size, 64);
+  assert.equal([...store.rows.keys()].filter(key => key.startsWith("secure-input:")).length, 64);
   await assert.rejects(createPending(store, now), /secure_input_capacity/);
 });
 

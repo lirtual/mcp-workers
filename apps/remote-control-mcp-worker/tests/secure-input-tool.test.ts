@@ -49,7 +49,7 @@ test("request_secure_input forwards explicit production classification and rejec
 async function secureInputPageFixture(
   target: Record<string, unknown> = { kind: "task_process", session_id: "bbbbbbbb-cccc-dddd-eeee-ffffffffffff", name: "API_TOKEN" },
   auth: "signed-in" | "signed-out" | "missing" | "load-failed" | "load-stalled" | "indeterminate" | "rejected" = "signed-in",
-  options: { production?: boolean; deviceName?: string; execution?: Record<string, unknown>; principal?: Record<string, unknown>; hiddenInputSupported?: boolean; initialState?: string; expiresIn?: number; submitState?: string; submitExpired?: boolean; submitCancelled?: boolean; cancelExpired?: boolean } = {},
+  options: { production?: boolean; deviceName?: string; execution?: Record<string, unknown>; principal?: Record<string, unknown>; hiddenInputSupported?: boolean; initialState?: string; expiresIn?: number; submitState?: string; submitExpired?: boolean; submitCancelled?: boolean; submitInterrupted?: boolean; submitStalled?: boolean; submitTargetChanged?: boolean; detailsStalled?: boolean; cancelExpired?: boolean } = {},
 ) {
   target ??= { kind: "task_process", session_id: "bbbbbbbb-cccc-dddd-eeee-ffffffffffff", name: "API_TOKEN" };
   const id = randomUUID();
@@ -121,6 +121,9 @@ async function secureInputPageFixture(
       if (auth === "rejected") return Response.json({ error: "unauthorized" }, { status: 401 });
       if (action === "submit") {
         submissions++;
+        if (options.submitStalled) await new Promise(() => {});
+        if (options.submitTargetChanged) return Response.json({ error: "target_changed" }, { status: 409 });
+        if (options.submitInterrupted) return Response.json({ request_id: id, state: "unknown", error_code: "execution_interrupted" }, { status: 503 });
         if (options.submitState) return Response.json({ request_id: id, state: options.submitState });
         if (options.submitExpired) return Response.json({ error: "expired" }, { status: 410 });
         if (options.submitCancelled) {
@@ -135,6 +138,7 @@ async function secureInputPageFixture(
         cancelled = true;
         return Response.json({ request_id: id, state: "cancelled" });
       }
+      if (options.detailsStalled && submissions > 0) await new Promise(() => {});
       return Response.json({ ...(resultState ?? { state: cancelled ? "cancelled" : "pending" }), purpose: "Synthetic input",
         target, execution, is_production: options.production === true, expires_at: expiresAt,
         ...(options.deviceName ? { device_name: options.deviceName } : {}),
@@ -202,7 +206,7 @@ test("secure input refuses web submission when the browser cannot mask the secre
 
 test("secure input page obtains a current Owner token per action and never re-enables uncertain submission", async () => {
   const marker = "synthetic-marker";
-  const { element, invoke, actions, bodies, counts } = await secureInputPageFixture(undefined, "signed-in", { deviceName: "RAY-WORKSPACE" });
+  const { element, invoke, actions, bodies, counts, advance } = await secureInputPageFixture(undefined, "signed-in", { deviceName: "RAY-WORKSPACE" });
   assert.equal(element("submit").disabled, false);
   assert.equal(element("execution").textContent, "RAY-WORKSPACE · Process bbbbbbbb");
   assert.match(element("exact-target").textContent, /Device ID: aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/);
@@ -215,8 +219,14 @@ test("secure input page obtains a current Owner token per action and never re-en
   await invoke("secure-form", "submit");
   assert.equal(element("secret").value, "");
   assert.doesNotMatch(element("status").textContent, new RegExp(marker));
-  assert.match(element("status").textContent, /unknown/);
-  assert.deepEqual(bodies.at(-1), { secret: marker, target_confirmed: true, production_authorized: false });
+  assert.match(element("status").textContent, /checking delivery status/i);
+  assert.deepEqual(bodies[actions.indexOf("submit")], { secret: marker, target_confirmed: true, production_authorized: false });
+  await new Promise(resolve => setImmediate(resolve));
+  for (const delay of [1000, 2000, 4000, 4000]) {
+    advance(delay);
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.match(element("status").textContent, /uncertain/i);
   await invoke("refresh", "click");
   assert.equal(element("submit").disabled, true);
   await invoke("secure-form", "submit");
@@ -226,7 +236,7 @@ test("secure input page obtains a current Owner token per action and never re-en
   assert.match(element("status").textContent, /cancelled/i);
   assert.equal(element("secure-form").hidden, true);
   assert.equal(element("refresh").hidden, true);
-  assert.deepEqual(actions, ["details", "details", "submit", "details", "cancel"]);
+  assert.deepEqual(actions, ["details", "details", "submit", "details", "details", "details", "details", "details", "details", "cancel"]);
   assert.equal(counts().tokens, actions.length);
 });
 
@@ -252,6 +262,7 @@ test("secure input page reconciles a cancelled request and an expiry during canc
   const cancelled = await secureInputPageFixture(undefined, "signed-in", { submitCancelled: true });
   cancelled.element("secret").value = "synthetic-cancelled-marker";
   await cancelled.invoke("secure-form", "submit");
+  await new Promise(resolve => setImmediate(resolve));
   assert.match(cancelled.element("status").textContent, /cancelled/i);
   assert.equal(cancelled.element("secret").value, "");
   assert.equal(cancelled.element("secure-form").hidden, true);
@@ -414,4 +425,103 @@ test("secure input gives bounded recovery without pretending a stalled Clerk che
   assert.equal(f.element("recovery").hidden, false);
   assert.equal(f.element("details").hidden, true);
   assert.deepEqual(f.actions, []);
+});
+
+test("submission automatically resolves the original status without resending input", async () => {
+  const f = await secureInputPageFixture(undefined, "signed-in", { submitState: "unknown" });
+  f.setResult({ state: "running" });
+  f.element("secret").value = "synthetic-auto-status";
+  await f.invoke("secure-form", "submit");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(f.element("status").textContent, /waiting|checking/i);
+  assert.equal(f.element("refresh").hidden, true);
+  f.setResult({ state: "succeeded" });
+  f.advance(1000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(f.element("status").textContent, /confirmed input delivery/);
+  assert.equal(f.element("secure-form").hidden, true);
+  assert.equal(f.element("refresh").hidden, true);
+  f.advance(60_000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.actions, ["details", "submit", "details", "details"]);
+  assert.deepEqual(f.bodies.slice(2), [{}, {}]);
+  assert.equal(f.counts().submissions, 1);
+});
+
+test("an interrupted submission is checked once per bounded interval, never resent", async () => {
+  for (const submitInterrupted of [true, false]) {
+    const f = await secureInputPageFixture(undefined, "signed-in", { submitInterrupted });
+    f.setResult({ state: "unknown", error_code: "execution_interrupted" });
+    f.element("secret").value = "synthetic-interrupted";
+    await f.invoke("secure-form", "submit");
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.element("refresh").hidden, true);
+    assert.equal(f.element("submit").disabled, true);
+    for (const delay of [1000, 2000, 4000, 4000]) {
+      f.advance(delay);
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    assert.match(f.element("status").textContent, /uncertain|unknown/i);
+    assert.equal(f.element("refresh").hidden, false);
+    assert.equal(f.element("submit").disabled, true);
+    assert.equal(f.element("error-code").textContent, "execution_interrupted");
+    assert.equal(f.counts().submissions, 1);
+    const calls = f.actions.length;
+    assert.equal(calls, 7);
+    f.advance(60_000);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.actions.length, calls);
+    f.setResult({ state: "succeeded" });
+    await f.invoke("refresh", "click");
+    assert.match(f.element("status").textContent, /confirmed input delivery/);
+    assert.equal(f.counts().submissions, 1);
+  }
+});
+
+test("stalled status check stops within the bounded window with a manual recovery entry", async () => {
+  const f = await secureInputPageFixture(undefined, "signed-in", { submitState: "unknown", detailsStalled: true });
+  f.element("secret").value = "synthetic-stalled";
+  await f.invoke("secure-form", "submit");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.element("refresh").hidden, true);
+  f.advance(15_000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.element("refresh").hidden, false);
+  assert.equal(f.element("submit").disabled, true);
+  assert.match(f.element("status").textContent, /uncertain/i);
+  assert.equal(f.counts().submissions, 1);
+  f.advance(60_000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.actions, ["details", "submit", "details"]);
+});
+
+test("the changed target rejection explains that no input was delivered and ends automatically", async () => {
+  const f = await secureInputPageFixture(undefined, "signed-in", { submitTargetChanged: true });
+  f.element("secret").value = "synthetic-stale-connection";
+  await f.invoke("secure-form", "submit");
+  assert.match(f.element("status").textContent, /connection changed.*No input was delivered/i);
+  assert.equal(f.element("secret").value, "");
+  assert.equal(f.element("secure-form").hidden, true);
+  assert.equal(f.element("refresh").hidden, true);
+  f.advance(60_000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.actions, ["details", "submit"]);
+});
+
+test("a stalled submit response is reconciled by status without another submission", async () => {
+  const f = await secureInputPageFixture(undefined, "signed-in", { submitStalled: true });
+  f.setResult({ state: "succeeded" });
+  f.element("secret").value = "synthetic-stalled-submit";
+  let finished = false;
+  const submission = f.invoke("secure-form", "submit").then(() => { finished = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.actions, ["details", "submit"]);
+  f.advance(15_000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(finished, true, "submission wait must end at the bounded deadline");
+  await submission;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(f.element("status").textContent, /confirmed input delivery/);
+  assert.deepEqual(f.actions, ["details", "submit", "details"]);
+  assert.equal(f.counts().submissions, 1);
 });
