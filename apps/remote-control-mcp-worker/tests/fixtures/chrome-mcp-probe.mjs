@@ -2,6 +2,8 @@
 // Run on a disposable ordinary-user Linux Session; requires local Wrangler, Rust and Chrome.
 import assert from "node:assert/strict";
 import { readBuiltinResult } from "../../src/builtin-mcp.ts";
+import { sessionTranscript } from "../../src/session.ts";
+import { protocolLimits,mcpResultBytes } from "../../src/protocol-limits.ts";
 import {generateKeyPairSync,randomBytes,randomUUID,createHash,sign} from "node:crypto";
 import {existsSync,mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync} from "node:fs";
 import {spawn,execFileSync} from "node:child_process";
@@ -12,6 +14,7 @@ const fixtures=dirname(fileURLToPath(import.meta.url));
 const wd=resolve(fixtures,"../..");
 const native=wd+"/agent/native-rust/target/debug";
 const matrixOnly=process.argv.includes("--matrix-only");
+const wirePressure=process.argv.includes("--wire-pressure");
 const workerRoot=matrixOnly?resolve(process.env.RCA_MATRIX_WORKER_ROOT):wd;
 const agentPath=matrixOnly?resolve(process.env.RCA_MATRIX_AGENT_BINARY):native+"/rca-native-nonprod";
 const supervisorPath=matrixOnly?resolve(process.env.RCA_MATRIX_SUPERVISOR):wd+"/agent/.build/session-supervisor";
@@ -68,6 +71,74 @@ try{
   const lookup=await request(endpoint+"/fixture/lookup",{verifier});assert.equal(lookup.status,200);
   const approved=await request(endpoint+"/fixture/approve",{pairing_id:lookup.body.pairing_id,expected_fingerprint:lookup.body.fingerprint,expected_grant_type:"temporary"});
   assert.equal(approved.status,200,JSON.stringify(approved.body));device=approved.body.device_id;
+  if(wirePressure){
+    // Real signed socket and SQLite DO, synthetic retained payloads only.
+    // The official MCP upstream limit is lower than the retained result budget.
+    const challenge=await request(endpoint+"/agent/session/challenge",{device_id:device},false);
+    assert.equal(challenge.status,200);
+    const nonce=challenge.body.nonce;
+    const proof=sign(null,Buffer.from(sessionTranscript(device,nonce,pub)),privateKey).toString("base64url");
+    const ws=new WebSocket("ws://127.0.0.1:8777/agent/connect/"+device,["rc-v2","rcv2."+nonce+"."+proof]);
+    const closed=new Promise(resolve=>ws.addEventListener("close",e=>resolve(e.code),{once:true}));
+    await new Promise((resolve,reject)=>{ws.addEventListener("open",resolve,{once:true});ws.addEventListener("error",reject,{once:true});});
+    const ready=new Promise(resolve=>ws.addEventListener("message",e=>{if(e.data==="rc-v2:wire-ok")resolve();}));
+    ws.send(JSON.stringify({kind:"device_info",hostname:"fixture",os:"linux",os_version:"test",arch:"x64",environment:"native",agent_version:"v0.1.74",capabilities:["read","shell"],builtin_mcp_protocol:"curated-managed",wire_protocol:"bounded"}));
+    const bounded=(promise,label,ms=10000)=>new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>reject(Error(label+" deadline")),ms);
+      Promise.race([promise,closed.then(code=>{throw Error(label+" socket closed "+code);})]).then(
+        value=>{clearTimeout(timer);resolve(value);},error=>{clearTimeout(timer);reject(error);});
+    });
+    await bounded(ready,"wire negotiation");
+    const incoming=[],waiters=[];
+    ws.addEventListener("message",e=>{
+      if(typeof e.data!=="string"||!e.data.startsWith("{"))return;
+      const msg=JSON.parse(e.data);
+      if(msg.kind!=="read"||msg.tool!=="mcp_result")return;
+      if(waiters.length)waiters.shift()(msg);else incoming.push(msg);
+    });
+    const receive=()=>bounded(incoming.length?Promise.resolve(incoming.shift()):new Promise(resolve=>waiters.push(resolve)),"actual read dispatch");
+    const read=id=>rpc(endpoint+"/mcp","tools/call",{name:"builtin_mcp_result",arguments:{device_id:device,operation_id:id}});
+    const response=(msg,n,boundary=false)=>{
+      const body={kind:"read_result",request_id:msg.request_id,status:"completed",result:{operation_id:msg.arguments.operation_id,status:"available",result:{content:[{type:"text",text:""}]}}};
+      const target=boundary?n:Buffer.byteLength(JSON.stringify(body))+n-Buffer.byteLength(JSON.stringify(body.result.result));
+      const overhead=Buffer.byteLength(JSON.stringify(body));
+      const room=target-overhead;
+      body.result.result.content[0].text="中".repeat(Math.floor(room/3))+"x".repeat(room%3);
+      const wire=JSON.stringify(body);assert.equal(Buffer.byteLength(wire),target);
+      return {wire,expected:body.result.result};
+    };
+    try{
+      const ids=Array.from({length:4},op),startedAt=Date.now();
+      const requests=ids.map(read);
+      const messages=await Promise.all(ids.map(receive));
+      const sizes=[];
+      const expected=new Map();
+      for(const msg of messages){
+        assert.ok(ids.includes(msg.arguments.operation_id));
+        assert.equal(Object.hasOwn(msg.arguments,"offset"),false);
+        const payload=response(msg,mcpResultBytes-1);
+        sizes.push(Buffer.byteLength(payload.wire));
+        expected.set(msg.arguments.operation_id,payload.expected);
+        ws.send(payload.wire);
+      }
+      const actual=await Promise.all(requests);
+      actual.forEach((r,i)=>{assert.equal(r.status,200);assert.deepEqual(r.body.result,expected.get(ids[i]));});
+      console.log("REAL_RETAINED_PRESSURE_PASS",JSON.stringify({wireBytes:sizes,totalBytes:sizes.reduce((a,b)=>a+b,0),elapsedMs:Date.now()-startedAt}));
+      // Exactly 5 MiB is inside transport capacity, but above the semantic
+      // retained result budget; reject without delivering a truncated result.
+      const exactRead=read(op()),exactRequest=await receive();
+      ws.send(response(exactRequest,protocolLimits.messageBytes,true).wire);
+      const exact=await exactRead;
+      assert.equal(exact.body.result.isError,true);
+      assert.equal(JSON.parse(exact.body.result.content[0].text).status,"result_unavailable");
+      assert.equal(ws.readyState,WebSocket.OPEN);
+      const aboveRead=read(op()),aboveRequest=await receive();
+      ws.send(response(aboveRequest,protocolLimits.messageBytes+1,true).wire);
+      assert.equal(await closed,1009);
+      const above=await aboveRead;assert.equal(above.body.result.isError,true);
+      console.log("REAL_WIRE_BOUNDARY_PASS",JSON.stringify({exactBytes:protocolLimits.messageBytes,aboveBytes:protocolLimits.messageBytes+1,semanticRejection:true,oversizeClose:1009}));
+    }finally{if(ws.readyState===WebSocket.OPEN)ws.close();}
+  }else{
   agent=spawn(agentPath,["--local-builtin-mcp",device,root],{env:{PATH:process.env.PATH,HOME:root,RCA_NATIVE_SUPERVISOR_BIN:supervisorPath},stdio:["ignore","pipe","pipe"],detached:true});
   let agentLog="";for(const s of [agent.stdout,agent.stderr])s.on("data",b=>{agentLog=(agentLog+b.toString()).slice(-1000);});
   let online=false;
@@ -298,6 +369,7 @@ try{
   assert.equal(rev.process_cleanup,"confirmed", "live MCP cleanup not confirmed");
   console.log("LIVE_MCP_REVOKE_AND_CLEANUP_CONFIRMED");
   device=undefined;
+  }
   }
 }finally{
   if(server)await new Promise(res=>server.close(res));
