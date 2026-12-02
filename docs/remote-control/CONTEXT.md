@@ -55,3 +55,11 @@ Remote Control is a single-owner MCP Worker backed by a signed per-device WebSoc
   The independent `agent-legacy-candidate.yml` builds on relevant shared Agent changes; only a manual main run saves an unpublished Legacy archive, SHA-256 record and source commit. That candidate is not a promotable five-platform asset. Company permission, UID 0-owned Root HOME with non-writable ancestors, private RCA resource paths, and a trusted Root user manager with linger are separate installation prerequisites. Root HOME 0550 compatibility is delivered in immutable `v0.1.64-legacy`. #911 records actual company-host installation, permanent pairing, signed WSS, managed operations and natural same-identity reconnection on CentOS 8 as passed. The Owner closed #911 with a limited waiver of physical forward upgrade and rollback acceptance; those behaviors remain required product contracts and will be verified at the next real authorized Legacy upgrade. Deployment network quality is a separate environmental condition. Release evidence does not authorize company device effects.
 
 The executable implementation, tests, [Agent skill](../../apps/remote-control-mcp-worker/skills/remote-control/SKILL.md), existing release gates and reviewed GitHub Issues are authoritative for current details. High-impact rationale still relevant to implementation is retained in selected ADRs; completed migration and version acceptance logs remain in Git/Issues.
+
+- Shared browser Profile (#1119): fixed Ubuntu Chrome and the existing Chrome
+  GUI Session alternate the same encrypted Cache. Check the selected
+  executable against the recovered Profile version before starting it. Normal
+  GUI finish stops ingress, closes Chrome, confirms container exit, then saves.
+  Keep the existing Browser handoff implementation until the replacement is
+  actually accepted across physical Workflows; private CDP remains necessary
+  for normal close. No new tunnel or service is required.

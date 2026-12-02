@@ -15,3 +15,10 @@ The compiler and immutable Published Plan determine valid steps, inputs, grants 
 - GitHub Runner Sessions are temporary and bounded; Agent pairing is a separate device-level permission. Source merges do not automatically change a published Plan, active Runner or Cloudflare production deployment.
 
 For current accepted values and input schemas, use the live Workflow MCP tools, compiler and Action manifests rather than copying example payloads from README.
+
+Spec #1119: Ubuntu and Chrome use the same existing repository-scoped Ubuntu
+physical singleton admission key, including older active Chrome holders until
+verified terminal release. Other Session types and the four-slot global quota
+are unchanged. Before enabling the shared encrypted Profile on the execution
+repository, deploy this fence and verify that both old Session holders and
+unresolved Attempts are drained. Parent Ready/success is not physical release.

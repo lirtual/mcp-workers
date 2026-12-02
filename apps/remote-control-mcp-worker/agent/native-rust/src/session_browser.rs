@@ -268,3 +268,93 @@ pub(crate) fn mark_closed(profile: &Path) -> io::Result<()> {
     file.write_all(b"closed\n")?;
     file.sync_all()
 }
+
+fn chrome_version(text: &str) -> Option<[u32; 4]> {
+    let parts: Vec<_> = text
+        .trim()
+        .split('.')
+        .map(str::parse::<u32>)
+        .collect::<Result<_, _>>()
+        .ok()?;
+    parts.try_into().ok()
+}
+
+/// Refuse to start an older executable against restored browser data.
+/// A newly created empty profile has no version marker yet.
+pub(crate) fn compatible_profile(profile: &Path, executable: &Path) -> bool {
+    let Ok(mut entries) = fs::read_dir(profile) else {
+        return false;
+    };
+    if entries.next().is_none() {
+        return true;
+    }
+    let marker = profile.join("Last Version");
+    let Ok(meta) = fs::symlink_metadata(&marker) else {
+        return false;
+    };
+    if !meta.is_file()
+        || meta.uid() != unsafe { libc::geteuid() }
+        || meta.nlink() != 1
+        || meta.len() > 128
+    {
+        return false;
+    }
+    let Some(saved) = fs::read_to_string(marker)
+        .ok()
+        .and_then(|v| chrome_version(&v))
+    else {
+        return false;
+    };
+    let Ok(output) = std::process::Command::new("/usr/bin/timeout")
+        .arg("5s")
+        .arg(executable)
+        .arg("--version")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+    else {
+        return false;
+    };
+    if !output.status.success() || output.stdout.len() > 128 {
+        return false;
+    }
+    std::str::from_utf8(&output.stdout)
+        .ok()
+        .and_then(|v| v.strip_prefix("Google Chrome "))
+        .and_then(chrome_version)
+        .is_some_and(|installed| installed >= saved)
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::*;
+    #[test]
+    fn profile_version_comparison_is_numeric_and_strict() {
+        assert!(chrome_version("158.0.10.0").unwrap() > chrome_version("158.0.9.999").unwrap());
+        assert!(chrome_version("158.0.0").is_none());
+        assert!(chrome_version("158.0.0.1 beta").is_none());
+    }
+    #[test]
+    fn unknown_or_newer_profile_fails_before_launch() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        fs::create_dir(&profile).unwrap();
+        let executable = dir.path().join("chrome");
+        fs::write(
+            &executable,
+            "#!/bin/sh\nprintf 'Google Chrome 158.0.10.0\\n'\n",
+        )
+        .unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(compatible_profile(&profile, &executable));
+        fs::write(profile.join("Local State"), "fixture").unwrap();
+        assert!(!compatible_profile(&profile, &executable));
+        fs::write(profile.join("Last Version"), "159.0.0.0").unwrap();
+        assert!(!compatible_profile(&profile, &executable));
+        fs::write(profile.join("Last Version"), "158.0.9.999").unwrap();
+        assert!(compatible_profile(&profile, &executable));
+        fs::write(profile.join("Last Version"), "158.0.10.0").unwrap();
+        assert!(compatible_profile(&profile, &executable));
+    }
+}
