@@ -85,9 +85,10 @@ function Invoke-ChildRca([string[]]$arguments,[string]$pathValue) {
 `$expected = [IO.Path]::GetFullPath('$($bin.Replace("'","''"))\rca.cmd')
 `$resolved = Get-Command -Name rca -CommandType Application -ErrorAction Stop | Select-Object -First 1
 if (-not [string]::Equals([IO.Path]::GetFullPath(`$resolved.Path),`$expected,[StringComparison]::OrdinalIgnoreCase)) { throw ('Unexpected command path: ' + `$resolved.Path) }
-`$where = & where.exe rca
-if (`$LASTEXITCODE -ne 0 -or -not `$where -or -not [string]::Equals([IO.Path]::GetFullPath([string]`$where[0]),`$expected,[StringComparison]::OrdinalIgnoreCase)) {
-  throw ('where.exe did not resolve the stable RCA command first (exit=' + `$LASTEXITCODE + '; output=' + (@(`$where) -join '|') + '; expected=' + `$expected + '; PATH=' + [Environment]::GetEnvironmentVariable('PATH'))
+`$where = @(& where.exe rca | ForEach-Object { ([string]`$_).Trim() } | Where-Object { `$_ })
+`$whereExitCode = `$LASTEXITCODE
+if (`$whereExitCode -ne 0 -or `$where.Count -eq 0 -or -not [string]::Equals([IO.Path]::GetFullPath([string]`$where[0]),`$expected,[StringComparison]::OrdinalIgnoreCase)) {
+  throw ('where.exe did not resolve the stable RCA command first (exit=' + `$whereExitCode + '; output=' + (`$where -join '|') + '; expected=' + `$expected)
 }
 `$cliArguments = @($quotedArguments)
 & rca @cliArguments
@@ -107,15 +108,19 @@ exit `$LASTEXITCODE
     $process = [Diagnostics.Process]::new()
     $process.StartInfo = $start
     $null = $process.Start()
+    # Drain both redirected pipes while the child runs. Waiting first can
+    # deadlock when a failed assertion writes more than a pipe buffer.
+    $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+    $stderrTask = $process.StandardError.ReadToEndAsync()
     if (-not $process.WaitForExit(30000)) {
       & (Join-Path $env:SystemRoot 'System32/taskkill.exe') /PID $process.Id /T /F | Out-Null
       $process.WaitForExit()
-      $timedOutStdout = $process.StandardOutput.ReadToEnd()
-      $timedOutStderr = $process.StandardError.ReadToEnd()
+      $timedOutStdout = $stdoutTask.GetAwaiter().GetResult()
+      $timedOutStderr = $stderrTask.GetAwaiter().GetResult()
       throw ('Synthetic RCA subprocess exceeded 30 seconds; process tree was stopped (arguments: ' + ($arguments -join ' ') + '; stdout=' + $timedOutStdout.Substring(0,[Math]::Min(3000,$timedOutStdout.Length)) + '; stderr=' + $timedOutStderr.Substring(0,[Math]::Min(3000,$timedOutStderr.Length)) + ').')
     }
-    $stdout = $process.StandardOutput.ReadToEnd()
-    $stderr = $process.StandardError.ReadToEnd()
+    $stdout = $stdoutTask.GetAwaiter().GetResult()
+    $stderr = $stderrTask.GetAwaiter().GetResult()
     return [pscustomobject]@{exit_code=$process.ExitCode;stdout=$stdout;stderr=$stderr}
   } finally { Remove-Item -LiteralPath $script -Force -ErrorAction SilentlyContinue }
 }
