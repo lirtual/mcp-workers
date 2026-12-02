@@ -33,7 +33,7 @@ if ($Action -eq 'CliRegister') {
   }
   $ownerCliModule = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($ownerCliModuleBase64))
   $ownerCliScript = [ScriptBlock]::Create($ownerCliModule)
-  & $ownerCliScript -Action Register -PackageRoot $PackageRoot -ModuleSource $ownerCliModule
+  & $ownerCliScript -Action Register -PackageRoot $PackageRoot -ModuleSource $ownerCliModule -StoreVerifierPath (Join-Path $PSScriptRoot 'windows-private-store.ps1')
   exit 0
 }
 $tasks = @(Get-ScheduledTask -TaskPath '\' -ErrorAction Stop | Where-Object { $_.TaskName -ieq $name })
@@ -224,13 +224,16 @@ function Invoke-AgentUpgradeFreeze([string]$keyPath,[string]$action,[bool]$allow
 }
 
 function Assert-PrivateVersion([string]$directory) {
+  # The programs root is the protected ACL anchor. The version directory may
+  # inherit its effective Owner/SYSTEM-only rules from that root.
   foreach ($folder in @($root, $directory)) {
+    $isProgramsRoot = [string]::Equals($folder,$root,[StringComparison]::OrdinalIgnoreCase)
     $item = Get-Item -LiteralPath $folder -Force
     if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
       throw 'Untrusted version directory'
     }
     $acl = [IO.Directory]::GetAccessControl($folder)
-    if (-not $acl.AreAccessRulesProtected -or
+    if (($isProgramsRoot -and -not $acl.AreAccessRulesProtected) -or
         $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $sid) {
       throw 'Untrusted version owner'
     }
@@ -1188,7 +1191,7 @@ if ($Action -eq 'Switch') {
     $packageRoot = [IO.Path]::Combine($root,$Version + '-windows-x64')
     $ownerCliModule = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($ownerCliModuleBase64))
     $ownerCliScript = [ScriptBlock]::Create($ownerCliModule)
-    $registration = @(& $ownerCliScript -Action Register -PackageRoot $packageRoot -ModuleSource $ownerCliModule)
+    $registration = @(& $ownerCliScript -Action Register -PackageRoot $packageRoot -ModuleSource $ownerCliModule -StoreVerifierPath (Join-Path $PSScriptRoot 'windows-private-store.ps1'))
     if ($registration -notcontains 'RCA_OWNER_CLI_REGISTERED') {
       throw 'Stable RCA CLI PATH registration was not confirmed.'
     }

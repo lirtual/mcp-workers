@@ -166,12 +166,19 @@ function Write-Record([object]$record) {
   $json = $record | ConvertTo-Json -Depth 4 -Compress
   [IO.File]::WriteAllText($temporary,$json + "`n",[Text.UTF8Encoding]::new($false))
   try {
-    if (Test-Path -LiteralPath $recordPath) { [IO.File]::Replace($temporary,$recordPath,$null) }
+    Set-PrivateFileOwner $temporary
+    if (Test-Path -LiteralPath $recordPath) { [IO.File]::Replace($temporary,$recordPath,[NullString]::Value) }
     else { [IO.File]::Move($temporary,$recordPath) }
   } finally { if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force } }
 }
 
 function Get-Sha256([string]$path) { return (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() }
+
+function Set-PrivateFileOwner([string]$path) {
+  $acl = [IO.File]::GetAccessControl($path)
+  $acl.SetOwner($owner.User)
+  [IO.File]::SetAccessControl($path,$acl)
+}
 
 function Test-CommandCollision {
   $resolved = Get-Command -Name 'rca' -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -218,12 +225,14 @@ function Register-OwnerCli {
   & $verifier -Root $package -Version $version | Out-Null
   Assert-PrivateStore
   $createdBin = Ensure-PrivateBin
-  $sourceHelper = Join-Path $PSScriptRoot 'windows-owner-cli.ps1'
   if ($ModuleSource) { $sourceHelperBytes = [Text.UTF8Encoding]::new($false).GetBytes($ModuleSource) }
-  elseif (Test-Path -LiteralPath $sourceHelper -PathType Leaf) { $sourceHelperBytes = [IO.File]::ReadAllBytes($sourceHelper) }
-  else { throw 'Verified owner CLI module source is missing.' }
-  $sourceStoreVerifier = Join-Path $PSScriptRoot 'windows-private-store.ps1'
-  if (-not (Test-Path -LiteralPath $sourceStoreVerifier -PathType Leaf)) {
+  elseif ($PSScriptRoot) {
+    $sourceHelper = Join-Path $PSScriptRoot 'windows-owner-cli.ps1'
+    if (Test-Path -LiteralPath $sourceHelper -PathType Leaf) { $sourceHelperBytes = [IO.File]::ReadAllBytes($sourceHelper) }
+    else { throw 'Verified owner CLI module source is missing.' }
+  } else { throw 'Verified owner CLI module source is missing.' }
+  $sourceStoreVerifier = if ($PSScriptRoot) { Join-Path $PSScriptRoot 'windows-private-store.ps1' } else { $null }
+  if (-not $sourceStoreVerifier -or -not (Test-Path -LiteralPath $sourceStoreVerifier -PathType Leaf)) {
     $sourceStoreVerifier = Join-Path $package 'apps/remote-control-agent/scripts/windows-private-store.ps1'
   }
   $expected = @{
@@ -279,7 +288,11 @@ function Register-OwnerCli {
     if ($ownedFiles[$name]) {
       $temporary = $target + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
       [IO.File]::WriteAllBytes($temporary,$expected[$name])
-      try { if (Test-Path -LiteralPath $target) { [IO.File]::Replace($temporary,$target,$null) } else { [IO.File]::Move($temporary,$target) } }
+      try {
+        Set-PrivateFileOwner $temporary
+        if (Test-Path -LiteralPath $target) { [IO.File]::Replace($temporary,$target,[NullString]::Value) }
+        else { [IO.File]::Move($temporary,$target) }
+      }
       finally { if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force } }
     }
     $hashes[$name] = Get-Sha256 $target
@@ -317,10 +330,14 @@ function Register-OwnerCli {
     try {
       if (-not (@((Get-Entries $check.value) | Where-Object { (Normalize-PathEntry $_ $check.kind) -ceq (Normalize-PathEntry $bin $check.kind) }).Count)) { throw 'RCA user PATH registration could not be confirmed.' }
     } finally { if ($check.key) { $check.key.Dispose() } }
-    if (Test-CommandCollision) { return $false }
+    # The registry write and read-back are complete at this point. Record the
+    # ownership transition before checking current-process command precedence;
+    # a collision makes short-command availability false, not the PATH write
+    # pending or unowned.
     if ($owned -and $oldPathStatus -cne 'owned') {
       Write-Record @{schema=2;owner_sid=$sid;directory=$bin;file_hashes=$hashes;owned_files=$ownedFiles;owned_path_entry=$owned;path_registration='owned';path_existed_before=$existedBefore;path_value_kind=$kindBefore;owned_directory=$ownedDirectory}
     }
+    if (Test-CommandCollision) { return $false }
     Write-Output ('RCA command: ' + (Join-Path $bin 'rca.cmd'))
     Write-Output 'Open a new terminal to refresh PATH. Existing terminals and an already-running Agent keep their current environment.'
     return $true
@@ -365,9 +382,13 @@ function Get-CurrentManager {
       -not [string]::Equals($execute,$expectedExecute,[StringComparison]::OrdinalIgnoreCase) -or
       -not [string]::Equals($entry,$expectedEntry,[StringComparison]::OrdinalIgnoreCase)) { throw 'RCA Task version target is missing or ambiguous.' }
   $directory = [IO.Path]::Combine($programs,$version+'-windows-x64')
-  foreach ($path in @($directory,$expectedExecute,$entry)) {
+  $directoryItem = Get-Item -LiteralPath $directory -Force -ErrorAction Stop
+  if (($directoryItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or -not $directoryItem.PSIsContainer) {
+    throw 'RCA Task version directory is linked or invalid.'
+  }
+  foreach ($path in @($expectedExecute,$entry)) {
     $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop
-    if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or $item.PSIsContainer) { throw 'RCA Task target is linked or invalid.' }
+    if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or $item.PSIsContainer) { throw 'RCA Task file target is linked or invalid.' }
   }
   $storeVerifier = Join-Path $bin 'windows-private-store.ps1'
   if (-not (Test-Path -LiteralPath $storeVerifier -PathType Leaf)) { throw 'RCA version ACL verifier is missing.' }
