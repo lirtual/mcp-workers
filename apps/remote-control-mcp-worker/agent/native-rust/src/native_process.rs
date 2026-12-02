@@ -326,12 +326,18 @@ impl NativeProcessEngine {
     /// A running or uncertain owned OS process is never idle for cutover.
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub fn is_quiescent_for_upgrade(&self) -> bool {
+        self.is_quiescent_except(None)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    pub(crate) fn is_quiescent_except(&self, excluded: Option<&str>) -> bool {
         self.starts.is_empty()
             && self.sessions.list().iter().all(|session| {
-                matches!(
-                    session.state,
-                    SessionState::Completed | SessionState::Failed
-                ) && session.cleanup == Some(CleanupState::Confirmed)
+                excluded == Some(session.session_id.as_str())
+                    || (matches!(
+                        session.state,
+                        SessionState::Completed | SessionState::Failed
+                    ) && session.cleanup == Some(CleanupState::Confirmed))
             })
     }
 

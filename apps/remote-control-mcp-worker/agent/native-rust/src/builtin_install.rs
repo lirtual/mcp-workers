@@ -95,6 +95,7 @@ struct Config<'a> {
     probe_args: &'static [&'static str],
     launch_args: &'static [&'static str],
     browser: Option<&'a ManagedBrowser>,
+    session_browser_root: Option<&'a Path>,
     probe_tool: &'static str,
     node_compatible: fn(&str) -> bool,
 }
@@ -121,6 +122,7 @@ const CHROME: Config<'static> = Config {
     probe_args: ISOLATED,
     launch_args: CHROME_MANAGED,
     browser: None,
+    session_browser_root: None,
     probe_tool: "list_pages",
     node_compatible: compatible_node,
 };
@@ -1422,17 +1424,38 @@ fn platform_executable(kind: BrowserKind) -> Option<PathBuf> {
 #[derive(Clone)]
 pub(crate) struct LaunchSelection {
     browser: Option<ManagedBrowser>,
+    session_browser_root: Option<PathBuf>,
 }
 impl LaunchSelection {
     pub(crate) fn resolve(id: &str) -> Result<Self> {
         curated(id).ok_or(InstallError::NotEnabled)?;
         let association = platform_default_browser();
         let browser = Some(select_browser(association.as_deref(), platform_executable)?);
-        Ok(Self { browser })
+        Ok(Self {
+            browser,
+            session_browser_root: None,
+        })
     }
+    // A Session restores browser data before RCA admission. Keep that data
+    // outside the device/package policy directory so a new identity is Fresh.
+    pub(crate) fn for_session(mut self, identity_parent: &Path) -> Result<Self> {
+        private_path(identity_parent, true)?;
+        let root = identity_parent.join("browser-data");
+        private_directory(&root)?;
+        self.session_browser_root = Some(root);
+        Ok(self)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn session_profile(&self) -> Option<PathBuf> {
+        let root = self.session_browser_root.as_ref()?;
+        Some(root.join(self.browser.as_ref()?.kind.private_dirs().1))
+    }
+
     fn config(&self, id: &str) -> Result<Config<'_>> {
         let mut config = curated(id).ok_or(InstallError::NotEnabled)?;
         config.browser = self.browser.as_ref();
+        config.session_browser_root = self.session_browser_root.as_deref();
         Ok(config)
     }
 }
@@ -1494,10 +1517,17 @@ fn browser_launch_args(
             .browser
             .map_or(BrowserKind::Chrome, |browser| browser.kind);
         let (home_name, profile_name) = kind.private_dirs();
+        let dir = config.session_browser_root.unwrap_or(dir);
         let home = dir.join(home_name);
         private_directory(&home)?;
         let profile = dir.join(profile_name);
         private_directory(&profile)?;
+        #[cfg(target_os = "linux")]
+        if config.session_browser_root.is_some() {
+            crate::session_browser::invalidate(&profile).map_err(|_| InstallError::State)?;
+            args.push("--chromeArg=--remote-debugging-port=0".into());
+            args.push("--chromeArg=--remote-debugging-address=127.0.0.1".into());
+        }
         args.push("--userDataDir".into());
         args.push(text(&profile)?.to_owned());
         home

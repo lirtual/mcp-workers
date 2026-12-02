@@ -46,6 +46,8 @@ pub mod receipts;
 pub mod secure_input;
 pub mod secure_input_cli;
 pub mod session;
+#[cfg(target_os = "linux")]
+mod session_browser;
 pub mod session_enrollment;
 mod session_idle;
 pub mod session_recovery;

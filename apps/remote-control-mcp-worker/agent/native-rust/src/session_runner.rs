@@ -213,7 +213,11 @@ pub fn run_verified_linux_session_child(
         &receipts,
         managed,
         stop,
-        (&file, identity.attempt.clone()),
+        (
+            &file,
+            identity.attempt.clone(),
+            source.get("SESSION_TAILSCALE_HOSTNAME").map(String::as_str) == Some("session-ubuntu"),
+        ),
     );
     stop.store(true, Ordering::Release);
     watch.join().map_err(|_| SessionChildError::Watch)?;

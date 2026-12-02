@@ -810,7 +810,7 @@ fn ubuntu_session_idle_protocol_preserves_activity_freeze_and_attempt() {
         &receipt_dir,
         managed(),
         &stop,
-        (&key, attempt),
+        (&key, attempt, true),
     );
     server.join().unwrap();
     assert!(matches!(

@@ -164,11 +164,24 @@ fn signed_ubuntu_session_installed_mcp_preserves_idle_control() {
 
 fn installed_mcp_fixture(ubuntu_session: bool) {
     use base64::Engine;
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     let root = tempfile::tempdir().unwrap();
     let identity = root.path().canonicalize().unwrap();
     std::fs::set_permissions(&identity, std::fs::Permissions::from_mode(0o700)).unwrap();
     let receipt_dir = identity.join("receipts");
+    if ubuntu_session {
+        let root = identity.join("browser-data");
+        let profile = root.join("browser-profile");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&root)
+            .unwrap();
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&profile)
+            .unwrap();
+        std::fs::write(profile.join("restored-fixture"), b"from-prior-run").unwrap();
+    }
     let server_identity = identity.clone();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}/", listener.local_addr().unwrap());
@@ -436,8 +449,19 @@ fn installed_mcp_fixture(ubuntu_session: bool) {
         thread::sleep(Duration::from_secs(8));
 
         // The actual Chrome launched in the managed profile, outside the package slot.
-        let profile = dir.join("browser-profile");
+        let profile = if ubuntu_session {
+            server_identity.join("browser-data").join("browser-profile")
+        } else {
+            dir.join("browser-profile")
+        };
         assert!(profile.join("Local State").is_file());
+        if ubuntu_session {
+            assert_eq!(
+                std::fs::read(profile.join("restored-fixture")).unwrap(),
+                b"from-prior-run"
+            );
+            assert!(!dir.join("browser-profile").exists());
+        }
         let marker = profile.join("test-retention-marker");
         std::fs::write(&marker, b"retained").unwrap();
 
@@ -624,6 +648,60 @@ rl.on('line', line => {
             )["result"]["status"],
             "completed"
         );
+        if ubuntu_session {
+            let instance = new_catalog["instance_id"].as_str().unwrap();
+            let close_marker = profile.with_extension("clean-close");
+            assert!(!close_marker.exists());
+            assert!(profile.join("DevToolsActivePort").is_file());
+            assert_eq!(idle("snapshot-freeze"), "draining\n");
+            let deadline = Instant::now() + Duration::from_secs(12);
+            loop {
+                let state = idle("snapshot-freeze");
+                if state == "ready\n" {
+                    break;
+                }
+                assert_eq!(state, "draining\n");
+                assert!(Instant::now() < deadline, "snapshot drain did not settle");
+                thread::sleep(Duration::from_millis(100));
+            }
+            assert_eq!(std::fs::read(&close_marker).unwrap(), b"closed\n");
+            assert!(std::fs::symlink_metadata(profile.join("SingletonLock")).is_err());
+            let state = observed_sessions.get(instance).unwrap();
+            assert_eq!(
+                state.cleanup,
+                Some(rca_native_agent::linux_supervisor::CleanupState::Confirmed)
+            );
+            assert_eq!(
+                reply(
+                    &mut socket,
+                    operation(
+                        "frozen-after-close",
+                        "mcp_start",
+                        json!({"mcp_id": CHROME_DEVTOOLS.id})
+                    )
+                )["result"]["status"],
+                "unavailable"
+            );
+            assert_eq!(idle("release"), "released\n");
+            assert_eq!(
+                reply(
+                    &mut socket,
+                    operation(
+                        "restart-after-close",
+                        "mcp_start",
+                        json!({"mcp_id": CHROME_DEVTOOLS.id})
+                    )
+                )["result"]["status"],
+                "running"
+            );
+            assert_eq!(
+                wait(&mut socket, "restart-after-close")["status"],
+                "completed"
+            );
+            assert!(!close_marker.exists());
+            assert_eq!(reply(&mut socket,json!({"kind":"revoke_cleanup","request_id":"cccccccc-cccc-cccc-cccc-cccccccccccc"}).to_string())["status"],"confirmed");
+            return;
+        }
         // Owner-local disable stops only the curated instance, not RCA.
         let instance = new_catalog["instance_id"].as_str().unwrap();
         rca_native_agent::builtin_install::disable(&server_identity, DEVICE_ID, CHROME_DEVTOOLS.id)
@@ -743,6 +821,7 @@ rl.on('line', line => {
                     github_run_attempt: 1,
                     workflow_name: "ubuntu".into(),
                 },
+                true,
             ),
         )
     } else {

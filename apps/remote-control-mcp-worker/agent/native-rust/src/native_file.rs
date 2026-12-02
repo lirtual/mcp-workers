@@ -384,13 +384,21 @@ fn execute_native_file(
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     let mut mcp = match (builtin_mcp, processes.as_ref()) {
         (Some(launches), Some(process)) => Some(
-            NativeMcp::new(Arc::clone(&process.sessions), launches)
-                .ok_or(NativeFileError::Policy)?,
+            NativeMcp::new(
+                Arc::clone(&process.sessions),
+                launches,
+                local_control
+                    .as_ref()
+                    .is_some_and(|c| c.idle_attempt.is_some()),
+            )
+            .ok_or(NativeFileError::Policy)?,
         ),
         _ => None,
     };
     #[cfg(any(unix, windows))]
     let mut upgrade_frozen = false;
+    #[cfg(target_os = "linux")]
+    let mut drain_requested = false;
     if local_control
         .as_ref()
         .is_some_and(|c| c.idle_attempt.is_some())
@@ -412,93 +420,108 @@ fn execute_native_file(
                         continue;
                     }
                     let secure_lease = secure.lease().clone();
-                    let response = match secure.command_mut() {
-                        crate::secure_input::SecureInputCommand::Prepare { id, target } => {
-                            match target {
-                                crate::secure_input::SecureInputTarget::TaskProcess {
-                                    session_id,
-                                    ..
-                                } => {
-                                    if processes.as_ref().is_some_and(|engine| {
-                                        engine.sessions.secure_input_ready(session_id)
-                                    }) {
-                                        json!({"kind":"secure_input_prepare_result","preflight_id":id,"status":"ready"})
-                                    } else {
-                                        json!({"kind":"secure_input_prepare_result","preflight_id":id,"status":"failed","error_code":"process_unavailable"})
-                                    }
-                                }
-                                _ => match crate::secure_input::prepare(target, || {
-                                    !secure_lease.is_active()
-                                }) {
-                                    Ok(provider_principal) => {
-                                        json!({"kind":"secure_input_prepare_result","preflight_id":id,"status":"ready","provider_principal":provider_principal})
-                                    }
-                                    Err(error_code) => {
-                                        json!({"kind":"secure_input_prepare_result","preflight_id":id,"status":"failed","error_code":error_code})
-                                    }
-                                },
+                    let response = if upgrade_frozen
+                        && local_control
+                            .as_ref()
+                            .is_some_and(|c| c.idle_attempt.is_some())
+                    {
+                        match secure.command_mut() {
+                            crate::secure_input::SecureInputCommand::Prepare { id, .. } => {
+                                json!({"kind":"secure_input_prepare_result","preflight_id":id,"status":"failed","error_code":"process_unavailable"})
+                            }
+                            crate::secure_input::SecureInputCommand::Submit { id, .. } => {
+                                json!({"kind":"secure_input_result","request_id":id,"status":"failed","error_code":"target_not_accessible"})
                             }
                         }
-                        crate::secure_input::SecureInputCommand::Submit {
-                            id,
-                            target,
-                            principal,
-                            secret,
-                        } => {
-                            let request_id = id.clone();
-                            if replies.try_send(secure_lease.response(json!({"kind":"secure_input_ack","request_id":request_id,"status":"accepted"}).to_string())).is_err()
+                    } else {
+                        match secure.command_mut() {
+                            crate::secure_input::SecureInputCommand::Prepare { id, target } => {
+                                match target {
+                                    crate::secure_input::SecureInputTarget::TaskProcess {
+                                        session_id,
+                                        ..
+                                    } => {
+                                        if processes.as_ref().is_some_and(|engine| {
+                                            engine.sessions.secure_input_ready(session_id)
+                                        }) {
+                                            json!({"kind":"secure_input_prepare_result","preflight_id":id,"status":"ready"})
+                                        } else {
+                                            json!({"kind":"secure_input_prepare_result","preflight_id":id,"status":"failed","error_code":"process_unavailable"})
+                                        }
+                                    }
+                                    _ => match crate::secure_input::prepare(target, || {
+                                        !secure_lease.is_active()
+                                    }) {
+                                        Ok(provider_principal) => {
+                                            json!({"kind":"secure_input_prepare_result","preflight_id":id,"status":"ready","provider_principal":provider_principal})
+                                        }
+                                        Err(error_code) => {
+                                            json!({"kind":"secure_input_prepare_result","preflight_id":id,"status":"failed","error_code":error_code})
+                                        }
+                                    },
+                                }
+                            }
+                            crate::secure_input::SecureInputCommand::Submit {
+                                id,
+                                target,
+                                principal,
+                                secret,
+                            } => {
+                                let request_id = id.clone();
+                                if replies.try_send(secure_lease.response(json!({"kind":"secure_input_ack","request_id":request_id,"status":"accepted"}).to_string())).is_err()
                                 || replies.try_send(secure_lease.response(json!({"kind":"secure_input_progress","request_id":request_id,"status":"running"}).to_string())).is_err() {
                                 stop.store(true, Ordering::Release);
                                 return Err(NativeFileError::Queue);
                             }
-                            let mut secret = std::mem::take(secret);
-                            let (status, error_code) = match target {
-                                crate::secure_input::SecureInputTarget::TaskProcess {
-                                    session_id,
-                                    ..
-                                } => {
-                                    let mut input = zeroize::Zeroizing::new(String::with_capacity(
-                                        secret.len() + 1,
-                                    ));
-                                    input.push_str(&secret);
-                                    secret.zeroize();
-                                    input.push('\n');
-                                    let outcome = processes
-                                        .as_ref()
-                                        .map(|engine| {
-                                            engine
-                                                .sessions
-                                                .write_secure_input(session_id.as_str(), &input)
-                                        })
-                                        .unwrap_or(ManagedInputOutcome::NotFound);
-                                    match outcome {
-                                        ManagedInputOutcome::Completed => ("succeeded", None),
-                                        ManagedInputOutcome::Failed => {
-                                            ("failed", Some("target_not_accessible"))
-                                        }
-                                        ManagedInputOutcome::Unknown => {
-                                            ("unknown", Some("execution_interrupted"))
-                                        }
-                                        ManagedInputOutcome::NotFound => {
-                                            ("failed", Some("target_not_accessible"))
+                                let mut secret = std::mem::take(secret);
+                                let (status, error_code) = match target {
+                                    crate::secure_input::SecureInputTarget::TaskProcess {
+                                        session_id,
+                                        ..
+                                    } => {
+                                        let mut input = zeroize::Zeroizing::new(
+                                            String::with_capacity(secret.len() + 1),
+                                        );
+                                        input.push_str(&secret);
+                                        secret.zeroize();
+                                        input.push('\n');
+                                        let outcome = processes
+                                            .as_ref()
+                                            .map(|engine| {
+                                                engine
+                                                    .sessions
+                                                    .write_secure_input(session_id.as_str(), &input)
+                                            })
+                                            .unwrap_or(ManagedInputOutcome::NotFound);
+                                        match outcome {
+                                            ManagedInputOutcome::Completed => ("succeeded", None),
+                                            ManagedInputOutcome::Failed => {
+                                                ("failed", Some("target_not_accessible"))
+                                            }
+                                            ManagedInputOutcome::Unknown => {
+                                                ("unknown", Some("execution_interrupted"))
+                                            }
+                                            ManagedInputOutcome::NotFound => {
+                                                ("failed", Some("target_not_accessible"))
+                                            }
                                         }
                                     }
+                                    provider_target => {
+                                        let outcome = crate::secure_input::execute(
+                                            provider_target,
+                                            principal,
+                                            secret,
+                                            || !secure_lease.is_active(),
+                                        );
+                                        (outcome.status, outcome.error_code)
+                                    }
+                                };
+                                let mut result = json!({"kind":"secure_input_result","request_id":request_id,"status":status});
+                                if let Some(code) = error_code {
+                                    result["error_code"] = json!(code);
                                 }
-                                provider_target => {
-                                    let outcome = crate::secure_input::execute(
-                                        provider_target,
-                                        principal,
-                                        secret,
-                                        || !secure_lease.is_active(),
-                                    );
-                                    (outcome.status, outcome.error_code)
-                                }
-                            };
-                            let mut result = json!({"kind":"secure_input_result","request_id":request_id,"status":status});
-                            if let Some(code) = error_code {
-                                result["error_code"] = json!(code);
+                                result
                             }
-                            result
                         }
                     };
                     if secure.lease().is_active()
@@ -510,6 +533,15 @@ fn execute_native_file(
                         return Err(NativeFileError::Queue);
                     }
                     continue;
+                }
+            }
+            #[cfg(target_os = "linux")]
+            if drain_requested {
+                drain_requested = false;
+                if upgrade_frozen {
+                    if let Some(mcp) = mcp.as_mut() {
+                        mcp.drain_browser();
+                    }
                 }
             }
             // Expire idle cursors even if the Owner never sends another request.
@@ -576,8 +608,41 @@ fn execute_native_file(
                                 "busy\n".into()
                             }
                         }
+                        #[cfg(target_os = "linux")]
+                        UpgradeCommand::SnapshotFreeze => {
+                            if control.idle_attempt.is_none()
+                                || mcp.is_none()
+                                || !healthy
+                                || pending.is_some()
+                            {
+                                "busy\n".into()
+                            } else if quiescent {
+                                upgrade_frozen = true;
+                                "ready\n".into()
+                            } else if upgrade_frozen {
+                                "draining\n".into()
+                            } else if mcp
+                                .as_ref()
+                                .and_then(NativeMcp::drainable_browser)
+                                .is_some_and(|id| {
+                                    processes
+                                        .as_ref()
+                                        .is_some_and(|engine| engine.is_quiescent_except(Some(id)))
+                                })
+                            {
+                                upgrade_frozen = true;
+                                drain_requested = true;
+                                "draining\n".into()
+                            } else {
+                                "busy\n".into()
+                            }
+                        }
                         UpgradeCommand::Release => {
                             upgrade_frozen = false;
+                            #[cfg(target_os = "linux")]
+                            {
+                                drain_requested = false;
+                            }
                             "released\n".into()
                         }
                         #[cfg(unix)]
@@ -1085,7 +1150,11 @@ pub fn run_native_session_with_idle(
     receipt_directory: &Path,
     managed: Arc<ManagedSessions>,
     stop: &Arc<AtomicBool>,
-    identity: (&Path, crate::session_enrollment::SessionPhysicalAttempt),
+    identity: (
+        &Path,
+        crate::session_enrollment::SessionPhysicalAttempt,
+        bool,
+    ),
 ) -> Result<(), NativeFileError> {
     run_native_managed_session_inner(
         endpoint,
@@ -1097,10 +1166,14 @@ pub fn run_native_session_with_idle(
         ManagedRunOptions {
             // The verified Session uses the same release-curated, on-demand
             // launch policy as a permanent device without losing its idle IPC.
-            builtin_mcp: identity
-                .0
-                .parent()
-                .map(|parent| crate::builtin_install::installed_launches(parent, device_id)),
+            builtin_mcp: if identity.2 {
+                identity
+                    .0
+                    .parent()
+                    .map(|parent| crate::builtin_install::installed_launches(parent, device_id))
+            } else {
+                None
+            },
             timing: HeartbeatTiming::default(),
             upgrade_key: Some(identity.0),
             idle_attempt: Some(identity.1),
