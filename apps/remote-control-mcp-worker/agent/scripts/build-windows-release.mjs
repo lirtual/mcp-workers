@@ -145,6 +145,15 @@ export function buildWindowsRelease(args) {
     writeFileSync(path.join(stage, relative), bytes, { mode: 0o600 });
     hashes[relative] = digest(bytes);
   }
+  const userTaskPath = path.join(stage, "apps/remote-control-agent/scripts/windows-user-task.ps1");
+  const userTaskSource = readFileSync(userTaskPath, "utf8");
+  const ownerCliSource = readFileSync(path.join(root, "scripts/windows-owner-cli.ps1"), "utf8");
+  const moduleMarker = "'__RCA_OWNER_CLI_MODULE_BASE64__'";
+  if (userTaskSource.split(moduleMarker).length !== 2) {
+    throw new Error("Windows owner CLI module marker must occur exactly once");
+  }
+  writeFileSync(userTaskPath, userTaskSource.replace(moduleMarker, "'" + Buffer.from(ownerCliSource, "utf8").toString("base64") + "'"), { mode: 0o600 });
+  hashes["apps/remote-control-agent/scripts/windows-user-task.ps1"] = digest(readFileSync(userTaskPath));
   writeFileSync(path.join(stage, "bundle.json"), JSON.stringify({
     name: "remote-control-agent", version: args.version, target: "windows-x64",
     artifact_profile:"rust-native-only-v1",

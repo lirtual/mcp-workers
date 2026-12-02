@@ -134,6 +134,9 @@ function renderNativeMacInstallShell(origin: string): string {
     '  "$candidate" --temporary-local ' + endpoint + ' "$device_name" < /dev/tty > /dev/tty',
     'else',
     '  "$candidate" --install-local ' + endpoint + ' "$device_name" "$tag" "$identity" < /dev/tty > /dev/tty',
+    '  launcher="$HOME/.local/bin/rca"',
+    '  echo "Local manager: $launcher --help" >&2',
+    '  case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo \'If rca is not found, use: export PATH="$HOME/.local/bin:$PATH"\' >&2; echo \'For future shells, add that export to your shell startup file; no file was changed.\' >&2 ;; esac',
     'fi',
     "",
   ].join("\n");
