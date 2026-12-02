@@ -380,7 +380,11 @@ document.getElementById("refresh").addEventListener("click", async () => {
 });
   `;
   const body = renderPage({title:"RCA Secure Input", label:"Remote Control Agent", heading:"Secure Input", nonce:token, noReferrer:true,
-    styles:`#target-summary p{margin:6px 0} #secret{-webkit-text-security:disc} #effect{font-size:.9rem} #refresh{margin-top:10px}`,
+    styles:`#target-summary p{margin:6px 0} #secret{-webkit-text-security:disc} #effect{font-size:.9rem} #refresh{margin-top:10px}
+#form-fields:not(:empty){margin-top:12px}
+#form-fields label{display:block;margin:0 0 6px;line-height:1.5}
+#form-fields input{display:block;width:100%;min-width:0;min-height:44px;margin:0 0 12px;padding:10px;border:1px solid var(--control-border);border-radius:var(--radius);background:var(--bg);color:var(--fg);font-size:16px}
+`,
     content:`
 <section id="signin-panel" hidden><a class="button primary" id="signin" href="${escapeHtml(clerkOwnerSignInUrl("/secure-input/" + requestId))}">Sign in with Clerk</a></section>
 <p id="status" class="status" role="status" aria-live="polite">Checking Owner session…</p>
