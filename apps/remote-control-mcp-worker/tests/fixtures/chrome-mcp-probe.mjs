@@ -107,7 +107,24 @@ try{
       const wire=JSON.stringify(body);assert.equal(Buffer.byteLength(wire),target);
       return {wire,expected:body.result.result};
     };
+    let samples;
     try{
+      const sampleWorker=()=>{
+        const lines=execFileSync("ps",["-s",String(worker.pid),"-o","pid=,comm=,rss="],{encoding:"utf8"}).trim().split("\n");
+        let rssKiB=0,cpuTicks=0,processes=0;
+        for(const line of lines){
+          const [pid,comm,rss]=line.trim().split(/\s+/);
+          if(comm!=="workerd")continue;
+          try{
+            const fields=readFileSync("/proc/"+pid+"/stat","utf8").split(") ").at(-1).split(" ");
+            rssKiB+=Number(rss);cpuTicks+=Number(fields[11])+Number(fields[12]);processes++;
+          }catch{}
+        }
+        return {rssKiB,cpuTicks,processes};
+      };
+      const baseline=sampleWorker();assert.ok(baseline.processes>0);
+      let peakRssKiB=baseline.rssKiB;
+      samples=setInterval(()=>{const s=sampleWorker();peakRssKiB=Math.max(peakRssKiB,s.rssKiB);},25);
       const ids=Array.from({length:4},op),startedAt=Date.now();
       const requests=ids.map(read);
       const messages=await Promise.all(ids.map(receive));
@@ -121,7 +138,12 @@ try{
         expected.set(msg.arguments.operation_id,payload.expected);
         ws.send(payload.wire);
       }
-      const actual=await Promise.all(requests);
+      let actual;
+      try{actual=await Promise.all(requests);}finally{clearInterval(samples);}
+      const endSample=sampleWorker();
+      peakRssKiB=Math.max(peakRssKiB,endSample.rssKiB);
+      const tickHz=Number(execFileSync("getconf",["CLK_TCK"],{encoding:"utf8"}));
+      console.log("LOCAL_WORKER_RESOURCE_SAMPLE",JSON.stringify({processes:baseline.processes,baselineRssKiB:baseline.rssKiB,peakRssKiB,deltaRssKiB:peakRssKiB-baseline.rssKiB,cpuMs:(endSample.cpuTicks-baseline.cpuTicks)*1000/tickHz,scope:"aggregate local workerd RSS, not production isolate heap"}));
       actual.forEach((r,i)=>{assert.equal(r.status,200);assert.deepEqual(r.body.result,expected.get(ids[i]));});
       console.log("REAL_RETAINED_PRESSURE_PASS",JSON.stringify({wireBytes:sizes,totalBytes:sizes.reduce((a,b)=>a+b,0),elapsedMs:Date.now()-startedAt}));
       // Exactly 5 MiB is inside transport capacity, but above the semantic
@@ -137,7 +159,7 @@ try{
       assert.equal(await closed,1009);
       const above=await aboveRead;assert.equal(above.body.result.isError,true);
       console.log("REAL_WIRE_BOUNDARY_PASS",JSON.stringify({exactBytes:protocolLimits.messageBytes,aboveBytes:protocolLimits.messageBytes+1,semanticRejection:true,oversizeClose:1009}));
-    }finally{if(ws.readyState===WebSocket.OPEN)ws.close();}
+    }finally{clearInterval(samples);if(ws.readyState===WebSocket.OPEN)ws.close();}
   }else{
   agent=spawn(agentPath,["--local-builtin-mcp",device,root],{env:{PATH:process.env.PATH,HOME:root,RCA_NATIVE_SUPERVISOR_BIN:supervisorPath},stdio:["ignore","pipe","pipe"],detached:true});
   let agentLog="";for(const s of [agent.stdout,agent.stderr])s.on("data",b=>{agentLog=(agentLog+b.toString()).slice(-1000);});
