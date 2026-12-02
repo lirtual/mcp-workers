@@ -66,13 +66,23 @@ function Set-PrivateDirectory([string]$path) {
   [IO.Directory]::SetAccessControl($path,$acl)
 }
 
+function Set-PrivateFile([string]$path) {
+  $acl = [Security.AccessControl.FileSecurity]::new()
+  $acl.SetOwner($ownerSid)
+  $acl.SetAccessRuleProtection($true,$false)
+  foreach ($identity in @($ownerSid,[Security.Principal.SecurityIdentifier]::new('S-1-5-18'))) {
+    $rule = [Security.AccessControl.FileSystemAccessRule]::new($identity,[Security.AccessControl.FileSystemRights]::FullControl,[Security.AccessControl.AccessControlType]::Allow)
+    $acl.AddAccessRule($rule)
+  }
+  [IO.File]::SetAccessControl($path,$acl)
+}
+
 function Invoke-Registration([string]$action) {
   try {
     # Each registration is a fresh module invocation, matching a real CLI or
     # installer process instead of reusing one ScriptBlock's function scope.
     $registrationModule = [ScriptBlock]::Create($moduleSource)
     $output = @(& $registrationModule -Action $action -PackageRoot $versionDirectory -ModuleSource $moduleSource -StoreVerifierPath (Join-Path $package 'apps/remote-control-agent/scripts/windows-private-store.ps1'))
-    Write-Host ('WINDOWS_OWNER_CLI_MODULE_RETURNED:' + $action)
     return $output
   } catch { throw ('Embedded owner CLI ' + $action + ' failed: ' + $_.Exception.Message) }
 }
@@ -104,7 +114,6 @@ exit `$LASTEXITCODE
     $start.RedirectStandardError = $true
     $start.EnvironmentVariables['LOCALAPPDATA'] = $profile
     $start.EnvironmentVariables['PATH'] = $pathValue
-    $start.EnvironmentVariables['RCA_OWNER_CLI_TRACE'] = '1'
     $process = [Diagnostics.Process]::new()
     $process.StartInfo = $start
     $null = $process.Start()
@@ -158,22 +167,15 @@ try {
   $expandedEntry = '%LOCALAPPDATA%\mcp-workers\remote-control\bin'
   Set-CurrentUserPath $expandedEntry ([Microsoft.Win32.RegistryValueKind]::String)
   $env:PATH = $bin + ';' + $oldProcessPath
-  Write-Output 'WINDOWS_OWNER_CLI_FIRST_REGISTER_BEGIN'
   $registered = Invoke-Registration 'Register'
-  Write-Output 'WINDOWS_OWNER_CLI_FIRST_REGISTER_RETURNED'
   if ($registered -notcontains 'RCA_OWNER_CLI_REGISTERED') { throw 'Stable CLI registration failed for REG_SZ PATH.' }
-  Write-Output 'WINDOWS_OWNER_CLI_REGISTRY_READBACK_BEGIN'
   $pathState = Get-CurrentUserPath
-  Write-Output 'WINDOWS_OWNER_CLI_REGISTRY_READBACK_COMPLETE'
   if ($pathState.kind -ne [Microsoft.Win32.RegistryValueKind]::String -or
       $pathState.value -cne ($expandedEntry + ';' + $bin)) {
     throw 'REG_SZ PATH value or type was not preserved when adding the absolute CLI directory.'
   }
-  Write-Output 'WINDOWS_OWNER_CLI_REPEAT_REGISTER_BEGIN'
   $repeat = Invoke-Registration 'Register'
-  Write-Output 'WINDOWS_OWNER_CLI_REPEAT_REGISTER_RETURNED'
   $pathState = Get-CurrentUserPath
-  Write-Output 'WINDOWS_OWNER_CLI_REPEAT_PATH_READBACK_COMPLETE'
   if (@($pathState.value.Split(';') | Where-Object { $_ -ceq $bin }).Count -ne 1) { throw 'Repeated registration duplicated the stable PATH entry.' }
 
   $registrationRecordPath = Join-Path $store 'owner-cli-registration.json'
@@ -182,15 +184,12 @@ try {
   [IO.File]::WriteAllText($registrationRecordPath,($interruptedRecord | ConvertTo-Json -Depth 4 -Compress),[Text.UTF8Encoding]::new($false))
   Set-CurrentUserPath $expandedEntry ([Microsoft.Win32.RegistryValueKind]::String)
   $recoveredRegistration = Invoke-Registration 'Register'
-  Write-Output 'WINDOWS_OWNER_CLI_RECOVERY_REGISTER_RETURNED'
   if ($recoveredRegistration -notcontains 'RCA_OWNER_CLI_REGISTERED' -or
       (Get-CurrentUserPath).value -cne ($expandedEntry + ';' + $bin)) {
     throw 'An interrupted pending registration did not safely restore its owned PATH entry.'
   }
 
-  Write-Output 'WINDOWS_OWNER_CLI_VERSION_CHILD_BEGIN'
   $newProcess = Invoke-ChildRca @('--version') ($bin + ';' + $oldProcessPath)
-  Write-Output 'WINDOWS_OWNER_CLI_VERSION_CHILD_RETURNED'
   if ($newProcess.exit_code -ne 0 -or $newProcess.stdout -notmatch [regex]::Escape($version)) {
     throw ('Stable CLI dispatch failed in a new PowerShell process: ' + $newProcess.stderr + $newProcess.stdout)
   }
@@ -280,12 +279,21 @@ try {
   if (Test-Path -LiteralPath (Join-Path $bin 'rca.cmd')) { throw 'Uninstall retained an RCA command behind the user-owned PATH entry.' }
 
   $null = New-Item -ItemType Directory -Path $bin -Force
+  Set-PrivateDirectory $bin
   $staleCommand = Join-Path $bin 'rca.cmd'
   [IO.File]::WriteAllText($staleCommand,'@echo off' + [Environment]::NewLine)
+  Set-PrivateFile $staleCommand
   Set-CurrentUserPath $bin ([Microsoft.Win32.RegistryValueKind]::String)
   $staleRejected = $false
-  try { $null = Invoke-Registration 'Remove' } catch { $staleRejected = $_.Exception.Message -like '*ownership record is absent*' }
-  if (-not $staleRejected) { throw 'Removal without an ownership record silently left a stable CLI PATH entry.' }
+  $staleRejectionReason = ''
+  try { $null = Invoke-Registration 'Remove' } catch {
+    $staleRejectionReason = $_.Exception.Message
+    $staleRejected = $staleRejectionReason -like '*ownership record is absent*'
+  }
+  if (-not $staleRejected) { throw ('Expected cleanup to fail specifically for missing ownership evidence; received: ' + $staleRejectionReason) }
+  if ((Get-CurrentUserPath).value -cne $bin -or -not (Test-Path -LiteralPath $staleCommand -PathType Leaf)) {
+    throw 'Missing ownership evidence did not preserve the unknown PATH entry and stable command file.'
+  }
   Write-Output 'WINDOWS_OWNER_CLI_REGISTER_DISPATCH_ACL_PATH_TYPE_USER_REMOVAL_AND_RECOVERY_PASS'
 } finally {
   try { Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue } catch { }
