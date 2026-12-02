@@ -67,9 +67,15 @@ function Set-PrivateDirectory([string]$path) {
 }
 
 function Invoke-Registration([string]$action) {
+  $priorTrace = $env:RCA_OWNER_CLI_TRACE
+  $env:RCA_OWNER_CLI_TRACE = '1'
   try {
     return @(& $module -Action $action -PackageRoot $versionDirectory -ModuleSource $moduleSource -StoreVerifierPath (Join-Path $package 'apps/remote-control-agent/scripts/windows-private-store.ps1'))
   } catch { throw ('Embedded owner CLI ' + $action + ' failed: ' + $_.Exception.Message) }
+  finally {
+    if ($null -eq $priorTrace) { Remove-Item Env:RCA_OWNER_CLI_TRACE -ErrorAction SilentlyContinue }
+    else { $env:RCA_OWNER_CLI_TRACE = $priorTrace }
+  }
 }
 
 function Invoke-ChildRca([string[]]$arguments,[string]$pathValue) {
