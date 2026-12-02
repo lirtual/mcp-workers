@@ -114,6 +114,7 @@ try{
  const instance_id=catalog.instance_id;
  const call=(name,arguments_)=>builtin("builtin_mcp_call",{instance_id,name,arguments:arguments_});
  const pageUrl=endpoint+"/fixture/site";
+ if(!pressure&&!cacheMode)await call("new_page",{url:"data:text/html,<title>Other fixture</title><p>Other tab</p>"});
  const result=await call("new_page",{url:pageUrl});
  const rows=result.content?.flatMap(item=>(item.text??"").split("\n"))??[];
  const line=rows.find(line=>line.includes(pageUrl)&&/^\d+: /.test(line));
@@ -177,7 +178,7 @@ window.WebSocket=class extends RealSocket{
  await eventually(()=>execute("return !document.querySelector('#devices').hidden && document.querySelector('#device-list button')!==null"),"Owner page discovery");
  await execute("document.querySelector('#device-list button').click()");
  await eventually(()=>execute("return !document.querySelector('#control').hidden && document.querySelector('#screen').width>300 && frameReady"),"rendered JPEG");
- await execute("const t=document.querySelector('#tabs');const o=[...t.options].find(o=>o.textContent.includes('Owner fixture'));if(o&&t.value!==o.value){t.value=o.value;t.dispatchEvent(new Event('change'));}return true;");
+ assert.match(await execute("return document.querySelector('#tabs').selectedOptions[0].textContent"),/Owner fixture/,"handoff should initially show the working page, not about:blank");
  await eventually(()=>execute("return frameReady && pendingSeq===0"),"selected target frame");
  if(pressure){
    const frames=await eventually(async()=>{
@@ -240,8 +241,24 @@ window.WebSocket=class extends RealSocket{
  // deliver the window blur that an OS shortcut generates.
  await execute("window.dispatchEvent(new FocusEvent('blur'))");
  await eventually(()=>execute("return heldKeys.size===0 && pendingSeq===0 && queue.length===0 && !document.querySelector('#control').hidden"),"focus loss releases forwarded key");
- await execute("document.querySelector('#text').value='合成接管';document.querySelector('#type').click()");
+ assert.equal(await execute("return document.querySelector('#text').type"),"text");
+ await execute("document.querySelector('#hide-text').click()");
+ assert.equal(await execute("return document.querySelector('#text').type"),"password");
+ await execute("document.querySelector('#hide-text').click();document.querySelector('#text').focus()");
+ assert.equal(await execute("return document.querySelector('#text').type"),"text");
+ const ime=(text,selectionStart,selectionEnd)=>driver("/session/"+ownerSession+"/goog/cdp/execute",{cmd:"Input.imeSetComposition",params:{text,selectionStart,selectionEnd}});
+ await ime("he",2,2);
+ assert.equal(await execute("return document.querySelector('#type').disabled"),true,"composition must not be sent");
+ const beforeSeq=await execute("return seq");
+ await execute("document.querySelector('#type').click()");
+ assert.equal(await execute("return seq"),beforeSeq);
+ await driver("/session/"+ownerSession+"/goog/cdp/execute",{cmd:"Input.insertText",params:{text:"合成接管"}});
+ await eventually(()=>execute("return !document.querySelector('#type').disabled && document.querySelector('#text').value==='合成接管'"),"committed IME text");
+ await execute("document.querySelector('#type').click()");
  await eventually(()=>execute("return pendingSeq===0 && queue.length===0"),"input acknowledgement");
+ assert.equal(await execute("return seq"),beforeSeq+1,"one committed text send");
+ assert.equal(await execute("return document.querySelector('#text').value"),"");
+ console.log("PORTAL_IME_PASS",JSON.stringify({composition:true,oneSend:true,cleared:true,optionalMask:true}));
  const point=async(x,y)=>execute("const c=document.querySelector('#screen'),r=c.getBoundingClientRect();const y=r.top+r.height*arguments[1];if(y<0||y>=innerHeight)window.scrollBy(0,y-innerHeight/2);const p=c.getBoundingClientRect();return {x:Math.round(p.left+p.width*arguments[0]),y:Math.round(p.top+p.height*arguments[1])}",[x,y]);
  const waitInput=()=>eventually(()=>execute("return frameReady && pendingSeq===0 && queue.length===0"),"input drained");
  const pointer=async(type,x,y,endX=x,endY=y)=>{
