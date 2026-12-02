@@ -11,6 +11,12 @@ import {fileURLToPath} from "node:url";
 const fixtures=dirname(fileURLToPath(import.meta.url));
 const wd=resolve(fixtures,"../..");
 const native=wd+"/agent/native-rust/target/debug";
+const matrixOnly=process.argv.includes("--matrix-only");
+const workerRoot=matrixOnly?resolve(process.env.RCA_MATRIX_WORKER_ROOT):wd;
+const agentPath=matrixOnly?resolve(process.env.RCA_MATRIX_AGENT_BINARY):native+"/rca-native-nonprod";
+const supervisorPath=matrixOnly?resolve(process.env.RCA_MATRIX_SUPERVISOR):wd+"/agent/.build/session-supervisor";
+const expectedWire=matrixOnly?process.env.RCA_MATRIX_EXPECTED_WIRE:"bounded";
+assert.ok(["legacy","bounded"].includes(expectedWire));
 assert.notEqual(process.getuid(),0);
 assert.equal(process.argv[2],"--isolated-local-test");
 const root=mkdtempSync("/tmp/rca-rust-probe-1079-");
@@ -48,7 +54,7 @@ try{
   const reservation=createServer();
   await new Promise((res,rej)=>{reservation.once("error",rej);reservation.listen(8777,"127.0.0.1",res);});
   await new Promise(res=>reservation.close(res));
-  worker=spawn(wd+"/node_modules/.bin/wrangler",["dev","--local","--ip","127.0.0.1","--port","8777","--config",fixtures+"/chrome-mcp-probe-wrangler.json","--persist-to",root+"/sqlite","--var","MCP_ACCESS_TOKEN:"+token],{cwd:wd,env:{PATH:process.env.PATH,HOME:root,WRANGLER_SEND_METRICS:"false",CI:"1"},stdio:["ignore","pipe","pipe"],detached:true});
+  worker=spawn(workerRoot+"/node_modules/.bin/wrangler",["dev","--local","--ip","127.0.0.1","--port","8777","--config",workerRoot+"/tests/fixtures/chrome-mcp-probe-wrangler.json","--persist-to",root+"/sqlite","--var","MCP_ACCESS_TOKEN:"+token],{cwd:workerRoot,env:{PATH:process.env.PATH,HOME:root,WRANGLER_SEND_METRICS:"false",CI:"1"},stdio:["ignore","pipe","pipe"],detached:true});
   let workerLog="";
   for(const s of [worker.stdout,worker.stderr])s.on("data",b=>{workerLog=(workerLog+b.toString()).slice(-4000);});
   let ready=false;
@@ -62,7 +68,7 @@ try{
   const lookup=await request(endpoint+"/fixture/lookup",{verifier});assert.equal(lookup.status,200);
   const approved=await request(endpoint+"/fixture/approve",{pairing_id:lookup.body.pairing_id,expected_fingerprint:lookup.body.fingerprint,expected_grant_type:"temporary"});
   assert.equal(approved.status,200,JSON.stringify(approved.body));device=approved.body.device_id;
-  agent=spawn(native+"/rca-native-nonprod",["--local-builtin-mcp",device,root],{env:{PATH:process.env.PATH,HOME:root,RCA_NATIVE_SUPERVISOR_BIN:wd+"/agent/.build/session-supervisor"},stdio:["ignore","pipe","pipe"],detached:true});
+  agent=spawn(agentPath,["--local-builtin-mcp",device,root],{env:{PATH:process.env.PATH,HOME:root,RCA_NATIVE_SUPERVISOR_BIN:supervisorPath},stdio:["ignore","pipe","pipe"],detached:true});
   let agentLog="";for(const s of [agent.stdout,agent.stderr])s.on("data",b=>{agentLog=(agentLog+b.toString()).slice(-1000);});
   let online=false;
   for(let i=0;i<100;i++){const r=await tool("list_devices",{});if(r.some(x=>x.device_id===device&&x.status==="online")){online=true;break;}if(agent.exitCode!==null)break;await delay(250);}
@@ -89,11 +95,12 @@ try{
       assert.equal(r.status,200);
       const page=r.body.result??JSON.parse(r.body.text);
       pages++;
+      assert.equal(Object.hasOwn(page,"result"),expectedWire==="bounded","actual signed connection result transport differs");
       retainedBytes+=page.result?Buffer.byteLength(JSON.stringify(page.result)):page.next_offset-offset;
       return page;
     },id);
     assert.equal(recovered.status,"available");
-    assert.equal(pages-before,1,"negotiated retained result must be fetched exactly once");
+    if(expectedWire==="bounded")assert.equal(pages-before,1,"negotiated retained result must be fetched exactly once");
     return recovered.result;
   }
   const startArgs={mcp_id};
@@ -122,6 +129,21 @@ try{
   assert.notEqual(publicPages.body.result.isError,true);
   assert.ok(publicPages.body.result.content.length>0);
   console.log("PUBLIC_RCA_PASS",JSON.stringify({tools:catalog.tools.length,discovery:true,call:true,nativeResult:true}));
+  if(matrixOnly){
+    const id=op(), marker="mixed-wire-"+"x".repeat(180000);
+    const admitted=await tool("builtin_mcp_call",{device_id:device,operation_id:id,mcp_id,instance_id,
+      name:"evaluate_script",arguments:{pageId:1,function:"() => 'mixed-wire-'+'x'.repeat(180000)"}});
+    assert.equal(admitted.status,"running");
+    assert.equal((await wait(id)).status,"completed");
+    const before=pages, large=await payload(id), pageCount=pages-before;
+    assert.ok(large.content.some(c=>c.type==="text"&&c.text.includes(marker)));
+    assert.ok(pageCount>=(expectedWire==="legacy"?2:1));
+    const publicResult=await rpc(endpoint+"/mcp","tools/call",{name:"builtin_mcp_result",arguments:{device_id:device,operation_id:id}});
+    assert.equal(publicResult.status,200);
+    assert.deepEqual(publicResult.body.result,large);
+    console.log("REAL_MIXED_WIRE_PASS",JSON.stringify({wire:expectedWire,pages:pageCount,bytes:Buffer.byteLength(JSON.stringify(large)),catalog:catalog.tools.length,publicReadback:true}));
+  }else{
+
 
   const byName=new Map(catalog.tools.map(t=>[t.name,t]));
   assert.equal(byName.size,catalog.tools.length);
@@ -276,6 +298,7 @@ try{
   assert.equal(rev.process_cleanup,"confirmed", "live MCP cleanup not confirmed");
   console.log("LIVE_MCP_REVOKE_AND_CLEANUP_CONFIRMED");
   device=undefined;
+  }
 }finally{
   if(server)await new Promise(res=>server.close(res));
   if(device)try{await tool("revoke_device",{device_id:device})}catch{}
