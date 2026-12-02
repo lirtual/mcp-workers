@@ -11,7 +11,7 @@ import {reconcilePersistedGitHubActionAttempt} from './github-action-attempt-rec
 import {releaseVerifiedSessionSlot,releaseNeverDispatchedSessionSlot} from './github-action-session.ts';
 import { discoverGitHubActions } from './github-action-discovery.ts';
 import { verifyActionDispatchRef } from './github-action-dispatch-ref.ts';
-import {containsDynamicForeachTaskInputs,validateForeachTaskInputTemplate,isSessionDurationInputRef} from './github-action-inputs.ts';
+import {containsDynamicForeachTaskInputs,validateForeachTaskInputTemplate,isSessionDurationInputRef,isChromeProfileInputRef,isChromeProfileMode,CHROME_ACTION_PATH} from './github-action-inputs.ts';
 import { reviewedGitHubAction, assertReviewedGitHubAction, type ReviewedGitHubAction } from './github-action-review.ts';
 import { currentExecutorRepository } from './github-action-catalog.ts';
 import {hasHistoricalTaggedGitHubAction,isDynamicMainAction} from './github-action-main.ts';
@@ -263,8 +263,18 @@ export class WorkflowService {
         const given=raw.inputs as Record<string,unknown>;
         const isDynamic=path.includes('/template/steps/0/')&&containsDynamicForeachTaskInputs(given);
         const validated=isDynamic?validateForeachTaskInputTemplate(candidate.contract,given):
-          expected.type==='session'&&isSessionDurationInputRef(given.duration_minutes)?
-            {...given,duration_minutes:300}:given;
+          expected.type==='session'?{
+            ...given,
+            ...(isSessionDurationInputRef(given.duration_minutes)?{duration_minutes:300}:{}),
+            ...(expected.workflowPath===CHROME_ACTION_PATH&&isChromeProfileInputRef(given.profile_mode)?{profile_mode:'independent'}:{}),
+          }:given;
+        if(expected.type==='session'&&expected.workflowPath===CHROME_ACTION_PATH&&isChromeProfileInputRef(given.profile_mode)){
+          const field=candidate.contract.inputs.profile_mode;
+          if(field?.type!=='choice'||field.default!=='independent'||
+             field.options?.length!==2||!field.options.every(isChromeProfileMode)||
+             !field.options.includes('independent')||!field.options.includes('shared'))
+            throw Error('invalid_chrome_profile_contract');
+        }
         await assertReviewedGitHubAction(expected,candidate,this.env.WORKFLOW_GITHUB_ACTION_IDENTITY,validated);
         if(!isDynamic){
           // Only a source re-fetched at the reviewed GitHub SHA supplies output fields.
@@ -1029,6 +1039,17 @@ throw new StateError('reserved_idempotency_key');
       if(sessions.length&&(!Number.isSafeInteger(inputs.duration_minutes)||
          Number(inputs.duration_minutes)<1||Number(inputs.duration_minutes)>300))
         throw new StateError('github_action_invalid_duration');
+    }
+
+    if(Object.hasOwn(inputs,'profile_mode')){
+      const sessions=activePlan.steps.filter(s=>s.uses==='github.run'&&
+        (s.with.action as {type?:unknown}|undefined)?.type==='session');
+      const chrome=sessions.filter(s=>(s.with.action as {workflowPath?:unknown}).workflowPath===CHROME_ACTION_PATH);
+      if(sessions.length&&(!chrome.length||!chrome.every(s=>isChromeProfileInputRef(
+        (s.with.action as {inputs?:Record<string,unknown>}).inputs?.profile_mode))))
+        throw new StateError('session_profile_override_not_enabled');
+      if(chrome.length&&!isChromeProfileMode(inputs.profile_mode))
+        throw new StateError('github_session_profile_mode_invalid');
     }
 
     // Secret never reaches durable D1 inputs, Action outputs or ordinary result.

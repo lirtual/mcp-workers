@@ -59,3 +59,13 @@ test('only opt-in Session duration binds a numeric Run input, defaulting to 300'
  assert.throws(()=>resolveSessionActionInputs({...pinned,duration_minutes:{ref:'inputs.command'}},defaults,{}),
    /invalid_publication/);
 });
+
+test('Chrome Profile selection resolves only the explicit reviewed ref',()=>{
+ const pinned={profile_mode:{ref:'inputs.profile_mode'}};
+ const defaults={profile_mode:'independent'};
+ assert.deepEqual(resolveSessionActionInputs(pinned,defaults,{}),{profile_mode:'independent'});
+ assert.deepEqual(resolveSessionActionInputs(pinned,defaults,{profile_mode:'shared'}),{profile_mode:'shared'});
+ for(const invalid of [true,'SHARED',null,{}])assert.throws(()=>resolveSessionActionInputs(pinned,defaults,{profile_mode:invalid}));
+ assert.throws(()=>resolveSessionActionInputs(pinned,{profile_mode:'shared'},{}));
+ assert.deepEqual(resolveSessionActionInputs({profile_mode:'independent'},defaults,{profile_mode:'shared'}),{profile_mode:'independent'});
+});

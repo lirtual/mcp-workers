@@ -1,11 +1,21 @@
 import type { DiscoveredAction } from './github-action-contract.ts';
 
-// The only permitted runtime GitHub Session override. An immutable Plan opts
+// Only explicitly reviewed runtime GitHub Session overrides. An immutable Plan opts
 // in explicitly; arbitrary run inputs never become GitHub dispatch parameters.
 export function isSessionDurationInputRef(value: unknown): value is {ref:'inputs.duration_minutes'} {
   return value !== null && typeof value === 'object' && !Array.isArray(value) &&
     Object.keys(value).length === 1 &&
     (value as {ref?:unknown}).ref === 'inputs.duration_minutes';
+}
+
+export const CHROME_ACTION_PATH = ".github/workflows/chrome.yml";
+export const CHROME_PROFILE_MODES = ["independent", "shared"] as const;
+export function isChromeProfileMode(value: unknown): value is typeof CHROME_PROFILE_MODES[number] {
+ return value === "independent" || value === "shared";
+}
+export function isChromeProfileInputRef(value: unknown): value is {ref:"inputs.profile_mode"} {
+ return value !== null && typeof value === "object" && !Array.isArray(value) &&
+  Object.keys(value).length === 1 && (value as {ref?:unknown}).ref === "inputs.profile_mode";
 }
 
 export function resolveSessionActionInputs(
@@ -23,6 +33,11 @@ export function resolveSessionActionInputs(
       if(!Number.isSafeInteger(duration) || Number(duration)<1 || Number(duration)>300)
         throw Error('github_action_invalid_duration');
       result[key]=String(duration);
+    }else if(key==='profile_mode' && isChromeProfileInputRef(value)){
+      if(defaults?.profile_mode!=='independent')throw Error('github_session_profile_binding_invalid');
+      const mode=Object.hasOwn(supplied,'profile_mode')?supplied.profile_mode:defaults.profile_mode;
+      if(!isChromeProfileMode(mode))throw Error('github_session_profile_mode_invalid');
+      result[key]=mode;
     }else{
       if(typeof value!=='string' && typeof value!=='boolean' &&
          (typeof value!=='number'||!Number.isFinite(value)))
