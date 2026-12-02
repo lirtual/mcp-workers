@@ -381,7 +381,7 @@ mod windows {
             return Err("only explicit local modes and a disposable device UUID are accepted");
         }
         let root = Path::new(root);
-        if !private_disposable_root(root, mode == "--local-session-browser") {
+        if !private_disposable_root(root) {
             return Err("untrusted disposable root");
         }
         let key = root.join("gate0-test-key.pem");
