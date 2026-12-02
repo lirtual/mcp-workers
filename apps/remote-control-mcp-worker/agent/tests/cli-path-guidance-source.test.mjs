@@ -8,10 +8,12 @@ const linux=source("../scripts/bootstrap-v2.py");
 const macos=source("../../src/install-macos-latest.ts");
 
 test("Linux permanent install reports the exact manager and non-mutating PATH advice",()=>{
-  assert.ok(linux.includes('launcher = pathlib.Path(account_home()) / ".local/bin/rca"'));
+  assert.ok(linux.includes('launcher = pathlib.Path(home) / ".local/bin/rca"'));
   assert.ok(linux.includes('export PATH="$HOME/.local/bin:$PATH"'));
   assert.ok(linux.includes('no file was changed.'));
   assert.ok(linux.includes('str(launcher.parent) not in os.environ.get("PATH", "").split(os.pathsep)'));
+  const upgrade=linux.slice(linux.indexOf("        if native_upgrade:"),linux.indexOf("\ndef native_render_unit"));
+  assert.ok(upgrade.includes("print_local_manager_hint(account_home())"));
 });
 
 test("macOS permanent install retains its manager and prints PATH advice without editing profiles",()=>{
