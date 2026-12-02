@@ -20,6 +20,8 @@ function page(config:ClerkOwnerConfig):Response{
 const cfg=${cfg},el=id=>document.getElementById(id),status=el("status");
 let ws=null,rid=null,seq=0,stopped=false,lastMove=0,frameReady=false,pendingSeq=0,returning=false;
 const queue=[];
+let composing=false;
+function clearText(){el("text").value="";composing=false;el("type").disabled=false;}
 const targetMatch=/^#device=([a-f0-9-]{36})$/.exec(location.hash);
 const requestedDevice=targetMatch?.[1]||null;
 function say(s){status.textContent=s;}
@@ -33,21 +35,21 @@ function pumpInput(){
  ws.send(JSON.stringify({kind:"control",request_id:rid,seq:pendingSeq,action:item.action,payload:item.payload}));
 }
 function cancel(reason){
- queue.length=0;returning=true;frameReady=false;el("control").hidden=true;
+ queue.length=0;clearText();returning=true;frameReady=false;el("control").hidden=true;
  if(ws&&ws.readyState===WebSocket.OPEN)ws.close(1000,"Owner cancelled");
  stopped=true;say(reason||"Cancellation requested. Agent must rediscover the browser before further automation.");
 }
 function send(action,payload={}){
- if(!ws||ws.readyState!==WebSocket.OPEN||returning)return;
- if(action!=="return"&&action!=="select_tab"&&!frameReady)return;
+ if(!ws||ws.readyState!==WebSocket.OPEN||returning)return false;
+ if(action!=="return"&&action!=="select_tab"&&!frameReady)return false;
  const last=queue.at(-1);
  if(action==="pointer"&&payload.phase==="move"&&last?.action==="pointer"&&last.payload.phase==="move"){
-   last.payload=payload;return;
+   last.payload=payload;return true;
  }
- if(queue.length>=8){cancel("Input could not keep up. Handoff cancelled; Agent must rediscover.");return;}
+ if(queue.length>=8){cancel("Input could not keep up. Handoff cancelled; Agent must rediscover.");return false;}
  if(action==="return")returning=true;
  if(action==="select_tab")frameReady=false;
- queue.push({action,payload});pumpInput();
+ queue.push({action,payload});pumpInput();return true;
 }
 async function draw(buffer){
  const b=new Uint8Array(buffer),v=new DataView(buffer);
@@ -71,11 +73,11 @@ async function start(device,button){
  ws=new WebSocket(scheme+"//"+location.host+"/browser-handoff/ws/"+rid,["rca-handoff.v1","rca-handoff."+r.ticket]);ws.binaryType="arraybuffer";
  ws.onopen=()=>say("Connected. Waiting for the managed browser…");
  ws.onerror=()=>say("Browser connection failed.");
- ws.onclose=()=>{queue.length=0;frameReady=false;returning=true;if(!stopped){el("control").hidden=true;say("Browser connection closed. Agent must rediscover before further automation.");}};
+ ws.onclose=()=>{queue.length=0;clearText();frameReady=false;returning=true;if(!stopped){el("control").hidden=true;say("Browser connection closed. Agent must rediscover before further automation.");}};
  ws.onmessage=e=>{if(e.data instanceof ArrayBuffer){void draw(e.data);return;}let m;try{m=JSON.parse(e.data)}catch{return;}
   if(m.kind==="ready"){frameReady=false;const select=el("tabs");select.replaceChildren();for(const t of m.tabs||[]){
    const o=document.createElement("option");o.value=t.target_id;o.textContent=(t.title||"Untitled")+" · "+(t.url||"");select.append(o);}
-   el("control").hidden=false;say("You control the managed browser. Return control when finished.");el("screen").focus();}
+   el("control").hidden=false;say("You control the managed browser. Return control when finished.");el("screen").focus({preventScroll:true});}
   if(m.kind==="failed"){stopped=true;frameReady=false;queue.length=0;el("control").hidden=true;say("Managed browser unavailable ("+(/^[a-z_]{1,64}$/.test(m.code??"")?m.code:"unknown")+"). Agent must rediscover before further automation.");}
   if(m.kind==="cancelled"){stopped=true;el("control").hidden=true;say("Handoff cancelled.");}
   if(m.kind==="returned"){stopped=true;el("control").hidden=true;say("Control returned to Agent.");}
@@ -98,7 +100,7 @@ function point(e){const r=el("screen").getBoundingClientRect();return{x:Math.max
 function pointerButton(e){if(e.type==="pointermove"){if(e.buttons&1)return "left";if(e.buttons&2)return "right";if(e.buttons&4)return "middle";return "none";}
  return e.button===1?"middle":e.button===2?"right":e.button===0?"left":"none";}
 const c=el("screen");
-c.addEventListener("pointerdown",e=>{c.setPointerCapture(e.pointerId);c.focus();send("pointer",{...point(e),phase:"down",button:pointerButton(e),pointer_type:e.pointerType==="touch"?"touch":"mouse"});});
+c.addEventListener("pointerdown",e=>{c.setPointerCapture(e.pointerId);c.focus({preventScroll:true});send("pointer",{...point(e),phase:"down",button:pointerButton(e),pointer_type:e.pointerType==="touch"?"touch":"mouse"});});
 c.addEventListener("pointermove",e=>{if(!e.buttons)return;const now=performance.now();if(now-lastMove<40)return;lastMove=now;
  send("pointer",{...point(e),phase:"move",button:pointerButton(e),pointer_type:e.pointerType==="touch"?"touch":"mouse"});});
 c.addEventListener("pointercancel",()=>cancel("Pointer interaction interrupted. Handoff cancelled."));
@@ -106,9 +108,15 @@ c.addEventListener("pointerup",e=>send("pointer",{...point(e),phase:"up",button:
 c.addEventListener("wheel",e=>{e.preventDefault();send("scroll",{...point(e),delta_x:e.deltaX,delta_y:e.deltaY});},{passive:false});
 c.addEventListener("keydown",e=>{e.preventDefault();send("key",{phase:"down",key:e.key,code:e.code});});
 c.addEventListener("keyup",e=>{e.preventDefault();send("key",{phase:"up",key:e.key,code:e.code});});
-el("tabs").onchange=()=>send("select_tab",{target_id:el("tabs").value});
-el("type").onclick=()=>{const f=el("text");if(f.value){send("insert_text",{text:f.value});f.value="";}};
-el("return").onclick=()=>{send("return");say("Returning control to Agent…");};
+const textInput=el("text"),typeButton=el("type");
+textInput.addEventListener("compositionstart",()=>{composing=true;typeButton.disabled=true;});
+textInput.addEventListener("compositionend",()=>{composing=false;typeButton.disabled=false;});
+el("hide-text").onchange=()=>{if(composing){el("hide-text").checked=textInput.type==="password";return;}textInput.type=el("hide-text").checked?"password":"text";textInput.focus();};
+function submitText(){if(!composing&&textInput.value&&send("insert_text",{text:textInput.value}))clearText();}
+el("tabs").onchange=()=>{clearText();send("select_tab",{target_id:el("tabs").value});};
+typeButton.onclick=submitText;
+textInput.addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.isComposing&&!composing&&e.keyCode!==229){e.preventDefault();submitText();}});
+el("return").onclick=()=>{if(composing)return;clearText();send("return");say("Returning control to Agent…");};
 el("cancel").onclick=()=>cancel();
 el("refresh").onclick=()=>void refresh().catch(e=>say(e.message));
 el("login").onclick=()=>location.assign(cfg.login+(requestedDevice?encodeURIComponent("#device="+requestedDevice):""));
@@ -125,7 +133,8 @@ sdk.onerror=()=>say("Clerk could not be loaded.");document.head.appendChild(sdk)
 <section class="panel" id="control" hidden><label for="tabs">Browser tab</label><select id="tabs"></select>
 <div class="browser-frame"><canvas id="screen" tabindex="0" aria-label="Remote browser"
  style="display:block;max-width:100%;height:auto;touch-action:none"></canvas></div>
-<div class="row"><input id="text" type="password" autocomplete="off" placeholder="Text to type into the browser"><button class="button" id="type">Type</button></div>
+<div class="row"><input id="text" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" aria-label="Text to type into the browser" placeholder="Text to type into the browser"><button class="button" id="type">Type</button></div>
+<label><input id="hide-text" type="checkbox" autocomplete="off"> Hide text (passwords)</label>
 <p class="muted">Typed text is sent directly to the browser and is not saved here.</p>
 <div class="row"><button class="button primary" id="return">Return control to Agent</button><button class="button" id="cancel">Cancel handoff</button></div></section>`,script:script+scriptRest});
   return new Response(html,{headers:{...headers,"content-type":"text/html; charset=utf-8",

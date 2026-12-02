@@ -256,10 +256,13 @@ impl Cdp {
 }
 
 fn tabs(cdp: &mut Cdp) -> Result<Vec<Value>, ()> {
-    let targets = cdp.call("Target.getTargets", json!({}), false)?;
-    let result = targets["targetInfos"]
-        .as_array()
-        .ok_or(())?
+    let targets = cdp.call(
+        "Target.getTargets",
+        json!({"filter":[{"type":"tab"},{"type":"page"}]}),
+        false,
+    )?;
+    let infos = targets["targetInfos"].as_array().ok_or(())?;
+    let mut result = infos
         .iter()
         .filter(|v| v["type"] == "page")
         .take(32)
@@ -289,6 +292,38 @@ fn tabs(cdp: &mut Cdp) -> Result<Vec<Value>, ()> {
             Some(json!({"target_id":id,"title":title,"url":url}))
         })
         .collect::<Vec<_>>();
+    // Chrome 150+ exposes native tab activity on tab targets. Match only a
+    // unique page in the same browser context; never expose raw URLs or guess
+    // identity when duplicate tabs have indistinguishable metadata.
+    let mut active_pages = infos
+        .iter()
+        .filter(|tab| tab["type"] == "tab" && tab["embedderData"]["tabActive"] == true)
+        .filter_map(|tab| {
+            let mut pages = infos.iter().filter(|page| {
+                page["type"] == "page"
+                    && page["browserContextId"] == tab["browserContextId"]
+                    && page["url"] == tab["url"]
+                    && page["title"] == tab["title"]
+            });
+            let page = pages.next()?;
+            if pages.next().is_some() {
+                return None;
+            }
+            page["targetId"].as_str()
+        });
+    let selected = active_pages
+        .next()
+        .filter(|_| active_pages.next().is_none());
+    let index = selected
+        .and_then(|id| result.iter().position(|v| v["target_id"] == id))
+        .or_else(|| {
+            result
+                .iter()
+                .position(|v| v["title"] != "about:blank" && v["url"] != "about:")
+        });
+    if let Some(index) = index {
+        result.swap(0, index);
+    }
     if result.is_empty() {
         Err(())
     } else {
