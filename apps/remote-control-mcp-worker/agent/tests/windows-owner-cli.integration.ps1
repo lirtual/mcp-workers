@@ -187,6 +187,10 @@ try {
   if ($conflicted -contains 'RCA_OWNER_CLI_REGISTERED') { throw 'Registration claimed short-command availability despite an external rca conflict.' }
   $pathState = Get-CurrentUserPath
   if ($pathState.value -cne ($expandedEntry + ';' + $bin)) { throw 'Collision handling changed the existing registry PATH order.' }
+  $record = Get-Content -LiteralPath (Join-Path $store 'owner-cli-registration.json') -Raw | ConvertFrom-Json
+  if ($record.path_registration -cne 'owned' -or $record.owned_path_entry -cne $bin) {
+    throw 'A confirmed PATH write followed by a command collision left PATH ownership pending or unowned.'
+  }
   $visible = & where.exe rca
   if ($LASTEXITCODE -ne 0 -or -not [string]::Equals([IO.Path]::GetFullPath($visible[0]),[IO.Path]::GetFullPath((Join-Path $conflictDirectory 'rca.cmd')),[StringComparison]::OrdinalIgnoreCase)) {
     throw 'An external rca command was not left ahead of RCA in the current process PATH.'
@@ -198,18 +202,30 @@ try {
   Remove-Item -LiteralPath $conflictDirectory -Recurse -Force
   $env:PATH = $bin + ';' + $oldProcessPath
 
-  Set-CurrentUserPath $expandedEntry ([Microsoft.Win32.RegistryValueKind]::String)
+  # Establish an RCA-owned registration first, then simulate the user's
+  # explicit removal while preserving the non-RCA PATH value and registry type.
+  $baselinePath = Join-Path $env:RUNNER_TEMP ('rca-user-path-' + [guid]::NewGuid().ToString('N'))
+  Set-CurrentUserPath $baselinePath ([Microsoft.Win32.RegistryValueKind]::String)
+  $env:PATH = $bin + ';' + $oldProcessPath
+  $ownedBeforeRemoval = Invoke-Registration 'Register'
+  if ($ownedBeforeRemoval -notcontains 'RCA_OWNER_CLI_REGISTERED' -or
+      (Get-CurrentUserPath).value -cne ($baselinePath + ';' + $bin)) {
+    throw 'Could not establish an RCA-owned PATH entry before simulating user removal.'
+  }
+  Set-CurrentUserPath $baselinePath ([Microsoft.Win32.RegistryValueKind]::String)
   $firstAfterRemoval = Invoke-Registration 'Register'
   $secondAfterRemoval = Invoke-Registration 'Register'
   if ($firstAfterRemoval -contains 'RCA_OWNER_CLI_REGISTERED' -or $secondAfterRemoval -contains 'RCA_OWNER_CLI_REGISTERED') {
     throw 'A later registration silently overrode the user-removal of PATH.'
   }
   $record = Get-Content -LiteralPath (Join-Path $store 'owner-cli-registration.json') -Raw | ConvertFrom-Json
-  if ($record.path_registration -cne 'user_modified' -or (Get-CurrentUserPath).value -cne $expandedEntry) {
+  if ($record.path_registration -cne 'user_modified' -or (Get-CurrentUserPath).value -cne $baselinePath) {
     throw 'User-modified PATH state was not retained across repeated registration.'
   }
   $cleanup = Invoke-Registration 'Remove'
-  if ($cleanup -notcontains 'cli_registration_removed') { throw 'Modified-PATH cleanup result not confirmed.' }
+  if ($cleanup -notcontains 'cli_registration_removed' -or (Get-CurrentUserPath).value -cne $baselinePath) {
+    throw 'Modified-PATH cleanup changed the user value or was not confirmed.'
+  }
 
   Set-CurrentUserPath $expandedEntry ([Microsoft.Win32.RegistryValueKind]::ExpandString)
   $preexisting = Invoke-Registration 'Register'
