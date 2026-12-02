@@ -468,7 +468,11 @@ impl Input {
                 if down {
                     self.keys.insert(identity.to_owned());
                 } else if !self.keys.remove(identity) {
-                    return Err(());
+                    // The Owner may acquire focus after a local keydown or
+                    // lose it while an OS shortcut is active. An unmatched
+                    // release has no remote effect; never dispatch or replay
+                    // it, and keep the ordered control channel alive.
+                    return Ok(());
                 }
                 let printable = down
                     && key.chars().count() == 1
