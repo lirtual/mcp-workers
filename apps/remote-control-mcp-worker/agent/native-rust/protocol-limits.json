@@ -1,0 +1,11 @@
+{
+  "legacyWireBytes": 65536,
+  "legacyResponseChars": 70000,
+  "messageBytes": 5242880,
+  "fileWriteBytes": 49152,
+  "fileReadPageBytes": 32768,
+  "mcpLegacyPageBytes": 32768,
+  "mcpUpstreamFrameBytes": 2097152,
+  "mcpCatalogBytes": 2097152,
+  "mcpResultEnvelopeBytes": 4096
+}

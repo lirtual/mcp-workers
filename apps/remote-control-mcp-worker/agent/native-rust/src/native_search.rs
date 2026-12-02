@@ -31,7 +31,8 @@ const MAX_TOTAL_BYTES: usize = 32 * 1024 * 1024;
 const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_MATCH_CHARS: usize = 240;
 const MAX_LINE_CHARS: usize = 16_384;
-const MAX_WIRE_BYTES: usize = 65_536;
+#[cfg(test)]
+const MAX_WIRE_BYTES: usize = crate::protocol_limits::LEGACY_WIRE_BYTES;
 
 // Open a directory without following a replaced symlink; enumerate the stable
 // descriptor, not its mutable path. /proc/self/fd is an OS-owned fd reference.
@@ -538,11 +539,12 @@ impl SearchSessions {
             session_id: None,
         })
     }
-    pub(crate) fn execute_scoped(
+    pub(crate) fn execute_scoped_with_limit(
         &mut self,
         frame: &SearchFrame,
         lease: &ExecutionLease,
         reply_deadline: Instant,
+        wire_bytes: usize,
     ) -> String {
         self.expire();
         if !self
@@ -553,10 +555,19 @@ impl SearchSessions {
             self.cursors.clear();
             self.lease = Some(lease.clone());
         }
-        self.execute(frame, reply_deadline)
+        self.execute_with_limit(frame, reply_deadline, wire_bytes)
     }
 
+    #[cfg(test)]
     fn execute(&mut self, frame: &SearchFrame, reply_deadline: Instant) -> String {
+        self.execute_with_limit(frame, reply_deadline, MAX_WIRE_BYTES)
+    }
+    fn execute_with_limit(
+        &mut self,
+        frame: &SearchFrame,
+        reply_deadline: Instant,
+        wire_bytes: usize,
+    ) -> String {
         let outcome = match frame.command.clone() {
             Some(SearchCommand::Start {
                 path,
@@ -572,7 +583,7 @@ impl SearchSessions {
                 let response = json!({"kind":"read_result","request_id":frame.request_id,
                     "status":"completed","text":serde_json::to_string(&page).expect("valid page")})
                 .to_string();
-                if response.len() <= MAX_WIRE_BYTES {
+                if response.len() <= wire_bytes {
                     response
                 } else {
                     json!({"kind":"read_result","request_id":frame.request_id,

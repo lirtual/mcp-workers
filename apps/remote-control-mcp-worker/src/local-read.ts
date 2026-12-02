@@ -1,3 +1,4 @@
+import { protocolLimits } from "./protocol-limits.ts";
 /** Local read_file arguments accepted by the Worker. Enforced again by the agent. */
 export interface LocalRead {
   path: string;
@@ -45,7 +46,7 @@ export function parseLocalRead(input: unknown): LocalRead | null {
       read.offset = record.offset;
     }
     if (record.length !== undefined) {
-      if (!isIntegerInRange(record.length, 1, 32768)) return null;
+      if (!isIntegerInRange(record.length, 1, protocolLimits.fileReadPageBytes)) return null;
       read.length = record.length;
     }
     if (record.file_stamp !== undefined) {
@@ -115,7 +116,7 @@ export interface LocalMoveFile { operationId: string; source: string; destinatio
 export interface LocalDeleteFile { operationId: string; path: string }
 
 const OPERATION_ID = /^(?!\.{1,2}$)[A-Za-z0-9._:-]{1,128}$/;
-const MAX_WRITE_CONTENT_BYTES = 49_152;
+const MAX_WRITE_CONTENT_BYTES = protocolLimits.fileWriteBytes;
 
 export function parseLocalWriteFile(input: unknown): LocalWriteFile | null {
   if (input === null || typeof input !== "object" || Array.isArray(input)) return null;

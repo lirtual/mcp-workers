@@ -1,6 +1,7 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
+    "resolveJsonModule": true,
     "types": ["@cloudflare/workers-types", "node"],
     "lib": ["ES2023", "WebWorker"]
   },

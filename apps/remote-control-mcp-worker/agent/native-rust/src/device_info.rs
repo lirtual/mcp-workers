@@ -196,7 +196,17 @@ impl DeviceInfo {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn frame(&self, healthy: bool, builtin_mcp: Option<&str>) -> String {
+        self.frame_with_wire(healthy, builtin_mcp, false)
+    }
+
+    pub(crate) fn frame_with_wire(
+        &self,
+        healthy: bool,
+        builtin_mcp: Option<&str>,
+        wire: bool,
+    ) -> String {
         let os = if cfg!(target_os = "macos") {
             "darwin"
         } else {
@@ -217,6 +227,9 @@ impl DeviceInfo {
             if let Some(protocol) = builtin_mcp {
                 value["builtin_mcp_protocol"] = json!(protocol);
             }
+        }
+        if wire {
+            value["wire_protocol"] = json!("bounded");
         }
         value.to_string()
     }

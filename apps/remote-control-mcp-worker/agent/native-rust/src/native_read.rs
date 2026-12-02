@@ -13,7 +13,7 @@ use std::path::Path;
 
 const MAX_SCAN_BYTES: usize = 1_048_576;
 const MAX_RESULT_CHARS: usize = 200_000;
-const MAX_WIRE_BYTES: usize = 65_536;
+const MAX_WIRE_BYTES: usize = crate::protocol_limits::LEGACY_WIRE_BYTES;
 const CHUNK_BYTES: usize = 65_536;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -186,10 +186,18 @@ fn parse_options(value: &Value) -> Option<ReadOptions> {
         None => 0,
     };
     let length = match object.get("length") {
-        Some(value) => integer_in_range(value, 1, if bytes { 32768 } else { 1000 })? as usize,
+        Some(value) => integer_in_range(
+            value,
+            1,
+            if bytes {
+                crate::protocol_limits::FILE_READ_PAGE_BYTES as i64
+            } else {
+                1000
+            },
+        )? as usize,
         None => {
             if bytes {
-                32768
+                crate::protocol_limits::FILE_READ_PAGE_BYTES
             } else {
                 1000
             }
@@ -215,7 +223,13 @@ fn read_tool(tool: &str) -> bool {
 /// Parse the complete authenticated WSS read envelope before any file is touched.
 /// Unknown tools are policy errors; invalid arguments of known read tools fail closed.
 pub fn parse_read_frame(frame: &str) -> Result<ReadCommand, ReadFrameError> {
-    if frame.len() > MAX_WIRE_BYTES {
+    parse_read_frame_with_limit(frame, MAX_WIRE_BYTES)
+}
+pub(crate) fn parse_read_frame_with_limit(
+    frame: &str,
+    wire_bytes: usize,
+) -> Result<ReadCommand, ReadFrameError> {
+    if frame.len() > wire_bytes {
         return Err(ReadFrameError::Policy);
     }
     let value: Value = serde_json::from_str(frame).map_err(|_| ReadFrameError::Policy)?;
@@ -558,12 +572,13 @@ pub(crate) fn read_default_path(
 
 /// Build a bounded owner read_result. Excessive text is never partially sent.
 pub fn execute_read_frame(command: &ReadCommand) -> String {
-    execute_read_frame_guarded(command, None)
+    execute_read_frame_guarded(command, None, MAX_WIRE_BYTES)
 }
 
 pub(crate) fn execute_read_frame_guarded(
     command: &ReadCommand,
     boundary: Option<&ReceiptBoundary>,
+    wire_bytes: usize,
 ) -> String {
     let (id, result) = match command {
         ReadCommand::File {
@@ -583,7 +598,7 @@ pub(crate) fn execute_read_frame_guarded(
         let success =
             json!({"kind":"read_result","request_id":id,"status":"completed","text":text})
                 .to_string();
-        if success.len() <= MAX_WIRE_BYTES && text.encode_utf16().count() <= MAX_WIRE_BYTES {
+        if success.len() <= wire_bytes {
             return success;
         }
         return json!({"kind":"read_result","request_id":id,"status":"failed","error":"result_too_large"}).to_string();
@@ -611,13 +626,14 @@ pub fn run_native_read_executor(
         let Some(frame) = request.frame_if_active() else {
             continue;
         };
-        let command = parse_read_frame(frame).map_err(|_| NativeReadExecutorError::Policy)?;
+        let command = parse_read_frame_with_limit(frame, request.wire_bytes())
+            .map_err(|_| NativeReadExecutorError::Policy)?;
         // Re-check directly before the filesystem open. A read is not a
         // mutation; revocation mid-read still suppresses its response.
         if !request.lease().is_active() {
             continue;
         }
-        let response = execute_read_frame(&command);
+        let response = execute_read_frame_guarded(&command, None, request.wire_bytes());
         if !request.lease().is_active() {
             continue;
         }

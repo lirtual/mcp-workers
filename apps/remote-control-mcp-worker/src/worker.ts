@@ -1,3 +1,4 @@
+import { protocolLimits } from "./protocol-limits.ts";
 import { authenticatePortalRequest } from "@mcp-workers/portal-auth";
 import { handleAgentInstallerRequest, renderLinuxLatestInstallShell } from "./install-bootstrap.ts";
 import { handleLatestMacInstallRequest, rejectLatestInstallRequest } from "./install-macos-latest.ts";
@@ -99,7 +100,7 @@ async function callPairedDeviceRead(env: Env, id: unknown, name: string, args: u
       return toolError(id, "The requested device is unavailable.");
     }
     const result = await response.json() as { status?: unknown; text?: unknown };
-    if (result.status !== "completed" || typeof result.text !== "string" || result.text.length > 65536) {
+    if (result.status !== "completed" || typeof result.text !== "string" || new TextEncoder().encode(result.text).byteLength > protocolLimits.messageBytes) {
       return toolError(id, "The remote file read failed.");
     }
     return toolText(id, result.text);
@@ -377,7 +378,7 @@ import {
   type LocalProcessTermination,
 } from "./local-read.ts";
 
-const MAX_MCP_BODY_BYTES = 65_536;
+const MAX_MCP_BODY_BYTES = protocolLimits.messageBytes;
 const SERVER_NAME = "remote-control-mcp-worker";
 const SERVER_VERSION = "0.0.0";
 const PROTOCOL_VERSION = "2025-11-25";
@@ -410,8 +411,8 @@ const READ_FILE_TOOL = {
       length: {
         type: "integer",
         minimum: 1,
-        maximum: 32768,
-        description: "Maximum lines (1–1000, default 1000), or bytes (1–32768, default 32768) with base64.",
+        maximum: protocolLimits.fileReadPageBytes,
+        description: `Maximum lines (1–1000, default 1000), or bytes (1–${protocolLimits.fileReadPageBytes}, default ${protocolLimits.fileReadPageBytes}) with base64.`,
       },
       encoding: { type: "string", enum: ["base64"], description: "Optional byte-range mode returning exact bytes as base64 in a JSON page." },
       file_stamp: { type: "string", pattern: "^[a-f0-9]{64}$", description: "In base64 mode, copy the first page's stamp into subsequent calls; changed files are rejected." },
@@ -575,7 +576,7 @@ const WRITE_FILE_TOOL = {
     properties: { device_id: { type: "string", description: "Explicit authorized device ID; required." },
       operation_id: { type: "string", minLength: 1, maxLength: 128, description: "Stable ID for this exact write intent." },
       path: { type: "string" },
-      content: { type: "string", maxLength: 49152, description: "UTF-8 text up to the bounded internal request size." },
+      content: { type: "string", maxLength: protocolLimits.fileWriteBytes, description: "UTF-8 text up to the bounded internal request size." },
       mode: { type: "string", enum: ["rewrite", "append"] },
     },
     required: ["operation_id", "path", "content", "mode"],
@@ -594,7 +595,7 @@ const CREATE_DIRECTORY_TOOL = {
 const EDIT_BLOCK_TOOL = {
   name: "replace_text", title: "Replace text in local file",
   description: "Replace exact text occurrences in a local UTF-8 file. expected_replacements defaults to 1; the file is unchanged if the count differs. Use a stable operation_id and query status after an uncertain response.",
-  inputSchema: { type: "object", properties: { device_id: { type: "string", description: "Explicit authorized device ID; required." }, operation_id: { type: "string", minLength: 1, maxLength: 128 }, file_path: { type: "string" }, old_string: { type: "string", minLength: 1, maxLength: 49152 }, new_string: { type: "string", maxLength: 49152 }, expected_replacements: { type: "integer", minimum: 1, maximum: 1000 } }, required: ["operation_id", "file_path", "old_string", "new_string"], additionalProperties: false },
+  inputSchema: { type: "object", properties: { device_id: { type: "string", description: "Explicit authorized device ID; required." }, operation_id: { type: "string", minLength: 1, maxLength: 128 }, file_path: { type: "string" }, old_string: { type: "string", minLength: 1, maxLength: protocolLimits.fileWriteBytes }, new_string: { type: "string", maxLength: protocolLimits.fileWriteBytes }, expected_replacements: { type: "integer", minimum: 1, maximum: 1000 } }, required: ["operation_id", "file_path", "old_string", "new_string"], additionalProperties: false },
   annotations: { title: "Replace text in local file", readOnlyHint: false, destructiveHint: true, openWorldHint: false },
 } as const;
 

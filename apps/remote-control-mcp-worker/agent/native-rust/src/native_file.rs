@@ -176,8 +176,11 @@ pub(crate) enum NativeFileCommand {
 
 /// Parse the entire authenticated file frame before enqueueing it. Unknown
 /// tools are a 1008 policy violation, not an invitation to execute a command.
-pub(crate) fn parse_native_file_frame(frame: &str) -> Result<NativeFileCommand, ()> {
-    if frame.len() > 65_536 {
+pub(crate) fn parse_native_file_frame(
+    frame: &str,
+    wire_bytes: usize,
+) -> Result<NativeFileCommand, ()> {
+    if frame.len() > wire_bytes {
         return Err(());
     }
     let message: Value = serde_json::from_str(frame).map_err(|_| ())?;
@@ -186,7 +189,7 @@ pub(crate) fn parse_native_file_frame(frame: &str) -> Result<NativeFileCommand, 
         if let Some(search) = native_search::parse_frame(object) {
             return search.map(NativeFileCommand::Search);
         }
-        return native_read::parse_read_frame(frame)
+        return native_read::parse_read_frame_with_limit(frame, wire_bytes)
             .map(NativeFileCommand::Read)
             .map_err(|_| ());
     }
@@ -257,11 +260,14 @@ pub(crate) fn parse_native_file_frame(frame: &str) -> Result<NativeFileCommand, 
 /// The extended policy admits process frames only in an explicit platform
 /// nonproduction managed runtime. The existing file-only policy is unchanged.
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-pub(crate) fn parse_native_managed_frame(frame: &str) -> Result<NativeFileCommand, ()> {
-    if let Ok(file) = parse_native_file_frame(frame) {
+pub(crate) fn parse_native_managed_frame(
+    frame: &str,
+    wire_bytes: usize,
+) -> Result<NativeFileCommand, ()> {
+    if let Ok(file) = parse_native_file_frame(frame, wire_bytes) {
         return Ok(file);
     }
-    if frame.len() > 65_536 {
+    if frame.len() > wire_bytes {
         return Err(());
     }
     let message: Value = serde_json::from_str(frame).map_err(|_| ())?;
@@ -274,7 +280,7 @@ pub(crate) fn parse_native_managed_frame(frame: &str) -> Result<NativeFileComman
     let tool = object.get("tool").and_then(Value::as_str).ok_or(())?;
     let arguments = object.get("arguments").ok_or(())?;
     if kind == "read" && object.len() == 4 {
-        if native_mcp::valid_result_read(tool, arguments) {
+        if native_mcp::valid_result_read(tool, arguments, wire_bytes) {
             return Ok(NativeFileCommand::McpRead {
                 request_id: request_id.into(),
                 arguments: arguments.clone(),
@@ -622,13 +628,14 @@ fn execute_native_file(
             };
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             let command = if processes.is_some() {
-                parse_native_managed_frame(frame)
+                parse_native_managed_frame(frame, request.wire_bytes())
             } else {
-                parse_native_file_frame(frame)
+                parse_native_file_frame(frame, request.wire_bytes())
             }
             .map_err(|_| NativeFileError::Policy)?;
             #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-            let command = parse_native_file_frame(frame).map_err(|_| NativeFileError::Policy)?;
+            let command = parse_native_file_frame(frame, request.wire_bytes())
+                .map_err(|_| NativeFileError::Policy)?;
             if !request.lease().is_active() {
                 continue;
             }
@@ -661,12 +668,17 @@ fn execute_native_file(
                 continue;
             }
             let response = match command {
-                NativeFileCommand::Read(read) => {
-                    native_read::execute_read_frame_guarded(&read, Some(writes.boundary()))
-                }
-                NativeFileCommand::Search(search) => {
-                    searches.execute_scoped(&search, request.lease(), request.reply_deadline())
-                }
+                NativeFileCommand::Read(read) => native_read::execute_read_frame_guarded(
+                    &read,
+                    Some(writes.boundary()),
+                    request.wire_bytes(),
+                ),
+                NativeFileCommand::Search(search) => searches.execute_scoped_with_limit(
+                    &search,
+                    request.lease(),
+                    request.reply_deadline(),
+                    request.wire_bytes(),
+                ),
                 NativeFileCommand::Mutation {
                     request_id,
                     operation_id,
@@ -722,10 +734,11 @@ fn execute_native_file(
                 }
                 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                 NativeFileCommand::ProcessRead { request_id, read } => {
-                    native_process::execute_process_read(
+                    native_process::execute_process_read_with_limit(
                         &processes.as_ref().ok_or(NativeFileError::Policy)?.sessions,
                         &request_id,
                         &read,
+                        request.wire_bytes(),
                     )
                 }
                 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -822,6 +835,7 @@ fn execute_native_file(
                         None
                     };
                     match result {
+                        Some(value) if arguments.get("offset").is_none() => json!({"kind":"read_result","request_id":request_id,"status":"completed","result":value}).to_string(),
                         Some(value)=>json!({"kind":"read_result","request_id":request_id,"status":"completed","text":value.to_string()}).to_string(),
                         None=>json!({"kind":"read_result","request_id":request_id,"status":"failed"}).to_string(),
                     }
