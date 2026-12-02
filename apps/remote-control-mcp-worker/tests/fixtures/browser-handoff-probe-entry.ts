@@ -22,6 +22,7 @@ export default {async fetch(request:Request,env:LocalEnv){
   const owner=env.DEVICE_COORDINATOR.get(env.DEVICE_COORDINATOR.idFromName("single-owner-v2"));
   const config={...env,CLERK_OWNER_USER_ID:"user_fixture",
     CLERK_PUBLISHABLE_KEY:"pk_live_"+btoa("clerk.lirtual.dpdns.org$")};
+  if(path==="/fixture/site")return new Response('<!doctype html><title>Owner fixture</title><input id="target" style="font-size:24px"><button id="button" onclick="this.dataset.clicked=1">Click</button>',{headers:{"content-type":"text/html"}});
   if(path==="/fixture/clerk.js")return new Response(
     "window.Clerk={isSignedIn:true,load:async()=>{},session:{getToken:async()=>"+
     JSON.stringify(env.MCP_ACCESS_TOKEN)+"}};",

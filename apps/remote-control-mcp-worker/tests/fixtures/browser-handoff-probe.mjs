@@ -53,7 +53,8 @@ async function receipt(operation_id){
 async function builtin(name,args){
  const operation_id=randomUUID(),r=await tool(name,{device_id:device,operation_id,mcp_id:"chrome_devtools",...args});
  assert.notEqual(r.isError,true,JSON.stringify(r));const status=await receipt(operation_id);
- assert.equal(status.status,"completed",JSON.stringify(status));return tool("builtin_mcp_result",{device_id:device,operation_id});
+ const payload=await tool("builtin_mcp_result",{device_id:device,operation_id});
+ assert.equal(status.status,"completed",JSON.stringify({tool:args.name,status,payload}));return payload;
 }
 const reserve=port=>new Promise((res,rej)=>{const s=createServer();s.once("error",rej);s.listen(port,"127.0.0.1",()=>{const p=s.address().port;s.close(()=>res(p));});});
 try{
@@ -71,9 +72,13 @@ try{
  const catalog=parsed(await builtin("builtin_mcp_discover",{}));assert.ok(catalog.instance_id);
  const instance_id=catalog.instance_id;
  const call=(name,arguments_)=>builtin("builtin_mcp_call",{instance_id,name,arguments:arguments_});
- const result=await call("new_page",{url:"data:text/html,"+encodeURIComponent('<title>Owner fixture</title><input id="target" style="font-size:24px"><button id="button" onclick="this.dataset.clicked=1">Click</button>')});
- assert.equal(result.isError??false,false);
- const readback=fn=>call("evaluate_script",{function:fn});
+ const pageUrl=endpoint+"/fixture/site";
+ const result=await call("new_page",{url:pageUrl});
+ const rows=result.content?.flatMap(item=>(item.text??"").split("\n"))??[];
+ const line=rows.find(line=>line.includes(pageUrl)&&/^\d+: /.test(line));
+ const pageId=result.structuredContent?.pages?.find(p=>p.url===pageUrl)?.id??(line?Number(line.split(": ")[0]):null);
+ assert.ok(Number.isSafeInteger(pageId),JSON.stringify(result));
+ const readback=fn=>call("evaluate_script",{pageId,function:fn});
  await readback("() => { document.querySelector('#target').focus(); return document.title }");
  const driverPort=await reserve(0);driverUrl="http://127.0.0.1:"+driverPort;
  launch("driver","chromedriver",["--port="+driverPort,"--allowed-ips=127.0.0.1"],{PATH:process.env.PATH,HOME:root});
