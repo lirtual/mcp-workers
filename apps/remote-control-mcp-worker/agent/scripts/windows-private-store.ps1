@@ -30,7 +30,9 @@ function Assert-PrivateAcl([string]$file, [bool]$directory, [bool]$requireProtec
   $acl = if ($directory) { [IO.Directory]::GetAccessControl($file) } else { [IO.File]::GetAccessControl($file) }
   if ($directory -and $requireProtected -and -not $acl.AreAccessRulesProtected) { throw 'Private directory inherits broad ACL' }
   $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
-  if ($owner -ne $userSid.Value) { throw 'Private path owner is not the current user' }
+  if ($owner -ne $userSid.Value) {
+    throw ('Private path owner is not the current user: ' + $file + ' (actual SID ' + $owner + '; expected SID ' + $userSid.Value + ')')
+  }
   $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
   $userFullControl = $false
   foreach ($rule in $rules) {
