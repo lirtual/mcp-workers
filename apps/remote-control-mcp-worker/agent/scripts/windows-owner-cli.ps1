@@ -388,9 +388,13 @@ function Get-CurrentManager {
       -not [string]::Equals($execute,$expectedExecute,[StringComparison]::OrdinalIgnoreCase) -or
       -not [string]::Equals($entry,$expectedEntry,[StringComparison]::OrdinalIgnoreCase)) { throw 'RCA Task version target is missing or ambiguous.' }
   $directory = [IO.Path]::Combine($programs,$version+'-windows-x64')
-  foreach ($path in @($directory,$expectedExecute,$entry)) {
+  $directoryItem = Get-Item -LiteralPath $directory -Force -ErrorAction Stop
+  if (($directoryItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or -not $directoryItem.PSIsContainer) {
+    throw 'RCA Task version directory is linked or invalid.'
+  }
+  foreach ($path in @($expectedExecute,$entry)) {
     $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop
-    if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or $item.PSIsContainer) { throw 'RCA Task target is linked or invalid.' }
+    if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or $item.PSIsContainer) { throw 'RCA Task file target is linked or invalid.' }
   }
   $storeVerifier = Join-Path $bin 'windows-private-store.ps1'
   if (-not (Test-Path -LiteralPath $storeVerifier -PathType Leaf)) { throw 'RCA version ACL verifier is missing.' }
