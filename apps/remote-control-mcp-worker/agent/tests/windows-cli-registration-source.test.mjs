@@ -37,6 +37,9 @@ test("stable dispatch follows only the verified owner Task target",()=>{
   assert.match(registration,/if \(\$ModuleSource\)[\s\S]*?elseif \(\$PSScriptRoot\)/);
   assert.ok(registration.includes("$sourceStoreVerifier = if ($PSScriptRoot)"));
   assert.ok(registration.includes("[IO.File]::Replace($temporary,$recordPath,[NullString]::Value)"));
+  assert.ok(registration.includes("function Set-PrivateFileOwner([string]$path)"));
+  assert.match(registration,/WriteAllText\(\$temporary[\s\S]*?Set-PrivateFileOwner \$temporary/);
+  assert.match(registration,/WriteAllBytes\(\$temporary,[\s\S]*?Set-PrivateFileOwner \$temporary/);
   assert.doesNotMatch(registration,/\[IO\.File\]::Replace\([^\n]*\$null\)/);
   assert.ok(registration.includes("RCA upgrade transaction is unresolved"));
   assert.ok(registration.includes("Test-CommandCollision"));
