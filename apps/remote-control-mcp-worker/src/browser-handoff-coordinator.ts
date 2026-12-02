@@ -1,5 +1,5 @@
 import { protocolLimits } from "./protocol-limits.ts";
-import { grantCurrent, listLiveGrants, type DeviceRecord, type SessionCheck } from "./session.ts";
+import { deviceIsAuthorized, grantCurrent, listLiveGrants, type DeviceRecord, type SessionCheck } from "./session.ts";
 
 const ACTIVE = "browser-handoff:active";
 const ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
@@ -18,7 +18,7 @@ type State = "starting" | "active" | "returning" | "returned" | "failed" | "canc
 type Handoff = {
   request_id: string; device_id: string; epoch: string; state: State;
   created_at: number; expires_at: number; ticket_hash?: string; ticket_expires_at?: number;
-  owner_connected?: boolean; last_control_seq: number; last_frame_seq: number; last_frame_ack_seq: number;
+  owner_connected?: boolean; last_control_seq: number; last_control_ack_seq: number; last_frame_seq: number; last_frame_ack_seq: number;
 };
 type Attachment = { role?: unknown; request_id?: unknown; device_id?: unknown; epoch?: unknown; device_info_reported?:unknown; wire_protocol?:unknown; browser_handoff_protocol?:unknown };
 type DeviceSummary = { device_id: string; name: string; run_id: number; run_attempt: number };
@@ -77,7 +77,7 @@ export class BrowserHandoffCoordinator {
     this.state = state; this.sessionCheck = sessionCheck;
   }
 
-  private async currentDevice(deviceId: string, epochExpected?: string): Promise<{
+  private async currentDevice(deviceId: string, epochExpected?: string, checkWorkflow = true): Promise<{
     device: DeviceRecord; epoch: string; socket: WebSocket;
   } | null> {
     const [device, epoch] = await Promise.all([
@@ -87,7 +87,7 @@ export class BrowserHandoffCoordinator {
     if (!device || !ID.test(deviceId) || typeof epoch !== "string" ||
         (epochExpected !== undefined && epoch !== epochExpected) ||
         device.grant_type !== "session" || device.session_workflow_name !== "ubuntu" ||
-        !await grantCurrent(device, this.sessionCheck)) return null;
+        !deviceIsAuthorized(device) || (checkWorkflow && !await grantCurrent(device, this.sessionCheck))) return null;
     const sockets = this.state.getWebSockets(DEVICE_TAG(deviceId)).filter(s => s.readyState === WebSocket.OPEN)
       .filter(s => { const a = attached(s); return a?.device_id === deviceId && a.epoch === epoch && a.device_info_reported === true && a.wire_protocol === "bounded" && a.browser_handoff_protocol === "v1"; });
     return sockets.length === 1 ? { device, epoch, socket: sockets[0]! } : null;
@@ -135,7 +135,7 @@ export class BrowserHandoffCoordinator {
     const now=Date.now(), requestId=crypto.randomUUID(), secret=ticket();
     const record:Handoff={request_id:requestId,device_id:deviceId,epoch:current.epoch,state:"starting",
       created_at:now,expires_at:Math.min(now+TTL,current.device.expires_at??now),ticket_hash:await digest(secret),ticket_expires_at:now+TICKET_TTL,
-      owner_connected:false,last_control_seq:0,last_frame_seq:0,last_frame_ack_seq:0};
+      owner_connected:false,last_control_seq:0,last_control_ack_seq:0,last_frame_seq:0,last_frame_ack_seq:0};
     const created=await this.state.storage.transaction(async tx=>{
       const old=await tx.get<Handoff>(ACTIVE);
       const stale=old?.state==="starting"&&!old.owner_connected&&(old.ticket_expires_at??0)<=now;
@@ -144,7 +144,7 @@ export class BrowserHandoffCoordinator {
     });
     if(!created)return json({error:"busy"},409);
     if(!await this.currentDevice(deviceId,current.epoch)){
-      await this.state.storage.delete(ACTIVE);return json({error:"session_changed"},409);
+      await this.finish(requestId,"failed");return json({error:"session_changed"},409);
     }
     return json({request_id:requestId,ticket:secret,expires_at:record.expires_at});
   }
@@ -171,7 +171,7 @@ export class BrowserHandoffCoordinator {
     if(!accepted||this.state.getWebSockets(OWNER_TAG(id)).some(s=>s.readyState===WebSocket.OPEN))
       return new Response("Unavailable.",{status:409});
     const current=await this.currentDevice(accepted.device_id,accepted.epoch);
-    if(!current)return new Response("Session changed.",{status:409});
+    if(!current){await this.finish(id,"failed");return new Response("Session changed.",{status:409});}
     const pair=new WebSocketPair(),client=pair[0],server=pair[1];
     try{
       this.state.acceptWebSocket(server,[OWNER_TAG(id)]);
@@ -192,10 +192,13 @@ export class BrowserHandoffCoordinator {
     }
     if(typeof a?.device_id==="string"&&typeof a.epoch==="string"){
       if(typeof message==="string"){
+        if(!message.includes('"kind":"browser_handoff_'))return false;
+        if(message.length>65_536){socket.close(1008,"invalid handoff");return true;}
         let value:unknown;try{value=JSON.parse(message);}catch{return false;}
         if(!object(value)||typeof value.kind!=="string"||!value.kind.startsWith("browser_handoff_"))return false;
         await this.handleAgentMessage(socket,a.device_id,a.epoch,value);return true;
       }
+      if(a.browser_handoff_protocol!=="v1")return false;
       await this.handleFrame(socket,a.device_id,a.epoch,message);return true;
     }
     return false;
@@ -206,22 +209,27 @@ export class BrowserHandoffCoordinator {
     if(typeof id!=="string"||!ID.test(id)){socket.close(1008,"invalid handoff");return;}
     const record=await this.state.storage.get<Handoff>(ACTIVE);
     if(!record||record.request_id!==id||record.device_id!==deviceId||record.epoch!==epoch||!active(record.state))return;
+    if(record.expires_at<=Date.now()||!(await this.currentDevice(deviceId,epoch,false))){await this.finish(id,"disconnected");return;}
     if(value.kind==="browser_handoff_ready"){
+      if(record.state==="returning")return;
       if(!exact(value,["kind","request_id","tabs"])||!Array.isArray(value.tabs)||value.tabs.length>32||
         !value.tabs.every(t=>object(t)&&exact(t,["target_id","title","url"])&&
           typeof t.target_id==="string"&&/^[a-f0-9]{16,64}$/i.test(t.target_id)&&
           typeof t.title==="string"&&t.title.length<=256&&typeof t.url==="string"&&t.url.length<=2048))return;
-      await this.update(id,deviceId,epoch,r=>({...r,state:"active"}));
+      const updated=await this.update(id,deviceId,epoch,r=>r.state==="returning"?r:({...r,state:"active"}));
+      if(updated?.state!=="active")return;
       this.ownerSocket(id)?.send(JSON.stringify({kind:"ready",request_id:id,tabs:value.tabs}));return;
     }
     if(value.kind==="browser_handoff_failed"){
       if(!exact(value,["kind","request_id","code"])||
         !["browser_unavailable","target_unavailable","control_unavailable"].includes(String(value.code)))return;
       await this.finish(id,"failed");
-      this.ownerSocket(id)?.send(JSON.stringify({kind:"failed",request_id:id,code:value.code}));return;
+      const owner=this.ownerSocket(id);
+      owner?.send(JSON.stringify({kind:"failed",request_id:id,code:value.code}));
+      owner?.close(1011,"handoff failed");return;
     }
     if(value.kind==="browser_handoff_returned"){
-      if(!exact(value,["kind","request_id"]))return;
+      if(!exact(value,["kind","request_id"])||record.state!=="returning")return;
       await this.finish(id,"returned");
       this.ownerSocket(id)?.send(JSON.stringify({kind:"returned",request_id:id}));
       this.ownerSocket(id)?.close(1000,"returned");return;
@@ -229,23 +237,38 @@ export class BrowserHandoffCoordinator {
     if(value.kind==="browser_handoff_control_result"){
       if(!exact(value,["kind","request_id","seq","status"])||!Number.isSafeInteger(value.seq)||
         !["accepted","failed"].includes(String(value.status)))return;
-      this.ownerSocket(id)?.send(JSON.stringify({kind:"control_result",request_id:id,seq:value.seq,status:value.status}));
+      const acknowledged=await this.state.storage.transaction(async tx=>{
+        const current=await tx.get<Handoff>(ACTIVE);
+        if(!current||current.request_id!==id||current.device_id!==deviceId||current.epoch!==epoch||
+          current.state!=="active"||value.seq!==current.last_control_seq||
+          Number(value.seq)!==current.last_control_ack_seq+1)return false;
+        await tx.put(ACTIVE,{...current,last_control_ack_seq:value.seq as number});return true;
+      });
+      if(acknowledged)this.ownerSocket(id)?.send(JSON.stringify({kind:"control_result",request_id:id,seq:value.seq,status:value.status}));
     }
   }
 
   private async handleOwnerMessage(socket:WebSocket,id:string,message:string|ArrayBuffer):Promise<void>{
-    if(typeof message!=="string"){socket.close(1008,"invalid control");return;}
+    if(typeof message!=="string"||message.length>8192){socket.close(1008,"invalid control");return;}
     let value:unknown;try{value=JSON.parse(message);}catch{socket.close(1008,"invalid control");return;}
     if(!object(value)||value.request_id!==id||typeof value.kind!=="string"){socket.close(1008,"invalid control");return;}
     const record=await this.state.storage.get<Handoff>(ACTIVE),a=attached(socket);
-    if(!record||record.request_id!==id||record.state!=="active"||record.expires_at<=Date.now()||
-      record.device_id!==a?.device_id||record.epoch!==a?.epoch){socket.close(1008,"handoff expired");return;}
+    if(!record||record.request_id!==id||!active(record.state)||record.expires_at<=Date.now()||
+      record.device_id!==a?.device_id||record.epoch!==a?.epoch||this.ownerSocket(id)!==socket){socket.close(1008,"handoff expired");return;}
+    if(record.state==="returning"&&value.kind==="frame_ack")return;
+    if(record.state!=="active"){socket.close(1008,"handoff unavailable");return;}
     if(value.kind==="frame_ack"){
       if(!exact(value,["kind","request_id","seq"])||!Number.isSafeInteger(value.seq)||
         value.seq!==record.last_frame_seq||value.seq<=record.last_frame_ack_seq){
         socket.close(1008,"invalid frame acknowledgement");return;
       }
-      await this.state.storage.put(ACTIVE,{...record,last_frame_ack_seq:value.seq});
+      const acked=await this.state.storage.transaction(async tx=>{
+        const current=await tx.get<Handoff>(ACTIVE);
+        if(!current||current.request_id!==id||current.epoch!==record.epoch||current.state!=="active"||
+          current.last_frame_seq!==value.seq||current.last_frame_ack_seq>=Number(value.seq))return false;
+        await tx.put(ACTIVE,{...current,last_frame_ack_seq:value.seq as number});return true;
+      });
+      if(!acked){socket.close(1008,"frame superseded");return;}
       if(!await this.sendAgent(record,{action:"frame_ack",seq:value.seq})){
         await this.finish(id,"unknown");socket.close(1011,"Agent unavailable");
       }
@@ -257,7 +280,8 @@ export class BrowserHandoffCoordinator {
       const state:State=value.action==="return"?"returning":"cancelled";
       const updated=await this.state.storage.transaction(async tx=>{
         const current=await tx.get<Handoff>(ACTIVE);
-        if(!current||current.request_id!==id||current.state!=="active"||current.last_control_seq+1!==value.seq)return false;
+        if(!current||current.request_id!==id||current.state!=="active"||current.last_control_seq+1!==value.seq||
+          current.last_control_ack_seq!==current.last_control_seq)return false;
         await tx.put(ACTIVE,{...current,state,last_control_seq:value.seq as number});return true;
       });
       if(!updated){socket.close(1008,"control superseded");return;}
@@ -277,7 +301,8 @@ export class BrowserHandoffCoordinator {
     const updated=await this.state.storage.transaction(async tx=>{
       const current=await tx.get<Handoff>(ACTIVE);
       if(!current||current.request_id!==id||current.state!=="active"||
-        current.last_control_seq+1!==value.seq||current.expires_at<=Date.now())return false;
+        current.last_control_seq+1!==value.seq||current.last_control_ack_seq!==current.last_control_seq||
+        current.expires_at<=Date.now())return false;
       await tx.put(ACTIVE,{...current,last_control_seq:value.seq as number});return true;
     });
     if(!updated){socket.close(1008,"control superseded");return;}
@@ -294,22 +319,30 @@ export class BrowserHandoffCoordinator {
     }
     const view=new DataView(frame),seq=view.getUint32(20,false),width=view.getUint16(24,false),height=view.getUint16(26,false);
     if(!seq||width<1||width>1600||height<1||height>1200){_socket.close(1008,"invalid browser frame");return;}
+    const binding=await this.state.storage.get<Handoff>(ACTIVE);
+    if(!binding||binding.request_id!==id||binding.device_id!==deviceId||binding.epoch!==epoch||binding.state!=="active")return;
+    const live=await this.currentDevice(deviceId,epoch,false);
+    if(!live||live.socket!==_socket||binding.expires_at<=Date.now()){await this.finish(id,"disconnected");return;}
     const record=await this.state.storage.transaction(async tx=>{
       const current=await tx.get<Handoff>(ACTIVE);
       if(!current||current.request_id!==id||current.device_id!==deviceId||current.epoch!==epoch||
-        current.state!=="active"||seq<=current.last_frame_seq||current.expires_at<=Date.now())return null;
+        current.state!=="active"||seq<=current.last_frame_seq||
+        current.last_frame_seq!==current.last_frame_ack_seq||current.expires_at<=Date.now())return null;
       await tx.put(ACTIVE,{...current,last_frame_seq:seq});return current;
     });
     if(!record)return;
     const owner=this.ownerSocket(id);
-    if(!owner||owner.bufferedAmount>OWNER_BUFFER_MAX){
-      await this.sendAgent(record,{action:"frame_ack",seq});return;
+    if(!owner){await this.finish(id,"disconnected");return;}
+    if(owner.bufferedAmount>OWNER_BUFFER_MAX){
+      await this.finish(id,"disconnected");owner.close(1011,"frame backlog");return;
     }
     try{owner.send(frame);}catch{await this.finish(id,"disconnected");}
   }
 
   private async sendAgent(record:Handoff,message:Record<string,unknown>):Promise<boolean>{
-    const current=await this.currentDevice(record.device_id,record.epoch);
+    // Frame acknowledgement is transport flow control, not a new browser
+    // operation. All actual input and explicit return recheck Workflow authority.
+    const current=await this.currentDevice(record.device_id,record.epoch,message.action!=="frame_ack");
     if(!current)return false;
     try{current.socket.send(JSON.stringify({kind:"browser_handoff_control",request_id:record.request_id,
       action:message.action,seq:message.seq??0,payload:message.payload??{}}));return true;}
@@ -331,8 +364,14 @@ export class BrowserHandoffCoordinator {
       const next={...current,state,ticket_hash:undefined,ticket_expires_at:undefined};
       await tx.put(ACTIVE,next);return next;
     });
-    if(record&&(state==="cancelled"||state==="disconnected"))
-      await this.sendAgent(record,{action:"cancel",seq:record.last_control_seq+1});
+    if(record&&(state==="cancelled"||state==="disconnected"||state==="unknown")){
+      // Stop only the exact previously authenticated socket, including after
+      // grant expiry. A cleanup frame cannot grant a new browser effect.
+      const sockets=this.state.getWebSockets(DEVICE_TAG(record.device_id));
+      const bound=sockets.find(s=>s.readyState===WebSocket.OPEN&&attached(s)?.epoch===record.epoch);
+      try{bound?.send(JSON.stringify({kind:"browser_handoff_control",request_id:id,
+        action:"cancel",seq:record.last_control_seq+1,payload:{}}));}catch{/* Agent deadline also bounds cleanup */}
+    }
   }
 
   async socketClosed(socket:WebSocket):Promise<void>{

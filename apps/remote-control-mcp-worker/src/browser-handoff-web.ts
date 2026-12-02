@@ -18,14 +18,37 @@ function page(config:ClerkOwnerConfig):Response{
     login:clerkOwnerSignInUrl(ROOT),devices:ROOT+"/devices",start:ROOT+"/start"}).replace(/</g,"\\u003c");
   const script=`
 const cfg=${cfg},el=id=>document.getElementById(id),status=el("status");
-let ws=null,rid=null,seq=0,stopped=false,lastMove=0;
+let ws=null,rid=null,seq=0,stopped=false,lastMove=0,frameReady=false,pendingSeq=0,returning=false;
+const queue=[];
+const targetMatch=/^#device=([a-f0-9-]{36})$/.exec(location.hash);
+const requestedDevice=targetMatch?.[1]||null;
 function say(s){status.textContent=s;}
 async function token(){if(!Clerk.session)throw Error("Owner session unavailable");const t=await Clerk.session.getToken();if(!t)throw Error("Owner session unavailable");return t;}
 async function post(path,body){const t=await token();const r=await fetch(path,{method:"POST",credentials:"omit",redirect:"manual",
  headers:{Authorization:"Bearer "+t,"Content-Type":"application/json"},body:JSON.stringify(body)});
  let d={};try{d=await r.json()}catch{}if(!r.ok)throw Error(d.error||"Request unavailable");return d;}
-function send(action,payload={}){if(!ws||ws.readyState!==WebSocket.OPEN)throw Error("Browser disconnected");
- ws.send(JSON.stringify({kind:"control",request_id:rid,seq:++seq,action,payload}));}
+function pumpInput(){
+ if(!ws||ws.readyState!==WebSocket.OPEN||pendingSeq||!queue.length)return;
+ const item=queue.shift();pendingSeq=++seq;
+ ws.send(JSON.stringify({kind:"control",request_id:rid,seq:pendingSeq,action:item.action,payload:item.payload}));
+}
+function cancel(reason){
+ queue.length=0;returning=true;frameReady=false;el("control").hidden=true;
+ if(ws&&ws.readyState===WebSocket.OPEN)ws.close(1000,"Owner cancelled");
+ stopped=true;say(reason||"Cancellation requested. Agent must rediscover the browser before further automation.");
+}
+function send(action,payload={}){
+ if(!ws||ws.readyState!==WebSocket.OPEN||returning)return;
+ if(action!=="return"&&action!=="select_tab"&&!frameReady)return;
+ const last=queue.at(-1);
+ if(action==="pointer"&&payload.phase==="move"&&last?.action==="pointer"&&last.payload.phase==="move"){
+   last.payload=payload;return;
+ }
+ if(queue.length>=8){cancel("Input could not keep up. Handoff cancelled; Agent must rediscover.");return;}
+ if(action==="return")returning=true;
+ if(action==="select_tab")frameReady=false;
+ queue.push({action,payload});pumpInput();
+}
 async function draw(buffer){
  const b=new Uint8Array(buffer),v=new DataView(buffer);
  if(b.length<32||String.fromCharCode(...b.slice(0,4))!=="RCH1")return;
@@ -33,37 +56,44 @@ async function draw(buffer){
  const n=v.getUint32(20,false),w=v.getUint16(24,false),h=v.getUint16(26,false);
  if(!n||!w||!h||b[28]!==255||b[29]!==216)return;
  try{const bmp=await createImageBitmap(new Blob([b.slice(28)],{type:"image/jpeg"}));
-  const c=el("screen");c.width=bmp.width;c.height=bmp.height;c.getContext("2d").drawImage(bmp,0,0);bmp.close();
- }catch{say("Unable to display browser frame.");}
- finally{if(ws&&ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({kind:"frame_ack",request_id:rid,seq:n}));}
+  const c=el("screen");if(bmp.width!==w||bmp.height!==h){bmp.close();throw Error("Frame dimensions changed");}
+  c.width=bmp.width;c.height=bmp.height;c.getContext("2d").drawImage(bmp,0,0);bmp.close();
+  if(ws&&ws.readyState===WebSocket.OPEN&&!returning){
+    ws.send(JSON.stringify({kind:"frame_ack",request_id:rid,seq:n}));frameReady=true;
+  }
+ }catch{cancel("Unable to display browser frame. Handoff cancelled.");}
 }
 async function start(device,button){
  button.disabled=true;say("Starting managed browser…");
- try{const r=await post(cfg.start,{device_id:device});rid=r.request_id;seq=0;
+ try{const r=await post(cfg.start,{device_id:device});rid=r.request_id;seq=0;pendingSeq=0;returning=false;stopped=false;frameReady=false;queue.length=0;
+ el("devices").hidden=true;
  const scheme=location.protocol==="https:"?"wss:":"ws:";
  ws=new WebSocket(scheme+"//"+location.host+"/browser-handoff/ws/"+rid,["rca-handoff.v1","rca-handoff."+r.ticket]);ws.binaryType="arraybuffer";
  ws.onopen=()=>say("Connected. Waiting for the managed browser…");
  ws.onerror=()=>say("Browser connection failed.");
- ws.onclose=()=>{if(!stopped){el("control").hidden=true;say("Browser connection closed. Check Agent status.");}};
+ ws.onclose=()=>{queue.length=0;frameReady=false;returning=true;if(!stopped){el("control").hidden=true;say("Browser connection closed. Agent must rediscover before further automation.");}};
  ws.onmessage=e=>{if(e.data instanceof ArrayBuffer){void draw(e.data);return;}let m;try{m=JSON.parse(e.data)}catch{return;}
-  if(m.kind==="ready"){const select=el("tabs");select.replaceChildren();for(const t of m.tabs||[]){
+  if(m.kind==="ready"){frameReady=false;const select=el("tabs");select.replaceChildren();for(const t of m.tabs||[]){
    const o=document.createElement("option");o.value=t.target_id;o.textContent=(t.title||"Untitled")+" · "+(t.url||"");select.append(o);}
    el("control").hidden=false;say("You control the managed browser. Return control when finished.");el("screen").focus();}
-  if(m.kind==="failed")say("Managed browser unavailable: "+m.code);
+  if(m.kind==="failed"){stopped=true;frameReady=false;queue.length=0;el("control").hidden=true;say("Managed browser unavailable. Agent must rediscover before further automation.");}
   if(m.kind==="cancelled"){stopped=true;el("control").hidden=true;say("Handoff cancelled.");}
   if(m.kind==="returned"){stopped=true;el("control").hidden=true;say("Control returned to Agent.");}
   if(m.kind==="disconnected"){stopped=true;el("control").hidden=true;say("Agent disconnected.");}
-  if(m.kind==="control_result"&&m.status==="failed")say("Browser input was not accepted.");
+  if(m.kind==="control_result"){
+    if(m.seq!==pendingSeq||m.status!=="accepted"){cancel("Browser input unconfirmed; no retry.");return;}
+    pendingSeq=0;pumpInput();
+  }
  };
  }catch(e){button.disabled=false;say(e.message||"Unable to start handoff.");}
 }
 `;
   const scriptRest=`
 async function refresh(){say("Checking active Ubuntu Sessions…");const list=el("device-list");list.replaceChildren();
- const data=await post(cfg.devices,{});for(const v of data.devices||[]){
+ const data=await post(cfg.devices,{});const eligible=(data.devices||[]).filter(v=>!requestedDevice||v.device_id===requestedDevice);for(const v of eligible){
   const row=document.createElement("p"),b=document.createElement("button");row.textContent=v.name+" · Run "+v.run_id+" · Attempt "+v.run_attempt+" ";
   b.className="button primary";b.textContent="Take over";b.onclick=()=>void start(v.device_id,b);row.append(b);list.append(row);}
- el("devices").hidden=false;say(data.devices?.length?"Choose a Session.":"No active Ubuntu Session is available.");}
+ el("devices").hidden=false;say(eligible.length?"Choose the active Session.":"The requested capable Ubuntu Session is unavailable.");}
 function point(e){const r=el("screen").getBoundingClientRect();return{x:Math.max(0,Math.min(1,(e.clientX-r.left)/r.width)),y:Math.max(0,Math.min(1,(e.clientY-r.top)/r.height))};}
 function pointerButton(e){if(e.type==="pointermove"){if(e.buttons&1)return "left";if(e.buttons&2)return "right";if(e.buttons&4)return "middle";return "none";}
  return e.button===1?"middle":e.button===2?"right":e.button===0?"left":"none";}
@@ -71,6 +101,7 @@ const c=el("screen");
 c.addEventListener("pointerdown",e=>{c.setPointerCapture(e.pointerId);c.focus();send("pointer",{...point(e),phase:"down",button:pointerButton(e),pointer_type:e.pointerType==="touch"?"touch":"mouse"});});
 c.addEventListener("pointermove",e=>{if(!e.buttons)return;const now=performance.now();if(now-lastMove<40)return;lastMove=now;
  send("pointer",{...point(e),phase:"move",button:pointerButton(e),pointer_type:e.pointerType==="touch"?"touch":"mouse"});});
+c.addEventListener("pointercancel",()=>cancel("Pointer interaction interrupted. Handoff cancelled."));
 c.addEventListener("pointerup",e=>send("pointer",{...point(e),phase:"up",button:pointerButton(e),pointer_type:e.pointerType==="touch"?"touch":"mouse"}));
 c.addEventListener("wheel",e=>{e.preventDefault();send("scroll",{...point(e),delta_x:e.deltaX,delta_y:e.deltaY});},{passive:false});
 c.addEventListener("keydown",e=>{e.preventDefault();send("key",{phase:"down",key:e.key,code:e.code});});
@@ -78,9 +109,9 @@ c.addEventListener("keyup",e=>{e.preventDefault();send("key",{phase:"up",key:e.k
 el("tabs").onchange=()=>send("select_tab",{target_id:el("tabs").value});
 el("type").onclick=()=>{const f=el("text");if(f.value){send("insert_text",{text:f.value});f.value="";}};
 el("return").onclick=()=>{send("return");say("Returning control to Agent…");};
-el("cancel").onclick=()=>{send("cancel");say("Cancelling handoff…");};
+el("cancel").onclick=()=>cancel();
 el("refresh").onclick=()=>void refresh().catch(e=>say(e.message));
-el("login").onclick=()=>location.assign(cfg.login);
+el("login").onclick=()=>location.assign(cfg.login+(requestedDevice?encodeURIComponent("#device="+requestedDevice):""));
 const sdk=document.createElement("script");sdk.src=cfg.sdk;sdk.crossOrigin="anonymous";sdk.setAttribute("data-clerk-publishable-key",cfg.key);
 sdk.onload=async()=>{try{await Clerk.load();if(Clerk.isSignedIn===false&&!Clerk.session){el("login").hidden=false;say("Sign in as the configured Owner.");return;}
  if(Clerk.isSignedIn!==true||!Clerk.session)throw Error();await refresh();}catch{say("Owner authentication unavailable. Sign in with the configured Clerk account.");}};

@@ -20,7 +20,7 @@ function socket(attached:object){
     close(code=1000,reason=""){this.closed={code,reason};this.readyState=WebSocket.CLOSED;},
   };
 }
-function fixture(allowed=true){
+function fixture(allowed=true, capable=true){
   const id=randomUUID(),attempt=randomUUID(),epoch="session-epoch-1",expires=Date.now()+120_000;
   const device={
     device_id:id,name:"session-ubuntu",revoked:false,grant_type:"session",approved_at:Date.now(),
@@ -36,7 +36,7 @@ function fixture(allowed=true){
       new Map([...rows].filter(([key])=>key.startsWith(prefix)).slice(0,limit)) as Map<string,T>,
   };
   const storage={...base,transaction:async<T>(fn:(tx:typeof base)=>Promise<T>)=>fn(base)};
-  const agent=socket({device_id:id,epoch,device_info_reported:true,wire_protocol:"bounded",browser_handoff_protocol:"v1"}),owners=new Map<string,WebSocket[]>();
+  const agent=socket({device_id:id,epoch,device_info_reported:true,wire_protocol:"bounded",browser_handoff_protocol:capable?"v1":undefined}),owners=new Map<string,WebSocket[]>();
   const state = {storage,getWebSockets:(tag:string)=>tag==="device:"+id?[agent as unknown as WebSocket]:owners.get(tag)??[]} as unknown as DurableObjectState;
   const decision={allowed,attempt_id:attempt,github_run_id:12345,github_run_attempt:2,
     workflow_name:"ubuntu",expires_at:expires};
@@ -132,8 +132,53 @@ test("binary frames and Owner controls are bound to handoff and typed text is no
   assert.deepEqual(dispatched.payload,{text:"synthetic-marker"});
   assert.equal(JSON.stringify([...f.rows.values()]).includes("synthetic-marker"),false);
 
+  await f.coordinator.webSocketMessage(f.agent as unknown as WebSocket,
+    JSON.stringify({kind:"browser_handoff_control_result",request_id:id,seq:1,status:"accepted"}));
   await f.coordinator.webSocketMessage(owner as unknown as WebSocket,
     JSON.stringify({kind:"control",request_id:id,seq:2,action:"return",payload:{}}));
   assert.equal((f.rows.get("browser-handoff:active") as Record<string,unknown>).state,"returning");
   assert.equal(JSON.parse(f.agent.sent.at(-1) as string).action,"return");
+});
+
+test("old and temporary Agents without the negotiated fixed Session capability never get a handoff",async()=>{
+  const f=fixture(true,false);
+  assert.deepEqual((await (await post(f.coordinator,"/browser-handoff/devices",{})).json() as {devices:unknown[]}).devices,[]);
+  assert.equal((await post(f.coordinator,"/browser-handoff/start",{device_id:f.id})).status,409);
+  assert.equal(f.agent.sent.length,0);
+});
+
+test("an outstanding input cannot be replayed or overtaken, and Owner close cancels exact handoff",async()=>{
+  const f=fixture();
+  const result=await (await post(f.coordinator,"/browser-handoff/start",{device_id:f.id})).json() as {request_id:string};
+  const id=result.request_id;
+  const record=f.rows.get("browser-handoff:active") as Record<string,unknown>;
+  f.rows.set("browser-handoff:active",{...record,state:"active",owner_connected:true});
+  const owner=socket({role:"browser_owner",request_id:id,device_id:f.id,epoch:f.epoch});
+  f.owners.set("browser-owner:"+id,[owner as unknown as WebSocket]);
+  const message=(seq:number)=>JSON.stringify({kind:"control",request_id:id,seq,action:"insert_text",payload:{text:"one-effect"}});
+  await f.coordinator.webSocketMessage(owner as unknown as WebSocket,message(1));
+  assert.equal(f.agent.sent.length,1);
+  await f.coordinator.webSocketMessage(owner as unknown as WebSocket,message(2));
+  assert.equal(owner.closed?.code,1008);
+  assert.equal(f.agent.sent.length,1);
+  await f.coordinator.webSocketClose(owner as unknown as WebSocket,1008,"control superseded",true);
+  assert.equal(JSON.parse(f.agent.sent.at(-1) as string).action,"cancel");
+  assert.equal((f.rows.get("browser-handoff:active") as Record<string,unknown>).state,"cancelled");
+});
+
+test("stale epoch cannot receive a new input or expose a frame",async()=>{
+  const f=fixture();
+  const result=await (await post(f.coordinator,"/browser-handoff/start",{device_id:f.id})).json() as {request_id:string};
+  const id=result.request_id;
+  const record=f.rows.get("browser-handoff:active") as Record<string,unknown>;
+  f.rows.set("browser-handoff:active",{...record,state:"active",owner_connected:true});
+  const owner=socket({role:"browser_owner",request_id:id,device_id:f.id,epoch:f.epoch});
+  f.owners.set("browser-owner:"+id,[owner as unknown as WebSocket]);
+  f.rows.set("session:epoch:"+f.id,"replacement");
+  const frame=new Uint8Array(32);frame.set([0x52,0x43,0x48,0x31]);frame.set(uuidBytes(id),4);
+  const view=new DataView(frame.buffer);view.setUint32(20,1,false);view.setUint16(24,800,false);view.setUint16(26,600,false);
+  frame.set([255,216,255,217],28);
+  await f.coordinator.webSocketMessage(f.agent as unknown as WebSocket,frame.buffer);
+  assert.equal(owner.sent.length,0);
+  assert.equal((f.rows.get("browser-handoff:active") as Record<string,unknown>).state,"disconnected");
 });

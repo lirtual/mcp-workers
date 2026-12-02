@@ -503,7 +503,7 @@ fn run(
             session: None,
         };
         let mut available = tabs(&mut cdp)?;
-        let mut target = available[0]["target_id"].as_str().ok_or(())?.to_owned();
+        let target = available[0]["target_id"].as_str().ok_or(())?.to_owned();
         attach(&mut cdp, &target)?;
         if !send(
             lease,
@@ -515,6 +515,9 @@ fn run(
         let deadline = Instant::now() + HANDOFF_LIMIT;
         let mut pending: Option<(u32, Value, Instant)> = None;
         let mut acknowledged = false;
+        // A tab change waits for the last old frame's acknowledgement. No
+        // frame from the new target can arrive before the ready transition.
+        let mut deferred: Option<Control> = None;
         let mut seq = 0u32;
         let mut input = Input::default();
         let mut size = (0.0, 0.0);
@@ -532,7 +535,12 @@ fn run(
             {
                 return Err(());
             }
-            match controls.try_recv() {
+            let next = if pending.is_none() && deferred.is_some() {
+                Ok(deferred.take().expect("deferred input"))
+            } else {
+                controls.try_recv()
+            };
+            match next {
                 Ok(c) if c.action == "frame_ack" => {
                     if pending.as_ref().is_some_and(|(n, _, _)| *n == c.seq) {
                         let (_, frame, _) = pending.take().ok_or(())?;
@@ -574,9 +582,16 @@ fn run(
                             Err(())
                         };
                     }
+                    if deferred.is_some() {
+                        return Err(());
+                    }
                     if c.action == "select_tab" {
-                        if !input.clear() || pending.is_some() {
+                        if !input.clear() {
                             return Err(());
+                        }
+                        if pending.is_some() {
+                            deferred = Some(c);
+                            continue;
                         }
                         available = tabs(&mut cdp)?;
                         let chosen = c.payload["target_id"].as_str().ok_or(())?;
@@ -585,11 +600,8 @@ fn run(
                             .position(|v| v["target_id"] == chosen)
                             .ok_or(())?;
                         available.swap(0, index);
-                        if chosen != target {
-                            attach(&mut cdp, chosen)?;
-                            target = chosen.to_owned();
-                            acknowledged = false;
-                        }
+                        attach(&mut cdp, chosen)?;
+                        acknowledged = false;
                         if !send(
                             lease,
                             replies,
@@ -617,7 +629,7 @@ fn run(
             if let Some(v) = cdp.receive()? {
                 cdp.event(v)?;
             }
-            if pending.is_none() {
+            if pending.is_none() && deferred.is_none() {
                 if let Some(frame) = cdp.latest.take() {
                     let data = frame["params"]["data"].as_str().ok_or(())?;
                     let jpeg = base64::engine::general_purpose::STANDARD
