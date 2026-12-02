@@ -1438,12 +1438,22 @@ impl LaunchSelection {
     }
     // A Session restores browser data before RCA admission. Keep that data
     // outside the device/package policy directory so a new identity is Fresh.
-    pub(crate) fn for_session(mut self, identity_parent: &Path) -> Result<Self> {
+    pub(crate) fn for_session(id: &str, identity_parent: &Path) -> Result<Self> {
+        curated(id).ok_or(InstallError::NotEnabled)?;
+        // The fixed hosted Runner has Chrome. Its stable Cache lane must
+        // never silently import another browser kind or daily profile.
+        let mut selected = Self {
+            browser: Some(select_browser(
+                Some("google-chrome.desktop"),
+                platform_executable,
+            )?),
+            session_browser_root: None,
+        };
         private_path(identity_parent, true)?;
         let root = identity_parent.join("browser-data");
         private_directory(&root)?;
-        self.session_browser_root = Some(root);
-        Ok(self)
+        selected.session_browser_root = Some(root);
+        Ok(selected)
     }
 
     #[cfg(target_os = "linux")]

@@ -1010,14 +1010,11 @@ impl McpInstance {
                 BuiltinMcpLaunch::Installed {
                     identity_parent, ..
                 } => {
-                    let selected =
-                        LaunchSelection::resolve(self.builtin.id).and_then(|selection| {
-                            if self.session_browser {
-                                selection.for_session(identity_parent)
-                            } else {
-                                Ok(selection)
-                            }
-                        });
+                    let selected = if self.session_browser {
+                        LaunchSelection::for_session(self.builtin.id, identity_parent)
+                    } else {
+                        LaunchSelection::resolve(self.builtin.id)
+                    };
                     self.selection = match selected {
                         Ok(selection) => Some(selection),
                         Err(error) => {
