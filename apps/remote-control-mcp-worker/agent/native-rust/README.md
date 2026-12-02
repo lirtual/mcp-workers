@@ -131,7 +131,7 @@ The existing Worker/DO routes internal `mcp_start`, `mcp_call` and
 `builtin_mcp_discover`, `builtin_mcp_call` and `builtin_mcp_result` at the
 existing authenticated endpoint. Recover pending operations through the
 existing receipt lookup, then read the original result without redispatch.
-The final public surface remains subject to real ChatGPT acceptance.
+The public surface is the three curated MCP tools; discover takes no mode.
 A Worker handshake advertises the unattended curated capability; only a
 configured, healthy compatible Agent reports it on the signed connection.
 The DO rejects unsupported or stale capability before starting an instance.
@@ -140,7 +140,7 @@ issuing the corresponding Agent release. The Agent uses its existing SQLite rece
 Unix supervisor or Windows Job; protocol stdio remains separate from Shell
 input and output. Calls bind the curated MCP ID, actual instance, server
 identity, tool and arguments. A fresh discovery operation refreshes a live
-instance without changing its browser. The #1117 public discovery schema has no mode; the compatible Worker and Agent reject fresh retired-mode requests. An explicit legacy default is accepted during transition, with historical results left unchanged.
+instance without changing its browser. The #1117 public discovery schema has no mode. All explicit legacy modes, including default, are rejected for new starts. Historical results remain available through the existing receipt/result readers.
 Chrome DevTools owns a persistent private browser profile, with the official PWA,
 extension and virtual WebAuthn categories. Experimental WebMCP and third-party
 developer tool discovery remain off; PWA requires an MCP-owned pipe.

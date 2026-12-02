@@ -43,11 +43,6 @@ const START_LIMIT: Duration = Duration::from_secs(60);
 // Idle protocol instances own processes too. Recycle only between operations.
 const IDLE_LIMIT: Duration = Duration::from_secs(10 * 60);
 
-// Explicit default remains wire-compatible during the rolling upgrade.
-fn start_mode(requested: &str) -> bool {
-    requested == "default"
-}
-
 // Valid MCP tool errors are failures even when the protocol exchange succeeds.
 // Keep only the same safe summary and bounded private stderr as protocol errors.
 fn failure_diagnostic_summary(tool: &str, result: &Result<Value, Error>) -> Option<&'static str> {
@@ -839,8 +834,8 @@ impl McpInstance {
         let same_pending = self.pending.as_ref().is_some_and(|p| p.id == id)
             || self.preparing.as_ref().is_some_and(|p| p.id == id);
         if tool == START {
-            let requested = args["mode"].as_str().unwrap_or("default");
-            if old.is_none() && !start_mode(requested) {
+            // Explicit legacy modes are admitted only for historical receipt recovery.
+            if old.is_none() && args.get("mode").is_some() {
                 return Ok(
                     json!({"operation_id":id,"status":"unsupported_mode","not_dispatched":true}),
                 );
@@ -1140,17 +1135,6 @@ impl NativeMcp {
         let offset = args["offset"].as_f64().expect("validated offset") as usize;
         let receipt = receipts.get(id)?;
         Ok(self.results.page(id, offset, receipt.as_ref()))
-    }
-}
-
-#[cfg(test)]
-mod start_mode_tests {
-    #[test]
-    fn fresh_starts_only_admit_the_managed_contract() {
-        assert!(super::start_mode("default"));
-        for mode in ["existing", "existing-system-default", "isolated", "unknown"] {
-            assert!(!super::start_mode(mode));
-        }
     }
 }
 

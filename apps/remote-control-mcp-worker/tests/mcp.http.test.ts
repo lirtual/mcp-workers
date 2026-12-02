@@ -249,7 +249,7 @@ test("curated MCP public adapters use authenticated exact device routes and nati
   assert.equal((await call("builtin_mcp_call",{...args,instance_id,name:"take_screenshot",arguments:{pageId:1}})).body.result?.isError,false);
   const recovered=await call("builtin_mcp_result",{device_id:deviceId,operation_id});
   assert.deepEqual(recovered.body.result,result);
-  for(const mode of ["isolated","existing","existing-system-default"]){
+  for(const mode of ["default","isolated","existing","existing-system-default"]){
     const rejected=await call("builtin_mcp_discover",{...args,mode});
     assert.equal(rejected.body.result?.isError,true);
   }

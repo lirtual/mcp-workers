@@ -245,16 +245,24 @@ fn signed_installed_mcp_starts_on_demand_and_calls_official_server() {
             serde_json::from_slice::<Value>(&bytes).unwrap()
         };
         let args = json!({"mcp_id":CHROME_DEVTOOLS.id});
-        let invalid = reply(
-            &mut socket,
-            operation(
-                "invalid-mode",
-                "mcp_start",
-                json!({"mcp_id":CHROME_DEVTOOLS.id,"mode":"unreviewed"}),
-            ),
-        );
-        assert_eq!(invalid["result"]["status"], "unsupported_mode");
-        assert_eq!(invalid["result"]["not_dispatched"], true);
+        for mode in [
+            "default",
+            "existing",
+            "isolated",
+            "existing-system-default",
+            "unreviewed",
+        ] {
+            let invalid = reply(
+                &mut socket,
+                operation(
+                    &format!("invalid-mode-{mode}"),
+                    "mcp_start",
+                    json!({"mcp_id":CHROME_DEVTOOLS.id,"mode":mode}),
+                ),
+            );
+            assert_eq!(invalid["result"]["status"], "unsupported_mode");
+            assert_eq!(invalid["result"]["not_dispatched"], true);
+        }
         assert!(!server_identity.join("builtin-mcp").exists());
         let dir = server_identity.join("builtin-mcp").join(CHROME_DEVTOOLS.id);
         assert_eq!(
@@ -286,7 +294,7 @@ fn signed_installed_mcp_starts_on_demand_and_calls_official_server() {
                 "missing stable category tool {name}"
             );
         }
-        let other_mode = json!({"mcp_id":CHROME_DEVTOOLS.id,"mode":"default"});
+        let managed_args = json!({"mcp_id":CHROME_DEVTOOLS.id});
         let conflict = reply(
             &mut socket,
             operation(
@@ -462,7 +470,7 @@ rl.on('line', line => {
         std::fs::write(&bad_entry, "process.exit(1);").unwrap();
         let transient = reply(
             &mut socket,
-            operation("recover-transport", "mcp_start", other_mode.clone()),
+            operation("recover-transport", "mcp_start", managed_args.clone()),
         );
         assert_eq!(transient["result"]["status"], "running");
         let recovered_transport = wait(&mut socket, "recover-transport");
@@ -492,12 +500,12 @@ rl.on('line', line => {
         std::fs::write(&bad_entry, incompatible_script).unwrap();
         let recovery = reply(
             &mut socket,
-            operation("recover-mode", "mcp_start", other_mode.clone()),
+            operation("recover-managed", "mcp_start", managed_args.clone()),
         );
         assert_eq!(recovery["result"]["status"], "running", "{recovery}");
-        let recovered = wait(&mut socket, "recover-mode");
+        let recovered = wait(&mut socket, "recover-managed");
         assert_eq!(recovered["status"], "completed", "{recovered}");
-        let new_catalog = payload(&mut socket, "recover-mode");
+        let new_catalog = payload(&mut socket, "recover-managed");
         assert!(new_catalog.get("mode").is_none());
         assert!(new_catalog.get("supported_modes").is_none());
         assert_eq!(
@@ -508,7 +516,7 @@ rl.on('line', line => {
         assert!(new_catalog["installation"]["fallback"].is_string());
         let refresh = reply(
             &mut socket,
-            operation("refresh-recovered", "mcp_start", other_mode.clone()),
+            operation("refresh-recovered", "mcp_start", managed_args.clone()),
         );
         assert_eq!(refresh["result"]["status"], "running", "{refresh}");
         let refreshed = wait(&mut socket, "refresh-recovered");
@@ -567,7 +575,7 @@ rl.on('line', line => {
         assert_eq!(
             reply(
                 &mut socket,
-                operation("recover-mode", "mcp_start", other_mode)
+                operation("recover-managed", "mcp_start", managed_args)
             )["result"]["status"],
             "completed"
         );
@@ -602,7 +610,7 @@ rl.on('line', line => {
             read(&mut socket, "list_sessions", json!({}))["status"],
             "completed"
         );
-        assert_eq!(payload(&mut socket, "recover-mode"), new_catalog);
+        assert_eq!(payload(&mut socket, "recover-managed"), new_catalog);
         assert!(dir.join(&prior).is_dir());
         let denied = reply(
             &mut socket,
