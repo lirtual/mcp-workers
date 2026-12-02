@@ -103,13 +103,16 @@ exit `$LASTEXITCODE
     $start.RedirectStandardError = $true
     $start.EnvironmentVariables['LOCALAPPDATA'] = $profile
     $start.EnvironmentVariables['PATH'] = $pathValue
+    $start.EnvironmentVariables['RCA_OWNER_CLI_TRACE'] = '1'
     $process = [Diagnostics.Process]::new()
     $process.StartInfo = $start
     $null = $process.Start()
     if (-not $process.WaitForExit(30000)) {
       & (Join-Path $env:SystemRoot 'System32/taskkill.exe') /PID $process.Id /T /F | Out-Null
       $process.WaitForExit()
-      throw ('Synthetic RCA subprocess exceeded 30 seconds; process tree was stopped (arguments: ' + ($arguments -join ' ') + ').')
+      $timedOutStdout = $process.StandardOutput.ReadToEnd()
+      $timedOutStderr = $process.StandardError.ReadToEnd()
+      throw ('Synthetic RCA subprocess exceeded 30 seconds; process tree was stopped (arguments: ' + ($arguments -join ' ') + '; stdout=' + $timedOutStdout.Substring(0,[Math]::Min(3000,$timedOutStdout.Length)) + '; stderr=' + $timedOutStderr.Substring(0,[Math]::Min(3000,$timedOutStderr.Length)) + ').')
     }
     $stdout = $process.StandardOutput.ReadToEnd()
     $stderr = $process.StandardError.ReadToEnd()
