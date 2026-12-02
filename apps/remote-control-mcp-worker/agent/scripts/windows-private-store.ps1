@@ -2,9 +2,10 @@
 # PowerShell 5.1 on Windows. No elevation, scheduled task, service or cloud operation.
 [CmdletBinding()]
 param(
-  [Parameter(Mandatory=$true)][ValidateSet('Init','Check','Seal')][string]$Action,
+  [Parameter(Mandatory=$true)][ValidateSet('Init','Check','CheckVersion','Seal')][string]$Action,
   [Parameter(Mandatory=$true)][string]$Directory,
-  [ValidateSet('v2-identity.pem','v2-identity.pem.device-id','v2-identity.pem.device-id.pending','v2-identity.pem.install-mode','v2-identity.pem.activation-pending','desktop-grant.json','desktop-stop.json','v2-identity.pem.owner-stopped','windows-native-upgrade.json','v2-identity.pem.native-upgrade-result','receipts')][string]$FileName
+  [ValidateSet('v2-identity.pem','v2-identity.pem.device-id','v2-identity.pem.device-id.pending','v2-identity.pem.install-mode','v2-identity.pem.activation-pending','desktop-grant.json','desktop-stop.json','v2-identity.pem.owner-stopped','windows-native-upgrade.json','v2-identity.pem.native-upgrade-result','owner-cli-registration.json','receipts')][string]$FileName,
+  [string]$VersionDirectory
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -29,7 +30,9 @@ function Assert-PrivateAcl([string]$file, [bool]$directory, [bool]$requireProtec
   $acl = if ($directory) { [IO.Directory]::GetAccessControl($file) } else { [IO.File]::GetAccessControl($file) }
   if ($directory -and $requireProtected -and -not $acl.AreAccessRulesProtected) { throw 'Private directory inherits broad ACL' }
   $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
-  if ($owner -ne $userSid.Value) { throw 'Private path owner is not the current user' }
+  if ($owner -ne $userSid.Value) {
+    throw ('Private path owner is not the current user: ' + $file + ' (actual SID ' + $owner + '; expected SID ' + $userSid.Value + ')')
+  }
   $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
   $userFullControl = $false
   foreach ($rule in $rules) {
@@ -79,6 +82,39 @@ if ($Action -eq 'Init') {
   Assert-PrivateAcl $parent $true
   Assert-PrivateAcl $expected $true
 }
+if ($Action -eq 'CheckVersion') {
+  if (-not $VersionDirectory) { throw 'An installed version directory is required' }
+  $programs = [IO.Path]::Combine($expected,'programs')
+  $versionDirectory = [IO.Path]::GetFullPath($VersionDirectory)
+  $parentDirectory = [IO.Path]::GetDirectoryName($versionDirectory).TrimEnd('\')
+  $leaf = [IO.Path]::GetFileName($versionDirectory)
+  if (-not [string]::Equals($parentDirectory,$programs,[StringComparison]::OrdinalIgnoreCase) -or
+      $leaf -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+(?:-rust-candidate\.[1-9][0-9]*)?-windows-x64$') {
+    throw 'Untrusted version directory'
+  }
+  # The programs root is the protected ACL anchor. A version directory may
+  # either keep a protected DACL or inherit from that root; the effective
+  # rules below still permit only the owner and SYSTEM.
+  foreach ($folder in @($programs,$versionDirectory)) {
+    $item = Get-Item -LiteralPath $folder -Force -ErrorAction Stop
+    if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+      throw 'Untrusted version directory'
+    }
+    $acl = [IO.Directory]::GetAccessControl($folder)
+    $isProgramsRoot = [string]::Equals($folder,$programs,[StringComparison]::OrdinalIgnoreCase)
+    if (($isProgramsRoot -and -not $acl.AreAccessRulesProtected) -or
+        $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $userSid.Value) {
+      throw 'Untrusted version owner'
+    }
+    foreach ($rule in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
+      if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or
+          $allowed -notcontains $rule.IdentityReference.Value) {
+        throw 'Unexpected version ACL'
+      }
+    }
+  }
+  return
+}
 if ($Action -eq 'Seal') {
   # Only after a caller proved exclusive create with flag 'wx'. Never seal
   # arbitrary files or rotate/correct an existing identity silently.
@@ -121,10 +157,21 @@ if ($Action -eq 'Seal') {
   Assert-PrivateAcl $file $false
   return
 }
-foreach ($name in @('v2-identity.pem', 'v2-identity.pem.device-id', 'v2-identity.pem.device-id.pending', 'v2-identity.pem.install-mode', 'v2-identity.pem.activation-pending', 'desktop-grant.json', 'desktop-stop.json', 'v2-identity.pem.owner-stopped','windows-native-upgrade.json','v2-identity.pem.native-upgrade-result')) {
+foreach ($name in @('v2-identity.pem', 'v2-identity.pem.device-id', 'v2-identity.pem.device-id.pending', 'v2-identity.pem.install-mode', 'v2-identity.pem.activation-pending', 'desktop-grant.json', 'desktop-stop.json', 'v2-identity.pem.owner-stopped','windows-native-upgrade.json','v2-identity.pem.native-upgrade-result','owner-cli-registration.json')) {
   $file = [IO.Path]::Combine($expected, $name)
   if ([IO.File]::Exists($file) -or [IO.Directory]::Exists($file)) {
     Assert-PrivateAcl $file $false
+  }
+}
+
+# Validate an existing stable CLI directory without requiring every member,
+# so an interrupted first registration can be repaired by the installer.
+$cliBin = [IO.Path]::Combine($expected,'bin')
+if ([IO.Directory]::Exists($cliBin) -or [IO.File]::Exists($cliBin)) {
+  Assert-PrivateAcl $cliBin $true
+  foreach ($name in @('rca.cmd','rca-cli.ps1','windows-owner-cli.ps1','windows-private-store.ps1','verify-windows-native.ps1')) {
+    $file = [IO.Path]::Combine($cliBin,$name)
+    if ([IO.File]::Exists($file) -or [IO.Directory]::Exists($file)) { Assert-PrivateAcl $file $false }
   }
 }
 

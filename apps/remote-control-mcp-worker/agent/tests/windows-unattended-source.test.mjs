@@ -101,6 +101,9 @@ test("attended Windows installer identifies the verified package manager without
   assert.ok(complete.includes('if (-not $detachedUpgrade) {\n    Write-Host "Local manager for this verified package: $managerCommand --help'));
   assert.ok(complete.includes('$managerCommand update --auto off'));
   assert.ok(complete.includes('$managerCommand status'));
+  assert.ok(complete.includes('windows-user-task.ps1'));
+  assert.ok(complete.includes('-Action CliRegister -PackageRoot $packageRoot'));
+  assert.ok(complete.includes('Open a new terminal to refresh PATH.'));
 });
 
 

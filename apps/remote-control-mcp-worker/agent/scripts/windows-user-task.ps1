@@ -2,10 +2,11 @@
 # Does not create an elevated service, use a password or touch cloud grants.
 [CmdletBinding()]
 param(
-  [Parameter(Mandatory=$true)][ValidateSet('Start','Stop','Restart','Uninstall','Disable','Status','Switch','Endpoint','VerifyActivation','RecoverNativeUpgrade','ActivateNative','EnableNative','ConfirmStopped','VerifyAutomatic')][string]$Action,
+  [Parameter(Mandatory=$true)][ValidateSet('Start','Stop','Restart','Uninstall','Disable','Status','Switch','Endpoint','VerifyActivation','RecoverNativeUpgrade','ActivateNative','EnableNative','ConfirmStopped','VerifyAutomatic','CliRegister')][string]$Action,
   [string]$Endpoint,
   [string]$Version, [ValidateSet('Upgrade')][string]$Direction,
   [string]$Generation,
+  [string]$PackageRoot,
   [switch]$Automatic,
   [ValidatePattern('^[0-9a-f]{64}$')][string]$AutomaticBinding,
   [ValidatePattern('^[0-9a-f]{32}$')][string]$AutomaticOperation
@@ -25,6 +26,16 @@ $sid = $identity.User.Value
 $name = 'RCA-Remote-Control-v2-' + $sid.Replace('-', '_')
 $root = [IO.Path]::GetFullPath([IO.Path]::Combine(
   $env:LOCALAPPDATA,'mcp-workers','remote-control','programs'))
+$ownerCliModuleBase64 = '__RCA_OWNER_CLI_MODULE_BASE64__'
+if ($Action -eq 'CliRegister') {
+  if ($ownerCliModuleBase64.Length -lt 100) {
+    throw 'Packaged owner CLI module is missing.'
+  }
+  $ownerCliModule = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($ownerCliModuleBase64))
+  $ownerCliScript = [ScriptBlock]::Create($ownerCliModule)
+  & $ownerCliScript -Action Register -PackageRoot $PackageRoot -ModuleSource $ownerCliModule -StoreVerifierPath (Join-Path $PSScriptRoot 'windows-private-store.ps1')
+  exit 0
+}
 $tasks = @(Get-ScheduledTask -TaskPath '\' -ErrorAction Stop | Where-Object { $_.TaskName -ieq $name })
 if ($tasks.Count -gt 1) { throw 'Ambiguous owner Task' }
 $task = if ($tasks.Count -eq 1) { $tasks[0] } else { $null }
@@ -213,13 +224,16 @@ function Invoke-AgentUpgradeFreeze([string]$keyPath,[string]$action,[bool]$allow
 }
 
 function Assert-PrivateVersion([string]$directory) {
+  # The programs root is the protected ACL anchor. The version directory may
+  # inherit its effective Owner/SYSTEM-only rules from that root.
   foreach ($folder in @($root, $directory)) {
+    $isProgramsRoot = [string]::Equals($folder,$root,[StringComparison]::OrdinalIgnoreCase)
     $item = Get-Item -LiteralPath $folder -Force
     if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
       throw 'Untrusted version directory'
     }
     $acl = [IO.Directory]::GetAccessControl($folder)
-    if (-not $acl.AreAccessRulesProtected -or
+    if (($isProgramsRoot -and -not $acl.AreAccessRulesProtected) -or
         $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $sid) {
       throw 'Untrusted version owner'
     }
@@ -1059,6 +1073,27 @@ if ($Action -eq 'Uninstall') {
       throw 'Task removal unconfirmed'
     }
     Wait-VersionExited ([pscustomobject]@{Root=$root})
+    $ownerStore = [IO.Path]::GetDirectoryName($root)
+    $ownerCli = [IO.Path]::Combine($ownerStore,'bin','windows-owner-cli.ps1')
+    try {
+      if ($ownerCliModuleBase64 -and $ownerCliModuleBase64.Length -ge 100) {
+        $ownerCliModule = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($ownerCliModuleBase64))
+        $ownerCliScript = [ScriptBlock]::Create($ownerCliModule)
+        $cleanup = @(& $ownerCliScript -Action Remove -StoreVerifierPath (Join-Path $PSScriptRoot 'windows-private-store.ps1'))
+        if ($cleanup -notcontains 'cli_registration_removed' -and $cleanup -notcontains 'cli_registration_absent') {
+          throw 'Owner CLI cleanup result was not confirmed.'
+        }
+      } elseif (Test-Path -LiteralPath $ownerCli -PathType Leaf) {
+        $cleanup = @(& $ownerCli -Action Remove)
+        if ($cleanup -notcontains 'cli_registration_removed' -and $cleanup -notcontains 'cli_registration_absent') {
+          throw 'Owner CLI cleanup result was not confirmed.'
+        }
+      } elseif (Test-Path -LiteralPath ([IO.Path]::Combine($ownerStore,'bin'))) {
+        throw 'Owner CLI helper is missing while the stable CLI directory remains.'
+      }
+    } catch {
+      throw 'Owner Task was removed, but RCA CLI/PATH cleanup needs recovery; verified versioned files are retained.'
+    }
     foreach ($program in $programs) {
       $null = Get-ReviewedProgram $program.Tag
       Remove-Item -LiteralPath $program.Root -Recurse -Force -ErrorAction Stop
@@ -1152,6 +1187,18 @@ if ($Action -eq 'Switch') {
   $oldVersion = $oldDir.Substring(0,$oldDir.Length - '-windows-x64'.Length)
   if (-not (Test-NativeForwardVersion $oldVersion $Version)) { throw 'Invalid native upgrade direction' }
   Invoke-NativeUpgrade $oldVersion $Version $oldLaunch
+  try {
+    $packageRoot = [IO.Path]::Combine($root,$Version + '-windows-x64')
+    $ownerCliModule = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($ownerCliModuleBase64))
+    $ownerCliScript = [ScriptBlock]::Create($ownerCliModule)
+    $registration = @(& $ownerCliScript -Action Register -PackageRoot $packageRoot -ModuleSource $ownerCliModule -StoreVerifierPath (Join-Path $PSScriptRoot 'windows-private-store.ps1'))
+    if ($registration -notcontains 'RCA_OWNER_CLI_REGISTERED') {
+      throw 'Stable RCA CLI PATH registration was not confirmed.'
+    }
+  } catch {
+    Write-Warning 'Native upgrade completed, but stable RCA CLI registration needs recovery.'
+    Write-Warning ('Use the versioned manager: ' + [IO.Path]::Combine($root,$Version + '-windows-x64','rca.cmd'))
+  }
   exit 0
 }
 
