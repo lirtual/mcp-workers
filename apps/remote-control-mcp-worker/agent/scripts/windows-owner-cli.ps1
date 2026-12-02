@@ -218,12 +218,14 @@ function Register-OwnerCli {
   & $verifier -Root $package -Version $version | Out-Null
   Assert-PrivateStore
   $createdBin = Ensure-PrivateBin
-  $sourceHelper = Join-Path $PSScriptRoot 'windows-owner-cli.ps1'
   if ($ModuleSource) { $sourceHelperBytes = [Text.UTF8Encoding]::new($false).GetBytes($ModuleSource) }
-  elseif (Test-Path -LiteralPath $sourceHelper -PathType Leaf) { $sourceHelperBytes = [IO.File]::ReadAllBytes($sourceHelper) }
-  else { throw 'Verified owner CLI module source is missing.' }
-  $sourceStoreVerifier = Join-Path $PSScriptRoot 'windows-private-store.ps1'
-  if (-not (Test-Path -LiteralPath $sourceStoreVerifier -PathType Leaf)) {
+  elseif ($PSScriptRoot) {
+    $sourceHelper = Join-Path $PSScriptRoot 'windows-owner-cli.ps1'
+    if (Test-Path -LiteralPath $sourceHelper -PathType Leaf) { $sourceHelperBytes = [IO.File]::ReadAllBytes($sourceHelper) }
+    else { throw 'Verified owner CLI module source is missing.' }
+  } else { throw 'Verified owner CLI module source is missing.' }
+  $sourceStoreVerifier = if ($PSScriptRoot) { Join-Path $PSScriptRoot 'windows-private-store.ps1' } else { $null }
+  if (-not $sourceStoreVerifier -or -not (Test-Path -LiteralPath $sourceStoreVerifier -PathType Leaf)) {
     $sourceStoreVerifier = Join-Path $package 'apps/remote-control-agent/scripts/windows-private-store.ps1'
   }
   $expected = @{
