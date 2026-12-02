@@ -269,7 +269,7 @@ impl McpInstance {
         payload: Value,
         lease: &ExecutionLease,
         replies: &tokio::sync::mpsc::Sender<crate::session::ExecutionResponse>,
-    ) -> bool {
+    ) -> Result<(), &'static str> {
         if action == "start" {
             if !self.session_browser
                 || self.handoff.is_some()
@@ -278,26 +278,26 @@ impl McpInstance {
                 || !lease.is_active()
                 || self.current_consent() != self.consent_generation
             {
-                return false;
+                return Err("handoff_admission_denied");
             }
             let Some(active) = self.active.as_ref().filter(|a| {
                 a.lease.same_incarnation(lease) && a.lease.is_active() && self.running(&a.instance)
             }) else {
-                return false;
+                return Err("handoff_instance_unavailable");
             };
             let Some(profile) = self
                 .selection
                 .as_ref()
                 .and_then(LaunchSelection::session_profile)
             else {
-                return false;
+                return Err("handoff_profile_unavailable");
             };
             let Some(owner) = self.sessions.protocol_supervisor(&active.instance) else {
-                return false;
+                return Err("handoff_supervisor_unavailable");
             };
             let Some(browser) = crate::session_browser::Browser::connect_target(&profile, owner)
             else {
-                return false;
+                return Err("handoff_ownership_lost");
             };
             let Some(handoff) = crate::browser_handoff::Handoff::start(
                 browser,
@@ -305,20 +305,24 @@ impl McpInstance {
                 lease.clone(),
                 replies.clone(),
             ) else {
-                return false;
+                return Err("handoff_thread_failed");
             };
             self.handoff = Some(handoff);
             self.idle_since = Instant::now();
-            return true;
+            return Ok(());
         }
         let Some(handoff) = self.handoff.as_mut().filter(|h| h.id() == id) else {
-            return false;
+            return Err("handoff_instance_unavailable");
         };
         let accepted = handoff.control(action.to_owned(), seq, payload);
         if accepted && action != "frame_ack" {
             self.idle_since = Instant::now();
         }
-        accepted
+        if accepted {
+            Ok(())
+        } else {
+            Err("handoff_control_failed")
+        }
     }
 
     fn current_consent(&self) -> Option<String> {
@@ -1297,11 +1301,12 @@ impl NativeMcp {
         payload: Value,
         lease: &ExecutionLease,
         replies: &tokio::sync::mpsc::Sender<crate::session::ExecutionResponse>,
-    ) -> bool {
+    ) -> Result<(), &'static str> {
         self.instances
             .iter_mut()
             .find(|i| i.builtin.id == crate::builtin_mcp::CHROME_DEVTOOLS.id)
-            .is_some_and(|i| i.browser_handoff(id, action, seq, payload, lease, replies))
+            .ok_or("handoff_instance_unavailable")?
+            .browser_handoff(id, action, seq, payload, lease, replies)
     }
 
     pub(crate) fn cancel(&mut self) {

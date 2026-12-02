@@ -197,6 +197,7 @@ window.WebSocket=class extends RealSocket{
    await execute("window.fixtureAckDelay=null");
    await eventually(()=>execute("return window.fixtureHeldAck!==null"),"second withheld ACK");
    await eventually(()=>execute("return document.querySelector('#control').hidden && ws.readyState===WebSocket.CLOSED"),"ACK timeout closes handoff",15000);
+   assert.match(await execute("return document.querySelector('#status').textContent"),/handoff_frame_ack_timeout/);
    const denied=parsed(await tool("builtin_mcp_call",{device_id:device,operation_id:randomUUID(),mcp_id:"chrome_devtools",instance_id,name:"list_pages",arguments:{}}));
    assert.equal(denied.status,"unavailable");
    console.log("PORTAL_PRESSURE_PASS",JSON.stringify({largeFrames:big.length,largestBytes:Math.max(...big.map(f=>f.bytes)),slowAckMs:650,withheldMs:1800,extraFrames:0,resumed:true,ackTimeoutFencedOldInstance:true}));

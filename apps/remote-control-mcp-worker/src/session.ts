@@ -373,6 +373,7 @@ export async function acceptAuthenticatedSocket(
     "x-rca-managed-browser": "1",
     "x-rca-wire": "bounded",
     "x-rca-browser-handoff": "v1",
+    "x-rca-handoff-diagnostics": "1",
   } });
 }
 

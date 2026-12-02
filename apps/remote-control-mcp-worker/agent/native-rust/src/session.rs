@@ -163,6 +163,8 @@ impl CleanupStatus {
 pub struct ExecutionLease {
     live: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
+    #[cfg(target_os = "linux")]
+    handoff_diagnostics: bool,
 }
 
 impl ExecutionLease {
@@ -170,6 +172,17 @@ impl ExecutionLease {
         Self {
             live: Arc::new(AtomicBool::new(true)),
             stop: Arc::clone(stop),
+            #[cfg(target_os = "linux")]
+            handoff_diagnostics: false,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn handoff_failure_code(&self, code: &'static str) -> &'static str {
+        if self.handoff_diagnostics {
+            code
+        } else {
+            "control_unavailable"
         }
     }
 
@@ -288,6 +301,8 @@ pub struct AuthenticatedSocket {
     pub device_id: String,
     builtin_mcp_protocol: Option<&'static str>,
     handoff_offered: bool,
+    #[cfg(target_os = "linux")]
+    handoff_diagnostics: bool,
     wire_offered: bool,
     wire_reported: bool,
     wire_enabled: bool,
@@ -550,6 +565,11 @@ impl AuthenticatedSocket {
         secure_input: &SyncSender<SecureInputRequest>,
     ) -> Result<(), SessionError> {
         let lease = ExecutionLease::new(stop);
+        #[cfg(target_os = "linux")]
+        let lease = ExecutionLease {
+            handoff_diagnostics: self.handoff_diagnostics,
+            ..lease
+        };
         let result = self.pump_scoped(
             stop,
             incoming,
@@ -1228,6 +1248,12 @@ pub fn connect_authenticated(
             .get("x-rca-browser-handoff")
             .and_then(|v| v.to_str().ok())
             == Some("v1"),
+        #[cfg(target_os = "linux")]
+        handoff_diagnostics: response
+            .headers()
+            .get("x-rca-handoff-diagnostics")
+            .and_then(|v| v.to_str().ok())
+            == Some("1"),
         wire_offered: response
             .headers()
             .get("x-rca-wire")
@@ -1349,4 +1375,23 @@ mod tests {
         wait_or_stop(Duration::from_secs(30), &stop);
         assert!(before.elapsed() < Duration::from_secs(1));
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn handoff_failure_codes_require_worker_opt_in() {
+    let stop = Arc::new(AtomicBool::new(false));
+    let legacy = ExecutionLease::new(&stop);
+    assert_eq!(
+        legacy.handoff_failure_code("handoff_frame_ack_timeout"),
+        "control_unavailable"
+    );
+    let current = ExecutionLease {
+        handoff_diagnostics: true,
+        ..legacy
+    };
+    assert_eq!(
+        current.handoff_failure_code("handoff_frame_ack_timeout"),
+        "handoff_frame_ack_timeout"
+    );
 }

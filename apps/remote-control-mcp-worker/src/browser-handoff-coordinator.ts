@@ -14,11 +14,35 @@ const exact = (v: Record<string, unknown>, keys: string[]) =>
   Object.keys(v).sort().join(",") === [...keys].sort().join(",");
 const object = (v: unknown): v is Record<string, unknown> =>
   Boolean(v) && typeof v === "object" && !Array.isArray(v);
+const HANDOFF_FAILURE_CODES = new Set([
+  "browser_unavailable","target_unavailable","control_unavailable",
+  "handoff_admission_denied",
+  "handoff_attach_failed",
+  "handoff_cancelled",
+  "handoff_cdp_connect_failed",
+  "handoff_cdp_receive_failed",
+  "handoff_control_failed",
+  "handoff_deadline",
+  "handoff_frame_ack_failed",
+  "handoff_frame_ack_timeout",
+  "handoff_frame_invalid",
+  "handoff_input_failed",
+  "handoff_input_held",
+  "handoff_instance_unavailable",
+  "handoff_ownership_lost",
+  "handoff_profile_unavailable",
+  "handoff_ready_send_failed",
+  "handoff_return_failed",
+  "handoff_supervisor_unavailable",
+  "handoff_target_failed",
+  "handoff_thread_failed",
+  "handoff_viewport_failed"
+]);
 type State = "starting" | "active" | "returning" | "returned" | "failed" | "cancelled" | "disconnected" | "unknown";
 type Handoff = {
   request_id: string; device_id: string; epoch: string; state: State;
   created_at: number; expires_at: number; ticket_hash?: string; ticket_expires_at?: number;
-  owner_connected?: boolean; last_control_seq: number; last_control_ack_seq: number; last_frame_seq: number; last_frame_ack_seq: number;
+  owner_connected?: boolean; failure_code?:string; last_control_seq: number; last_control_ack_seq: number; last_frame_seq: number; last_frame_ack_seq: number;
 };
 type Attachment = { role?: unknown; request_id?: unknown; device_id?: unknown; epoch?: unknown; device_info_reported?:unknown; wire_protocol?:unknown; browser_handoff_protocol?:unknown };
 type DeviceSummary = { device_id: string; name: string; run_id: number; run_attempt: number };
@@ -225,8 +249,8 @@ export class BrowserHandoffCoordinator {
     }
     if(value.kind==="browser_handoff_failed"){
       if(!exact(value,["kind","request_id","code"])||
-        !["browser_unavailable","target_unavailable","control_unavailable"].includes(String(value.code)))return;
-      await this.finish(id,"failed");
+        !HANDOFF_FAILURE_CODES.has(String(value.code)))return;
+      await this.finish(id,"failed",String(value.code));
       const owner=this.ownerSocket(id);
       owner?.send(JSON.stringify({kind:"failed",request_id:id,code:value.code}));
       owner?.close(1011,"handoff failed");return;
@@ -360,11 +384,11 @@ export class BrowserHandoffCoordinator {
     });
   }
 
-  private async finish(id:string,state:State):Promise<void>{
+  private async finish(id:string,state:State,failureCode?:string):Promise<void>{
     const record=await this.state.storage.transaction(async tx=>{
       const current=await tx.get<Handoff>(ACTIVE);
       if(!current||current.request_id!==id||!active(current.state))return null;
-      const next={...current,state,ticket_hash:undefined,ticket_expires_at:undefined};
+      const next={...current,state,ticket_hash:undefined,ticket_expires_at:undefined,...(failureCode?{failure_code:failureCode}:{})};
       await tx.put(ACTIVE,next);return next;
     });
     if(record&&(state==="cancelled"||state==="disconnected"||state==="unknown")){
