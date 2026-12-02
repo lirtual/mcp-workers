@@ -152,8 +152,8 @@ installed Chrome then Edge. Linux/WSL2 queries the current user's HTTPS desktop 
 Chrome keeps the original managed-home and browser-profile; Edge uses separate
 managed-home-edge and browser-profile-edge directories. Daily browser data is
 not accessed, copied or attached. A new launch resolves the browser again; a
-live instance remains bound until stopped. The candidate is not evidence of
-physical Edge launch, native platform compatibility or production acceptance.
+live instance remains bound until stopped. Physical Windows Edge launch is verified in #1117; this does not claim
+real-device acceptance on every platform.
 Arbitrary flags, endpoints and commands are not
 accepted. The managed profile and home are outside installation slots so
 package replacement and fallback do not delete them. Browser session restoration
@@ -171,11 +171,10 @@ metadata-based file stamp for completed files. This detects ordinary file
 changes but is not an immutable snapshot. The loopback fixture validates a
 real official screenshot file exceeding the MCP frame limit by SHA-256.
 
-#1079 production acceptance covers the default managed Chrome mode and real
-ChatGPT discovery/call. Client-side catalog refresh remains separate acceptance
-evidence. Existing daily Chrome remains unverified under #1092;
-the unified Windows system-default `existing` candidate (#1096) requires a
-released Agent and actual RAY-WORKSPACE Edge acceptance before production support. Linux abrupt
+Historical #1079, #1092 and #1096 acceptance records describe superseded
+browser connection contracts. #1117 records the replacement managed browser
+contract, actual Windows Edge interaction and persistence, and real ChatGPT
+client discovery/call. Daily browser attachment is retired. Linux abrupt
 interruption was exercised by killing the isolated update harness during actual
 npm installation, then restoring the previous official package; other OS crash
 paths are not yet verified. Failed managed install
