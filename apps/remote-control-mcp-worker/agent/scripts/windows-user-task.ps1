@@ -2,12 +2,11 @@
 # Does not create an elevated service, use a password or touch cloud grants.
 [CmdletBinding()]
 param(
-  [Parameter(Mandatory=$true)][ValidateSet('Start','Stop','Restart','Uninstall','Disable','Status','Switch','Endpoint','VerifyActivation','RecoverNativeUpgrade','ActivateNative','EnableNative','ConfirmStopped','VerifyAutomatic','CliRegister','CliDispatch','CliRemove')][string]$Action,
+  [Parameter(Mandatory=$true)][ValidateSet('Start','Stop','Restart','Uninstall','Disable','Status','Switch','Endpoint','VerifyActivation','RecoverNativeUpgrade','ActivateNative','EnableNative','ConfirmStopped','VerifyAutomatic','CliRegister')][string]$Action,
   [string]$Endpoint,
   [string]$Version, [ValidateSet('Upgrade')][string]$Direction,
   [string]$Generation,
   [string]$PackageRoot,
-  [string[]]$CliArguments = @(),
   [switch]$Automatic,
   [ValidatePattern('^[0-9a-f]{64}$')][string]$AutomaticBinding,
   [ValidatePattern('^[0-9a-f]{32}$')][string]$AutomaticOperation
@@ -28,19 +27,13 @@ $name = 'RCA-Remote-Control-v2-' + $sid.Replace('-', '_')
 $root = [IO.Path]::GetFullPath([IO.Path]::Combine(
   $env:LOCALAPPDATA,'mcp-workers','remote-control','programs'))
 $ownerCliModuleBase64 = '__RCA_OWNER_CLI_MODULE_BASE64__'
-if ($Action -in @('CliRegister','CliDispatch','CliRemove')) {
+if ($Action -eq 'CliRegister') {
   if ($ownerCliModuleBase64.Length -lt 100) {
     throw 'Packaged owner CLI module is missing.'
   }
   $ownerCliModule = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($ownerCliModuleBase64))
   $ownerCliScript = [ScriptBlock]::Create($ownerCliModule)
-  $ownerCliAction = switch ($Action) {
-    'CliRegister' { 'Register' }
-    'CliDispatch' { 'Dispatch' }
-    'CliRemove' { 'Remove' }
-  }
-  & $ownerCliScript -Action $ownerCliAction -PackageRoot $PackageRoot -Arguments $CliArguments -ModuleSource $ownerCliModule
-  if ($Action -eq 'CliDispatch') { exit $LASTEXITCODE }
+  & $ownerCliScript -Action Register -PackageRoot $PackageRoot -ModuleSource $ownerCliModule
   exit 0
 }
 $tasks = @(Get-ScheduledTask -TaskPath '\' -ErrorAction Stop | Where-Object { $_.TaskName -ieq $name })

@@ -17,7 +17,7 @@ test("the Windows package embeds the resolver in an existing archive member",()=
   assert.ok(packager.includes('scripts/windows-owner-cli.ps1'));
   assert.doesNotMatch(installer,/windows-owner-cli\.ps1/);
   assert.ok(!verifier.includes('windows-owner-cli.ps1'));
-  assert.ok(ownerTask.includes("'CliRegister','CliDispatch','CliRemove'"));
+  assert.ok(ownerTask.includes("'VerifyAutomatic','CliRegister'"));
   assert.ok(ownerTask.includes('Invoke-NativeUpgrade $oldVersion $Version $oldLaunch'));
   assert.ok(ownerTask.includes('Native upgrade completed, but stable RCA CLI registration needs recovery.'));
   assert.ok(store.includes("'owner-cli-registration.json'"));
