@@ -96,7 +96,8 @@ if ($Action -eq 'CheckVersion') {
       throw 'Untrusted version directory'
     }
     $acl = [IO.Directory]::GetAccessControl($folder)
-    if (-not $acl.AreAccessRulesProtected -or
+    $isProgramsRoot = [string]::Equals($folder,$programs,[StringComparison]::OrdinalIgnoreCase)
+    if (($isProgramsRoot -and -not $acl.AreAccessRulesProtected) -or
         $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $userSid.Value) {
       throw 'Untrusted version owner'
     }
