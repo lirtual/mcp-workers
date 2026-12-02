@@ -161,18 +161,12 @@ namespace RcaOwnerCli {
   } catch { }
 }
 
-function Replace-FileAtomically([string]$source,[string]$destination) {
-  $backup = $destination + '.' + [guid]::NewGuid().ToString('N') + '.bak'
-  try { [IO.File]::Replace($source,$destination,$backup) }
-  finally { if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force -ErrorAction Stop } }
-}
-
 function Write-Record([object]$record) {
   $temporary = $recordPath + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
   $json = $record | ConvertTo-Json -Depth 4 -Compress
   [IO.File]::WriteAllText($temporary,$json + "`n",[Text.UTF8Encoding]::new($false))
   try {
-    if (Test-Path -LiteralPath $recordPath) { Replace-FileAtomically $temporary $recordPath }
+    if (Test-Path -LiteralPath $recordPath) { [IO.File]::Replace($temporary,$recordPath,[NullString]::Value) }
     else { [IO.File]::Move($temporary,$recordPath) }
   } finally { if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force } }
 }
@@ -287,7 +281,7 @@ function Register-OwnerCli {
     if ($ownedFiles[$name]) {
       $temporary = $target + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
       [IO.File]::WriteAllBytes($temporary,$expected[$name])
-      try { if (Test-Path -LiteralPath $target) { Replace-FileAtomically $temporary $target } else { [IO.File]::Move($temporary,$target) } }
+      try { if (Test-Path -LiteralPath $target) { [IO.File]::Replace($temporary,$target,[NullString]::Value) } else { [IO.File]::Move($temporary,$target) } }
       finally { if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force } }
     }
     $hashes[$name] = Get-Sha256 $target
