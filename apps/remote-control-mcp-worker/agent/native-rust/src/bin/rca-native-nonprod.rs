@@ -127,13 +127,14 @@ mod unix {
         let args: Vec<String> = std::env::args().skip(1).collect();
         let [mode, device_id, root] = args.as_slice() else {
             return Err(
-                "usage: rca-native-nonprod (--local|--local-managed|--local-builtin-mcp) DEVICE_UUID DISPOSABLE_ROOT",
+                "usage: rca-native-nonprod (--local|--local-managed|--local-builtin-mcp|--local-session-browser) DEVICE_UUID DISPOSABLE_ROOT",
             );
         };
         if !matches!(
             mode.as_str(),
-            "--local" | "--local-managed" | "--local-builtin-mcp"
-        ) || !valid_device_id(device_id)
+            "--local" | "--local-managed" | "--local-builtin-mcp" | "--local-session-browser"
+        ) || (mode == "--local-session-browser" && !cfg!(target_os = "linux"))
+            || !valid_device_id(device_id)
         {
             return Err("only explicit local modes and a disposable device UUID are accepted");
         }
@@ -174,6 +175,35 @@ mod unix {
         });
 
         let outcome = if let Some(managed) = managed {
+            #[cfg(target_os = "linux")]
+            if mode == "--local-session-browser" {
+                use rca_native_agent::native_file::run_native_session_with_idle;
+                use rca_native_agent::session_enrollment::SessionPhysicalAttempt;
+                let outcome = run_native_session_with_idle(
+                    LOCAL_WORKER,
+                    &private_pem,
+                    device_id,
+                    &root.join("receipts"),
+                    managed,
+                    &stop,
+                    (
+                        &key,
+                        SessionPhysicalAttempt {
+                            attempt_id: "11111111-1111-4111-8111-111111111111".into(),
+                            github_run_id: 123,
+                            github_run_attempt: 1,
+                            workflow_name: "ubuntu".into(),
+                        },
+                        true,
+                    ),
+                );
+                stop.store(true, Ordering::Release);
+                monitor.join().map_err(|_| "stop monitor failed")?;
+                return match outcome {
+                    Ok(()) | Err(NativeFileError::Session(SessionError::Policy)) => Ok(()),
+                    Err(_) => Err("nonproduction signed Session failed"),
+                };
+            }
             if mode == "--local-builtin-mcp" {
                 use rca_native_agent::builtin_mcp::{BuiltinMcpLaunch, CHROME_DEVTOOLS};
                 run_native_managed_session_with_builtin_mcp(
