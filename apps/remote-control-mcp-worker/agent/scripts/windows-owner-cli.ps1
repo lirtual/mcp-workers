@@ -317,10 +317,14 @@ function Register-OwnerCli {
     try {
       if (-not (@((Get-Entries $check.value) | Where-Object { (Normalize-PathEntry $_ $check.kind) -ceq (Normalize-PathEntry $bin $check.kind) }).Count)) { throw 'RCA user PATH registration could not be confirmed.' }
     } finally { if ($check.key) { $check.key.Dispose() } }
-    if (Test-CommandCollision) { return $false }
+    # The registry write and read-back are complete at this point. Record the
+    # ownership transition before checking current-process command precedence;
+    # a collision makes short-command availability false, not the PATH write
+    # pending or unowned.
     if ($owned -and $oldPathStatus -cne 'owned') {
       Write-Record @{schema=2;owner_sid=$sid;directory=$bin;file_hashes=$hashes;owned_files=$ownedFiles;owned_path_entry=$owned;path_registration='owned';path_existed_before=$existedBefore;path_value_kind=$kindBefore;owned_directory=$ownedDirectory}
     }
+    if (Test-CommandCollision) { return $false }
     Write-Output ('RCA command: ' + (Join-Path $bin 'rca.cmd'))
     Write-Output 'Open a new terminal to refresh PATH. Existing terminals and an already-running Agent keep their current environment.'
     return $true
