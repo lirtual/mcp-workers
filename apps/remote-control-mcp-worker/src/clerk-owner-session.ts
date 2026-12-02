@@ -4,6 +4,15 @@ export const pairingOrigin = "https://rca.lirtual.dpdns.org";
 export const clerkOwnerOrigin = pairingOrigin;
 export const clerkIssuer = "https://clerk.lirtual.dpdns.org";
 export const clerkBrowserSdk = clerkIssuer + "/npm/@clerk/clerk-js@6.46.3/dist/clerk.browser.js";
+// Clerk Protect/Device Intelligence sources, shared by the Owner pages using ClerkJS.
+// https://clerk.com/docs/guides/secure/best-practices/csp-headers
+const clerkProtectHost = "https://*.protect.clerk.com";
+const clerkChallengeHost = "https://challenges.cloudflare.com";
+export const clerkScriptSources = [clerkIssuer, clerkProtectHost, clerkChallengeHost].join(" ");
+export const clerkConnectSources = [clerkIssuer, clerkProtectHost + ":*"].join(" ");
+export const clerkFrameSources = [clerkIssuer, clerkProtectHost, clerkChallengeHost].join(" ");
+export const clerkWorkerSources = "'self' blob:";
+
 /** Callers supply a fixed application route, not a browser-controlled return URL. */
 export function clerkOwnerSignInUrl(path: string): string {
   return "https://accounts.lirtual.dpdns.org/sign-in?redirect_url=" + encodeURIComponent(clerkOwnerOrigin + path);

@@ -40,6 +40,39 @@ test("all three served pages use a shared shell and retain response security con
   }
 });
 
+test("Clerk Owner pages allow only the documented Protect and challenge sources", async () => {
+  const install = await page("/");
+  const installPolicy = install.headers.get("content-security-policy")!;
+  assert.doesNotMatch(installPolicy, /protect\.clerk\.com|challenges\.cloudflare\.com|blob:|static\.cloudflareinsights\.com/);
+  for (const path of ["/pair", inputPath, "/browser-handoff"]) {
+    const { headers, html } = await page(path);
+    const policy = headers.get("content-security-policy")!;
+    const directives = new Map(policy.split(";").map(d => {
+      const [name, ...sources] = d.trim().split(/\s+/);
+      return [name!, sources];
+    }));
+    const nonce = /<script nonce="([^"]+)">/.exec(html)?.[1];
+    assert.ok(nonce);
+    assert.deepEqual(directives.get("script-src"), [
+      ...(path === inputPath ? ["'self'"] : []),
+      "'nonce-" + nonce + "'",
+      "https://clerk.lirtual.dpdns.org", "https://*.protect.clerk.com", "https://challenges.cloudflare.com",
+    ]);
+    assert.deepEqual(directives.get("connect-src"), [
+      "'self'", ...(path === "/browser-handoff" ? ["wss://rca.lirtual.dpdns.org"] : []),
+      "https://clerk.lirtual.dpdns.org", "https://*.protect.clerk.com:*",
+    ]);
+    assert.deepEqual(directives.get("frame-src"), [
+      "https://clerk.lirtual.dpdns.org", "https://*.protect.clerk.com", "https://challenges.cloudflare.com",
+    ]);
+    assert.deepEqual(directives.get("worker-src"), ["'self'", "blob:"]);
+    assert.deepEqual(directives.get("default-src"), ["'none'"]);
+    assert.deepEqual(directives.get("frame-ancestors"), ["'none'"]);
+    assert.deepEqual(directives.get("form-action"), [path === inputPath ? "'self'" : "'none'"]);
+    assert.doesNotMatch(policy, /static\.cloudflareinsights\.com|unsafe-eval/);
+  }
+});
+
 type PairingElement = {
   hidden: boolean; disabled: boolean; textContent: string; checked: boolean;
   onclick?: () => Promise<void> | void; onchange?: () => void;
