@@ -172,6 +172,13 @@ pub(crate) enum NativeFileCommand {
         request_id: String,
         arguments: Value,
     },
+    #[cfg(target_os = "linux")]
+    BrowserHandoff {
+        request_id: String,
+        action: String,
+        seq: u32,
+        payload: Value,
+    },
 }
 
 /// Parse the entire authenticated file frame before enqueueing it. Unknown
@@ -276,6 +283,28 @@ pub(crate) fn parse_native_managed_frame(
     let request_id = object.get("request_id").and_then(Value::as_str).ok_or(())?;
     if !crate::identity::valid_device_id(request_id) {
         return Err(());
+    }
+    #[cfg(target_os = "linux")]
+    if kind == "browser_handoff_control" {
+        if object.len() != 5 || wire_bytes < crate::protocol_limits::BROWSER_JPEG_BYTES + 28 {
+            return Err(());
+        }
+        let action = object.get("action").and_then(Value::as_str).ok_or(())?;
+        let seq = object
+            .get("seq")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or(())?;
+        let payload = object.get("payload").ok_or(())?;
+        if !crate::browser_handoff::valid_control(action, seq, payload) {
+            return Err(());
+        }
+        return Ok(NativeFileCommand::BrowserHandoff {
+            request_id: request_id.into(),
+            action: action.into(),
+            seq,
+            payload: payload.clone(),
+        });
     }
     let tool = object.get("tool").and_then(Value::as_str).ok_or(())?;
     let arguments = object.get("arguments").ok_or(())?;
@@ -704,6 +733,45 @@ fn execute_native_file(
             if !request.lease().is_active() {
                 continue;
             }
+            #[cfg(target_os = "linux")]
+            if let NativeFileCommand::BrowserHandoff {
+                request_id,
+                action,
+                seq,
+                payload,
+            } = &command
+            {
+                let accepted = !upgrade_frozen
+                    && writes.available()
+                    && mcp.as_mut().is_some_and(|m| {
+                        m.browser_handoff(
+                            request_id,
+                            action,
+                            *seq,
+                            payload.clone(),
+                            request.lease(),
+                            replies,
+                        )
+                    });
+                if accepted {
+                    if action != "frame_ack" {
+                        if let Some(activity) = writes.receipt_store_mut().session_activity.as_mut()
+                        {
+                            activity.touch();
+                        }
+                    }
+                } else {
+                    let response = json!({"kind":"browser_handoff_failed","request_id":request_id,"code":"control_unavailable"});
+                    if replies
+                        .try_send(request.response(response.to_string()))
+                        .is_err()
+                    {
+                        stop.store(true, Ordering::Release);
+                        return Err(NativeFileError::Queue);
+                    }
+                }
+                continue;
+            }
             #[cfg(any(unix, windows))]
             if upgrade_frozen {
                 // Match the existing Node WSS envelopes without effect or receipt
@@ -905,6 +973,8 @@ fn execute_native_file(
                         None=>json!({"kind":"read_result","request_id":request_id,"status":"failed"}).to_string(),
                     }
                 }
+                #[cfg(target_os = "linux")]
+                NativeFileCommand::BrowserHandoff { .. } => return Err(NativeFileError::Policy),
                 NativeFileCommand::Status {
                     request_id,
                     operation_id,
@@ -1289,6 +1359,11 @@ fn run_native_managed_session_inner(
     // A one-shot barrier orders final receipt reconciliation strictly after
     // OS-owned process cleanup (including the Owner revoke acknowledgement).
     let (cleanup_notifier, cleanup_ready) = sync_channel(1);
+    let browser_handoff = cfg!(target_os = "linux")
+        && builtin_mcp_supported
+        && local_control
+            .as_ref()
+            .is_some_and(|c| c.idle_attempt.is_some());
     let worker = std::thread::spawn(move || {
         let result = execute_native_file(
             writes,
@@ -1316,6 +1391,7 @@ fn run_native_managed_session_inner(
         &mut replies,
         session::ManagedTransportConfig {
             builtin_mcp: builtin_mcp_supported,
+            browser_handoff,
             receipt_health: health,
             timing: options.timing,
             managed: Arc::clone(&managed),

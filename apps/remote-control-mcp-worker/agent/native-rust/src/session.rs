@@ -192,7 +192,15 @@ impl ExecutionLease {
 
     pub(crate) fn response(&self, frame: String) -> ExecutionResponse {
         ExecutionResponse {
-            frame,
+            frame: ResponseFrame::Text(frame),
+            lease: self.clone(),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn binary_response(&self, frame: Vec<u8>) -> ExecutionResponse {
+        ExecutionResponse {
+            frame: ResponseFrame::Binary(frame),
             lease: self.clone(),
         }
     }
@@ -227,18 +235,32 @@ impl ExecutionRequest {
         self.reply_deadline
     }
     pub fn response(&self, frame: String) -> ExecutionResponse {
-        ExecutionResponse {
-            frame,
-            lease: self.lease.clone(),
-        }
+        self.lease.response(frame)
     }
 }
 
 /// A response is bound to the WebSocket incarnation that accepted the request;
 /// stale responses cannot be replayed on a replacement connection.
+enum ResponseFrame {
+    Text(String),
+    #[cfg(target_os = "linux")]
+    Binary(Vec<u8>),
+}
+
+// Never include browser image or input content in diagnostic Debug output.
+impl std::fmt::Debug for ResponseFrame {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Text(_) => f.write_str("Text(..)"),
+            #[cfg(target_os = "linux")]
+            Self::Binary(_) => f.write_str("Binary(..)"),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct ExecutionResponse {
-    frame: String,
+    frame: ResponseFrame,
     lease: ExecutionLease,
 }
 
@@ -265,6 +287,7 @@ impl SecureInputRequest {
 pub struct AuthenticatedSocket {
     pub device_id: String,
     builtin_mcp_protocol: Option<&'static str>,
+    handoff_offered: bool,
     wire_offered: bool,
     wire_reported: bool,
     wire_enabled: bool,
@@ -587,7 +610,14 @@ impl AuthenticatedSocket {
                     reply = outgoing.recv(), if !outgoing.is_closed() || !outgoing.is_empty() => {
                         if let Some(reply) = reply {
                             if reply.lease.same_incarnation(lease) && reply.lease.is_active() {
-                                self.send_text_async(&reply.frame).await?;
+                                match reply.frame {
+                                    ResponseFrame::Text(frame) => self.send_text_async(&frame).await?,
+                                    #[cfg(target_os = "linux")]
+                                    ResponseFrame::Binary(frame) => {
+                                        if frame.len() > self.wire_bytes() { return Err(SessionError::Protocol); }
+                                        self.send_message(Message::Binary(frame.into())).await?;
+                                    }
+                                }
                             }
                         }
                         continue;
@@ -780,6 +810,7 @@ enum FramePolicy {
 
 struct TransportMode {
     builtin_mcp: bool,
+    browser_handoff: bool,
     receipt_health: Option<Arc<AtomicBool>>,
     timing: HeartbeatTiming,
     policy: FramePolicy,
@@ -806,6 +837,7 @@ pub fn maintain_authenticated_transport(
         outgoing,
         TransportMode {
             builtin_mcp: false,
+            browser_handoff: false,
             receipt_health: None,
             timing,
             policy: FramePolicy::Any,
@@ -836,6 +868,7 @@ pub fn maintain_native_read_transport(
         outgoing,
         TransportMode {
             builtin_mcp: false,
+            browser_handoff: false,
             receipt_health: None,
             timing,
             policy: FramePolicy::ReadOnly,
@@ -866,6 +899,7 @@ pub fn maintain_native_file_transport(
         outgoing,
         TransportMode {
             builtin_mcp: false,
+            browser_handoff: false,
             receipt_health: None,
             timing,
             policy: FramePolicy::NativeFiles,
@@ -879,6 +913,7 @@ pub fn maintain_native_file_transport(
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub struct ManagedTransportConfig {
     pub builtin_mcp: bool,
+    pub browser_handoff: bool,
     pub receipt_health: Arc<AtomicBool>,
     pub timing: HeartbeatTiming,
     pub managed: Arc<ManagedSessions>,
@@ -907,6 +942,7 @@ pub fn maintain_native_managed_transport(
         outgoing,
         TransportMode {
             builtin_mcp: config.builtin_mcp,
+            browser_handoff: config.browser_handoff,
             receipt_health: Some(config.receipt_health),
             timing: config.timing,
             policy: FramePolicy::NativeManaged {
@@ -950,15 +986,29 @@ fn maintain_transport_mode(
                     if let Some(health) = mode.receipt_health.as_ref() {
                         let info = crate::device_info::DeviceInfo::collect();
                         socket.wire_reported = socket.wire_offered;
-                        socket.send_text(&info.frame_with_wire(
-                            health.load(Ordering::Acquire),
+                        let healthy = health.load(Ordering::Acquire);
+                        let mut frame = info.frame_with_wire(
+                            healthy,
                             if mode.builtin_mcp {
                                 socket.builtin_mcp_protocol
                             } else {
                                 None
                             },
                             socket.wire_reported,
-                        ))?;
+                        );
+                        if cfg!(target_os = "linux")
+                            && healthy
+                            && mode.browser_handoff
+                            && socket.handoff_offered
+                            && socket.wire_reported
+                            && socket.builtin_mcp_protocol == Some("curated-managed")
+                        {
+                            let mut value: Value =
+                                serde_json::from_str(&frame).map_err(|_| SessionError::Protocol)?;
+                            value["browser_handoff_protocol"] = json!("v1");
+                            frame = value.to_string();
+                        }
+                        socket.send_text(&frame)?;
                     }
                     if let Some(on_connected) = mode.on_connected.as_ref() {
                         on_connected();
@@ -1173,6 +1223,11 @@ pub fn connect_authenticated(
     }
     let authenticated = AuthenticatedSocket {
         builtin_mcp_protocol: negotiated_builtin_protocol(response.headers()),
+        handoff_offered: response
+            .headers()
+            .get("x-rca-browser-handoff")
+            .and_then(|v| v.to_str().ok())
+            == Some("v1"),
         wire_offered: response
             .headers()
             .get("x-rca-wire")

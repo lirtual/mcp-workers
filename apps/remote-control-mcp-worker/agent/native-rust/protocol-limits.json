@@ -7,5 +7,6 @@
   "mcpLegacyPageBytes": 32768,
   "mcpUpstreamFrameBytes": 2097152,
   "mcpCatalogBytes": 2097152,
-  "mcpResultEnvelopeBytes": 4096
+  "mcpResultEnvelopeBytes": 4096,
+  "browserJpegBytes": 262144
 }

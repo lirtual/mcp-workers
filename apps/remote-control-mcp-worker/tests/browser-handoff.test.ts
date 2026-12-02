@@ -36,7 +36,7 @@ function fixture(allowed=true){
       new Map([...rows].filter(([key])=>key.startsWith(prefix)).slice(0,limit)) as Map<string,T>,
   };
   const storage={...base,transaction:async<T>(fn:(tx:typeof base)=>Promise<T>)=>fn(base)};
-  const agent=socket({device_id:id,epoch}),owners=new Map<string,WebSocket[]>();
+  const agent=socket({device_id:id,epoch,device_info_reported:true,wire_protocol:"bounded",browser_handoff_protocol:"v1"}),owners=new Map<string,WebSocket[]>();
   const state = {storage,getWebSockets:(tag:string)=>tag==="device:"+id?[agent as unknown as WebSocket]:owners.get(tag)??[]} as unknown as DurableObjectState;
   const decision={allowed,attempt_id:attempt,github_run_id:12345,github_run_attempt:2,
     workflow_name:"ubuntu",expires_at:expires};

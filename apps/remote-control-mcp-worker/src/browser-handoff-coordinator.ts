@@ -1,3 +1,4 @@
+import { protocolLimits } from "./protocol-limits.ts";
 import { grantCurrent, listLiveGrants, type DeviceRecord, type SessionCheck } from "./session.ts";
 
 const ACTIVE = "browser-handoff:active";
@@ -5,7 +6,7 @@ const ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const OWNER_TAG = (id: string) => "browser-owner:" + id;
 const DEVICE_TAG = (id: string) => "device:" + id;
 const TTL = 10 * 60_000, TICKET_TTL = 30_000;
-const FRAME_MAX = 256 * 1024, OWNER_BUFFER_MAX = 512 * 1024, HEADER = 28;
+const FRAME_MAX = protocolLimits.browserJpegBytes, OWNER_BUFFER_MAX = 2 * FRAME_MAX, HEADER = 28;
 const json = (body: object, status = 200) => Response.json(body, {
   status, headers: { "cache-control": "no-store", "pragma": "no-cache" },
 });
@@ -19,7 +20,7 @@ type Handoff = {
   created_at: number; expires_at: number; ticket_hash?: string; ticket_expires_at?: number;
   owner_connected?: boolean; last_control_seq: number; last_frame_seq: number; last_frame_ack_seq: number;
 };
-type Attachment = { role?: unknown; request_id?: unknown; device_id?: unknown; epoch?: unknown };
+type Attachment = { role?: unknown; request_id?: unknown; device_id?: unknown; epoch?: unknown; device_info_reported?:unknown; wire_protocol?:unknown; browser_handoff_protocol?:unknown };
 type DeviceSummary = { device_id: string; name: string; run_id: number; run_attempt: number };
 
 async function readJson(request: Request, max = 4096): Promise<unknown> {
@@ -88,7 +89,7 @@ export class BrowserHandoffCoordinator {
         device.grant_type !== "session" || device.session_workflow_name !== "ubuntu" ||
         !await grantCurrent(device, this.sessionCheck)) return null;
     const sockets = this.state.getWebSockets(DEVICE_TAG(deviceId)).filter(s => s.readyState === WebSocket.OPEN)
-      .filter(s => { const a = attached(s); return a?.device_id === deviceId && a.epoch === epoch; });
+      .filter(s => { const a = attached(s); return a?.device_id === deviceId && a.epoch === epoch && a.device_info_reported === true && a.wire_protocol === "bounded" && a.browser_handoff_protocol === "v1"; });
     return sockets.length === 1 ? { device, epoch, socket: sockets[0]! } : null;
   }
   private ownerSocket(id: string): WebSocket | null {
@@ -133,7 +134,7 @@ export class BrowserHandoffCoordinator {
     if (!current) return json({error:"session_unavailable"},409);
     const now=Date.now(), requestId=crypto.randomUUID(), secret=ticket();
     const record:Handoff={request_id:requestId,device_id:deviceId,epoch:current.epoch,state:"starting",
-      created_at:now,expires_at:now+TTL,ticket_hash:await digest(secret),ticket_expires_at:now+TICKET_TTL,
+      created_at:now,expires_at:Math.min(now+TTL,current.device.expires_at??now),ticket_hash:await digest(secret),ticket_expires_at:now+TICKET_TTL,
       owner_connected:false,last_control_seq:0,last_frame_seq:0,last_frame_ack_seq:0};
     const created=await this.state.storage.transaction(async tx=>{
       const old=await tx.get<Handoff>(ACTIVE);

@@ -163,7 +163,7 @@ impl Browser {
         })
     }
 
-    fn verified(&self) -> bool {
+    pub(crate) fn verified(&self) -> bool {
         listener(self.port)
             .is_some_and(|inode| owns_listener(self.process, self.owner, &self.profile, &inode))
     }
@@ -179,6 +179,27 @@ impl Browser {
 
     fn address(&self) -> SocketAddr {
         SocketAddr::from((Ipv4Addr::LOCALHOST, self.port))
+    }
+
+    pub(crate) fn connect_cdp(&self) -> Option<tungstenite::WebSocket<TcpStream>> {
+        if !self.verified() {
+            return None;
+        }
+        let stream =
+            TcpStream::connect_timeout(&self.address(), Duration::from_millis(500)).ok()?;
+        stream
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .ok()?;
+        stream
+            .set_write_timeout(Some(Duration::from_millis(500)))
+            .ok()?;
+        let url = format!("ws://127.0.0.1:{}{}", self.port, self.path);
+        let mut config = tungstenite::protocol::WebSocketConfig::default();
+        config.max_message_size = Some(1024 * 1024);
+        config.max_frame_size = Some(1024 * 1024);
+        let (socket, _) =
+            tungstenite::client::client_with_config(url, stream, Some(config)).ok()?;
+        self.verified().then_some(socket)
     }
 
     pub(crate) fn close(&self) -> bool {
