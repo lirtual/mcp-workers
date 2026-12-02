@@ -166,12 +166,19 @@ function Write-Record([object]$record) {
   $json = $record | ConvertTo-Json -Depth 4 -Compress
   [IO.File]::WriteAllText($temporary,$json + "`n",[Text.UTF8Encoding]::new($false))
   try {
+    Set-PrivateFileOwner $temporary
     if (Test-Path -LiteralPath $recordPath) { [IO.File]::Replace($temporary,$recordPath,[NullString]::Value) }
     else { [IO.File]::Move($temporary,$recordPath) }
   } finally { if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force } }
 }
 
 function Get-Sha256([string]$path) { return (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() }
+
+function Set-PrivateFileOwner([string]$path) {
+  $acl = [IO.File]::GetAccessControl($path)
+  $acl.SetOwner($owner.User)
+  [IO.File]::SetAccessControl($path,$acl)
+}
 
 function Test-CommandCollision {
   $resolved = Get-Command -Name 'rca' -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -281,7 +288,11 @@ function Register-OwnerCli {
     if ($ownedFiles[$name]) {
       $temporary = $target + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
       [IO.File]::WriteAllBytes($temporary,$expected[$name])
-      try { if (Test-Path -LiteralPath $target) { [IO.File]::Replace($temporary,$target,[NullString]::Value) } else { [IO.File]::Move($temporary,$target) } }
+      try {
+        Set-PrivateFileOwner $temporary
+        if (Test-Path -LiteralPath $target) { [IO.File]::Replace($temporary,$target,[NullString]::Value) }
+        else { [IO.File]::Move($temporary,$target) }
+      }
       finally { if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force } }
     }
     $hashes[$name] = Get-Sha256 $target
