@@ -8,7 +8,7 @@ import {verifyPinnedGitHubActionIdentity,type GithubActionKeys} from './github-a
 import {inspectPersistedGitHubActionAttempt} from './github-action-attempt-inspection.ts';
 import {isPublishedGitHubActionApproved,type ReviewedGitHubAction} from './github-action-review.ts';
 import type {Plan} from './plan.ts';
-import {resolveSessionActionInputs} from './github-action-inputs.ts';
+import {resolveSessionActionInputs,isChromeProfileMode,CHROME_ACTION_PATH} from './github-action-inputs.ts';
 import {isDynamicMainAction} from './github-action-main.ts';
 import {readWorkflowGitHubExecutor,isCurrentWorkflowGitHubAction,isWellFormedWorkflowGitHubRepository} from './workflow-github-executor.ts';
 
@@ -19,14 +19,38 @@ const TUNNEL_URL=/^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.trycloudflare
 const WEB_PATHS=new Set(['.github/workflows/chrome.yml',
   '.github/workflows/code-server.yml','.github/workflows/openlist.yml']);
 // One in-flight physical Session per supported action type. The existing
-// partial UNIQUE index on fixed_key is the only concurrent admission fence.
+// partial UNIQUE index and atomic slot INSERT enforce physical admission.
 // Keep this separate from the Runner's Tailnet hostname choice.
 const SINGLETON_PATHS=new Set([...WEB_PATHS,
   '.github/workflows/ubuntu.yml','.github/workflows/windows.yml']);
-// Ubuntu and Chrome share the existing Ubuntu physical singleton. No new lock.
-function sessionFixedKey(repositoryId:number|string,path:string):string{
- return String(repositoryId)+':'+(path==='.github/workflows/chrome.yml'?'.github/workflows/ubuntu.yml':path);
+// One physical Chrome Session of either mode. Only shared Chrome conflicts
+// with Ubuntu. All overlap checks occur in the existing atomic slot INSERT.
+function sessionKeys(repositoryId:number|string,path:string,inputs:Record<string,string>):
+ [string|null,string|null,string|null,string|null]{
+ const prefix=String(repositoryId)+':';
+ const ubuntu=prefix+'.github/workflows/ubuntu.yml';
+ const chrome=prefix+CHROME_ACTION_PATH;
+ const shared=chrome+':shared';
+ if(path===CHROME_ACTION_PATH){
+  const mode=inputs.profile_mode??'independent';
+  if(!isChromeProfileMode(mode))throw Error('github_session_profile_mode_invalid');
+  return mode==='shared'?[shared,chrome,ubuntu,null]:[chrome,shared,null,ubuntu];
+ }
+ if(path==='.github/workflows/ubuntu.yml')return [ubuntu,shared,null,null];
+ return [inputs.session_mode==='fixed'||SINGLETON_PATHS.has(path)?prefix+path:null,null,null,null];
 }
+// The fourth key is checked only for independent Chrome during transition
+// from the former combined key. A proven Ubuntu holder does not conflict;
+// an old Chrome or unrecognized holder still fences the Chrome singleton.
+const SESSION_HOLDER=`holder.state!='terminated' AND (
+ holder.fixed_key IN (?,?,?) OR
+ (holder.fixed_key=? AND NOT EXISTS (
+  SELECT 1 FROM runs r JOIN workflow_versions v ON v.id=r.version_id
+   JOIN json_each(v.plan,'$.steps') AS step
+  WHERE r.id=holder.run_id AND json_extract(step.value,'$.id')=holder.step_id
+   AND json_extract(step.value,'$.with.action.workflowPath')='.github/workflows/ubuntu.yml'
+ ))
+)`;
 export type SessionReservation='reserved'|'existing'|'fixed_conflict'|'full'|'denied';
 export type SessionRelease='released'|'already_released'|'held';
 
@@ -39,9 +63,9 @@ export async function reservePublishedSessionSlot(
  db:Db,runId:string,stepId:string,
 ):Promise<SessionReservation>{
  if(!UUID.test(runId)||!STEP.test(stepId))return 'denied';
- const source=await db.prepare(`SELECT r.outcome,v.plan
+ const source=await db.prepare(`SELECT r.outcome,r.inputs,v.plan
    FROM runs r JOIN workflow_versions v ON v.id=r.version_id WHERE r.id=?`)
-  .bind(runId).first<{outcome:string;plan:string}>();
+  .bind(runId).first<{outcome:string;inputs:string;plan:string}>();
  if(!source||!['queued','running'].includes(source.outcome))return 'denied';
  let plan:Plan;
  try{plan=JSON.parse(source.plan) as Plan;}
@@ -57,16 +81,16 @@ export async function reservePublishedSessionSlot(
   type:raw.type,contractDigest:raw.contractDigest,
  };
  if(!isPublishedGitHubActionApproved(plan.github_action_approvals,reviewed))return 'denied';
- const declaredInputs=raw.inputs;
- const mode=declaredInputs&&typeof declaredInputs==='object'&&!Array.isArray(declaredInputs)
-  ?(declaredInputs as Record<string,unknown>).session_mode:undefined;
- if(mode!==undefined&&mode!=='fixed'&&mode!=='temporary')return 'denied';
- // Built-in types use their reviewed action identity regardless of hostname
- // mode; other Session actions retain their explicit fixed/temporary choice.
- const fixedKey=mode==='fixed'||SINGLETON_PATHS.has(reviewed.workflowPath)
-  ?sessionFixedKey(reviewed.repositoryId,reviewed.workflowPath):null;
- const legacyChromeKey=fixedKey===sessionFixedKey(reviewed.repositoryId,'.github/workflows/ubuntu.yml')
-  ?String(reviewed.repositoryId)+':.github/workflows/chrome.yml':null;
+ let keys:ReturnType<typeof sessionKeys>;
+ try{
+  if(!raw.inputs||typeof raw.inputs!=='object'||Array.isArray(raw.inputs))return 'denied';
+  const supplied=JSON.parse(source.inputs);
+  if(!supplied||typeof supplied!=='object'||Array.isArray(supplied))return 'denied';
+  const inputs=resolveSessionActionInputs(raw.inputs as Record<string,unknown>,plan.inputs,supplied);
+  if(inputs.session_mode!==undefined&&inputs.session_mode!=='fixed'&&inputs.session_mode!=='temporary')return 'denied';
+  keys=sessionKeys(reviewed.repositoryId,reviewed.workflowPath,inputs);
+ }catch{return 'denied';}
+ const [fixedKey]=keys;
  const created=await db.prepare(`INSERT OR IGNORE INTO session_executions
    (run_id,step_id,slot,fixed_key,state,created_at,updated_at)
    SELECT ?,?,free.slot,?,'queued',?,? FROM (
@@ -76,11 +100,11 @@ export async function reservePublishedSessionSlot(
       SELECT 1 FROM session_executions AS active
       WHERE active.slot=free.slot AND active.state!='terminated'
    )
-   AND NOT EXISTS (SELECT 1 FROM session_executions AS legacy
-    WHERE legacy.fixed_key=? AND legacy.state!='terminated')
+   AND NOT EXISTS (SELECT 1 FROM session_executions AS holder
+    WHERE ${SESSION_HOLDER})
    AND EXISTS (SELECT 1 FROM runs WHERE id=? AND outcome IN ('queued','running'))
    ORDER BY free.slot LIMIT 1`)
-  .bind(runId,stepId,fixedKey,Date.now(),Date.now(),legacyChromeKey,runId).run();
+  .bind(runId,stepId,fixedKey,Date.now(),Date.now(),...keys,runId).run();
  if(created.meta.changes===1)return 'reserved';
  const prior=await db.prepare(`SELECT state FROM session_executions
    WHERE run_id=? AND step_id=?`)
@@ -90,9 +114,9 @@ export async function reservePublishedSessionSlot(
  if(prior)return prior.state==='terminated'?'denied':'existing';
  // The DB unique index, not this read, closes concurrent admissions.
  if(fixedKey!==null){
-  const holder=await db.prepare(`SELECT 1 AS present FROM session_executions
-   WHERE fixed_key IN (?,?) AND state!='terminated' LIMIT 1`)
-   .bind(fixedKey,legacyChromeKey).first<{present:number}>();
+  const holder=await db.prepare(`SELECT 1 AS present FROM session_executions AS holder
+   WHERE ${SESSION_HOLDER} LIMIT 1`)
+   .bind(...keys).first<{present:number}>();
   if(holder)return 'fixed_conflict';
  }
  return 'full';
@@ -316,12 +340,10 @@ export async function runPublishedGitHubActionSession(
  if(dispatched.status==='quota_full')
   return {status:'failed',error_code:'github_session_capacity_exceeded'};
  if(dispatched.status==='fixed_conflict'){
-  const key=sessionFixedKey(identity.repositoryId,identity.workflowPath);
-  const legacy=key===sessionFixedKey(identity.repositoryId,'.github/workflows/ubuntu.yml')
-   ?String(identity.repositoryId)+':.github/workflows/chrome.yml':null;
-  const holder=await db.prepare(`SELECT run_id,step_id FROM session_executions
-   WHERE fixed_key IN (?,?) AND state!='terminated' LIMIT 1`)
-   .bind(key,legacy).first<{run_id:string;step_id:string}>();
+  const keys=sessionKeys(identity.repositoryId,identity.workflowPath,inputs);
+  const holder=await db.prepare(`SELECT run_id,step_id FROM session_executions AS holder
+   WHERE ${SESSION_HOLDER} LIMIT 1`)
+   .bind(...keys).first<{run_id:string;step_id:string}>();
   // No duplicate physical dispatch; expose the existing run for status lookup.
   return {status:'failed',error_code:'github_session_fixed_already_active',
    output:{existing_session:holder??null}};

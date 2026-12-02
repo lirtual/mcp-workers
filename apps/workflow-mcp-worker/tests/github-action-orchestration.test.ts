@@ -250,3 +250,30 @@ test('invalid persisted Session duration cannot register or dispatch an Attempt'
   }
  }finally{db.close();}
 });
+
+test('Chrome POST profile selection is identical to the persisted Run and refuses a forged change',async()=>{
+ for(const [supplied,expected] of [[{},'independent'],[{profile_mode:'shared'},'shared']] as const){
+  const {db,adapter}=setup();
+  try{
+   const chrome={...action,workflowPath:'.github/workflows/chrome.yml'};
+   const bound={...publishedPlan,inputs:{profile_mode:'independent'},github_action_approvals:[chrome],steps:[{
+    ...publishedPlan.steps[0],with:{...publishedPlan.steps[0].with,
+     action:{...chrome,ref:'refs/tags/test-v1',inputs:{profile_mode:{ref:'inputs.profile_mode'}}}},
+   }]};
+   db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify(bound),'v');
+   db.prepare('UPDATE runs SET inputs=? WHERE id=?').run(JSON.stringify(supplied),rid);
+   const request={...data,action:chrome,inputs:{profile_mode:expected}};
+   let posts=0;
+   const http=async(req:Request)=>{
+    if(req.method==='GET')return gitRef();
+    posts++;
+    assert.equal(JSON.parse(await req.text()).inputs.profile_mode,expected);
+    return Response.json({workflow_run_id:99});
+   };
+   await assert.rejects(()=>registerAndDispatchGitHubAction(adapter,{...request,inputs:{profile_mode:expected==='shared'?'independent':'shared'}},http),/publication_missing/);
+   assert.equal(posts,0);
+   assert.equal((await registerAndDispatchGitHubAction(adapter,request,http)).status,'confirmed');
+   assert.equal(posts,1);
+  }finally{db.close();}
+ }
+});

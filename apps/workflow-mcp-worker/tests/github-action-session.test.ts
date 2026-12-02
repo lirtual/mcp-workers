@@ -72,6 +72,11 @@ function fixture(){
  };
  return {db,adapter,claim};
 }
+function freezePlan(f:ReturnType<typeof fixture>,index:number,current:unknown){
+ const version="version-"+index;
+ f.db.prepare("INSERT INTO workflow_versions(id,workflow_id,digest,plan,created_at) VALUES(?,'wf',?,?,1)").run(version,version,JSON.stringify(current));
+ f.db.prepare("UPDATE runs SET version_id=? WHERE id=?").run(version,run(index));
+}
 function useGenericTemporarySession(f:ReturnType<typeof fixture>){
  // Other, unlisted action types retain the old opt-in fixed/temporary behavior.
  const custom={...action,workflowPath:'.github/workflows/custom-test.yml'};
@@ -97,7 +102,7 @@ test('five approved Session types are individually singleton under the existing 
     .run(JSON.stringify(current),'v');
    assert.equal(await reservePublishedSessionSlot(f.adapter,run(1),'launch'),'reserved',name);
    assert.equal(f.db.prepare('SELECT fixed_key FROM session_executions').get()?.fixed_key,
-    '123:.github/workflows/'+(name==='chrome'?'ubuntu':name)+'.yml',name);
+    '123:.github/workflows/'+name+'.yml',name);
    assert.equal(await reservePublishedSessionSlot(f.adapter,run(2),'launch'),'fixed_conflict',name);
    assert.equal(await reservePublishedSessionSlot(f.adapter,run(1),'launch'),'existing',name);
    f.claim(1,'claimed',true);
@@ -137,22 +142,15 @@ test('different singleton types coexist up to the unchanged global four-slot quo
    const current={...plan,github_action_approvals:[reviewed],steps:[{...plan.steps[0],
     with:{...plan.steps[0].with,action:{...reviewed,ref:'refs/tags/release-v1',
      inputs:{duration_minutes:5}}}}]};
-   f.db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?')
-    .run(JSON.stringify(current),'v');
+   freezePlan(f,i+1,current);
    assert.equal(await reservePublishedSessionSlot(f.adapter,run(i+1),'launch'),
-    i===2?'fixed_conflict':'reserved',name);
+    i===4?'full':'reserved',name);
   }
   assert.equal(f.db.prepare("SELECT count(*) AS count FROM session_executions WHERE state!='terminated'")
    .get()?.count,4);
-  const custom={...action,workflowPath:'.github/workflows/custom-fixed.yml'};
-  const current={...plan,github_action_approvals:[custom],steps:[{...plan.steps[0],
-   with:{...plan.steps[0].with,action:{...plan.steps[0].with.action,...custom,
-    inputs:{duration_minutes:5,session_mode:'fixed'}}}}]};
-  f.db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify(current),'v');
-  assert.equal(await reservePublishedSessionSlot(f.adapter,run(6),'launch'),'full');
   f.claim(1,'succeeded',true);
   assert.equal(await releaseVerifiedSessionSlot(f.adapter,run(1),'launch'),'released');
-  assert.equal(await reservePublishedSessionSlot(f.adapter,run(6),'launch'),'reserved');
+  assert.equal(await reservePublishedSessionSlot(f.adapter,run(5),'launch'),'reserved');
  }finally{f.db.close();}
 });
 
@@ -1539,29 +1537,76 @@ test('Workflow admission only permits opted-in Session duration override within 
  }finally{f.db.close();}
 });
 
-test('Ubuntu and Chrome share one physical writer; old Chrome holders remain fenced until terminal',async()=>{
- for(const legacy of [false,true]) for(const first of ['ubuntu','chrome']){
+test('independent Chrome and Ubuntu coexist; shared Chrome conflicts with either holder',async()=>{
+ for(const [first,second,allowed] of [
+   ['ubuntu','independent',true],['independent','ubuntu',true],
+   ['ubuntu','shared',false],['shared','ubuntu',false],
+   ['independent','shared',false],['shared','independent',false],
+   ['shared','shared',false],['independent','independent',false],
+ ] as const){
   const f=fixture();
   try{
-   function select(name:string){
-    const reviewed={...action,workflowPath:'.github/workflows/'+name+'.yml'};
-    const current={...plan,github_action_approvals:[reviewed],steps:[{...plan.steps[0],
-     with:{...plan.steps[0].with,action:{...plan.steps[0].with.action,...reviewed}}}]};
-    f.db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify(current),'v');
+   function select(mode:string,index:number){
+    const reviewed={...action,workflowPath:mode==='ubuntu'?action.workflowPath:'.github/workflows/chrome.yml'};
+    const inputs=mode==='ubuntu'?{session_mode:'fixed'}:{profile_mode:{ref:'inputs.profile_mode'}};
+    const current={...plan,inputs:{profile_mode:'independent'},github_action_approvals:[reviewed],steps:[{...plan.steps[0],
+     with:{...plan.steps[0].with,action:{...plan.steps[0].with.action,...reviewed,inputs}}}]};
+    freezePlan(f,index,current);
+    f.db.prepare('UPDATE runs SET inputs=? WHERE id=?').run(JSON.stringify(mode==='ubuntu'?{}:{profile_mode:mode}),run(index));
    }
-   select(first);
+   select(first,1);
    assert.equal(await reservePublishedSessionSlot(f.adapter,run(1),'launch'),'reserved');
-   if(legacy && first==='chrome') f.db.prepare("UPDATE session_executions SET fixed_key='123:.github/workflows/chrome.yml'").run();
-   select(first==='chrome'?'ubuntu':'chrome');
+   select(second,2);
    f.claim(1,'claimed',true);
-   for(const state of ['ready','stopping','uncertain']){
-    f.db.prepare('UPDATE session_executions SET state=?').run(state);
-    assert.equal(await reservePublishedSessionSlot(f.adapter,run(2),'launch'),'fixed_conflict');
+   if(allowed){
+    assert.equal(await reservePublishedSessionSlot(f.adapter,run(2),'launch'),'reserved');
+   }else{
+    for(const state of ['ready','stopping','uncertain']){
+     f.db.prepare('UPDATE session_executions SET state=? WHERE run_id=?').run(state,run(1));
+     assert.equal(await reservePublishedSessionSlot(f.adapter,run(2),'launch'),'fixed_conflict');
+    }
+    assert.equal(await releaseVerifiedSessionSlot(f.adapter,run(1),'launch'),'held');
+    f.db.prepare("UPDATE step_attempts SET state='succeeded' WHERE run_id=?").run(run(1));
+    assert.equal(await releaseVerifiedSessionSlot(f.adapter,run(1),'launch'),'released');
+    assert.equal(await reservePublishedSessionSlot(f.adapter,run(2),'launch'),'reserved');
    }
-   assert.equal(await releaseVerifiedSessionSlot(f.adapter,run(1),'launch'),'held');
-   f.db.prepare("UPDATE step_attempts SET state='succeeded' WHERE run_id=?").run(run(1));
-   assert.equal(await releaseVerifiedSessionSlot(f.adapter,run(1),'launch'),'released');
-   assert.equal(await reservePublishedSessionSlot(f.adapter,run(2),'launch'),'reserved');
   }finally{f.db.close();}
  }
+});
+
+test('legacy combined-key Chrome is still fenced, but a proven Ubuntu holder is not',async()=>{
+ for(const first of ['ubuntu','chrome']){
+  const f=fixture();
+  try{
+   const old={...action,workflowPath:'.github/workflows/'+first+'.yml'};
+   const current={...plan,github_action_approvals:[old],steps:[{...plan.steps[0],
+    with:{...plan.steps[0].with,action:{...plan.steps[0].with.action,...old}}}]};
+   freezePlan(f,1,current);
+   // An already admitted old Worker reservation uses the collapsed Ubuntu key.
+   f.db.prepare("INSERT INTO session_executions(run_id,step_id,slot,fixed_key,state,created_at,updated_at) VALUES(?,'launch',1,'123:.github/workflows/ubuntu.yml','ready',1,1)").run(run(1));
+   const chrome={...action,workflowPath:'.github/workflows/chrome.yml'};
+   const next={...plan,github_action_approvals:[chrome],steps:[{...plan.steps[0],
+    with:{...plan.steps[0].with,action:{...plan.steps[0].with.action,...chrome,inputs:{profile_mode:'independent'}}}}]};
+   freezePlan(f,2,next);
+   assert.equal(await reservePublishedSessionSlot(f.adapter,run(2),'launch'),first==='ubuntu'?'reserved':'fixed_conflict');
+  }finally{f.db.close();}
+ }
+});
+
+test('published Chrome mode override rejects unbound or invalid input before durable run admission',async()=>{
+ const f=fixture();
+ try{
+  const chrome={...action,workflowPath:'.github/workflows/chrome.yml'};
+  const current={...plan,inputs:{profile_mode:'independent'},github_action_approvals:[chrome],steps:[{...plan.steps[0],
+   with:{...plan.steps[0].with,action:{...plan.steps[0].with.action,...chrome,ref:'refs/heads/main',inputs:{profile_mode:{ref:'inputs.profile_mode'}}}}}]};
+  f.db.prepare('UPDATE workflows SET active_version_id=? WHERE id=?').run('v','wf');
+  f.db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify(current),'v');
+  const service=new WorkflowService({DB:f.adapter,WORKFLOW_GITHUB_DISPATCH_TOKEN:'token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:'workflow-github-test',WORKFLOW:{create:async()=>({})}} as unknown as Env);
+  for(const invalid of [true,'SHARED','',null,{}])
+   await assert.rejects(()=>service.start('wf',{profile_mode:invalid}),/github_session_profile_mode_invalid/);
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM runs').get()?.n,6);
+  current.steps[0].with.action.inputs={profile_mode:'independent'} as any;
+  f.db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify(current),'v');
+  await assert.rejects(()=>service.start('wf',{profile_mode:'shared'}),/session_profile_override_not_enabled/);
+ }finally{f.db.close();}
 });

@@ -6,7 +6,7 @@ import {cloudflareActionManifest,TRUSTED_BARK_SESSION_WORKFLOW_PATHS,TRUSTED_WEI
 import {parseUtcCron, type CronTrigger} from './cron.ts';
 import { publicMcpEndpoint } from './mcp-public-fetch.ts';
 import {reviewedWriteArguments} from './mcp-write-contract.ts';
-import {isForeachTaskInputRef,isSessionDurationInputRef} from './github-action-inputs.ts';
+import {isForeachTaskInputRef,isSessionDurationInputRef,isChromeProfileInputRef,isChromeProfileMode,CHROME_ACTION_PATH} from './github-action-inputs.ts';
 import type {DiscoveredAction} from './github-action-contract.ts';
 import {isDynamicMainAction} from './github-action-main.ts';
 import {isWellFormedWorkflowGitHubRepository} from './workflow-github-executor.ts';
@@ -415,6 +415,7 @@ function checkGitHubActionWith(withData:Record<string,unknown>,path:string):void
        (typeof value==='number'&&Number.isFinite(value)))continue;
     if(action.type==='session'&&name==='duration_minutes'&&
        isSessionDurationInputRef(value))continue;
+    if(action.type==='session'&&action.workflowPath===CHROME_ACTION_PATH&&name==='profile_mode'&&isChromeProfileInputRef(value))continue;
     // Foreach Task templates have their own exact item-ref validator,
     // preserving its detailed fail-closed rejection errors.
     if(action.type==='task')continue;
@@ -974,6 +975,13 @@ if(withData.executor!==manifest.executor||withData.provider!==manifest.provider|
       checkGitHubActionWith(withData,stepPath+'/with');
       const action=withData.action as Record<string,unknown>;
       const actionInputs=action.inputs as Record<string,unknown>;
+      if(action.type==='session'&&action.workflowPath===CHROME_ACTION_PATH&&Object.hasOwn(actionInputs,'profile_mode')){
+        const mode=actionInputs.profile_mode;
+        if(isChromeProfileInputRef(mode)){
+          if((o.inputs as Record<string,unknown>|undefined)?.profile_mode!=='independent')
+            throw new PlanError('invalid_session_profile_binding',stepPath+'/with/action/inputs/profile_mode');
+        }else if(!isChromeProfileMode(mode))throw new PlanError('invalid_session_profile_mode',stepPath+'/with/action/inputs/profile_mode');
+      }
       if(action.type==='session'&&isSessionDurationInputRef(actionInputs.duration_minutes)){
         // Runtime variation is limited to this one reviewed numeric field.
         // Every such Plan has the same default and an explicit expiry mode.

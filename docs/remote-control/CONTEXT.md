@@ -56,8 +56,9 @@ Remote Control is a single-owner MCP Worker backed by a signed per-device WebSoc
 
 The executable implementation, tests, [Agent skill](../../apps/remote-control-mcp-worker/skills/remote-control/SKILL.md), existing release gates and reviewed GitHub Issues are authoritative for current details. High-impact rationale still relevant to implementation is retained in selected ADRs; completed migration and version acceptance logs remain in Git/Issues.
 
-- Shared browser Profile (#1119): fixed Ubuntu Chrome and the existing Chrome
-  GUI Session alternate the same encrypted Cache. Check the selected
+- Shared browser Profile (#1119): Chrome GUI defaults to its independent Profile
+  and can coexist with Ubuntu. Explicit shared Chrome alternates the fixed
+  Ubuntu encrypted Cache; only one Chrome Session across both modes. Check the selected
   executable against the recovered Profile version before starting it. Normal
   GUI finish stops ingress, closes Chrome, confirms container exit, then saves.
   Keep the existing Browser handoff implementation until the replacement is
