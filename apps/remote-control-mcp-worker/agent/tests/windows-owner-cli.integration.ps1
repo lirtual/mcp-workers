@@ -227,9 +227,12 @@ try {
   if ($record.path_registration -cne 'owned' -or $record.owned_path_entry -cne $bin) {
     throw 'A confirmed PATH write followed by a command collision left PATH ownership pending or unowned.'
   }
-  $visible = & where.exe rca
-  if ($LASTEXITCODE -ne 0 -or -not [string]::Equals([IO.Path]::GetFullPath($visible[0]),[IO.Path]::GetFullPath((Join-Path $conflictDirectory 'rca.cmd')),[StringComparison]::OrdinalIgnoreCase)) {
-    throw 'An external rca command was not left ahead of RCA in the current process PATH.'
+  $visible = @(& where.exe rca | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+  $visibleExitCode = $LASTEXITCODE
+  $expectedConflictCommand = [IO.Path]::GetFullPath((Join-Path $conflictDirectory 'rca.cmd'))
+  $visibleFirst = if ($visible.Count -gt 0) { [IO.Path]::GetFullPath([string]$visible[0]) } else { '' }
+  if ($visibleExitCode -ne 0 -or -not [string]::Equals($visibleFirst,$expectedConflictCommand,[StringComparison]::OrdinalIgnoreCase)) {
+    throw ('External rca precedence check failed (exit=' + $visibleExitCode + '; first=' + $visibleFirst + '; expected=' + $expectedConflictCommand + '; output=' + ($visible -join '|') + '; PATH=' + $env:PATH + ').')
   }
   $cleanup = Invoke-Registration 'Remove'
   if ($cleanup -notcontains 'cli_registration_removed' -or (Get-CurrentUserPath).value -cne $expandedEntry) {
