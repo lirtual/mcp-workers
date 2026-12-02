@@ -181,4 +181,13 @@ test("stale epoch cannot receive a new input or expose a frame",async()=>{
   await f.coordinator.webSocketMessage(f.agent as unknown as WebSocket,frame.buffer);
   assert.equal(owner.sent.length,0);
   assert.equal((f.rows.get("browser-handoff:active") as Record<string,unknown>).state,"disconnected");
+  assert.equal(owner.closed?.code,1011,"a stale grant must also close the Owner page");
+});
+
+test("an ordinary large MCP result containing a nested handoff kind remains ordinary wire data",async()=>{
+  const f=fixture();
+  const ordinary=JSON.stringify({kind:"read_result",request_id:randomUUID(),status:"completed",
+    result:{kind:"browser_handoff_fixture",text:"x".repeat(70000)}});
+  await f.coordinator.webSocketMessage(f.agent as unknown as WebSocket,ordinary);
+  assert.equal(f.agent.closed,undefined);
 });

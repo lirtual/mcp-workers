@@ -192,10 +192,12 @@ export class BrowserHandoffCoordinator {
     }
     if(typeof a?.device_id==="string"&&typeof a.epoch==="string"){
       if(typeof message==="string"){
-        if(!message.includes('"kind":"browser_handoff_'))return false;
-        if(message.length>65_536){socket.close(1008,"invalid handoff");return true;}
+        if(!message.includes('"kind":"browser_handoff_')||message.length>protocolLimits.messageBytes)return false;
         let value:unknown;try{value=JSON.parse(message);}catch{return false;}
+        // A nested upstream result can contain the same string. Only the
+        // top-level handoff envelope is subject to the smaller control budget.
         if(!object(value)||typeof value.kind!=="string"||!value.kind.startsWith("browser_handoff_"))return false;
+        if(new TextEncoder().encode(message).byteLength>65_536){socket.close(1008,"invalid handoff");return true;}
         await this.handleAgentMessage(socket,a.device_id,a.epoch,value);return true;
       }
       if(a.browser_handoff_protocol!=="v1")return false;
@@ -209,7 +211,8 @@ export class BrowserHandoffCoordinator {
     if(typeof id!=="string"||!ID.test(id)){socket.close(1008,"invalid handoff");return;}
     const record=await this.state.storage.get<Handoff>(ACTIVE);
     if(!record||record.request_id!==id||record.device_id!==deviceId||record.epoch!==epoch||!active(record.state))return;
-    if(record.expires_at<=Date.now()||!(await this.currentDevice(deviceId,epoch,false))){await this.finish(id,"disconnected");return;}
+    const live=await this.currentDevice(deviceId,epoch,false);
+    if(record.expires_at<=Date.now()||!live||live.socket!==socket){await this.finish(id,"disconnected");return;}
     if(value.kind==="browser_handoff_ready"){
       if(record.state==="returning")return;
       if(!exact(value,["kind","request_id","tabs"])||!Array.isArray(value.tabs)||value.tabs.length>32||
@@ -270,7 +273,7 @@ export class BrowserHandoffCoordinator {
       });
       if(!acked){socket.close(1008,"frame superseded");return;}
       if(!await this.sendAgent(record,{action:"frame_ack",seq:value.seq})){
-        await this.finish(id,"unknown");socket.close(1011,"Agent unavailable");
+        await this.finish(id,"unknown");
       }
       return;
     }
@@ -286,7 +289,7 @@ export class BrowserHandoffCoordinator {
       });
       if(!updated){socket.close(1008,"control superseded");return;}
       if(!await this.sendAgent(record,{action:value.action,seq:value.seq})){
-        await this.finish(id,"unknown");socket.close(1011,"Agent unavailable");
+        await this.finish(id,"unknown");
       }
       if(value.action==="cancel"){
         socket.send(JSON.stringify({kind:"cancelled",request_id:id}));
@@ -307,7 +310,7 @@ export class BrowserHandoffCoordinator {
     });
     if(!updated){socket.close(1008,"control superseded");return;}
     if(!await this.sendAgent(record,{action:value.action,seq:value.seq,payload:value.payload})){
-      await this.finish(id,"unknown");socket.close(1011,"Agent unavailable");
+      await this.finish(id,"unknown");
     }
   }
 
@@ -334,7 +337,7 @@ export class BrowserHandoffCoordinator {
     const owner=this.ownerSocket(id);
     if(!owner){await this.finish(id,"disconnected");return;}
     if(owner.bufferedAmount>OWNER_BUFFER_MAX){
-      await this.finish(id,"disconnected");owner.close(1011,"frame backlog");return;
+      await this.finish(id,"disconnected");return;
     }
     try{owner.send(frame);}catch{await this.finish(id,"disconnected");}
   }
@@ -371,6 +374,10 @@ export class BrowserHandoffCoordinator {
       const bound=sockets.find(s=>s.readyState===WebSocket.OPEN&&attached(s)?.epoch===record.epoch);
       try{bound?.send(JSON.stringify({kind:"browser_handoff_control",request_id:id,
         action:"cancel",seq:record.last_control_seq+1,payload:{}}));}catch{/* Agent deadline also bounds cleanup */}
+      if(state!=="cancelled"){
+        // A terminal disconnect must not leave a stale interactive Owner page.
+        try{this.ownerSocket(id)?.close(1011,state==="unknown"?"handoff unconfirmed":"handoff disconnected");}catch{/* already closed */}
+      }
     }
   }
 
@@ -383,6 +390,5 @@ export class BrowserHandoffCoordinator {
     const record=await this.state.storage.get<Handoff>(ACTIVE);
     if(!record||record.device_id!==a.device_id||record.epoch!==a.epoch||!active(record.state))return;
     await this.finish(record.request_id,"disconnected");
-    try{this.ownerSocket(record.request_id)?.close(1011,"Agent disconnected");}catch{/* closed */}
   }
 }
