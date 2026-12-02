@@ -34,6 +34,8 @@ test("stable dispatch follows only the verified owner Task target",()=>{
   assert.ok(registration.includes("Get-ScheduledTask -TaskPath '\\'"));
   assert.ok(registration.includes("RCA-Remote-Control-v2-"));
   assert.ok(registration.includes("windows-native-upgrade.json"));
+  assert.match(registration,/if \(\$ModuleSource\)[\s\S]*?elseif \(\$PSScriptRoot\)/);
+  assert.ok(registration.includes("$sourceStoreVerifier = if ($PSScriptRoot)"));
   assert.ok(registration.includes("RCA upgrade transaction is unresolved"));
   assert.ok(registration.includes("Test-CommandCollision"));
   assert.ok(registration.includes("An existing rca command takes precedence in this shell"));
