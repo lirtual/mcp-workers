@@ -238,16 +238,21 @@ try {
   $conflictDirectory = Join-Path $env:RUNNER_TEMP ('rca-command-conflict-' + [guid]::NewGuid().ToString('N'))
   $null = New-Item -ItemType Directory -Path $conflictDirectory
   [IO.File]::WriteAllText((Join-Path $conflictDirectory 'rca.cmd'),'@echo off' + [Environment]::NewLine + 'exit /b 0' + [Environment]::NewLine)
-  $env:PATH = $conflictDirectory + ';' + $oldProcessPath
-  Set-CurrentUserPath $expandedEntry ([Microsoft.Win32.RegistryValueKind]::String)
+  # Keep this installer process's PATH stale while the persisted user PATH
+  # puts an external rca first. Collision detection must model a fresh shell.
+  $env:PATH = $bin + ';' + $oldProcessPath
+  Set-CurrentUserPath ($conflictDirectory + ';' + $expandedEntry) ([Microsoft.Win32.RegistryValueKind]::String)
   $conflicted = Invoke-Registration 'Register'
   if ($conflicted -contains 'RCA_OWNER_CLI_REGISTERED') { throw 'Registration claimed short-command availability despite an external rca conflict.' }
   $pathState = Get-CurrentUserPath
-  if ($pathState.value -cne ($expandedEntry + ';' + $bin)) { throw 'Collision handling changed the existing registry PATH order.' }
+  if ($pathState.value -cne ($conflictDirectory + ';' + $expandedEntry + ';' + $bin)) { throw 'Collision handling changed the existing registry PATH order.' }
   $record = Get-Content -LiteralPath (Join-Path $store 'owner-cli-registration.json') -Raw | ConvertFrom-Json
   if ($record.path_registration -cne 'owned' -or $record.owned_path_entry -cne $bin) {
     throw 'A confirmed PATH write followed by a command collision left PATH ownership pending or unowned.'
   }
+  # The registration process is intentionally stale above; model the PATH a
+  # newly opened terminal receives for the independent command-order check.
+  $env:PATH = $conflictDirectory + ';' + $bin + ';' + $oldProcessPath
   $visible = @(& where.exe rca | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
   $visibleExitCode = $LASTEXITCODE
   $expectedConflictCommand = [IO.Path]::GetFullPath((Join-Path $conflictDirectory 'rca.cmd'))
@@ -256,7 +261,7 @@ try {
     throw ('External rca precedence check failed (exit=' + $visibleExitCode + '; first=' + $visibleFirst + '; expected=' + $expectedConflictCommand + '; output=' + ($visible -join '|') + '; PATH=' + $env:PATH + ').')
   }
   $cleanup = Invoke-Registration 'Remove'
-  if ($cleanup -notcontains 'cli_registration_removed' -or (Get-CurrentUserPath).value -cne $expandedEntry) {
+  if ($cleanup -notcontains 'cli_registration_removed' -or (Get-CurrentUserPath).value -cne ($conflictDirectory + ';' + $expandedEntry)) {
     throw 'Collision cleanup did not remove only the RCA-owned PATH entry.'
   }
   Remove-Item -LiteralPath $conflictDirectory -Recurse -Force
@@ -299,6 +304,29 @@ try {
     throw 'Cleanup changed the pre-existing REG_EXPAND_SZ PATH value or type.'
   }
   if (Test-Path -LiteralPath (Join-Path $bin 'rca.cmd')) { throw 'Uninstall retained an RCA command behind the user-owned PATH entry.' }
+
+  # Reinstall with a user-owned equivalent entry, then model its explicit
+  # removal before a later upgrade. Neither registration may reclaim it.
+  $preexistingAgain = Invoke-Registration 'Register'
+  if ($preexistingAgain -notcontains 'RCA_OWNER_CLI_REGISTERED') { throw 'Registration did not honor the restored pre-existing PATH entry.' }
+  $record = Get-Content -LiteralPath (Join-Path $store 'owner-cli-registration.json') -Raw | ConvertFrom-Json
+  if ($record.path_registration -cne 'preexisting' -or $record.owned_path_entry) { throw 'Reinstalled pre-existing PATH ownership was incorrect.' }
+  $preexistingBaseline = Join-Path $env:RUNNER_TEMP ('rca-preexisting-path-removed-' + [guid]::NewGuid().ToString('N'))
+  Set-CurrentUserPath $preexistingBaseline ([Microsoft.Win32.RegistryValueKind]::String)
+  $env:PATH = $bin + ';' + $oldProcessPath
+  $afterPreexistingRemoval = Invoke-Registration 'Register'
+  $afterPreexistingRemovalAgain = Invoke-Registration 'Register'
+  if ($afterPreexistingRemoval -contains 'RCA_OWNER_CLI_REGISTERED' -or $afterPreexistingRemovalAgain -contains 'RCA_OWNER_CLI_REGISTERED') {
+    throw 'An upgrade silently restored a pre-existing PATH entry that the user had removed.'
+  }
+  $record = Get-Content -LiteralPath (Join-Path $store 'owner-cli-registration.json') -Raw | ConvertFrom-Json
+  if ($record.path_registration -cne 'user_modified' -or $record.owned_path_entry -or (Get-CurrentUserPath).value -cne $preexistingBaseline) {
+    throw 'Pre-existing PATH removal was not preserved across repeated registration.'
+  }
+  $cleanup = Invoke-Registration 'Remove'
+  if ($cleanup -notcontains 'cli_registration_removed' -or (Get-CurrentUserPath).value -cne $preexistingBaseline) {
+    throw 'Cleanup changed the baseline PATH after a pre-existing entry was removed.'
+  }
 
   $null = New-Item -ItemType Directory -Path $bin -Force
   Set-PrivateDirectory $bin
