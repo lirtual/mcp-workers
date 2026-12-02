@@ -8,7 +8,7 @@ import {
   type SecureInputRecord,
 } from "./secure-input.ts";
 
-type Attachment = { device_id?: unknown; epoch?: unknown };
+type Attachment = { device_id?: unknown; epoch?: unknown; connected_at?: unknown; device_info_reported?: unknown };
 type PrepareResult = { status: "ready" | "failed"; provider_principal?: SecureInputProviderPrincipal; error_code?: string };
 type PendingPrepare = { socket: WebSocket; resolve: (result: PrepareResult) => void };
 const MAX_BODY = 65_536;
@@ -64,6 +64,23 @@ function validPrincipal(target: NonNullable<ReturnType<typeof parseSecureInputRe
       (value.account_name === undefined || typeof value.account_name === "string");
   }
   return false;
+}
+
+/** v0.1.81 is the first Standard release that parses fields. A legacy
+ * parser closes the socket on an unknown target, so check the current
+ * authenticated report before sending the form. This is compatibility
+ * routing, not permission; all existing authorization still applies. */
+function supportsTaskForm(socket: WebSocket, device: DeviceRecord): boolean {
+  try {
+    const a = socket.deserializeAttachment() as Attachment | null;
+    if (a?.device_info_reported !== true || !Number.isSafeInteger(a.connected_at) ||
+        a.connected_at !== device.last_connected_at) return false;
+    const version = device.device_info?.agent_version;
+    const match = typeof version === "string" ? /^v(\d+)\.(\d+)\.(\d+)$/.exec(version) : null;
+    if (!match) return false;
+    const [major, minor, patch] = match.slice(1).map(Number);
+    return major! > 0 || minor! > 1 || (minor === 1 && patch! >= 81);
+  } catch { return false; }
 }
 
 export class SecureInputCoordinator {
@@ -132,11 +149,12 @@ export class SecureInputCoordinator {
       this.state.storage.get<DeviceRecord>("device:" + parsed.execution.device_id),
       this.state.storage.get<string>("session:epoch:" + parsed.execution.device_id),
     ]);
-    if (!device || !epoch || !await this.currentDevice(device.device_id, epoch)) {
-      return json({ error: "target_unavailable" }, 503);
-    }
+    const liveDevice = device && epoch ? await this.currentDevice(device.device_id, epoch) : null;
+    if (!device || !epoch || !liveDevice) return json({ error: "target_unavailable" }, 503);
     const socket = this.socketFor(device.device_id, epoch);
     if (!socket) return json({ error: "target_offline" }, 503);
+    if (parsed.target.kind === "task_process" && parsed.target.fields !== undefined &&
+        !supportsTaskForm(socket, liveDevice)) return json({ error: "agent_upgrade_required" }, 409);
     const prepared = await this.prepare(socket, parsed.target);
     if (!prepared || prepared.status !== "ready" || !validPrincipal(parsed.target, prepared.provider_principal)) {
       return json({ error: prepared?.error_code ?? "preflight_failed" }, 409);
