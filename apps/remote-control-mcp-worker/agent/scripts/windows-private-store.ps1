@@ -2,9 +2,10 @@
 # PowerShell 5.1 on Windows. No elevation, scheduled task, service or cloud operation.
 [CmdletBinding()]
 param(
-  [Parameter(Mandatory=$true)][ValidateSet('Init','Check','Seal')][string]$Action,
+  [Parameter(Mandatory=$true)][ValidateSet('Init','Check','CheckVersion','Seal')][string]$Action,
   [Parameter(Mandatory=$true)][string]$Directory,
-  [ValidateSet('v2-identity.pem','v2-identity.pem.device-id','v2-identity.pem.device-id.pending','v2-identity.pem.install-mode','v2-identity.pem.activation-pending','desktop-grant.json','desktop-stop.json','v2-identity.pem.owner-stopped','windows-native-upgrade.json','v2-identity.pem.native-upgrade-result','owner-cli-registration.json','receipts')][string]$FileName
+  [ValidateSet('v2-identity.pem','v2-identity.pem.device-id','v2-identity.pem.device-id.pending','v2-identity.pem.install-mode','v2-identity.pem.activation-pending','desktop-grant.json','desktop-stop.json','v2-identity.pem.owner-stopped','windows-native-upgrade.json','v2-identity.pem.native-upgrade-result','owner-cli-registration.json','receipts')][string]$FileName,
+  [string]$VersionDirectory
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -78,6 +79,35 @@ if ($Action -eq 'Init') {
 } else {
   Assert-PrivateAcl $parent $true
   Assert-PrivateAcl $expected $true
+}
+if ($Action -eq 'CheckVersion') {
+  if (-not $VersionDirectory) { throw 'An installed version directory is required' }
+  $programs = [IO.Path]::Combine($expected,'programs')
+  $versionDirectory = [IO.Path]::GetFullPath($VersionDirectory)
+  $parentDirectory = [IO.Path]::GetDirectoryName($versionDirectory).TrimEnd('\')
+  $leaf = [IO.Path]::GetFileName($versionDirectory)
+  if (-not [string]::Equals($parentDirectory,$programs,[StringComparison]::OrdinalIgnoreCase) -or
+      $leaf -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+(?:-rust-candidate\.[1-9][0-9]*)?-windows-x64$') {
+    throw 'Untrusted version directory'
+  }
+  foreach ($folder in @($programs,$versionDirectory)) {
+    $item = Get-Item -LiteralPath $folder -Force -ErrorAction Stop
+    if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+      throw 'Untrusted version directory'
+    }
+    $acl = [IO.Directory]::GetAccessControl($folder)
+    if (-not $acl.AreAccessRulesProtected -or
+        $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $userSid.Value) {
+      throw 'Untrusted version owner'
+    }
+    foreach ($rule in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
+      if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or
+          $allowed -notcontains $rule.IdentityReference.Value) {
+        throw 'Unexpected version ACL'
+      }
+    }
+  }
+  return
 }
 if ($Action -eq 'Seal') {
   # Only after a caller proved exclusive create with flag 'wx'. Never seal
