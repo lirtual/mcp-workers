@@ -36,7 +36,7 @@ test("stable dispatch follows only the verified owner Task target",()=>{
   assert.ok(registration.includes("windows-native-upgrade.json"));
   assert.match(registration,/if \(\$ModuleSource\)[\s\S]*?elseif \(\$PSScriptRoot\)/);
   assert.ok(registration.includes("$sourceStoreVerifier = if ($PSScriptRoot)"));
-  assert.ok(registration.includes("function Replace-FileAtomically([string]$source,[string]$destination)"));
+  assert.ok(registration.includes("[IO.File]::Replace($temporary,$recordPath,[NullString]::Value)"));
   assert.doesNotMatch(registration,/\[IO\.File\]::Replace\([^\n]*\$null\)/);
   assert.ok(registration.includes("RCA upgrade transaction is unresolved"));
   assert.ok(registration.includes("Test-CommandCollision"));
