@@ -73,6 +73,8 @@ test("user PATH changes preserve original values and cleanup requires recorded o
     "a confirmed PATH write must reach owned state before a command collision can return");
   const integration=file("tests/windows-owner-cli.integration.ps1");
   assert.match(integration,/\$ownedBeforeRemoval = Invoke-Registration 'Register'[\s\S]*Set-CurrentUserPath \$baselinePath[\s\S]*\$firstAfterRemoval = Invoke-Registration 'Register'/);
+  assert.ok(integration.includes("[ScriptBlock]::Create($moduleSource)"), "each owner CLI action must run with a fresh PowerShell scope");
+  assert.ok(integration.includes("WaitForExit(30000)"), "synthetic CLI subprocesses must have a bounded wait");
   assert.match(integration,/\$record\.path_registration -cne 'owned'[\s\S]*command collision left PATH ownership pending or unowned/);
   assert.ok(ownerTask.includes("& $ownerCli -Action Remove"));
   assert.ok(ownerTask.includes("$ownerCliModuleBase64 -and $ownerCliModuleBase64.Length -ge 100"));
