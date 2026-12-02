@@ -81,7 +81,9 @@ function Invoke-ChildRca([string[]]$arguments,[string]$pathValue) {
 `$resolved = Get-Command -Name rca -CommandType Application -ErrorAction Stop | Select-Object -First 1
 if (-not [string]::Equals([IO.Path]::GetFullPath(`$resolved.Path),`$expected,[StringComparison]::OrdinalIgnoreCase)) { throw ('Unexpected command path: ' + `$resolved.Path) }
 `$where = & where.exe rca
-if (`$LASTEXITCODE -ne 0 -or -not [string]::Equals([IO.Path]::GetFullPath(`$where[0]),`$expected,[StringComparison]::OrdinalIgnoreCase)) { throw 'where.exe did not resolve the stable RCA command first.' }
+if (`$LASTEXITCODE -ne 0 -or -not `$where -or -not [string]::Equals([IO.Path]::GetFullPath([string]`$where[0]),`$expected,[StringComparison]::OrdinalIgnoreCase)) {
+  throw ('where.exe did not resolve the stable RCA command first (exit=' + `$LASTEXITCODE + '; output=' + (@(`$where) -join '|') + '; expected=' + `$expected + '; PATH=' + [Environment]::GetEnvironmentVariable('PATH'))
+}
 `$cliArguments = @($quotedArguments)
 & rca @cliArguments
 exit `$LASTEXITCODE
