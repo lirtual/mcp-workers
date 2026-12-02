@@ -3,7 +3,8 @@ param(
   [Parameter(Mandatory=$true)][ValidateSet('Register','Dispatch','Remove')][string]$Action,
   [string]$PackageRoot,
   [string[]]$Arguments = @(),
-  [string]$ModuleSource
+  [string]$ModuleSource,
+  [string]$StoreVerifierPath
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -29,7 +30,7 @@ exit $LASTEXITCODE
 $registryPath = 'Environment'
 
 function Assert-PrivateStore {
-  $check = Join-Path $PSScriptRoot 'windows-private-store.ps1'
+  $check = if ($StoreVerifierPath) { $StoreVerifierPath } else { Join-Path $PSScriptRoot 'windows-private-store.ps1' }
   if (-not (Test-Path -LiteralPath $check -PathType Leaf)) {
     $check = Join-Path $PackageRoot 'apps/remote-control-agent/scripts/windows-private-store.ps1'
   }
@@ -109,13 +110,15 @@ function Get-PathState {
   } catch { $key.Dispose(); throw }
 }
 
-function Normalize-PathEntry([string]$entry) {
+function Normalize-PathEntry([string]$entry,[Microsoft.Win32.RegistryValueKind]$kind) {
   if (-not $entry) { return $null }
   $value = $entry
   if ($value.Length -ge 2 -and $value.StartsWith('"') -and $value.EndsWith('"')) { $value = $value.Substring(1,$value.Length-2) }
   elseif ($value.Contains('"')) { return $null }
   try {
-    $expanded = [Environment]::ExpandEnvironmentVariables($value)
+    $expanded = if ($kind -eq [Microsoft.Win32.RegistryValueKind]::ExpandString) {
+      [Environment]::ExpandEnvironmentVariables($value)
+    } else { $value }
     if (-not [IO.Path]::IsPathRooted($expanded)) { return $null }
     return [IO.Path]::GetFullPath($expanded).TrimEnd([char[]]@('\','/')).ToUpperInvariant()
   } catch { return $null }
@@ -284,12 +287,16 @@ function Register-OwnerCli {
   $pathState = Get-PathState
   try {
     $entries = Get-Entries $pathState.value
-    $equivalent = @($entries | Where-Object { (Normalize-PathEntry $_) -ceq (Normalize-PathEntry $bin) })
+    $equivalent = @($entries | Where-Object { (Normalize-PathEntry $_ $pathState.kind) -ceq (Normalize-PathEntry $bin $pathState.kind) })
     $owned = if ($old -and $old.owned_path_entry) { [string]$old.owned_path_entry } else { $null }
     $existedBefore = if ($old) { [bool]$old.path_existed_before } else { [bool]$pathState.exists }
     $kindBefore = if ($old) { [string]$old.path_value_kind } else { [string]$pathState.kind }
     $oldPathStatus = if ($old) { [string]$old.path_registration } else { '' }
-    $oldStillOwned = $owned -and @($entries | Where-Object { $_ -ceq $owned }).Count -eq 1 -and @($entries | Where-Object { (Normalize-PathEntry $_) -ceq (Normalize-PathEntry $bin) }).Count -eq 1
+    if (-not $equivalent.Count -and $oldPathStatus -ceq 'user_modified') {
+      Write-Warning 'RCA PATH was removed or changed by the user; preserving that choice during upgrade.'
+      return $false
+    }
+    $oldStillOwned = $owned -and @($entries | Where-Object { $_ -ceq $owned }).Count -eq 1 -and @($entries | Where-Object { (Normalize-PathEntry $_ $pathState.kind) -ceq (Normalize-PathEntry $bin $pathState.kind) }).Count -eq 1
     $recoverablePending = $old -and $owned -ceq $bin -and $oldPathStatus -ceq 'pending'
     if (-not $equivalent.Count -and $old -and $owned -and -not $oldStillOwned -and -not $recoverablePending) {
       Write-Record @{schema=2;owner_sid=$sid;directory=$bin;file_hashes=$hashes;owned_files=$ownedFiles;owned_path_entry=$null;path_registration='user_modified';path_existed_before=$old.path_existed_before;path_value_kind=$old.path_value_kind;owned_directory=$ownedDirectory}
@@ -308,7 +315,7 @@ function Register-OwnerCli {
     }
     $check = Get-PathState
     try {
-      if (-not (@((Get-Entries $check.value) | Where-Object { (Normalize-PathEntry $_) -ceq (Normalize-PathEntry $bin) }).Count)) { throw 'RCA user PATH registration could not be confirmed.' }
+      if (-not (@((Get-Entries $check.value) | Where-Object { (Normalize-PathEntry $_ $check.kind) -ceq (Normalize-PathEntry $bin $check.kind) }).Count)) { throw 'RCA user PATH registration could not be confirmed.' }
     } finally { if ($check.key) { $check.key.Dispose() } }
     if (Test-CommandCollision) { return $false }
     if ($owned -and $oldPathStatus -cne 'owned') {
@@ -362,6 +369,9 @@ function Get-CurrentManager {
     $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop
     if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or $item.PSIsContainer) { throw 'RCA Task target is linked or invalid.' }
   }
+  $storeVerifier = Join-Path $bin 'windows-private-store.ps1'
+  if (-not (Test-Path -LiteralPath $storeVerifier -PathType Leaf)) { throw 'RCA version ACL verifier is missing.' }
+  & $storeVerifier -Action CheckVersion -Directory $store -VersionDirectory $directory | Out-Null
   $verify = Join-Path $PSScriptRoot 'verify-windows-native.ps1'
   & $verify -Root $directory -Version $version | Out-Null
   $storeVerifier = [IO.Path]::Combine($directory,'apps','remote-control-agent','scripts','windows-private-store.ps1')
@@ -385,7 +395,16 @@ function Remove-OwnerCli {
   # Missing files are safe to treat as already removed: this makes cleanup
   # restartable if a prior uninstall was interrupted after deleting some files.
   $record = Get-Registration $true
-  if (-not $record) { Write-Output 'RCA CLI ownership record absent; existing PATH and files retained.'; return }
+  if (-not $record) {
+    $current = Get-PathState
+    try {
+      $hasEntry = @((Get-Entries $current.value) | Where-Object { (Normalize-PathEntry $_ $current.kind) -ceq (Normalize-PathEntry $bin $current.kind) }).Count -gt 0
+    } finally { if ($current.key) { $current.key.Dispose() } }
+    $hasFiles = @($files | Where-Object { Test-Path -LiteralPath (Join-Path $bin $_) }).Count -gt 0
+    if ($hasEntry -or $hasFiles) { throw 'RCA CLI ownership record is absent while stable CLI files or PATH remain; verified versioned files are retained for recovery.' }
+    Write-Output 'cli_registration_absent'
+    return
+  }
   $pathRetainsBin = $false
   $pathState = Get-PathState
   try {
@@ -393,7 +412,7 @@ function Remove-OwnerCli {
     $owned = [string]$record.owned_path_entry
     if ($owned) {
       $exact = @($entries | Where-Object { $_ -ceq $owned })
-      $equivalent = @($entries | Where-Object { (Normalize-PathEntry $_) -ceq (Normalize-PathEntry $bin) })
+      $equivalent = @($entries | Where-Object { (Normalize-PathEntry $_ $pathState.kind) -ceq (Normalize-PathEntry $bin $pathState.kind) })
       if ($exact.Count -eq 1 -and $equivalent.Count -eq 1) {
         $kept = @($entries | Where-Object { $_ -cne $owned })
         $next = $kept -join ';'
@@ -411,7 +430,7 @@ function Remove-OwnerCli {
   if (-not $record.owned_path_entry -and $record.path_registration -in @('preexisting','user_modified')) {
     $current = Get-PathState
     try {
-      if (@((Get-Entries $current.value) | Where-Object { (Normalize-PathEntry $_) -ceq (Normalize-PathEntry $bin) }).Count) {
+      if (@((Get-Entries $current.value) | Where-Object { (Normalize-PathEntry $_ $current.kind) -ceq (Normalize-PathEntry $bin $current.kind) }).Count) {
         $pathRetainsBin = $true
         Write-Warning 'The RCA directory PATH entry is not RCA-owned; preserving it and the directory.'
       }

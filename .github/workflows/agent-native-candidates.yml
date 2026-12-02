@@ -1133,6 +1133,8 @@ jobs:
             & 'apps/remote-control-mcp-worker/agent/scripts/verify-windows-native.ps1' -Root $directory -Version $tag
           }
           Confirm-ReviewedArchive $stage
+          & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File apps/remote-control-mcp-worker/agent/tests/windows-owner-cli.integration.ps1 -PackageRoot $stage
+          if ($LASTEXITCODE -ne 0) { throw 'Windows owner CLI integration acceptance failed' }
           $status = & (Join-Path $stage 'rca.cmd') status | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0 -or $status.identity_present -ne $false -or
               $status.mode -cne 'native-user-agent' -or $status.shell -ne $true -or

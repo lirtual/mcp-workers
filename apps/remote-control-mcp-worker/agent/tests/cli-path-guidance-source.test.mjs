@@ -12,8 +12,9 @@ test("Linux permanent install reports the exact manager and non-mutating PATH ad
   assert.ok(linux.includes('export PATH="$HOME/.local/bin:$PATH"'));
   assert.ok(linux.includes('no file was changed.'));
   assert.ok(linux.includes('str(launcher.parent) not in os.environ.get("PATH", "").split(os.pathsep)'));
+  assert.ok(linux.includes("def print_local_manager_hint(home, show_path_advice=True):"));
   const upgrade=linux.slice(linux.indexOf("        if native_upgrade:"),linux.indexOf("\ndef native_render_unit"));
-  assert.ok(upgrade.includes("print_local_manager_hint(account_home())"));
+  assert.ok(upgrade.includes("print_local_manager_hint(account_home(), show_path_advice=not detached_upgrade)"));
 });
 
 test("macOS permanent install retains its manager and prints PATH advice without editing profiles",()=>{

@@ -21,6 +21,9 @@ test("the Windows package embeds the resolver in an existing archive member",()=
   assert.ok(ownerTask.includes('Invoke-NativeUpgrade $oldVersion $Version $oldLaunch'));
   assert.ok(ownerTask.includes('Native upgrade completed, but stable RCA CLI registration needs recovery.'));
   assert.ok(store.includes("'owner-cli-registration.json'"));
+  assert.ok(store.includes("'CheckVersion'"));
+  assert.ok(store.includes("Unexpected version ACL"));
+  assert.ok(ownerTask.includes("Assert-PrivateVersion $directory"));
   assert.ok(store.includes("'windows-private-store.ps1'"));
 });
 
@@ -32,6 +35,7 @@ test("stable dispatch follows only the verified owner Task target",()=>{
   assert.ok(registration.includes("Test-CommandCollision"));
   assert.ok(registration.includes("An existing rca command takes precedence in this shell"));
   assert.ok(registration.includes("verify-windows-native.ps1"));
+  assert.ok(registration.includes("-Action CheckVersion -Directory $store -VersionDirectory $directory"));
   assert.ok(registration.includes("An RCA-owned CLI file changed; preserving the entry and PATH."));
   assert.ok(registration.includes("RCA owner Task changed while resolving its manager"));
   assert.ok(registration.includes("RCA command: "));
@@ -46,10 +50,14 @@ test("user PATH changes preserve original values and cleanup requires recorded o
   assert.ok(registration.includes("owned_path_entry"));
   assert.ok(registration.includes("owned_files"));
   assert.ok(registration.includes("previous_file_hashes"));
+  assert.ok(registration.includes("Normalize-PathEntry([string]$entry,[Microsoft.Win32.RegistryValueKind]$kind)"));
+  assert.ok(registration.includes("RCA PATH was removed or changed by the user; preserving that choice during upgrade."));
+  assert.ok(registration.includes("cli_registration_absent"));
   assert.ok(registration.includes("RCA PATH ownership became ambiguous"));
   assert.ok(registration.includes("RCA-owned CLI file was modified; preserving it"));
   assert.ok(registration.includes("Notify-EnvironmentChanged"));
   assert.ok(registration.includes("Existing terminals and an already-running Agent keep their current environment."));
   assert.ok(ownerTask.includes("& $ownerCli -Action Remove"));
+  assert.ok(ownerTask.includes("$ownerCliModuleBase64 -and $ownerCliModuleBase64.Length -ge 100"));
   assert.ok(ownerTask.includes('Owner Task was removed, but RCA CLI/PATH cleanup needs recovery'));
 });

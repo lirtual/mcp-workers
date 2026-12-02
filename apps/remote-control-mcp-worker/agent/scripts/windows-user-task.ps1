@@ -1072,9 +1072,24 @@ if ($Action -eq 'Uninstall') {
     Wait-VersionExited ([pscustomobject]@{Root=$root})
     $ownerStore = [IO.Path]::GetDirectoryName($root)
     $ownerCli = [IO.Path]::Combine($ownerStore,'bin','windows-owner-cli.ps1')
-    if (Test-Path -LiteralPath $ownerCli -PathType Leaf) {
-      try { & $ownerCli -Action Remove }
-      catch { throw 'Owner Task was removed, but RCA CLI/PATH cleanup needs recovery; verified versioned files are retained.' }
+    try {
+      if ($ownerCliModuleBase64 -and $ownerCliModuleBase64.Length -ge 100) {
+        $ownerCliModule = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($ownerCliModuleBase64))
+        $ownerCliScript = [ScriptBlock]::Create($ownerCliModule)
+        $cleanup = @(& $ownerCliScript -Action Remove -StoreVerifierPath (Join-Path $PSScriptRoot 'windows-private-store.ps1'))
+        if ($cleanup -notcontains 'cli_registration_removed' -and $cleanup -notcontains 'cli_registration_absent') {
+          throw 'Owner CLI cleanup result was not confirmed.'
+        }
+      } elseif (Test-Path -LiteralPath $ownerCli -PathType Leaf) {
+        $cleanup = @(& $ownerCli -Action Remove)
+        if ($cleanup -notcontains 'cli_registration_removed' -and $cleanup -notcontains 'cli_registration_absent') {
+          throw 'Owner CLI cleanup result was not confirmed.'
+        }
+      } elseif (Test-Path -LiteralPath ([IO.Path]::Combine($ownerStore,'bin'))) {
+        throw 'Owner CLI helper is missing while the stable CLI directory remains.'
+      }
+    } catch {
+      throw 'Owner Task was removed, but RCA CLI/PATH cleanup needs recovery; verified versioned files are retained.'
     }
     foreach ($program in $programs) {
       $null = Get-ReviewedProgram $program.Tag
