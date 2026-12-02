@@ -118,7 +118,7 @@ impl Handoff {
             if let End::Unconfirmed(code) = &outcome {
                 crate::session::report_diagnostic(code);
                 if lease.is_active() {
-                    let _ = send(&lease, &replies, json!({"kind":"browser_handoff_failed","request_id":request_id,"code":code}));
+                    let _ = send(&lease, &replies, json!({"kind":"browser_handoff_failed","request_id":request_id,"code":lease.handoff_failure_code(code)}));
                 }
             }
             outcome

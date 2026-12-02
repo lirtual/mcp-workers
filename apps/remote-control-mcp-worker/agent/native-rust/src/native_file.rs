@@ -757,7 +757,7 @@ fn execute_native_file(
                 };
                 if let Err(code) = accepted {
                     crate::session::report_diagnostic(code);
-                    let response = json!({"kind":"browser_handoff_failed","request_id":request_id,"code":code});
+                    let response = json!({"kind":"browser_handoff_failed","request_id":request_id,"code":request.lease().handoff_failure_code(code)});
                     if replies
                         .try_send(request.response(response.to_string()))
                         .is_err()
@@ -765,12 +765,9 @@ fn execute_native_file(
                         stop.store(true, Ordering::Release);
                         return Err(NativeFileError::Queue);
                     }
-                } else {
-                    if action != "frame_ack" {
-                        if let Some(activity) = writes.receipt_store_mut().session_activity.as_mut()
-                        {
-                            activity.touch();
-                        }
+                } else if action != "frame_ack" {
+                    if let Some(activity) = writes.receipt_store_mut().session_activity.as_mut() {
+                        activity.touch();
                     }
                 }
                 continue;
