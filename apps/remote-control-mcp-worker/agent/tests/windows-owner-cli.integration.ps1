@@ -87,6 +87,26 @@ function Invoke-Registration([string]$action) {
   } catch { throw ('Embedded owner CLI ' + $action + ' failed: ' + $_.Exception.Message) }
 }
 
+function Invoke-PackagedCliRegistration {
+  $taskPath = Join-Path $versionDirectory 'apps/remote-control-agent/scripts/windows-user-task.ps1'
+  $body = "& '$($taskPath.Replace("'","''"))' -Action CliRegister -PackageRoot '$($versionDirectory.Replace("'","''"))'"
+  $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($body))
+  $psi = [Diagnostics.ProcessStartInfo]::new()
+  $psi.FileName = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
+  $psi.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ' + $encoded
+  $psi.UseShellExecute = $false
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $psi.EnvironmentVariables['LOCALAPPDATA'] = $profile
+  $psi.EnvironmentVariables['PATH'] = $bin + ';' + $oldProcessPath
+  $process = [Diagnostics.Process]::Start($psi)
+  if (-not $process.WaitForExit(30000)) {
+    & (Join-Path $env:SystemRoot 'System32/taskkill.exe') /PID $process.Id /T /F | Out-Null
+    throw 'Packaged Windows user-task CLI registration exceeded 30 seconds.'
+  }
+  return [pscustomobject]@{exit_code=$process.ExitCode;stdout=$process.StandardOutput.ReadToEnd();stderr=$process.StandardError.ReadToEnd()}
+}
+
 function Invoke-ChildRca([string[]]$arguments,[string]$pathValue) {
   $script = Join-Path $env:RUNNER_TEMP ('rca-child-' + [guid]::NewGuid().ToString('N') + '.ps1')
   $quotedArguments = ($arguments | ForEach-Object { "'" + $_.Replace("'","''") + "'" }) -join ','
@@ -167,8 +187,10 @@ try {
   $expandedEntry = '%LOCALAPPDATA%\mcp-workers\remote-control\bin'
   Set-CurrentUserPath $expandedEntry ([Microsoft.Win32.RegistryValueKind]::String)
   $env:PATH = $bin + ';' + $oldProcessPath
-  $registered = Invoke-Registration 'Register'
-  if ($registered -notcontains 'RCA_OWNER_CLI_REGISTERED') { throw 'Stable CLI registration failed for REG_SZ PATH.' }
+  $packagedRegistration = Invoke-PackagedCliRegistration
+  if ($packagedRegistration.exit_code -ne 0 -or $packagedRegistration.stdout -notmatch 'RCA_OWNER_CLI_REGISTERED') {
+    throw ('Packaged Windows user-task CLI registration failed for REG_SZ PATH: ' + $packagedRegistration.stderr + $packagedRegistration.stdout)
+  }
   $pathState = Get-CurrentUserPath
   if ($pathState.kind -ne [Microsoft.Win32.RegistryValueKind]::String -or
       $pathState.value -cne ($expandedEntry + ';' + $bin)) {

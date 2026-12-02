@@ -18,6 +18,8 @@ test("the Windows package embeds the resolver in an existing archive member",()=
   assert.doesNotMatch(installer,/windows-owner-cli\.ps1/);
   assert.ok(!verifier.includes('windows-owner-cli.ps1'));
   assert.ok(ownerTask.includes("'VerifyAutomatic','CliRegister'"));
+  assert.match(ownerTask,/& \$ownerCliScript -Action Register -PackageRoot \$PackageRoot -ModuleSource \$ownerCliModule -StoreVerifierPath \(Join-Path \$PSScriptRoot 'windows-private-store\.ps1'\)/);
+  assert.match(ownerTask,/\$registration = @\(& \$ownerCliScript -Action Register -PackageRoot \$packageRoot -ModuleSource \$ownerCliModule -StoreVerifierPath \(Join-Path \$PSScriptRoot 'windows-private-store\.ps1'\)\)/);
   assert.ok(ownerTask.includes('Invoke-NativeUpgrade $oldVersion $Version $oldLaunch'));
   assert.ok(ownerTask.includes('Native upgrade completed, but stable RCA CLI registration needs recovery.'));
   assert.ok(store.includes("'owner-cli-registration.json'"));
@@ -74,6 +76,8 @@ test("user PATH changes preserve original values and cleanup requires recorded o
   const integration=file("tests/windows-owner-cli.integration.ps1");
   assert.match(integration,/\$ownedBeforeRemoval = Invoke-Registration 'Register'[\s\S]*Set-CurrentUserPath \$baselinePath[\s\S]*\$firstAfterRemoval = Invoke-Registration 'Register'/);
   assert.ok(integration.includes("[ScriptBlock]::Create($moduleSource)"), "each owner CLI action must run with a fresh PowerShell scope");
+  assert.ok(integration.includes("function Invoke-PackagedCliRegistration"), "the packaged user-task registration entrypoint must be exercised");
+  assert.ok(integration.includes("$packagedRegistration = Invoke-PackagedCliRegistration"), "initial registration must use the packaged user-task entrypoint");
   assert.ok(integration.includes("WaitForExit(30000)"), "synthetic CLI subprocesses must have a bounded wait");
   assert.match(integration,/\$record\.path_registration -cne 'owned'[\s\S]*command collision left PATH ownership pending or unowned/);
   assert.ok(ownerTask.includes("& $ownerCli -Action Remove"));
