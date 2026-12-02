@@ -16,10 +16,14 @@ The compiler and immutable Published Plan determine valid steps, inputs, grants 
 
 For current accepted values and input schemas, use the live Workflow MCP tools, compiler and Action manifests rather than copying example payloads from README.
 
-Spec #1119: Chrome defaults to independent Profile, which can coexist with
-Ubuntu. One Chrome singleton spans both modes; shared Chrome also conflicts
-with Ubuntu. The existing atomic physical admission INSERT checks the
-overlapping keys and legacy holders, and the four-slot quota remains unchanged.
+Spec #1119: ordinary Sessions retain their per-type singleton identities.
+A shared Session has one global singleton identity independent of Action type,
+uses one of the same four physical slots, and does not consume an ordinary
+type's singleton. Chrome currently is the only reviewed shared consumer:
+independent Chrome can coexist with either Ubuntu or shared Chrome; shared
+Chrome and Ubuntu conflict because they use the same encrypted Profile.
+The existing atomic admission INSERT checks identities, actual resource
+conflicts and legacy holders; no extra capacity, lock service or Workflow.
 The reviewed Chrome Plan can bind profile_mode to {"ref":"inputs.profile_mode"}
 with Plan default "independent"; the only choices are independent and shared.
 Before enabling shared Profile on the execution repository, deploy this fence

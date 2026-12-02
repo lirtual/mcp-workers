@@ -23,22 +23,26 @@ const WEB_PATHS=new Set(['.github/workflows/chrome.yml',
 // Keep this separate from the Runner's Tailnet hostname choice.
 const SINGLETON_PATHS=new Set([...WEB_PATHS,
   '.github/workflows/ubuntu.yml','.github/workflows/windows.yml']);
-// One physical Chrome Session of either mode. Only shared Chrome conflicts
-// with Ubuntu. All overlap checks occur in the existing atomic slot INSERT.
+// A shared Session is a single global identity, independent of Action type
+// or repository. Currently only reviewed Chrome Profile handoff uses it.
+// Its resource conflict with Ubuntu is distinct from ordinary type identity.
+const SHARED_SESSION_KEY='session:shared';
 function sessionKeys(repositoryId:number|string,path:string,inputs:Record<string,string>):
  [string|null,string|null,string|null,string|null]{
  const prefix=String(repositoryId)+':';
  const ubuntu=prefix+'.github/workflows/ubuntu.yml';
  const chrome=prefix+CHROME_ACTION_PATH;
- const shared=chrome+':shared';
+ const legacyShared=chrome+':shared';
  if(path===CHROME_ACTION_PATH){
   const mode=inputs.profile_mode??'independent';
   if(!isChromeProfileMode(mode))throw Error('github_session_profile_mode_invalid');
-  return mode==='shared'?[shared,chrome,ubuntu,null]:[chrome,shared,null,ubuntu];
+  return mode==='shared'?[SHARED_SESSION_KEY,ubuntu,legacyShared,null]:[chrome,null,null,ubuntu];
  }
- if(path==='.github/workflows/ubuntu.yml')return [ubuntu,shared,null,null];
+ // The only currently reviewed shared consumer owns the Ubuntu Profile.
+ if(path==='.github/workflows/ubuntu.yml')return [ubuntu,SHARED_SESSION_KEY,legacyShared,null];
  return [inputs.session_mode==='fixed'||SINGLETON_PATHS.has(path)?prefix+path:null,null,null,null];
 }
+// The former repository-specific shared key remains fenced during rollout.
 // The fourth key is checked only for independent Chrome during transition
 // from the former combined key. A proven Ubuntu holder does not conflict;
 // an old Chrome or unrecognized holder still fences the Chrome singleton.
