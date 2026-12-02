@@ -67,7 +67,9 @@ function Set-PrivateDirectory([string]$path) {
 }
 
 function Invoke-Registration([string]$action) {
-  return @(& $module -Action $action -PackageRoot $versionDirectory -ModuleSource $moduleSource -StoreVerifierPath (Join-Path $package 'apps/remote-control-agent/scripts/windows-private-store.ps1'))
+  try {
+    return @(& $module -Action $action -PackageRoot $versionDirectory -ModuleSource $moduleSource -StoreVerifierPath (Join-Path $package 'apps/remote-control-agent/scripts/windows-private-store.ps1'))
+  } catch { throw ('Embedded owner CLI ' + $action + ' failed: ' + $_.Exception.Message) }
 }
 
 function Invoke-ChildRca([string[]]$arguments,[string]$pathValue) {
@@ -137,6 +139,7 @@ try {
   $expandedEntry = '%LOCALAPPDATA%\mcp-workers\remote-control\bin'
   Set-CurrentUserPath $expandedEntry ([Microsoft.Win32.RegistryValueKind]::String)
   $env:PATH = $bin + ';' + $oldProcessPath
+  Write-Output 'WINDOWS_OWNER_CLI_FIRST_REGISTER_BEGIN'
   $registered = Invoke-Registration 'Register'
   if ($registered -notcontains 'RCA_OWNER_CLI_REGISTERED') { throw 'Stable CLI registration failed for REG_SZ PATH.' }
   $pathState = Get-CurrentUserPath
