@@ -1,3 +1,4 @@
+import { protocolLimits } from "./protocol-limits.ts";
 /** Pending enrollment only. No connection or remote-command permission exists here. */
 const PAIRING_DOMAIN = "remote-control:v2:pending:";
 const MAX_BOOTSTRAP_BODY = 4096;
@@ -301,13 +302,13 @@ export class OwnerCoordinator {
   private readonly pendingReads = new Map<string, {
     socket: WebSocket; deviceId: string; epoch: string;
     resolve: (response: Response) => void;
-    kind: "read" | "operation"; operationId?: string;
+    kind: "read" | "operation"; operationId?: string; wireBytes: number; directResultId?: string;
   }>();
   private readonly secureInput: SecureInputCoordinator;
 
   private async readFile(request: Request, isOperation = false): Promise<Response> {
     let body: unknown;
-    try { body = await limitedJson(request, 65_536); }
+    try { body = await limitedJson(request, protocolLimits.messageBytes); }
     catch { return Response.json({ error: "bad_request" }, { status: 400 }); }
     if (!body || typeof body !== "object" || Array.isArray(body)) {
       return Response.json({ error: "bad_request" }, { status: 400 });
@@ -377,13 +378,18 @@ export class OwnerCoordinator {
     // Concurrent requests may all have passed the earlier cap before awaiting
     // SQLite. Enforce the limit again immediately before reserving a slot.
     if (this.pendingReads.size >= 4) return Response.json({ error: "busy" }, { status: 503 });
+    const metadata = active.deserializeAttachment() as { device_info_reported?: boolean; wire_protocol?: string };
+    const extended = metadata.device_info_reported === true && metadata.wire_protocol === "bounded";
+    const wireBytes = extended ? protocolLimits.messageBytes : protocolLimits.legacyWireBytes;
+    const resultArgs = arg.tool === "mcp_result" ? arg.arguments as {operation_id: string; offset: number} : undefined;
+    const directResultId = extended && resultArgs?.offset === 0 ? resultArgs.operation_id : undefined;
     const requestId = crypto.randomUUID();
     const frame = JSON.stringify({
       kind: isOperation ? "operation" : "read", request_id: requestId,
-      tool: arg.tool, arguments: arg.arguments,
+      tool: arg.tool, arguments: directResultId ? {operation_id: directResultId} : arg.arguments,
       ...(isOperation ? { operation_id: operationId } : {}),
     });
-    if (te.encode(frame).byteLength > 65_536) {
+    if (te.encode(frame).byteLength > wireBytes) {
       return Response.json({ error: "bad_request" }, { status: 400 });
     }
     const selected = active;
@@ -395,7 +401,7 @@ export class OwnerCoordinator {
           : { error: "timeout" }, { status: 503 }));
       }, 5_000);
       this.pendingReads.set(requestId, {
-        socket: selected, deviceId, epoch,
+        socket: selected, deviceId, epoch, wireBytes, directResultId,
         kind: isOperation ? "operation" : "read",
         ...(isOperation ? { operationId: operationId as string } : {}),
         resolve: response => {
@@ -416,7 +422,20 @@ export class OwnerCoordinator {
   }
 
   private async handleReadResult(socket: WebSocket, message: string): Promise<boolean> {
-    if (message.length > 70_000 || !message.startsWith("{")) return false;
+    if (!message.startsWith("{")) return false;
+    let attachment: { device_info_reported?: boolean; wire_protocol?: string } | null;
+    try { attachment = socket.deserializeAttachment() as typeof attachment; }
+    catch { return false; }
+    const extended = attachment?.device_info_reported === true && attachment.wire_protocol === "bounded";
+    if (message.length > (extended ? protocolLimits.messageBytes : protocolLimits.legacyResponseChars)) {
+      try { socket.close(1009, "message exceeds wire budget"); } catch { /* disconnected */ }
+      return true;
+    }
+    const messageBytes = extended ? te.encode(message).byteLength : 0;
+    if (extended && messageBytes > protocolLimits.messageBytes) {
+      try { socket.close(1009, "message exceeds wire budget"); } catch { /* disconnected */ }
+      return true;
+    }
     let reply: Record<string, unknown>;
     try { reply = JSON.parse(message) as Record<string, unknown>; }
     catch { return false; }
@@ -439,6 +458,9 @@ export class OwnerCoordinator {
       // receipt; expiry only forbids NEW dispatch. Revocation still rejects.
       if (!device || device.revoked !== false || epoch !== pending.epoch) {
         pending.resolve(Response.json({ error: "unauthorized" }, { status: 503 }));
+      } else if (extended && messageBytes > pending.wireBytes) {
+        pending.resolve(Response.json(pending.kind === "operation"
+          ? { error: "timeout_unknown" } : { error: "result_too_large" }, { status: 503 }));
       } else if (pending.kind === "operation") {
         const result = reply.result;
         if (!result || typeof result !== "object" || Array.isArray(result)) {
@@ -471,8 +493,16 @@ export class OwnerCoordinator {
             }));
           }
         }
+      } else if (pending.directResultId) {
+        const value = reply.result;
+        if (reply.status === "completed" && value && typeof value === "object" && !Array.isArray(value) &&
+            (value as Record<string, unknown>).operation_id === pending.directResultId) {
+          pending.resolve(Response.json({ status: "completed", result: value }));
+        } else {
+          pending.resolve(Response.json({ error: "read_failed" }, { status: 503 }));
+        }
       } else if (reply.status === "completed" && typeof reply.text === "string" &&
-          reply.text.length <= 65_536) {
+          (pending.wireBytes > protocolLimits.legacyWireBytes || reply.text.length <= protocolLimits.legacyWireBytes)) {
         pending.resolve(Response.json({ status: "completed", text: reply.text }));
       } else if (reply.status === "failed" && reply.error === "result_too_large") {
         pending.resolve(Response.json({ error: "result_too_large" }, { status: 503 }));

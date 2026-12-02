@@ -1,9 +1,10 @@
+import { protocolLimits, mcpResultBytes } from "./protocol-limits.ts";
 // Curated Agent protocol and fixed public adapters.
 // The DO owns device/grant/epoch routing.
 import { parseOperationId } from "./local-read.ts";
 
-const MAX_RESULT_BYTES = 4 * 1024 * 1024 + 4096;
-const PAGE_BYTES = 32 * 1024;
+const MAX_RESULT_BYTES = mcpResultBytes;
+const PAGE_BYTES = protocolLimits.mcpLegacyPageBytes;
 // Keep discovery in mcp_client.rs aligned with this UTF-8 byte limit.
 const MAX_TOOL_NAME_BYTES = 256;
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -50,6 +51,11 @@ export async function readBuiltinResult(
     let offset = 0;
     while (offset <= MAX_RESULT_BYTES) {
       const page = object(await readPage(offset));
+      // New negotiated transports return the complete retained object once.
+      if (offset === 0 && page?.operation_id === operationId && page.status === "available" && exact(page, ["operation_id", "status", "result"])) {
+        const result = object(page.result);
+        return result && encoder.encode(JSON.stringify(result)).byteLength <= MAX_RESULT_BYTES ? {status:"available",result} : unavailable;
+      }
       if (!page || page.operation_id !== operationId || page.status !== "available" ||
           page.offset !== offset || typeof page.total_bytes !== "number" ||
           !Number.isSafeInteger(page.total_bytes) || page.total_bytes <= 0 ||
@@ -122,7 +128,10 @@ export async function callBuiltinTool(owner:DurableObjectStub, name:string,input
         if(typeof body?.error==="string"&&["unsupported_agent","offline","busy"].includes(body.error))rejection=body.error;
         return null;
       }
-      return body?.status==="completed"&&typeof body.text==="string"?JSON.parse(body.text):null;
+      if (body?.status !== "completed") return null;
+      if (Object.hasOwn(body, "result")) return body.result;
+      const legacy = typeof body.text === "string" ? object(JSON.parse(body.text)) : null;
+      return legacy && !Object.hasOwn(legacy, "result") ? legacy : null;
     },operation_id);
     if(recovered.status!=="available")return error({operation_id,status:rejection??"result_unavailable"});
     const result=recovered.result;

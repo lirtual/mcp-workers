@@ -10,8 +10,8 @@ use std::io::{BufRead, Read, Write};
 const PROTOCOL: &str = "2025-11-25";
 // Wire frames are bounded before JSON parsing; a paginated catalog is
 // independently bounded before its aggregate is published.
-pub(crate) const MAX_FRAME_BYTES: usize = 2 * 1024 * 1024;
-pub(crate) const MAX_CATALOG_BYTES: usize = MAX_FRAME_BYTES;
+pub(crate) const MAX_FRAME_BYTES: usize = crate::protocol_limits::MCP_UPSTREAM_FRAME_BYTES;
+pub(crate) const MAX_CATALOG_BYTES: usize = crate::protocol_limits::MCP_CATALOG_BYTES;
 const MAX_PAGES: usize = 64;
 // Match the public Worker call adapter's UTF-8 byte limit.
 const MAX_TOOL_NAME_BYTES: usize = 256;

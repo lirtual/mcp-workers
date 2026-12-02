@@ -38,7 +38,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-const MAX_WIRE_BYTES: usize = 65_536;
+const MAX_WIRE_BYTES: usize = crate::protocol_limits::LEGACY_WIRE_BYTES;
 const DEFAULT_PAGE_BYTES: usize = 16 * 1024;
 const MAX_START_WAIT: Duration = Duration::from_millis(1_500);
 const STOP_WAIT: Duration = Duration::from_millis(1_500);
@@ -240,6 +240,14 @@ pub fn execute_process_read(
     request_id: &str,
     read: &ProcessRead,
 ) -> String {
+    execute_process_read_with_limit(registry, request_id, read, MAX_WIRE_BYTES)
+}
+pub(crate) fn execute_process_read_with_limit(
+    registry: &ManagedSessions,
+    request_id: &str,
+    read: &ProcessRead,
+    wire_bytes: usize,
+) -> String {
     let response = |text: String| {
         json!({"kind":"read_result", "request_id":request_id,
             "status":"completed", "text":text})
@@ -250,7 +258,7 @@ pub fn execute_process_read(
             let text =
                 json!(registry.list().iter().map(session_json).collect::<Vec<_>>()).to_string();
             let wire = response(text);
-            if wire.len() <= MAX_WIRE_BYTES {
+            if wire.len() <= wire_bytes {
                 return wire;
             }
         }
@@ -283,7 +291,7 @@ pub fn execute_process_read(
                     output["sensitive"] = json!(true);
                 }
                 let wire = response(output.to_string());
-                if wire.len() <= MAX_WIRE_BYTES {
+                if wire.len() <= wire_bytes {
                     return wire;
                 }
                 if page_length == 1 {
