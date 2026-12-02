@@ -473,6 +473,23 @@ function Complete-NativeInstall([string]$directory) {
   $controller = Join-Path $scripts 'windows-user-task.ps1'
   $ps = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
   $origin = 'https://rca.lirtual.dpdns.org/'
+  function Register-OwnerCommand([string]$packageRoot) {
+    $cliInstaller = Join-Path $packageRoot 'apps/remote-control-agent/scripts/windows-user-task.ps1'
+    try {
+      if (-not (Test-Path -LiteralPath $cliInstaller -PathType Leaf)) { throw 'Verified owner CLI registration helper is missing.' }
+      $result = @(& $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $cliInstaller -Action CliRegister -PackageRoot $packageRoot 2>&1)
+      if ($LASTEXITCODE -ne 0 -or $result -notcontains 'RCA_OWNER_CLI_REGISTERED') {
+        Write-Warning "Agent package is installed, but short-command PATH registration needs recovery. Use: $([IO.Path]::Combine($root,'bin','rca.cmd'))"
+        Write-Warning "The versioned manager remains available: $(Join-Path $packageRoot 'rca.cmd')"
+        return
+      }
+      Write-Host "Use the stable owner command from a new terminal: $([IO.Path]::Combine($root,'bin','rca.cmd'))"
+      Write-Host 'Open a new terminal to refresh PATH. Existing terminals and an already-running Agent keep their current environment.'
+    } catch {
+      Write-Warning "RCA command registration needs recovery. Use the verified versioned manager: $(Join-Path $packageRoot 'rca.cmd')"
+      Write-Warning "If a version switch already completed, its service and identity remain separate from this CLI registration failure."
+    }
+  }
   if ($detachedUpgrade -and -not $nativeDetachedUpgrade) {
     throw 'Detached native activation requires an existing running approved Task'
   }
@@ -496,6 +513,7 @@ function Complete-NativeInstall([string]$directory) {
     Assert-AttendedUpdateTarget $attendedBinding (Get-AttendedUpdateBinding)
   }
   if ($upgradeExisting) {
+    Register-OwnerCommand $directory
     if ($Automatic) {
       Assert-AutomaticUpdateBinding $Version
       $script:automaticSwitchDispatched = $true
@@ -504,6 +522,7 @@ function Complete-NativeInstall([string]$directory) {
       & $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $controller -Action Switch -Version $Version -Direction Upgrade
     }
     if ($LASTEXITCODE -ne 0) { throw 'Native upgrade refused or uncertain; review retained state' }
+    Register-OwnerCommand $directory
     if ($detachedUpgrade) { Write-Output 'Local switch returned; independent signed-WSS verification required.' }
     return
   }
@@ -563,6 +582,7 @@ function Complete-NativeInstall([string]$directory) {
   }
   & $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $controller -Action ActivateNative -Version $Version -Endpoint $origin
   if ($LASTEXITCODE -ne 0) { throw 'Native initial activation incomplete; identity and intent retained' }
+  if ($mode -ceq 'permanent') { Register-OwnerCommand $directory }
   if ($newStablePolicy) {
     & $entry --initialize-auto-policy
     if ($LASTEXITCODE -ne 0) { throw "Signed activation complete; automatic update consent unconfirmed; inspect with: $managerCommand status" }

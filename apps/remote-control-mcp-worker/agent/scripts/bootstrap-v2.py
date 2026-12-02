@@ -943,8 +943,14 @@ def install(tag, commit, endpoint, name=None, upgrade=False,
                                              root_authorized=os.geteuid() == 0)
             print(json.dumps(result, indent=2))
             if result.get("status") in ("active", "already_installed"):
-                print('Local manager: rca --help; if not on PATH, run "$HOME/.local/bin/rca" --help.',
+                launcher = pathlib.Path(account_home()) / ".local/bin/rca"
+                print("Local manager: " + str(launcher) + " --help",
                       file=sys.stderr, flush=True)
+                if str(launcher.parent) not in os.environ.get("PATH", "").split(os.pathsep):
+                    print('Current shell: export PATH="$HOME/.local/bin:$PATH"',
+                          file=sys.stderr, flush=True)
+                    print('For future shells, add that export to your shell startup file; no file was changed.',
+                          file=sys.stderr, flush=True)
             return
         if native_upgrade:
             if latest_archive is not None or local_archive is not None:

@@ -2,10 +2,12 @@
 # Does not create an elevated service, use a password or touch cloud grants.
 [CmdletBinding()]
 param(
-  [Parameter(Mandatory=$true)][ValidateSet('Start','Stop','Restart','Uninstall','Disable','Status','Switch','Endpoint','VerifyActivation','RecoverNativeUpgrade','ActivateNative','EnableNative','ConfirmStopped','VerifyAutomatic')][string]$Action,
+  [Parameter(Mandatory=$true)][ValidateSet('Start','Stop','Restart','Uninstall','Disable','Status','Switch','Endpoint','VerifyActivation','RecoverNativeUpgrade','ActivateNative','EnableNative','ConfirmStopped','VerifyAutomatic','CliRegister','CliDispatch','CliRemove')][string]$Action,
   [string]$Endpoint,
   [string]$Version, [ValidateSet('Upgrade')][string]$Direction,
   [string]$Generation,
+  [string]$PackageRoot,
+  [string[]]$CliArguments = @(),
   [switch]$Automatic,
   [ValidatePattern('^[0-9a-f]{64}$')][string]$AutomaticBinding,
   [ValidatePattern('^[0-9a-f]{32}$')][string]$AutomaticOperation
@@ -25,6 +27,22 @@ $sid = $identity.User.Value
 $name = 'RCA-Remote-Control-v2-' + $sid.Replace('-', '_')
 $root = [IO.Path]::GetFullPath([IO.Path]::Combine(
   $env:LOCALAPPDATA,'mcp-workers','remote-control','programs'))
+$ownerCliModuleBase64 = '__RCA_OWNER_CLI_MODULE_BASE64__'
+if ($Action -in @('CliRegister','CliDispatch','CliRemove')) {
+  if ($ownerCliModuleBase64.Length -lt 100) {
+    throw 'Packaged owner CLI module is missing.'
+  }
+  $ownerCliModule = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($ownerCliModuleBase64))
+  $ownerCliScript = [ScriptBlock]::Create($ownerCliModule)
+  $ownerCliAction = switch ($Action) {
+    'CliRegister' { 'Register' }
+    'CliDispatch' { 'Dispatch' }
+    'CliRemove' { 'Remove' }
+  }
+  & $ownerCliScript -Action $ownerCliAction -PackageRoot $PackageRoot -Arguments $CliArguments -ModuleSource $ownerCliModule
+  if ($Action -eq 'CliDispatch') { exit $LASTEXITCODE }
+  exit 0
+}
 $tasks = @(Get-ScheduledTask -TaskPath '\' -ErrorAction Stop | Where-Object { $_.TaskName -ieq $name })
 if ($tasks.Count -gt 1) { throw 'Ambiguous owner Task' }
 $task = if ($tasks.Count -eq 1) { $tasks[0] } else { $null }
@@ -1059,6 +1077,12 @@ if ($Action -eq 'Uninstall') {
       throw 'Task removal unconfirmed'
     }
     Wait-VersionExited ([pscustomobject]@{Root=$root})
+    $ownerStore = [IO.Path]::GetDirectoryName($root)
+    $ownerCli = [IO.Path]::Combine($ownerStore,'bin','windows-owner-cli.ps1')
+    if (Test-Path -LiteralPath $ownerCli -PathType Leaf) {
+      try { & $ownerCli -Action Remove }
+      catch { throw 'Owner Task was removed, but RCA CLI/PATH cleanup needs recovery; verified versioned files are retained.' }
+    }
     foreach ($program in $programs) {
       $null = Get-ReviewedProgram $program.Tag
       Remove-Item -LiteralPath $program.Root -Recurse -Force -ErrorAction Stop
@@ -1152,6 +1176,18 @@ if ($Action -eq 'Switch') {
   $oldVersion = $oldDir.Substring(0,$oldDir.Length - '-windows-x64'.Length)
   if (-not (Test-NativeForwardVersion $oldVersion $Version)) { throw 'Invalid native upgrade direction' }
   Invoke-NativeUpgrade $oldVersion $Version $oldLaunch
+  try {
+    $packageRoot = [IO.Path]::Combine($root,$Version + '-windows-x64')
+    $ownerCliModule = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($ownerCliModuleBase64))
+    $ownerCliScript = [ScriptBlock]::Create($ownerCliModule)
+    $registration = @(& $ownerCliScript -Action Register -PackageRoot $packageRoot -ModuleSource $ownerCliModule)
+    if ($registration -notcontains 'RCA_OWNER_CLI_REGISTERED') {
+      throw 'Stable RCA CLI PATH registration was not confirmed.'
+    }
+  } catch {
+    Write-Warning 'Native upgrade completed, but stable RCA CLI registration needs recovery.'
+    Write-Warning ('Use the versioned manager: ' + [IO.Path]::Combine($root,$Version + '-windows-x64','rca.cmd'))
+  }
   exit 0
 }
 

@@ -4,7 +4,7 @@
 param(
   [Parameter(Mandatory=$true)][ValidateSet('Init','Check','Seal')][string]$Action,
   [Parameter(Mandatory=$true)][string]$Directory,
-  [ValidateSet('v2-identity.pem','v2-identity.pem.device-id','v2-identity.pem.device-id.pending','v2-identity.pem.install-mode','v2-identity.pem.activation-pending','desktop-grant.json','desktop-stop.json','v2-identity.pem.owner-stopped','windows-native-upgrade.json','v2-identity.pem.native-upgrade-result','receipts')][string]$FileName
+  [ValidateSet('v2-identity.pem','v2-identity.pem.device-id','v2-identity.pem.device-id.pending','v2-identity.pem.install-mode','v2-identity.pem.activation-pending','desktop-grant.json','desktop-stop.json','v2-identity.pem.owner-stopped','windows-native-upgrade.json','v2-identity.pem.native-upgrade-result','owner-cli-registration.json','receipts')][string]$FileName
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -121,10 +121,21 @@ if ($Action -eq 'Seal') {
   Assert-PrivateAcl $file $false
   return
 }
-foreach ($name in @('v2-identity.pem', 'v2-identity.pem.device-id', 'v2-identity.pem.device-id.pending', 'v2-identity.pem.install-mode', 'v2-identity.pem.activation-pending', 'desktop-grant.json', 'desktop-stop.json', 'v2-identity.pem.owner-stopped','windows-native-upgrade.json','v2-identity.pem.native-upgrade-result')) {
+foreach ($name in @('v2-identity.pem', 'v2-identity.pem.device-id', 'v2-identity.pem.device-id.pending', 'v2-identity.pem.install-mode', 'v2-identity.pem.activation-pending', 'desktop-grant.json', 'desktop-stop.json', 'v2-identity.pem.owner-stopped','windows-native-upgrade.json','v2-identity.pem.native-upgrade-result','owner-cli-registration.json')) {
   $file = [IO.Path]::Combine($expected, $name)
   if ([IO.File]::Exists($file) -or [IO.Directory]::Exists($file)) {
     Assert-PrivateAcl $file $false
+  }
+}
+
+# Validate an existing stable CLI directory without requiring every member,
+# so an interrupted first registration can be repaired by the installer.
+$cliBin = [IO.Path]::Combine($expected,'bin')
+if ([IO.Directory]::Exists($cliBin) -or [IO.File]::Exists($cliBin)) {
+  Assert-PrivateAcl $cliBin $true
+  foreach ($name in @('rca.cmd','rca-cli.ps1','windows-owner-cli.ps1','windows-private-store.ps1','verify-windows-native.ps1')) {
+    $file = [IO.Path]::Combine($cliBin,$name)
+    if ([IO.File]::Exists($file) -or [IO.Directory]::Exists($file)) { Assert-PrivateAcl $file $false }
   }
 }
 
