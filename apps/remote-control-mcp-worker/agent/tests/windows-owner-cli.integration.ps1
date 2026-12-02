@@ -116,6 +116,11 @@ try {
   Set-PrivateDirectory $programs
   Copy-Item -LiteralPath $package -Destination $versionDirectory -Recurse
   Set-PrivateDirectory $versionDirectory
+  # A version root may safely inherit its effective Owner/SYSTEM ACL from
+  # the protected programs root; it need not carry a duplicate protected DACL.
+  $versionAcl = Get-Acl -LiteralPath $versionDirectory
+  $versionAcl.SetAccessRuleProtection($false,$true)
+  Set-Acl -LiteralPath $versionDirectory -AclObject $versionAcl
   & (Join-Path $package 'apps/remote-control-agent/scripts/verify-windows-native.ps1') -Root $versionDirectory -Version $version | Out-Null
 
   $trigger = New-ScheduledTaskTrigger -AtLogOn
