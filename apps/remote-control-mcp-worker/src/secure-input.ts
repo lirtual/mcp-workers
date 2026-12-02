@@ -3,6 +3,7 @@ export const SECURE_INPUT_TTL_MS = 30 * 60_000;
 export const SECURE_INPUT_RETENTION_MS = 24 * 60 * 60_000;
 export const SECURE_INPUT_STALE_MS = 2 * 60_000;
 export const MAX_SECURE_INPUT_BYTES = 8_192;
+export const MAX_SECURE_INPUT_FRAME_BYTES = 65_536;
 export const SECURE_INPUT_MAX_RECORDS = 64;
 const SECURE_INPUT_MAX_ACTIVE = 4;
 
@@ -18,8 +19,11 @@ const ERROR_CODES = new Set([
   "execution_interrupted", "unknown",
 ]);
 
+export type SecureInputField = { id: string; label: string; type: "text" | "password" };
+
 export type SecureInputTarget =
-  | { kind: "task_process"; session_id: string; name: string }
+  | { kind: "task_process"; session_id: string; name: string; fields?: never }
+  | { kind: "task_process"; session_id: string; fields: SecureInputField[]; name?: never }
   | { kind: "github_repository_secret" | "github_repository_variable"; repository: string; name: string }
   | { kind: "github_environment_secret" | "github_environment_variable"; repository: string; environment: string; name: string }
   | { kind: "cloudflare_worker_secret"; account_id: string; worker_name: string; environment: string; mode: "deploy" | "version"; name: string };
@@ -87,9 +91,24 @@ export function parseSecureInputRequest(value: unknown): ParsedSecureInputReques
   if (typeof t.kind !== "string") return null;
   let target: SecureInputTarget;
   if (t.kind === "task_process") {
-    if (!exact(t, ["kind", "session_id", "name"]) || typeof t.session_id !== "string" ||
-        !ID.test(t.session_id) || typeof t.name !== "string" || !KEY_NAME.test(t.name)) return null;
-    target = { kind: t.kind, session_id: t.session_id, name: t.name };
+    if (typeof t.session_id !== "string" || !ID.test(t.session_id)) return null;
+    if (exact(t, ["kind", "session_id", "name"]) && typeof t.name === "string" && KEY_NAME.test(t.name)) {
+      target = { kind: t.kind, session_id: t.session_id, name: t.name };
+    } else if (exact(t, ["kind", "session_id", "fields"]) && Array.isArray(t.fields) && t.fields.length > 0) {
+      const fields: SecureInputField[] = [];
+      const ids = new Set<string>();
+      for (const field of t.fields) {
+        if (!object(field) || !exact(field, ["id", "label", "type"]) ||
+            typeof field.id !== "string" || !KEY_NAME.test(field.id) || ids.has(field.id) ||
+            !cleanText(field.label, 256) || new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(new TextEncoder().encode(field.label)) !== field.label || (field.type !== "text" && field.type !== "password")) return null;
+        ids.add(field.id);
+        fields.push({ id: field.id, label: field.label, type: field.type });
+      }
+      target = { kind: t.kind, session_id: t.session_id, fields };
+      const minimum = JSON.stringify(Object.fromEntries(fields.map(f => [f.id, "x"])));
+      if (normalizeSecureInputValue(target, minimum) === null ||
+          !secureInputFrameFits({ request_id: t.session_id, target }, minimum)) return null;
+    } else return null;
   } else if (t.kind === "github_repository_secret" || t.kind === "github_repository_variable") {
     if (!exact(t, ["kind", "repository", "name"]) || typeof t.repository !== "string" ||
         !REPOSITORY.test(t.repository) || t.repository.includes("..") ||
@@ -121,6 +140,56 @@ export function validateSecureInputSecret(value: unknown): value is string {
   if (bytes.byteLength > MAX_SECURE_INPUT_BYTES) return false;
   try { return new TextDecoder("utf-8", { fatal: true }).decode(bytes) === value; }
   catch { return false; }
+}
+
+/** The form wire value is one compact JSON object. Reject ambiguous encodings
+ * (including duplicate keys); the submitted strings are never trimmed. */
+export function normalizeSecureInputValue(target: SecureInputTarget, value: unknown): string | null {
+  if (!validateSecureInputSecret(value)) return null;
+  if (target.kind !== "task_process" || !target.fields) return value;
+  let parsed: unknown;
+  try { parsed = JSON.parse(value); } catch { return null; }
+  if (!object(parsed) || !exact(parsed, target.fields.map(f => f.id)) ||
+      JSON.stringify(parsed) !== value ||
+      !target.fields.every(f => {
+        const value = parsed[f.id];
+        return typeof value === "string" && !!value.trim() && !value.includes("\0") &&
+          new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(new TextEncoder().encode(value)) === value;
+      })) return null;
+  const canonical = JSON.stringify(Object.fromEntries(target.fields.map(f => f.id).sort().map(id => [id, parsed[id]])));
+  return validateSecureInputSecret(canonical) ? canonical : null;
+}
+
+export function secureInputFrame(record: Pick<SecureInputRecord, "request_id" | "target"> &
+  Partial<Pick<SecureInputRecord, "provider_principal">>, secret: string): string {
+  return JSON.stringify({ kind: "secure_input", request_id: record.request_id,
+    target: record.target, provider_principal: record.provider_principal ?? null, secret });
+}
+export function secureInputFrameFits(record: Parameters<typeof secureInputFrame>[0], secret: string): boolean {
+  return new TextEncoder().encode(secureInputFrame(record, secret)).byteLength <= MAX_SECURE_INPUT_FRAME_BYTES;
+}
+
+export function secureInputOwnerChallengeBody(request: SecureInputRecord, ownerDeviceId: string, nonce: string, generation: number) {
+  return {
+    action: "secure_input", device_id: ownerDeviceId, request_id: request.request_id,
+    nonce, generation: generation, expires_at: request.expires_at, target_binding: request.target_binding,
+    purpose: request.purpose, target: request.target,
+    execution: {
+      device_id: request.execution.device_id, grant_type: request.execution.grant_type,
+      ...(request.execution.session_attempt_id ? { session_attempt_id: request.execution.session_attempt_id } : {}),
+      ...(request.execution.session_run_id ? { session_run_id: request.execution.session_run_id } : {}),
+      ...(request.execution.session_run_attempt ? { session_run_attempt: request.execution.session_run_attempt } : {}),
+      ...(request.execution.session_workflow_name ? { session_workflow_name: request.execution.session_workflow_name } : {}),
+      ...(request.execution.expires_at ? { expires_at: request.execution.expires_at } : {}),
+    },
+    ...(request.provider_principal ? { provider_principal: request.provider_principal } : {}),
+    is_production: request.is_production,
+  };
+
+}
+
+export function secureInputChallengeFits(body: ReturnType<typeof secureInputOwnerChallengeBody>): boolean {
+  return new TextEncoder().encode(JSON.stringify(body)).byteLength <= MAX_SECURE_INPUT_FRAME_BYTES;
 }
 
 export async function secureInputTargetBinding(record: Pick<SecureInputRecord,
@@ -161,6 +230,10 @@ export async function createSecureInputRecord(
     ...base, target_binding: await secureInputTargetBinding(base), state: "pending",
     created_at: now, updated_at: now, expires_at: Math.min(now + SECURE_INPUT_TTL_MS, execution.expires_at ?? Infinity),
   };
+  if (record.target.kind === "task_process" && record.target.fields &&
+      !secureInputChallengeFits(secureInputOwnerChallengeBody(record, requestId, "A".repeat(24), Number.MAX_SAFE_INTEGER))) {
+    throw new Error("secure_input_form_too_large");
+  }
   await store.transaction(async tx => {
     const rows = await tx.list<SecureInputRecord>({ prefix: "secure-input:", limit: SECURE_INPUT_MAX_RECORDS + 1 });
     if (!hasSecureInputCapacity(rows, execution.device_id)) {
@@ -225,10 +298,11 @@ export async function cancelSecureInputRecord(
   });
 }
 
-/** Atomic one-time consume. Secret bytes are deliberately not an argument. */
+/** Atomic one-time consume; validation is ephemeral, never persisted. */
 export async function consumeSecureInputRecord(
   store: SecureInputStore, requestId: string, ownerUserId: string,
   confirmation: { target_confirmed: boolean; production_authorized: boolean }, now = Date.now(),
+  validate?: (record: SecureInputRecord) => boolean,
 ): Promise<{ status: number; body: object; record?: SecureInputRecord }> {
   if (!ID.test(requestId)) return reject(400, "bad_request");
   return store.transaction(async tx => {
@@ -244,6 +318,7 @@ export async function consumeSecureInputRecord(
     const settled = await settlePending(tx, current, now);
     if (settled.state === "expired") return reject(410, "expired");
     if (settled.state === "failed") return reject(409, "target_changed");
+    if (validate && !validate(current)) return reject(400, "input_rejected");
     const consumed: SecureInputRecord = {
       ...current, state: "unknown", consumed_at: now, updated_at: now,
       ...(current.is_production ? { production_authorized_at: now } : {}),

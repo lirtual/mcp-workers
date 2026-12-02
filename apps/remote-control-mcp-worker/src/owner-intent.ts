@@ -3,7 +3,7 @@ import {
   deviceIsAuthorized, deviceStillGranted, migratePermanentGrant, permanentDeadline,
   PERMANENT_IDLE_MS, type DeviceRecord,
 } from "./session.ts";
-import { secureInputTargetBinding, validateSecureInputSecret, type SecureInputRecord } from "./secure-input.ts";
+import { secureInputTargetBinding, validateSecureInputSecret, normalizeSecureInputValue, secureInputFrameFits, secureInputOwnerChallengeBody, secureInputChallengeFits, type SecureInputRecord } from "./secure-input.ts";
 
 type Store = Pick<DurableObjectStorage, "get" | "put" | "delete" | "transaction">;
 type Action = "stop" | "resume" | "secure_input";
@@ -52,22 +52,10 @@ export async function issueOwnerIntentChallenge(store: Store, input: unknown, id
     const nonce = btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
     const rec: Challenge = { nonce, action: "secure_input", request_id: request.request_id,
       target_binding: request.target_binding, generation: gen(owner), expires_at: request.expires_at };
+    const body = secureInputOwnerChallengeBody(request, owner.device_id, nonce, rec.generation);
+    if (!secureInputChallengeFits(body)) return reject(400, "input_rejected");
     await store.put(keyFor(owner.device_id), rec);
-    return { status: 200, body: {
-      action: rec.action, device_id: owner.device_id, request_id: request.request_id,
-      nonce, generation: rec.generation, expires_at: rec.expires_at, target_binding: rec.target_binding,
-      purpose: request.purpose, target: request.target,
-      execution: {
-        device_id: request.execution.device_id, grant_type: request.execution.grant_type,
-        ...(request.execution.session_attempt_id ? { session_attempt_id: request.execution.session_attempt_id } : {}),
-        ...(request.execution.session_run_id ? { session_run_id: request.execution.session_run_id } : {}),
-        ...(request.execution.session_run_attempt ? { session_run_attempt: request.execution.session_run_attempt } : {}),
-        ...(request.execution.session_workflow_name ? { session_workflow_name: request.execution.session_workflow_name } : {}),
-        ...(request.execution.expires_at ? { expires_at: request.execution.expires_at } : {}),
-      },
-      ...(request.provider_principal ? { provider_principal: request.provider_principal } : {}),
-      is_production: request.is_production,
-    } };
+    return { status: 200, body };
   }
   if (Object.keys(p).sort().join(",") !== "action,device_id" ||
       (p.action !== "stop" && p.action !== "resume") ||
@@ -121,7 +109,7 @@ async function commitSecureInputOwnerIntent(store: Store, p: Record<string, unkn
       !await validSignature(device, { ...challenge, target_confirmed: p.target_confirmed,
         production_authorized: p.production_authorized } as Challenge, p.proof)) return reject(401, "unauthorized");
 
-  const secret = p.secret;
+  let secret = "";
   const result = await store.transaction(async tx => {
     const [current, nonce, currentRequest] = await Promise.all([
       tx.get<DeviceRecord>("device:" + device.device_id),
@@ -144,6 +132,9 @@ async function commitSecureInputOwnerIntent(store: Store, p: Record<string, unkn
     if (!deviceIsAuthorized(target, now) || targetEpoch !== currentRequest.execution.epoch) {
       return reject(409, "target_changed");
     }
+    const normalized = normalizeSecureInputValue(currentRequest.target, p.secret);
+    if (normalized === null || !secureInputFrameFits(currentRequest, normalized)) return reject(400, "input_rejected");
+    secret = normalized;
     const consumed: SecureInputRecord = {
       ...currentRequest, state: "unknown", consumed_at: now, updated_at: now,
       ...(currentRequest.is_production ? { production_authorized_at: now } : {}),

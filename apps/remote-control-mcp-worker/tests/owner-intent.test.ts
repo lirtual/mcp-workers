@@ -122,6 +122,72 @@ test('secure input Owner Intent binds the exact request and atomically consumes 
  }finally{Date.now=initial;}
 });
 
+test('signed task form refuses old scalar and invalid input without consuming challenge or request',async()=>{
+ const initial=Date.now,ownerId=randomUUID(),targetId=randomUUID(),material=newEnrollment('secure-input-owner');
+ let now=1_820_000_000_000;Date.now=()=>now;
+ try{
+  const owner={device_id:ownerId,name:'owner',revoked:false,grant_type:'permanent' as const,
+   approved_at:now,public_key:material.request.public_key,fingerprint:'o'.repeat(24),
+   last_verified_online_at:now,idle_window_ms:14*DAY};
+  const target={device_id:targetId,name:'target',revoked:false,grant_type:'permanent' as const,
+   approved_at:now,public_key:newEnrollment('secure-input-target').request.public_key,
+   fingerprint:'t'.repeat(24),last_verified_online_at:now,idle_window_ms:14*DAY};
+  const rows=new Map<string,unknown>([
+   ['device:'+ownerId,owner],['device:'+targetId,target],['session:epoch:'+targetId,'target-epoch-1'],
+  ]);
+  const storage={get:async<T>(k:string)=>rows.get(k) as T,
+   put:async(k:string,v:unknown)=>{rows.set(k,v)},delete:async(k:string)=>rows.delete(k),
+   list:async<T>({prefix,limit}:{prefix:string;limit:number})=>new Map([...rows].filter(([k])=>k.startsWith(prefix)).slice(0,limit)) as Map<string,T>};
+  const store={...storage,transaction:async<T>(fn:(tx:typeof storage)=>Promise<T>)=>fn(storage)};
+  const parsed=parseSecureInputRequest({
+   purpose:'Synthetic task form',
+   execution:{device_id:targetId},
+   target:{kind:'task_process',session_id:randomUUID(),fields:[{id:'USER',label:'账号',type:'text'},{id:'PASS',label:'密码',type:'password'}]},
+  });
+  assert.ok(parsed);
+  const record=await createSecureInputRecord(store as never,parsed,'user_owner',{
+   device_id:targetId,epoch:'target-epoch-1',grant_type:'permanent',
+  },undefined,now);
+  const challenge=await issueOwnerIntentChallenge(store as never,{
+   action:'secure_input',device_id:ownerId,request_id:record.request_id,
+  });
+  assert.equal(challenge.status,200);
+  const c=challenge.body as {nonce:string;generation:number;target_binding:string;expires_at:number};
+  assert.equal(c.expires_at,record.expires_at);
+  const proof=Buffer.from(sign(null,Buffer.from(secureInputOwnerIntentTranscript(
+   record.request_id,ownerId,c.generation,c.target_binding,c.nonce,true,true,owner.public_key,
+  )),createPrivateKey(material.privateKeyPem))).toString('base64url');
+  const input={action:'secure_input',device_id:ownerId,request_id:record.request_id,
+   nonce:c.nonce,generation:c.generation,target_confirmed:true,production_authorized:true,proof,secret:'one-time-value'};
+  const nonProductionProof=Buffer.from(sign(null,Buffer.from(secureInputOwnerIntentTranscript(
+   record.request_id,ownerId,c.generation,c.target_binding,c.nonce,true,false,owner.public_key,
+  )),createPrivateKey(material.privateKeyPem))).toString('base64url');
+  const denied=await commitOwnerIntent(store as never,{...input,production_authorized:false,proof:nonProductionProof});
+  assert.equal(denied.status,401);
+  assert.equal((rows.get('secure-input:'+record.request_id) as {state:string}).state,'pending');
+  const original=rows.get('owner:intent:nonce:'+ownerId);
+  for (const secret of ['old-scalar','{"USER":"x"}','{"PASS":"x","USER":"y","USER":"z"}']) {
+   assert.equal((await commitOwnerIntent(store as never,{...input,secret})).status,400);
+   assert.equal((rows.get('secure-input:'+record.request_id) as {state:string}).state,'pending');
+   assert.deepEqual(rows.get('owner:intent:nonce:'+ownerId),original);
+  }
+  input.secret=JSON.stringify({USER:' 中文 ',PASS:'synthetic-owner-form-1133'});
+  now+=29*60_000;
+  const committed=await commitOwnerIntent(store as never,input);
+  assert.equal(committed.status,200);
+  assert.deepEqual(committed.body,{status:'unknown',request_id:record.request_id});
+  assert.equal(committed.secureInput?.secret,JSON.stringify({PASS:'synthetic-owner-form-1133',USER:' 中文 '}));
+  const stored=rows.get('secure-input:'+record.request_id) as Record<string,unknown>;
+  assert.equal(stored.state,'unknown');
+  assert.equal(typeof stored.consumed_at,'number');
+  assert.equal(typeof stored.production_authorized_at,'number');
+  assert.equal(Object.hasOwn(stored,'secret'),false);
+  assert.equal(Object.hasOwn(stored,'secret_digest'),false);
+  assert.ok(!JSON.stringify(stored).includes('synthetic-owner-form-1133'));
+  assert.equal((await commitOwnerIntent(store as never,input)).status,401);
+ }finally{Date.now=initial;}
+});
+
 for(const invalidation of ['expired','cancelled','owner revoked','owner generation changed','target revoked','target epoch changed','superseded nonce','earlier grant expired','legacy request expired'] as const){
 test('secure input intent refuses '+invalidation+' before consuming the request',async()=>{
  const initial=Date.now,ownerId=randomUUID(),targetId=randomUUID(),material=newEnrollment('secure-input-owner');

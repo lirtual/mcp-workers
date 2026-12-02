@@ -828,7 +828,20 @@ fn ubuntu_session_idle_protocol_preserves_activity_freeze_and_attempt() {
 #[test]
 #[ignore = "requires disposable Unix runner and platform C helper"]
 fn signed_managed_secure_input_suppresses_output_and_bypasses_receipts() {
+    verify_signed_managed_secure_input(false);
+}
+#[test]
+#[ignore = "requires disposable Unix runner and platform C helper"]
+fn signed_managed_secure_input_form_delivers_complete_json_once() {
+    verify_signed_managed_secure_input(true);
+}
+fn verify_signed_managed_secure_input(form: bool) {
     const MARKER: &str = "synthetic-wss-secret-中😀-f382";
+    let secret = if form {
+        json!({"PASS":MARKER, "USER":" 中文 "}).to_string()
+    } else {
+        MARKER.into()
+    };
     const REQUEST: &str = "dededede-dede-4ede-8ede-dededededede";
     let root = tempfile::tempdir().unwrap();
     let receipt_dir = root.path().join("receipts");
@@ -845,7 +858,11 @@ fn signed_managed_secure_input_suppresses_output_and_bypasses_receipts() {
             operation(
                 "secure-wss-start",
                 "start_process",
-                json!({"command":"printf 'before'; IFS= read -r v || exit 18; test \"$v\" = \"$(printf 'synthetic-wss-%s-中😀-%s' secret f382)\" || exit 19; printf '%s' \"$v\"; printf '%s' \"$v\" >&2; exit 17","timeout_ms":0}),
+                json!({"command":if form {
+                    r#"printf before; IFS= read -r v || exit 18; expected=$(printf '{"PASS":"synthetic-wss-%s-中😀-%s","USER":" 中文 "}' secret f382); test "$v" = "$expected" || exit 19; printf '%s' "$v"; printf '%s' "$v" >&2; exit 17"#
+                } else {
+                    r#"printf 'before'; IFS= read -r v || exit 18; test "$v" = "$(printf 'synthetic-wss-%s-中😀-%s' secret f382)" || exit 19; printf '%s' "$v"; printf '%s' "$v" >&2; exit 17"#
+                },"timeout_ms":0}),
             ),
         );
         assert_eq!(started["result"]["status"], "running");
@@ -859,7 +876,11 @@ fn signed_managed_secure_input_suppresses_output_and_bypasses_receipts() {
             ),
         );
         let other_id = other["result"]["session_id"].as_str().unwrap();
-        let target = json!({"kind":"task_process","session_id":sid,"name":"FIXTURE"});
+        let target = if form {
+            json!({"kind":"task_process","session_id":sid,"fields":[{"id":"USER","label":"账号","type":"text"},{"id":"PASS","label":"密码","type":"password"}]})
+        } else {
+            json!({"kind":"task_process","session_id":sid,"name":"FIXTURE"})
+        };
         let preflight = |socket: &mut WebSocket<TcpStream>, target: Value| {
             reply(
                 socket,
@@ -892,7 +913,7 @@ fn signed_managed_secure_input_suppresses_output_and_bypasses_receipts() {
         socket
             .send(Message::Text(
                 json!({"kind":"secure_input","request_id":REQUEST,
-            "target":target,"provider_principal":null,"secret":MARKER})
+            "target":target,"provider_principal":null,"secret":secret})
                 .to_string()
                 .into(),
             ))

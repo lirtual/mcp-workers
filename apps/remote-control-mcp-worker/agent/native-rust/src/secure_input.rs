@@ -1,16 +1,27 @@
 //! Dedicated, metadata-only provider preparation and secret stdin path.
 //! Secure input never enters the generic operation/receipt executor.
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 const MAX_SECRET_BYTES: usize = 8_192;
+
+#[derive(Clone, Debug)]
+pub struct SecureInputField {
+    pub id: String,
+    pub label: String,
+}
 
 #[derive(Clone, Debug)]
 pub enum SecureInputTarget {
     TaskProcess {
         session_id: String,
         name: String,
+    },
+    TaskForm {
+        session_id: String,
+        fields: Vec<SecureInputField>,
     },
     GitHub {
         repository: String,
@@ -77,6 +88,36 @@ pub fn parse_target(value: &Value) -> Option<SecureInputTarget> {
             let name = text(value, "name")?;
             (crate::identity::valid_device_id(&session_id) && valid_key_name(&name))
                 .then_some(SecureInputTarget::TaskProcess { session_id, name })
+        }
+        "task_process" if exact(value, &["kind", "session_id", "fields"]) => {
+            let session_id = text(value, "session_id")?;
+            if !crate::identity::valid_device_id(&session_id) {
+                return None;
+            }
+            let mut fields = Vec::new();
+            let mut minimum = BTreeMap::new();
+            for field in value.get("fields")?.as_array()? {
+                if !exact(field, &["id", "label", "type"]) {
+                    return None;
+                }
+                let id = text(field, "id")?;
+                let label = text(field, "label")?;
+                if !valid_key_name(&id)
+                    || label.is_empty()
+                    || label.encode_utf16().count() > 256
+                    || label.trim_matches(form_whitespace) != label
+                    || label.chars().any(|c| c <= '\u{1f}' || c == '\u{7f}')
+                    || !matches!(field["type"].as_str(), Some("text" | "password"))
+                    || minimum.insert(id.clone(), "x").is_some()
+                {
+                    return None;
+                }
+                fields.push(SecureInputField { id, label });
+            }
+            if fields.is_empty() || serde_json::to_string(&minimum).ok()?.len() > MAX_SECRET_BYTES {
+                return None;
+            }
+            Some(SecureInputTarget::TaskForm { session_id, fields })
         }
         "github_repository_secret" | "github_repository_variable"
             if exact(value, &["kind", "repository", "name"]) =>
@@ -158,9 +199,43 @@ pub fn valid_secret(secret: &str) -> bool {
     !secret.trim().is_empty() && !secret.contains('\0') && secret.len() <= MAX_SECRET_BYTES
 }
 
+fn form_whitespace(c: char) -> bool {
+    (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
+}
+
+/// The Worker canonicalizes the object by identifier. Round-trip comparison
+/// also rejects duplicate keys and noncanonical encodings before stdin.
+pub fn valid_target_secret(target: &SecureInputTarget, secret: &str) -> bool {
+    let SecureInputTarget::TaskForm { fields, .. } = target else {
+        return valid_secret(secret);
+    };
+    if !valid_secret(secret) {
+        return false;
+    }
+    let Ok(mut values) = serde_json::from_str::<BTreeMap<String, String>>(secret) else {
+        return false;
+    };
+    let canonical = serde_json::to_string(&values).ok().map(Zeroizing::new);
+    let valid = canonical.as_ref().is_some_and(|v| v.as_str() == secret)
+        && fields.len() == values.len()
+        && fields.iter().all(|f| {
+            values.get(&f.id).is_some_and(|v| {
+                !v.trim_matches(form_whitespace).is_empty()
+                    && !v.contains('\0')
+                    && v.len() <= MAX_SECRET_BYTES
+            })
+        });
+    for value in values.values_mut() {
+        value.zeroize();
+    }
+    valid
+}
+
 fn principal_matches(target: &SecureInputTarget, principal: &Value) -> bool {
     match target {
-        SecureInputTarget::TaskProcess { .. } => principal.is_null(),
+        SecureInputTarget::TaskProcess { .. } | SecureInputTarget::TaskForm { .. } => {
+            principal.is_null()
+        }
         SecureInputTarget::GitHub { repository, .. } => {
             exact(
                 principal,
@@ -531,7 +606,9 @@ fn provider_principal(
         Ok(result)
     };
     match target {
-        SecureInputTarget::TaskProcess { .. } => Ok(Value::Null),
+        SecureInputTarget::TaskProcess { .. } | SecureInputTarget::TaskForm { .. } => {
+            Ok(Value::Null)
+        }
         SecureInputTarget::GitHub {
             repository,
             environment,
@@ -672,7 +749,7 @@ pub fn execute(
             .last()
             .is_some_and(|c| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'),
         SecureInputTarget::GitHub { .. } => secret.ends_with(['\r', '\n']),
-        SecureInputTarget::TaskProcess { .. } => false,
+        SecureInputTarget::TaskProcess { .. } | SecureInputTarget::TaskForm { .. } => false,
     };
     if !valid_secret(&secret) || lossy_provider_input {
         secret.zeroize();
@@ -751,7 +828,7 @@ pub fn execute(
             };
             ("cloudflare", args, Some(account_id.as_str()))
         }
-        SecureInputTarget::TaskProcess { .. } => {
+        SecureInputTarget::TaskProcess { .. } | SecureInputTarget::TaskForm { .. } => {
             secret.zeroize();
             return ProviderOutcome {
                 status: "failed",
@@ -854,7 +931,10 @@ pub fn parse_command(frame: &str) -> Result<Option<SecureInputCommand>, InvalidS
             let target = parse_target(object.get("target").ok_or(())?).ok_or(())?;
             let principal = object.get("provider_principal").ok_or(())?.clone();
             let secret = object.get("secret").and_then(Value::as_str).ok_or(())?;
-            if !crate::identity::valid_device_id(id) || !valid_secret(secret) {
+            if !crate::identity::valid_device_id(id)
+                || !valid_target_secret(&target, secret)
+                || (matches!(target, SecureInputTarget::TaskForm { .. }) && !principal.is_null())
+            {
                 return Err(().into());
             }
             Ok(Some(SecureInputCommand::Submit {
@@ -901,5 +981,43 @@ mod protocol_tests {
             .unwrap()
             .is_none());
         assert!(parse_command(r#"{"kind":"secure_input","request_id":"bad"}"#).is_err());
+    }
+}
+
+#[cfg(test)]
+mod form_tests {
+    use super::*;
+    #[test]
+    fn form_requires_exact_complete_canonical_json() {
+        let id = "dededede-dede-4ede-8ede-dededededede";
+        let target = json!({"kind":"task_process","session_id":id,"fields":[
+            {"id":"USER","label":"账号","type":"text"},
+            {"id":"PASS","label":"密码","type":"password"}
+        ]});
+        let parsed = parse_target(&target).unwrap();
+        assert!(valid_target_secret(
+            &parsed,
+            &json!({"USER":" 中文 ","PASS":"a\"\\\n"}).to_string()
+        ));
+        for bad in [
+            "old scalar",
+            r#"{"PASS":"x"}"#,
+            r#"{"PASS":42,"USER":"x"}"#,
+            r#"{"PASS":"x","USER":" "}"#,
+            r#"{"PASS":"x","USER":"x","USER":"y"}"#,
+            r#"{"PASS":"x","USER":"x","EXTRA":"z"}"#,
+            r#"{"PASS":"x","USER":"\u0000"}"#,
+        ] {
+            let frame = json!({"kind":"secure_input","request_id":id,"target":target,
+                "provider_principal":null,"secret":bad})
+            .to_string();
+            assert!(parse_command(&frame).is_err());
+        }
+        let mut duplicate = target.clone();
+        duplicate["fields"][1]["id"] = json!("USER");
+        assert!(parse_target(&duplicate).is_none());
+        let mut both = target.clone();
+        both["name"] = json!("OLD");
+        assert!(parse_target(&both).is_none());
     }
 }

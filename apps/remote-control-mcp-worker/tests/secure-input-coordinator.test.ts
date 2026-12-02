@@ -102,7 +102,7 @@ test("secure task input requires the same live Workflow physical Attempt at crea
     body: JSON.stringify({ owner_user_id: "user_owner", ...data }),
   }));
   const request = { purpose: "Synthetic task input", execution: { device_id: id }, is_production: false,
-    target: { kind: "task_process", session_id: randomUUID(), name: "SYNTHETIC_MARKER" } };
+    target: { kind: "task_process", session_id: randomUUID(), name: "SYNTHETIC_MARKER" } as Record<string, unknown> };
   const create = async () => {
     const pending = post("request", { request });
     await new Promise(resolve => setImmediate(resolve));
@@ -157,6 +157,25 @@ test("secure task input requires the same live Workflow physical Attempt at crea
   assert.equal((await submit(requestId)).status, 409);
   assert.equal(dispatchCount(), 1, "consumed request cannot send twice");
 
+  const scalarTarget = request.target;
+  request.target = { kind: "task_process", session_id: randomUUID(), fields: [
+    { id: "USER", label: "账号", type: "text" }, { id: "PASS", label: "密码", type: "password" },
+  ] };
+  const formId = await create();
+  const formSubmit = (secret: string) => post("submit", { request_id: formId, secret, target_confirmed: true, production_authorized: false });
+  assert.equal((await formSubmit("old-scalar")).status, 400);
+  assert.equal((await formSubmit('{"USER":"x"}')).status, 400);
+  assert.equal(dispatchCount(), 1);
+  assert.equal((rows.get("secure-input:" + formId) as {state:string}).state, "pending");
+  const formSecret = JSON.stringify({USER:" synthetic-user ",PASS:"synthetic-密码"});
+  assert.equal((await formSubmit(formSecret)).status, 200);
+  assert.equal(dispatchCount(), 2);
+  assert.equal(JSON.parse(sent.at(-1)!).secret, JSON.stringify({PASS:"synthetic-密码",USER:" synthetic-user "}));
+  assert.equal((await formSubmit(formSecret)).status, 409);
+  assert.equal(dispatchCount(), 2);
+  assert.ok(!JSON.stringify([...rows]).includes("synthetic-密码"));
+  request.target = scalarTarget;
+
   const viewedStale = await create();
   const submittedStale = await create();
   rows.set("session:epoch:" + id, "replacement-epoch");
@@ -172,5 +191,5 @@ test("secure task input requires the same live Workflow physical Attempt at crea
   assert.equal(rejectedState.error_code, "target_changed");
   assert.equal(rejectedState.consumed_at, undefined);
   assert.equal((await submit(viewedStale)).status, 409);
-  assert.equal(dispatchCount(), 1, "a replaced connection cannot consume or dispatch stale requests");
+  assert.equal(dispatchCount(), 2, "a replaced connection cannot consume or dispatch stale requests");
 });

@@ -67,11 +67,13 @@ async function secureInputPageFixture(
   assert.ok(source);
   type Handler = (event: { preventDefault(): void }) => Promise<void>;
   type Element = { hidden: boolean; disabled: boolean; checked: boolean; value: string;
-    textContent: string; addEventListener(type: string, handler: Handler): void };
+    textContent: string; id?: string; type?: string; htmlFor?: string; required?: boolean;
+    replaceChildren(): void; append(...children: Element[]): void; addEventListener(type: string, handler: Handler): void };
   const handlers = new Map<string, Handler>(), elements = new Map<string, Element>();
   const element = (id: string) => {
     if (!elements.has(id)) elements.set(id, {
       hidden: new RegExp('<[^>]+id="' + id + '"[^>]*\\bhidden\\b').test(html), disabled: id === "submit", checked: false, value: "", textContent: "",
+      replaceChildren() {}, append(...children) { for (const child of children) if (child.id) elements.set(child.id, child); },
       addEventListener(type, handler) {
           handlers.set(id + ":" + type, handler);
           if (id === "clerk-sdk" && type === "error" && auth === "missing") queueMicrotask(() => handler({ preventDefault() {} }));
@@ -111,12 +113,12 @@ async function secureInputPageFixture(
     device_id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", grant_type: "permanent",
   };
   runInNewContext(source, {
-    document: { getElementById: element, addEventListener: (type: string, handler: Handler) => handlers.set("document:" + type, handler) },
+    document: { getElementById: element, createElement: () => ({ value: "", textContent: "", disabled: false }), addEventListener: (type: string, handler: Handler) => handlers.set("document:" + type, handler) },
     Date: class extends Date { static override now() { return now; } },
     setTimeout: (callback: () => void, delay: number) => { const id = ++nextTimer; timers.set(id, { at: now + delay, callback }); return id; },
     clearTimeout: (id: number) => timers.delete(id),
     location: { href: origin + "/secure-input/" + id + "?untrusted=1#fragment" },
-    window: { Clerk: clerk }, AbortController,
+    window: { Clerk: clerk }, AbortController, TextEncoder,
     CSS: { supports: (property: string, value: string) =>
       property === "-webkit-text-security" && value === "disc" && options.hiddenInputSupported !== false },
     fetch: async (url: string, init: RequestInit) => {
@@ -610,4 +612,30 @@ test("a token resolving after the request expires cannot send the secret even be
   assert.deepEqual(f.actions, ["details"]);
   assert.equal(f.element("secret").value, "");
   assert.equal(f.element("submit").disabled, true);
+});
+
+test("dynamic form renders native input types and submits complete values once", async () => {
+  const f = await secureInputPageFixture({ kind: "task_process", session_id: randomUUID(), fields: [
+    { id: "USER", label: "账号", type: "text" },
+    { id: "PASS", label: "密码", type: "password" },
+  ] }, "signed-in", { hiddenInputSupported: false, submitState: "succeeded" });
+  assert.equal(f.element("single-value").hidden, true);
+  assert.equal(f.element("field-USER").type, "text");
+  assert.equal(f.element("field-PASS").type, "password");
+  f.element("field-USER").value = " 中文 ";
+  await f.invoke("secure-form", "submit");
+  assert.equal(f.counts().submissions, 0);
+  f.element("field-PASS").value = "p".repeat(8192);
+  await f.invoke("secure-form", "submit");
+  assert.equal(f.counts().submissions, 0);
+  const pass = ' x"中 ' + String.fromCharCode(92);
+  f.element("field-PASS").value = pass;
+  await f.invoke("secure-form", "submit");
+  assert.equal(f.counts().submissions, 1);
+  assert.deepEqual(JSON.parse((f.bodies.find(b => typeof b === "object" && b !== null && "secret" in b) as {secret:string}).secret),
+    { USER: " 中文 ", PASS: pass });
+  assert.equal(f.element("field-USER").value, "");
+  assert.equal(f.element("field-PASS").value, "");
+  await f.invoke("secure-form", "submit");
+  assert.equal(f.counts().submissions, 1);
 });
