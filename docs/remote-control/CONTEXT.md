@@ -58,7 +58,10 @@ The executable implementation, tests, [Agent skill](../../apps/remote-control-mc
 
 - Shared browser Profile (#1119): Chrome GUI defaults to its independent Profile
   and can coexist with Ubuntu. Explicit shared Chrome alternates the fixed
-  Ubuntu encrypted Cache; only one Chrome Session across both modes. Check the selected
+  Ubuntu encrypted Cache using the generic shared Session singleton, separate
+  from the ordinary Chrome singleton. Both count toward the existing four-slot
+  quota. Ordinary Chrome can run concurrently with shared Chrome; Ubuntu and
+  shared Chrome cannot. Check the selected
   executable against the recovered Profile version before starting it. Normal
   GUI finish stops ingress, closes Chrome, confirms container exit, then saves.
   Keep the existing Browser handoff implementation until the replacement is

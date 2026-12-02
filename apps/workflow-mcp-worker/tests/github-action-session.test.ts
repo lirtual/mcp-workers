@@ -1537,11 +1537,11 @@ test('Workflow admission only permits opted-in Session duration override within 
  }finally{f.db.close();}
 });
 
-test('independent Chrome and Ubuntu coexist; shared Chrome conflicts with either holder',async()=>{
+test('ordinary Chrome coexists with shared Chrome or Ubuntu; shared Profile remains exclusive',async()=>{
  for(const [first,second,allowed] of [
    ['ubuntu','independent',true],['independent','ubuntu',true],
    ['ubuntu','shared',false],['shared','ubuntu',false],
-   ['independent','shared',false],['shared','independent',false],
+   ['independent','shared',true],['shared','independent',true],
    ['shared','shared',false],['independent','independent',false],
  ] as const){
   const f=fixture();
@@ -1556,6 +1556,8 @@ test('independent Chrome and Ubuntu coexist; shared Chrome conflicts with either
    }
    select(first,1);
    assert.equal(await reservePublishedSessionSlot(f.adapter,run(1),'launch'),'reserved');
+   assert.equal(f.db.prepare('SELECT fixed_key FROM session_executions WHERE run_id=?').get(run(1))?.fixed_key,
+    first==='shared'?'session:shared':first==='ubuntu'?'123:.github/workflows/ubuntu.yml':'123:.github/workflows/chrome.yml');
    select(second,2);
    f.claim(1,'claimed',true);
    if(allowed){
@@ -1609,4 +1611,58 @@ test('published Chrome mode override rejects unbound or invalid input before dur
   f.db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify(current),'v');
   await assert.rejects(()=>service.start('wf',{profile_mode:'shared'}),/session_profile_override_not_enabled/);
  }finally{f.db.close();}
+});
+
+function selectSession(f:ReturnType<typeof fixture>,index:number,path:string,mode?:string,repositoryId=123){
+ const reviewed={...action,repositoryId,workflowPath:'.github/workflows/'+path+'.yml'};
+ const inputs=mode===undefined?{}:{profile_mode:mode};
+ const current={...plan,github_action_approvals:[reviewed],steps:[{...plan.steps[0],
+  with:{...plan.steps[0].with,action:{...plan.steps[0].with.action,...reviewed,inputs}}}]};
+ freezePlan(f,index,current);
+}
+test('shared singleton identity is global, not derived from Chrome path or repository',async()=>{
+ const f=fixture();
+ try{
+  selectSession(f,1,'chrome','shared',123);
+  selectSession(f,2,'chrome','shared',456);
+  assert.equal(await reservePublishedSessionSlot(f.adapter,run(1),'launch'),'reserved');
+  assert.equal(f.db.prepare('SELECT fixed_key FROM session_executions WHERE run_id=?').get(run(1))?.fixed_key,'session:shared');
+  assert.equal(await reservePublishedSessionSlot(f.adapter,run(2),'launch'),'fixed_conflict');
+  // The existing unique index protects the same generic identity regardless
+  // of which future reviewed consumer produced it.
+  assert.throws(()=>f.db.prepare("INSERT INTO session_executions(run_id,step_id,slot,fixed_key,state,created_at,updated_at) VALUES(?,'launch',2,'session:shared','ready',1,1)").run(run(3)));
+  f.claim(1,'claimed',true);
+  assert.equal(await releaseVerifiedSessionSlot(f.adapter,run(1),'launch'),'held');
+  f.db.prepare("UPDATE step_attempts SET state='succeeded' WHERE run_id=?").run(run(1));
+  assert.equal(await releaseVerifiedSessionSlot(f.adapter,run(1),'launch'),'released');
+  assert.equal(await reservePublishedSessionSlot(f.adapter,run(2),'launch'),'reserved');
+ }finally{f.db.close();}
+});
+test('shared identity occupies one of the existing four slots, without reserving a fifth',async()=>{
+ for(const sharedFirst of [true,false]){
+  const f=fixture();
+  try{
+   const modes=sharedFirst?[['chrome','shared'],['chrome','independent'],['windows'],['code-server'],['openlist']]:
+    [['chrome','independent'],['windows'],['code-server'],['openlist'],['chrome','shared']];
+   for(const [i,[path,mode]] of modes.entries()){
+    selectSession(f,i+1,path,mode);
+    assert.equal(await reservePublishedSessionSlot(f.adapter,run(i+1),'launch'),i===4?'full':'reserved');
+   }
+   assert.equal(f.db.prepare("SELECT count(*) AS n FROM session_executions WHERE state!='terminated'").get()?.n,4);
+   f.claim(1,'succeeded',true);
+   assert.equal(await releaseVerifiedSessionSlot(f.adapter,run(1),'launch'),'released');
+   assert.equal(await reservePublishedSessionSlot(f.adapter,run(5),'launch'),'reserved');
+  }finally{f.db.close();}
+ }
+});
+test('former per-Chrome shared identity fences resource and shared admission, not ordinary Chrome',async()=>{
+ for(const [path,mode,expected] of [['ubuntu',undefined,'fixed_conflict'],['chrome','shared','fixed_conflict'],['chrome','independent','reserved']] as const){
+  const f=fixture();
+  try{
+   selectSession(f,1,'chrome','shared');
+   f.db.prepare("INSERT INTO session_executions(run_id,step_id,slot,fixed_key,state,created_at,updated_at) VALUES(?,'launch',1,'123:.github/workflows/chrome.yml:shared','uncertain',1,1)").run(run(1));
+   selectSession(f,2,path,mode);
+   assert.equal(await reservePublishedSessionSlot(f.adapter,run(2),'launch'),expected);
+  }finally{f.db.close();}
+ }
 });
