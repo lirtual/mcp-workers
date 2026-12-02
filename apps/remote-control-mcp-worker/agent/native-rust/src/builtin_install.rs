@@ -1534,6 +1534,13 @@ fn browser_launch_args(
         private_directory(&profile)?;
         #[cfg(target_os = "linux")]
         if config.session_browser_root.is_some() {
+            if !config.browser.is_some_and(|browser| {
+                crate::session_browser::compatible_profile(&profile, &browser.executable)
+            }) {
+                return Err(InstallError::ManagedBrowser(
+                    "cached Chrome version newer or unknown",
+                ));
+            }
             crate::session_browser::invalidate(&profile).map_err(|_| InstallError::State)?;
             args.push("--chromeArg=--remote-debugging-port=0".into());
             args.push("--chromeArg=--remote-debugging-address=127.0.0.1".into());

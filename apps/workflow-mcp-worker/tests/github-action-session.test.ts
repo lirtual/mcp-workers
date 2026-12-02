@@ -97,7 +97,7 @@ test('five approved Session types are individually singleton under the existing 
     .run(JSON.stringify(current),'v');
    assert.equal(await reservePublishedSessionSlot(f.adapter,run(1),'launch'),'reserved',name);
    assert.equal(f.db.prepare('SELECT fixed_key FROM session_executions').get()?.fixed_key,
-    '123:.github/workflows/'+name+'.yml',name);
+    '123:.github/workflows/'+(name==='chrome'?'ubuntu':name)+'.yml',name);
    assert.equal(await reservePublishedSessionSlot(f.adapter,run(2),'launch'),'fixed_conflict',name);
    assert.equal(await reservePublishedSessionSlot(f.adapter,run(1),'launch'),'existing',name);
    f.claim(1,'claimed',true);
@@ -140,13 +140,19 @@ test('different singleton types coexist up to the unchanged global four-slot quo
    f.db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?')
     .run(JSON.stringify(current),'v');
    assert.equal(await reservePublishedSessionSlot(f.adapter,run(i+1),'launch'),
-    i===4?'full':'reserved',name);
+    i===2?'fixed_conflict':'reserved',name);
   }
   assert.equal(f.db.prepare("SELECT count(*) AS count FROM session_executions WHERE state!='terminated'")
    .get()?.count,4);
+  const custom={...action,workflowPath:'.github/workflows/custom-fixed.yml'};
+  const current={...plan,github_action_approvals:[custom],steps:[{...plan.steps[0],
+   with:{...plan.steps[0].with,action:{...plan.steps[0].with.action,...custom,
+    inputs:{duration_minutes:5,session_mode:'fixed'}}}}]};
+  f.db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify(current),'v');
+  assert.equal(await reservePublishedSessionSlot(f.adapter,run(6),'launch'),'full');
   f.claim(1,'succeeded',true);
   assert.equal(await releaseVerifiedSessionSlot(f.adapter,run(1),'launch'),'released');
-  assert.equal(await reservePublishedSessionSlot(f.adapter,run(5),'launch'),'reserved');
+  assert.equal(await reservePublishedSessionSlot(f.adapter,run(6),'launch'),'reserved');
  }finally{f.db.close();}
 });
 
@@ -1531,4 +1537,31 @@ test('Workflow admission only permits opted-in Session duration override within 
   await assert.rejects(()=>service.start('wf',{duration_minutes:10}),
    /session_duration_override_not_enabled/);
  }finally{f.db.close();}
+});
+
+test('Ubuntu and Chrome share one physical writer; old Chrome holders remain fenced until terminal',async()=>{
+ for(const legacy of [false,true]) for(const first of ['ubuntu','chrome']){
+  const f=fixture();
+  try{
+   function select(name:string){
+    const reviewed={...action,workflowPath:'.github/workflows/'+name+'.yml'};
+    const current={...plan,github_action_approvals:[reviewed],steps:[{...plan.steps[0],
+     with:{...plan.steps[0].with,action:{...plan.steps[0].with.action,...reviewed}}}]};
+    f.db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify(current),'v');
+   }
+   select(first);
+   assert.equal(await reservePublishedSessionSlot(f.adapter,run(1),'launch'),'reserved');
+   if(legacy && first==='chrome') f.db.prepare("UPDATE session_executions SET fixed_key='123:.github/workflows/chrome.yml'").run();
+   select(first==='chrome'?'ubuntu':'chrome');
+   f.claim(1,'claimed',true);
+   for(const state of ['ready','stopping','uncertain']){
+    f.db.prepare('UPDATE session_executions SET state=?').run(state);
+    assert.equal(await reservePublishedSessionSlot(f.adapter,run(2),'launch'),'fixed_conflict');
+   }
+   assert.equal(await releaseVerifiedSessionSlot(f.adapter,run(1),'launch'),'held');
+   f.db.prepare("UPDATE step_attempts SET state='succeeded' WHERE run_id=?").run(run(1));
+   assert.equal(await releaseVerifiedSessionSlot(f.adapter,run(1),'launch'),'released');
+   assert.equal(await reservePublishedSessionSlot(f.adapter,run(2),'launch'),'reserved');
+  }finally{f.db.close();}
+ }
 });
