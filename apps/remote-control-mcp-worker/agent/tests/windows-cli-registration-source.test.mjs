@@ -62,8 +62,8 @@ test("user PATH changes preserve original values and cleanup requires recorded o
   assert.ok(ownedCommit >= 0 && ownedCommit < collisionCheck,
     "a confirmed PATH write must reach owned state before a command collision can return");
   const integration=file("tests/windows-owner-cli.integration.ps1");
-  assert.match(integration,/\\$ownedBeforeRemoval = Invoke-Registration 'Register'[\\s\\S]*Set-CurrentUserPath \\$baselinePath[\\s\\S]*\\$firstAfterRemoval = Invoke-Registration 'Register'/);
-  assert.match(integration,/\\$record\\.path_registration -cne 'owned'[\\s\\S]*command collision left PATH ownership pending or unowned/);
+  assert.match(integration,/\$ownedBeforeRemoval = Invoke-Registration 'Register'[\s\S]*Set-CurrentUserPath \$baselinePath[\s\S]*\$firstAfterRemoval = Invoke-Registration 'Register'/);
+  assert.match(integration,/\$record\.path_registration -cne 'owned'[\s\S]*command collision left PATH ownership pending or unowned/);
   assert.ok(ownerTask.includes("& $ownerCli -Action Remove"));
   assert.ok(ownerTask.includes("$ownerCliModuleBase64 -and $ownerCliModuleBase64.Length -ge 100"));
   assert.ok(ownerTask.includes('Owner Task was removed, but RCA CLI/PATH cleanup needs recovery'));
