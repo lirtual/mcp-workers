@@ -1,5 +1,5 @@
-Warning: truncated output (original token count: 16034)
-Total output lines: 1213
+Warning: truncated output (original token count: 16070)
+Total output lines: 1215
 
 # Windows native Remote Control user task; only interactive user logon.
 # Does not create an elevated service, use a password or touch cloud grants.
@@ -227,6 +227,8 @@ function Invoke-AgentUpgradeFreeze([string]$keyPath,[string]$action,[bool]$allow
 }
 
 function Assert-PrivateVersion([string]$directory) {
+  # The programs root is the protected ACL anchor. The version directory may
+  # inherit its effective Owner/SYSTEM-only rules from that root.
   foreach ($folder in @($root, $directory)) {
     $isProgramsRoot = [string]::Equals($folder,$root,[StringComparison]::OrdinalIgnoreCase)
     $item = Get-Item -LiteralPath $folder -Force
@@ -426,7 +428,161 @@ function Get-NativeAutomaticResult {
       $result.installed_version -isnot [string] -or $result.installed_version -cnotmatch $stable -or
       ($result.updated_at_unix_ms -isnot [long] -and $result.updated_at_unix_ms -isnot [int]) -or
       $result.updated_at_unix_ms -lt 0 -or $result.updated_at_unix_ms -gt 9007199254740991 -or
-     …4034 tokens truncated…        }
+      $result.status -isnot [string] -or $result.status -cnotin @('success','failed_recovered','waiting_idle') -or
+      (($result.status -ceq 'success') -ne ($result.installed_version -ceq $result.target_version))) {
+    throw 'Untrusted automatic update result'
+  }
+  if ($result.device_id -ceq (Get-Content -LiteralPath ($identityFile + '.device-id') -Raw).Trim()) { return $result }
+}
+function Write-NativeAutomaticResult($record,[string]$status) {
+  Assert-UpgradeIdentity $record
+  $prior = Get-NativeAutomaticResult
+  if (-not (Test-AutomaticResultTransition $prior $record.target $status)) { return }
+  $result = @{
+    device_id=(Get-Content -LiteralPath ($identityFile + '.device-id') -Raw).Trim()
+    operation_id=$AutomaticOperation
+    target_version=$record.target
+    installed_version=$(if ($status -ceq 'success') { $record.target } else { $record.original })
+    status=$status
+    updated_at_unix_ms=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+  }
+  $file = $identityFile + '.native-upgrade-result'
+  $stage = Join-Path $identityRoot ('.auto-result-' + [guid]::NewGuid().ToString('N'))
+  try {
+    $bytes = [Text.Encoding]::UTF8.GetBytes(($result | ConvertTo-Json -Compress))
+    $stream = [IO.File]::Open($stage,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+    try { $stream.Write($bytes,0,$bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }
+    if (Test-Path -LiteralPath $file) { [IO.File]::Replace($stage,$file,[NullString]::Value) }
+    else { [IO.File]::Move($stage,$file) }
+    Check-UpgradeStore
+  } finally { if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage } }
+}
+# Keep failure evidence outside the six-field automatic result: the recovered
+# old Agent must still understand that result. Never retain arbitrary exception
+# text, command lines or credentials. Diagnostics cannot gate recovery.
+function Write-NativeUpgradeDiagnostic($record,[string]$stage,$failure) {
+  Check-UpgradeStore
+  $file = Join-Path $identityRoot 'windows-upgrade-diagnostic.json'
+  if (Test-Path -LiteralPath $file) {
+    $item = Get-Item -LiteralPath $file -Force -ErrorAction Stop
+    if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+      throw 'Unsafe upgrade diagnostic path'
+    }
+  }
+  $result = [ordered]@{
+    operation_id=$(if ($Automatic) { $AutomaticOperation } else { $null })
+    original_version=$record.original
+    target_version=$record.target
+    stage=$stage
+    error_code=[int]$failure.Exception.HResult
+    updated_at_unix_ms=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+  }
+  $temp = Join-Path $identityRoot ('.upgrade-diagnostic-' + [guid]::NewGuid().ToString('N'))
+  try {
+    $bytes = [Text.Encoding]::UTF8.GetBytes(($result | ConvertTo-Json -Compress))
+    $stream = [IO.File]::Open($temp,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+    try { $stream.Write($bytes,0,$bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }
+    if (Test-Path -LiteralPath $file) { [IO.File]::Replace($temp,$file,[NullString]::Value) }
+    else { [IO.File]::Move($temp,$file) }
+  } finally { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -ErrorAction SilentlyContinue } }
+}
+function Assert-AutomaticEligibility($program,$expectedAction,[string]$target='') {
+  Check-UpgradeStore
+  if ($program.Tag -cnotmatch '^v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$') {
+    throw 'Automatic update requires Stable'
+  }
+  foreach ($suffix in @('.owner-stopped','.activation-pending','.device-id.pending')) {
+    if (Test-Path -LiteralPath ($identityFile + $suffix)) { throw 'Automatic update blocked by lifecycle state' }
+  }
+  $current = Read-OwnedTask
+  if ($current.State -ne 'Running' -or -not (Test-SameAction $current.Actions[0] $expectedAction)) {
+    throw 'A…2070 tokens truncated…dAgent $original $oldAction $false $true $managementCaller) -ceq 'busy') {
+      $deferred = $true
+      throw 'Agent busy; no switch attempted'
+    }
+    $frozen = $true
+    Assert-UpgradeIdentity $record
+    if ($Automatic) {
+      # Serialize the final consent observation with the existing policy lock.
+      # OFF can proceed after the switch has been admitted, not before it.
+      $modeGuard = [IO.File]::Open(($identityFile + '.install-mode'),
+        [IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::Read)
+      try {
+        Assert-AutomaticEligibility $original $oldAction $newVersion
+        Invoke-AgentUpgradeFreeze $identityFile 'verify-frozen'
+        Assert-UpgradeIdentity $record
+        $switchStarted = $true
+        $stage = 'stop original'
+        Stop-ScheduledTask -TaskName $name -ErrorAction Stop
+      } finally { $modeGuard.Dispose() }
+    } else {
+      $switchStarted = $true
+      $stage = 'stop original'
+      Stop-ScheduledTask -TaskName $name -ErrorAction Stop
+    }
+    $stage = 'wait original exit'
+    Wait-VersionExited $original $managementCaller
+    $stage = 'verify target upgrade state'
+    Assert-UpgradeState $target $record
+    $stage = 'verify stopped task'
+    $observed = Read-OwnedTask
+    if ($observed.State -eq 'Running' -or -not (Test-SameAction $observed.Actions[0] $oldAction)) {
+      throw 'Original Task changed after stop'
+    }
+    $stage = 'switch task'
+    Set-ScheduledTask -TaskName $name -Action $newAction -ErrorAction Stop | Out-Null
+    $observed = Read-OwnedTask
+    if (-not (Test-SameAction $observed.Actions[0] $newAction)) { throw 'New Task action not persisted' }
+    $stage = 'verify pre-start state'
+    Wait-VersionExited $original $managementCaller
+    Assert-UpgradeIdentity $record
+    $stage = 'start target'
+    Start-ScheduledTask -TaskName $name -ErrorAction Stop
+    $stage = 'signed WSS'
+    $deadline = [Diagnostics.Stopwatch]::StartNew()
+    $confirmed = $false
+    while ($deadline.Elapsed.TotalSeconds -lt 90) {
+      try { $confirmed = Confirm-NativeActivation $newVersion $generationValue } catch { $confirmed = $false }
+      if ($confirmed) { break }
+      Start-Sleep -Milliseconds 500
+    }
+    if (-not $confirmed) { throw 'New Rust signed WSS not confirmed' }
+    $stage = 'verify activated target'
+    if ($Automatic) { Invoke-AgentUpgradeFreeze $identityFile 'verify-online' }
+    $observed = Read-OwnedTask
+    if ($observed.State -ne 'Running' -or -not (Test-SameAction $observed.Actions[0] $newAction)) {
+      throw 'Task changed after activation observation'
+    }
+    Wait-VersionExited $original $managementCaller
+    Assert-UpgradeIdentity $record
+    $complete = $true
+  } catch {
+    Write-Verbose ('Native upgrade failure at ' + $stage + ': ' + $_.Exception.Message)
+    if (-not $deferred) {
+      try { Write-NativeUpgradeDiagnostic $record $stage $_ } catch { Write-Verbose 'Upgrade diagnostic unavailable' }
+    }
+    # A lost freeze response is uncertain. Preserve the journal rather than
+    # changing the task or releasing somebody else's possible freeze.
+    if ($frozen) {
+      try {
+        if (-not $switchStarted) {
+          Assert-UpgradeIdentity $record
+          $current = Read-OwnedTask
+          if ($current.State -ne 'Running' -or -not (Test-SameAction $current.Actions[0] $oldAction)) {
+            throw 'Original Task changed before release'
+          }
+          Invoke-AgentUpgradeFreeze $identityFile 'release'
+          $deferred = $true
+        } else {
+          Restore-NativeOriginal $record $original $target $oldAction $newAction $managementCaller
+          if ($Automatic) {
+            $deadline = [Diagnostics.Stopwatch]::StartNew()
+            $confirmed = $false
+            while ($deadline.Elapsed.TotalSeconds -lt 90) {
+              try { $confirmed = Confirm-NativeActivation $oldVersion $launch.Generation } catch { $confirmed = $false }
+              if ($confirmed) { break }
+              Start-Sleep -Milliseconds 500
+            }
             if (-not $confirmed) { throw 'Previous signed WSS not confirmed' }
             Invoke-AgentUpgradeFreeze $identityFile 'verify-online'
           }
