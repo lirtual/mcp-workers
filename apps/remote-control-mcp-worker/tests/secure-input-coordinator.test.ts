@@ -75,9 +75,12 @@ test("secure task input requires the same live Workflow physical Attempt at crea
   let currentDecision: unknown = decision;
   let authorizationCalls = 0;
   const sent: string[] = [];
+  const connectedAt = Date.now();
+  let metadataReported = false;
   const socket = {
     readyState: WebSocket.OPEN,
-    deserializeAttachment: () => ({ device_id: id, epoch }),
+    deserializeAttachment: () => ({ device_id: id, epoch, connected_at: connectedAt,
+      device_info_reported: metadataReported }),
     send(value: string) { sent.push(value); },
   } as unknown as WebSocket;
   const base = {
@@ -161,6 +164,36 @@ test("secure task input requires the same live Workflow physical Attempt at crea
   request.target = { kind: "task_process", session_id: randomUUID(), fields: [
     { id: "USER", label: "账号", type: "text" }, { id: "PASS", label: "密码", type: "password" },
   ] };
+  const previousFrames = sent.length;
+  const previousRecords = [...rows.keys()].filter(key => key.startsWith("secure-input:")).length;
+  const report = (version: string | undefined, reported: boolean, recordedAt: number) => {
+    metadataReported = reported;
+    rows.set("device:" + id, { ...(rows.get("device:" + id) as object), last_connected_at: recordedAt,
+      device_info: { hostname: "fixture", os: "linux", os_version: "fixture", arch: "x64",
+        environment: "native", ...(version !== undefined ? { agent_version: version } : {}) } });
+  };
+  for (const [version, reported, recordedAt] of [
+    ["v0.1.80", true, connectedAt],
+    ["v0.1.81", false, connectedAt],
+    ["v0.1.81", true, connectedAt - 1],
+    [undefined, true, connectedAt],
+    ["v0.1.81-candidate", true, connectedAt],
+  ] as const) {
+    report(version, reported, recordedAt);
+    const rejected = await post("request", { request });
+    assert.equal(rejected.status, 409);
+    assert.deepEqual(await rejected.json(), { error: "agent_upgrade_required" });
+    assert.equal(sent.length, previousFrames, "unsupported form must never reach the socket");
+    assert.equal([...rows.keys()].filter(key => key.startsWith("secure-input:")).length, previousRecords,
+      "unsupported form must not create a request");
+  }
+  report("v0.1.80", true, connectedAt);
+  const formTarget = request.target;
+  request.target = scalarTarget;
+  const legacyScalar = await create();
+  assert.equal((await post("cancel", { request_id: legacyScalar })).status, 200);
+  request.target = formTarget;
+  report("v0.1.81", true, connectedAt);
   const formId = await create();
   const formSubmit = (secret: string) => post("submit", { request_id: formId, secret, target_confirmed: true, production_authorized: false });
   assert.equal((await formSubmit("old-scalar")).status, 400);
