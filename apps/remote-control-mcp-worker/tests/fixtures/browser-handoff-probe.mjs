@@ -2,17 +2,48 @@
 // Only Clerk and Workflow authority are synthetic. No production endpoint.
 import assert from "node:assert/strict";
 import {generateKeyPairSync,randomBytes,randomUUID,sign} from "node:crypto";
-import {mkdtempSync,writeFileSync,rmSync} from "node:fs";
-import {spawn} from "node:child_process";
+import {mkdtempSync,writeFileSync,rmSync,existsSync,copyFileSync,statSync,readFileSync} from "node:fs";
+import {spawn,execFileSync} from "node:child_process";
 import {createServer} from "node:http";
 import {dirname,resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 assert.equal(process.argv[2],"--isolated-local-test");
 assert.notEqual(process.getuid(),0);
 const pressure=process.argv.includes("--pressure");
+const cacheMode=process.argv.includes("--cache-write")?"write":process.argv.includes("--cache-restore")?"restore":null;
+if(cacheMode){
+ assert.equal(process.env.GITHUB_ACTIONS,"true");
+ assert.equal(process.env.RUNNER_ENVIRONMENT,"github-hosted");
+ assert.equal(process.env.GITHUB_REPOSITORY,"lirtual/github-actions");
+ assert.equal(process.env.GITHUB_WORKFLOW,"RCA Cache synthetic probe");
+ assert.match(process.env.GITHUB_REF??"",/^refs\/heads\/experiment\/1119-real-rca-cache$/);
+}
+
 const dir=dirname(fileURLToPath(import.meta.url)),wd=resolve(dir,"../..");
-const root=mkdtempSync("/tmp/rca-rust-probe-handoff-"),endpoint="http://127.0.0.1:8777";
+const tempRoot=mkdtempSync("/tmp/rca-rust-probe-handoff-");
+const root=cacheMode?tempRoot+"/session-rca":tempRoot,endpoint="http://127.0.0.1:8777";
 const token=randomBytes(32).toString("hex"),attempt="11111111-1111-4111-8111-111111111111";
+const runId=cacheMode?Number(process.env.GITHUB_RUN_ID):123;
+const runAttempt=cacheMode?Number(process.env.GITHUB_RUN_ATTEMPT):1;
+assert.ok(Number.isSafeInteger(runId)&&runId>0&&Number.isSafeInteger(runAttempt)&&runAttempt>0);
+const cacheOutput=tempRoot+"/outputs";
+function cacheCommand(mode){
+ // These reviewed-runner values are synthetic local inputs, never GitHub OIDC
+ // or external authorization. Only the archive subprocess receives the test key.
+ const scripts=resolve(process.env.RCA_TEST_CACHE_SCRIPTS);
+ const env={PATH:process.env.PATH,HOME:process.env.HOME,GITHUB_ACTIONS:"true",RUNNER_ENVIRONMENT:"github-hosted",
+   GITHUB_WORKFLOW:"ubuntu",GITHUB_REPOSITORY:"autoactions/github-actions",ATTEMPT_ID:attempt,
+   GITHUB_RUN_ID:String(runId),GITHUB_RUN_ATTEMPT:String(runAttempt),RUNNER_TEMP:tempRoot,
+   SESSION_TAILSCALE_HOSTNAME:"session-ubuntu",CACHE_RESTORE_OUTCOME:"success",GITHUB_OUTPUT:cacheOutput,
+   SESSION_BROWSER_CACHE_READY:"1",SESSION_IDLE_MINUTES:"30",PYTHONPATH:scripts};
+ if(mode==="freeze"){
+   const code="import time,session_idle as s; now=int(time.time()*1000); assert s.prepare_idle_stop(now,now,False,snapshot=True), 'stop fence failed'; assert s.read_agent()['state']=='idle'; assert s.exchange('verify-frozen')=='ready'; assert s.ssh_state(final=True)=='clear'; print('REAL_SNAPSHOT_FREEZE_PASS')";
+   execFileSync("python3",["-c",code],{env,stdio:"inherit",timeout:35000});return;
+ }
+ execFileSync("python3",[scripts+"/session_browser_cache.py",mode],{
+   env:{...env,SESSION_BROWSER_CACHE_KEY:"42".repeat(32)},stdio:"inherit",timeout:60000});
+}
+
 const children=[],delay=ms=>new Promise(r=>setTimeout(r,ms)),logs=new Map();
 function launch(name,bin,args,env){
  const child=spawn(bin,args,{cwd:wd,env,detached:true,stdio:["ignore","pipe","pipe"]});
@@ -60,15 +91,24 @@ async function builtin(name,args){
 const reserve=port=>new Promise((res,rej)=>{const s=createServer();s.once("error",rej);s.listen(port,"127.0.0.1",()=>{const p=s.address().port;s.close(()=>res(p));});});
 try{
  await reserve(8777);
- const worker=launch("worker",wd+"/node_modules/.bin/wrangler",["dev","--local","--ip","127.0.0.1","--port","8777","--config",dir+"/browser-handoff-probe-wrangler.json","--persist-to",root+"/sqlite","--var","MCP_ACCESS_TOKEN:"+token,"--var","FIXTURE_EXPIRES:"+String(Date.now()+600000)],{PATH:process.env.PATH,HOME:root,WRANGLER_SEND_METRICS:"false",CI:"1"});
+ if(cacheMode){
+   cacheCommand("prepare");
+   const encrypted=tempRoot+"/session-browser-cache/profile.enc",external=resolve(process.env.RCA_TEST_CACHE_FILE);
+   if(cacheMode==="restore"){assert.ok(existsSync(external));copyFileSync(external,encrypted);}
+   else assert.ok(!existsSync(external),"refuse overwriting existing fixture Cache");
+   cacheCommand("restore");
+   assert.match(readFileSync(cacheOutput,"utf8"),/can_save=1/);
+   assert.equal(existsSync(encrypted),false);
+ }
+ const worker=launch("worker",wd+"/node_modules/.bin/wrangler",["dev","--local","--ip","127.0.0.1","--port","8777","--config",dir+"/browser-handoff-probe-wrangler.json","--persist-to",root+"/sqlite","--var","MCP_ACCESS_TOKEN:"+token,"--var","FIXTURE_EXPIRES:"+String(Date.now()+600000),"--var","FIXTURE_RUN_ID:"+runId,"--var","FIXTURE_RUN_ATTEMPT:"+runAttempt],{PATH:process.env.PATH,HOME:root,WRANGLER_SEND_METRICS:"false",CI:"1"});
  await eventually(async()=>{if(worker.exitCode!==null)throw Error("Worker exited");return (await fetch(endpoint+"/browser-handoff")).ok;},"local Worker");
  const {publicKey,privateKey}=generateKeyPairSync("ed25519");
  const pub=publicKey.export({format:"der",type:"spki"}).toString("base64"),nonce=randomBytes(18).toString("base64url");
  writeFileSync(root+"/gate0-test-key.pem",privateKey.export({format:"pem",type:"pkcs8"}),{mode:0o600});
- const proof=sign(null,Buffer.from("remote-control:github-session-enrollment:v1:"+[attempt,123,1,"ubuntu",pub,nonce].join(":")),privateKey).toString("base64");
+ const proof=sign(null,Buffer.from("remote-control:github-session-enrollment:v1:"+[attempt,runId,runAttempt,"ubuntu",pub,nonce].join(":")),privateKey).toString("base64");
  const registration=await post(endpoint+"/agent/pair/start",{kind:"github_session",attempt_id:attempt,oidc_jwt:"synthetic-local-enrollment-token-only",public_key:pub,nonce,proof},false);
  device=registration.device_id;assert.ok(device);
- launch("agent",wd+"/agent/native-rust/target/debug/rca-native-nonprod",["--local-session-browser",device,root],{PATH:process.env.PATH,HOME:root,RCA_NATIVE_SUPERVISOR_BIN:wd+"/agent/.build/session-supervisor"});
+ launch("agent",wd+"/agent/native-rust/target/debug/rca-native-nonprod",["--local-session-browser",device,root],{PATH:process.env.PATH,HOME:root,RCA_NATIVE_SUPERVISOR_BIN:wd+"/agent/.build/session-supervisor",RCA_FIXTURE_RUN_ID:String(runId),RCA_FIXTURE_RUN_ATTEMPT:String(runAttempt)});
  await eventually(async()=>{const d=await post(endpoint+"/browser-handoff/devices",{});return d.devices.some(x=>x.device_id===device);},"signed Session capability");
  const catalog=parsed(await builtin("builtin_mcp_discover",{}));assert.ok(catalog.instance_id);
  const instance_id=catalog.instance_id;
@@ -81,6 +121,28 @@ try{
  assert.ok(Number.isSafeInteger(pageId),JSON.stringify(result));
  const readback=fn=>call("evaluate_script",{pageId,function:fn});
  await readback("() => { document.querySelector('#target').focus(); return document.title }");
+ if(cacheMode){
+   const write=cacheMode==="write";
+   if(write){
+     await readback("async () => { document.cookie='rca_probe=fixture-cookie;max-age=86400;path=/';localStorage.setItem('rca_probe','fixture-local');const db=await new Promise((r,j)=>{const q=indexedDB.open('rca-probe',1);q.onupgradeneeded=()=>q.result.createObjectStore('entries');q.onsuccess=()=>r(q.result);q.onerror=()=>j(q.error)});await new Promise((r,j)=>{const t=db.transaction('entries','readwrite');t.objectStore('entries').put('fixture-idb','marker');t.oncomplete=r;t.onerror=()=>j(t.error)});db.close();return true; }");
+   }
+   const result=await readback("async () => { const db=await new Promise((r,j)=>{const q=indexedDB.open('rca-probe',1);q.onsuccess=()=>r(q.result);q.onerror=()=>j(q.error)});const idb=await new Promise((r,j)=>{const q=db.transaction('entries').objectStore('entries').get('marker');q.onsuccess=()=>r(q.result);q.onerror=()=>j(q.error)});db.close();return {cookie:document.cookie.includes('rca_probe=fixture-cookie'),local:localStorage.getItem('rca_probe')==='fixture-local',idb:idb==='fixture-idb'}; }");
+   const value=JSON.parse(result.content[0].text.split("\n").find(line=>line.startsWith("{")));
+   assert.deepEqual(value,{cookie:true,local:true,idb:true});
+   cacheCommand("freeze");
+   const profile=root+"/browser-data/browser-profile";
+   assert.equal(existsSync(profile+"/SingletonLock"),false);
+   assert.equal(readFileSync(profile+".clean-close","utf8"),"closed\n");
+   cacheCommand("save");
+   assert.match(readFileSync(cacheOutput,"utf8"),/saved=1/);
+   const encrypted=tempRoot+"/session-browser-cache/profile.enc";
+   const bytes=statSync(encrypted).size;
+   assert.ok(bytes>32);
+   assert.equal(readFileSync(encrypted).includes(Buffer.from("fixture-cookie")),false);
+   if(write)copyFileSync(encrypted,resolve(process.env.RCA_TEST_CACHE_FILE));
+   console.log("RCA_SESSION_CACHE_PASS",JSON.stringify({mode:cacheMode,runId,runAttempt,bytes,cookie:true,localStorage:true,indexedDB:true,verifiedFreeze:true,normalClose:true}));
+ }else{
+
  if(pressure){
    const resize=catalog.tools.find(t=>t.name==="resize_page");
    assert.ok(resize,"official resize_page required");
@@ -207,6 +269,7 @@ window.WebSocket=class extends RealSocket{
 
  console.log("PORTAL_E2E_PASS",JSON.stringify({realWorker:true,signedSession:true,realOwnerChrome:true,jpegRendered:true,mcpFence:true,unicodeReadback:true,mouse:true,touch:true,drag:true,capturedDrag:true,scroll:true,disconnectFence:true,rediscovery:true,handback:true,syntheticIdentity:true}));
  }
+ }
 } catch(e) {
  console.error("PROBE_FAIL",e.message);
  for(const [k,v] of logs)console.error(k,v.replaceAll(token,"[fixture-token]"));
@@ -214,5 +277,5 @@ window.WebSocket=class extends RealSocket{
 } finally {
  if(ownerSession)try{await fetch(driverUrl+"/session/"+ownerSession,{method:"DELETE",signal:AbortSignal.timeout(5000)});}catch{}
  for(const child of children.reverse())await stop(child);
- rmSync(root,{recursive:true,force:true});
+ rmSync(tempRoot,{recursive:true,force:true});
 }

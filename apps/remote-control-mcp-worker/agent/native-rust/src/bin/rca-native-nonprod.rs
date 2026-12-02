@@ -31,16 +31,22 @@ mod unix {
         SIGNAL_STOP.store(true, Ordering::Release);
     }
 
-    fn private_disposable_root(root: &Path) -> bool {
+    fn private_disposable_root(root: &Path, session: bool) -> bool {
         let Ok(metadata) = fs::symlink_metadata(root) else {
             return false;
         };
-        root.is_absolute()
-            && root.parent() == fs::canonicalize("/tmp").ok().as_deref()
+        let ordinary = root.parent() == fs::canonicalize("/tmp").ok().as_deref()
             && root
                 .file_name()
                 .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with("rca-rust-probe-"))
+                .is_some_and(|name| name.starts_with("rca-rust-probe-"));
+        let nested_session = session
+            && root.file_name().is_some_and(|name| name == "session-rca")
+            && root
+                .parent()
+                .is_some_and(|parent| private_disposable_root(parent, false));
+        root.is_absolute()
+            && (ordinary || nested_session)
             && metadata.is_dir()
             && !metadata.file_type().is_symlink()
             && metadata.uid() == unsafe { libc::geteuid() }
@@ -139,7 +145,7 @@ mod unix {
             return Err("only explicit local modes and a disposable device UUID are accepted");
         }
         let root = Path::new(root);
-        if !private_disposable_root(root) {
+        if !private_disposable_root(root, mode == "--local-session-browser") {
             return Err("untrusted disposable root");
         }
         let key = root.join("gate0-test-key.pem");
@@ -190,8 +196,14 @@ mod unix {
                         &key,
                         SessionPhysicalAttempt {
                             attempt_id: "11111111-1111-4111-8111-111111111111".into(),
-                            github_run_id: 123,
-                            github_run_attempt: 1,
+                            github_run_id: std::env::var("RCA_FIXTURE_RUN_ID")
+                                .ok()
+                                .and_then(|s| s.parse().ok())
+                                .unwrap_or(123),
+                            github_run_attempt: std::env::var("RCA_FIXTURE_RUN_ATTEMPT")
+                                .ok()
+                                .and_then(|s| s.parse().ok())
+                                .unwrap_or(1),
                             workflow_name: "ubuntu".into(),
                         },
                         true,
@@ -369,7 +381,7 @@ mod windows {
             return Err("only explicit local modes and a disposable device UUID are accepted");
         }
         let root = Path::new(root);
-        if !private_disposable_root(root) {
+        if !private_disposable_root(root, mode == "--local-session-browser") {
             return Err("untrusted disposable root");
         }
         let key = root.join("gate0-test-key.pem");

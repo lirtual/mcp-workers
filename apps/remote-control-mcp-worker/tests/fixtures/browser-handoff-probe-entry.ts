@@ -3,14 +3,14 @@
 import worker, {DeviceCoordinator as RealCoordinator} from "../../src/worker.ts";
 import {clerkOwnerOrigin,clerkBrowserSdk} from "../../src/clerk-owner-session.ts";
 const attempt="11111111-1111-4111-8111-111111111111";
-type LocalEnv=Env & {DEVICE_COORDINATOR: DurableObjectNamespace; FIXTURE_EXPIRES: string};
+type LocalEnv=Env & {DEVICE_COORDINATOR: DurableObjectNamespace; FIXTURE_EXPIRES: string; FIXTURE_RUN_ID?: string; FIXTURE_RUN_ATTEMPT?: string};
 export class DeviceCoordinator extends RealCoordinator {
   constructor(state:DurableObjectState,env:LocalEnv) {
     super(state,{WORKFLOW_SESSION_AUTHORIZATION:{
       async authorizeSessionAttempt(input){
         if(input.attempt_id!==attempt ||
           (input.oidc_jwt!==undefined && input.oidc_jwt!=="synthetic-local-enrollment-token-only"))return {allowed:false};
-        return {allowed:true,attempt_id:attempt,github_run_id:123,github_run_attempt:1,
+        return {allowed:true,attempt_id:attempt,github_run_id:Number(env.FIXTURE_RUN_ID??123),github_run_attempt:Number(env.FIXTURE_RUN_ATTEMPT??1),
           workflow_name:"ubuntu",expires_at:Number(env.FIXTURE_EXPIRES)};
       }
     }});
