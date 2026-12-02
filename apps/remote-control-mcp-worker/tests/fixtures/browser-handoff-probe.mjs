@@ -9,6 +9,7 @@ import {dirname,resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 assert.equal(process.argv[2],"--isolated-local-test");
 assert.notEqual(process.getuid(),0);
+const pressure=process.argv.includes("--pressure");
 const dir=dirname(fileURLToPath(import.meta.url)),wd=resolve(dir,"../..");
 const root=mkdtempSync("/tmp/rca-rust-probe-handoff-"),endpoint="http://127.0.0.1:8777";
 const token=randomBytes(32).toString("hex"),attempt="11111111-1111-4111-8111-111111111111";
@@ -80,17 +81,85 @@ try{
  assert.ok(Number.isSafeInteger(pageId),JSON.stringify(result));
  const readback=fn=>call("evaluate_script",{pageId,function:fn});
  await readback("() => { document.querySelector('#target').focus(); return document.title }");
+ if(pressure){
+   const resize=catalog.tools.find(t=>t.name==="resize_page");
+   assert.ok(resize,"official resize_page required");
+   await call("resize_page",{pageId,width:800,height:600});
+   await readback("() => { const c=document.createElement('canvas');c.width=800;c.height=600;c.style='position:fixed;inset:0;width:100vw;height:100vh;z-index:99';document.body.append(c);let z=123456789;const ctx=c.getContext('2d'),im=ctx.createImageData(800,600);for(let i=0;i<im.data.length;i+=4){z^=z<<13;z^=z>>>17;z^=z<<5;im.data[i]=z&255;im.data[i+1]=(z>>>8)&255;im.data[i+2]=(z>>>16)&255;im.data[i+3]=255;}ctx.putImageData(im,0,0);window.fixtureTimer=setInterval(()=>{ctx.fillStyle='rgb('+(z++&255)+',128,0)';ctx.fillRect(4,4,20,20)},100);return true; }");
+ }
+
  const driverPort=await reserve(0);driverUrl="http://127.0.0.1:"+driverPort;
  launch("driver","chromedriver",["--port="+driverPort,"--allowed-ips=127.0.0.1"],{PATH:process.env.PATH,HOME:root});
  await eventually(async()=>(await fetch(driverUrl+"/status")).ok,"ChromeDriver");
  const owner=await driver("/session",{capabilities:{alwaysMatch:{browserName:"chrome","goog:chromeOptions":{binary:"/usr/bin/google-chrome",args:["--headless=new","--no-first-run","--window-size=1100,900","--user-data-dir="+root+"/owner-profile"]}}}});
  ownerSession=owner.sessionId;
+ if(pressure){
+   // Observe actual inbound binary bytes and delay only the frame ACK at
+   // the Owner socket, without mocking the Worker, Agent or Chrome codec.
+   await driver("/session/"+ownerSession+"/goog/cdp/execute",{cmd:"Page.addScriptToEvaluateOnNewDocument",params:{source:`
+window.fixtureFrames=[];window.fixtureAckDelay=650;window.fixtureHeldAck=null;
+const RealSocket=window.WebSocket;
+window.WebSocket=class extends RealSocket{
+ constructor(...args){super(...args);this.addEventListener("message",event=>{
+  if(event.data instanceof ArrayBuffer){const v=new DataView(event.data);window.fixtureFrames.push({bytes:event.data.byteLength,seq:v.getUint32(20,false),at:performance.now()});}
+ });}
+ send(value){if(typeof value==="string"&&value.includes('"kind":"frame_ack"')){
+  if(window.fixtureAckDelay===null){window.fixtureHeldAck={socket:this,value};return;}
+  setTimeout(()=>{if(this.readyState===RealSocket.OPEN)super.send(value)},window.fixtureAckDelay);return;
+ }super.send(value);}
+ releaseFixtureAck(){const held=window.fixtureHeldAck;if(held?.socket===this){window.fixtureHeldAck=null;super.send(held.value);}}
+};
+`}});
+ }
  await driver("/session/"+ownerSession+"/url",{url:endpoint+"/browser-handoff#device="+device});
  await eventually(()=>execute("return !document.querySelector('#devices').hidden && document.querySelector('#device-list button')!==null"),"Owner page discovery");
  await execute("document.querySelector('#device-list button').click()");
  await eventually(()=>execute("return !document.querySelector('#control').hidden && document.querySelector('#screen').width>300 && frameReady"),"rendered JPEG");
  await execute("const t=document.querySelector('#tabs');const o=[...t.options].find(o=>o.textContent.includes('Owner fixture'));if(o&&t.value!==o.value){t.value=o.value;t.dispatchEvent(new Event('change'));}return true;");
  await eventually(()=>execute("return frameReady && pendingSeq===0"),"selected target frame");
+ if(pressure){
+   const frames=await eventually(async()=>{
+     const frames=await execute("return window.fixtureFrames");
+     return frames.filter(f=>f.bytes>70000).length>=4?frames:null;
+   },"large JPEG and slow ACK",25000);
+   const big=frames.filter(f=>f.bytes>70000);
+   assert.ok(big.every(f=>f.bytes<=262144+28));
+   assert.ok(big.slice(1).every((f,i)=>f.at-big[i].at>=550),"more than one frame in flight under slow Owner ACK");
+   await execute("window.fixtureAckDelay=null");
+   await eventually(()=>execute("return window.fixtureHeldAck!==null"),"withheld frame acknowledgement");
+   const stalled=await execute("return window.fixtureFrames.length");
+   await delay(1800);
+   assert.equal(await execute("return window.fixtureFrames.length"),stalled,"stalled receiver accumulated frames");
+   await execute("window.fixtureAckDelay=650;ws.releaseFixtureAck()");
+   await eventually(()=>execute("return window.fixtureFrames.length>arguments[0]",[stalled]),"stream resumes after ACK");
+   await execute("window.fixtureAckDelay=null");
+   await eventually(()=>execute("return window.fixtureHeldAck!==null"),"second withheld ACK");
+   await eventually(()=>execute("return document.querySelector('#control').hidden && ws.readyState===WebSocket.CLOSED"),"ACK timeout closes handoff",15000);
+   const denied=parsed(await tool("builtin_mcp_call",{device_id:device,operation_id:randomUUID(),mcp_id:"chrome_devtools",instance_id,name:"list_pages",arguments:{}}));
+   assert.equal(denied.status,"unavailable");
+   console.log("PORTAL_PRESSURE_PASS",JSON.stringify({largeFrames:big.length,largestBytes:Math.max(...big.map(f=>f.bytes)),slowAckMs:650,withheldMs:1800,extraFrames:0,resumed:true,ackTimeoutFencedOldInstance:true}));
+   const newCatalog=await eventually(async()=>{
+     const operation_id=randomUUID(),start=parsed(await tool("builtin_mcp_discover",{device_id:device,operation_id,mcp_id:"chrome_devtools"}));
+     if(start.status==="unavailable")return null;
+     assert.equal((await receipt(operation_id)).status,"completed");
+     return parsed(await tool("builtin_mcp_result",{device_id:device,operation_id}));
+   },"explicit rediscovery",20000);
+   assert.notEqual(newCatalog.instance_id,instance_id);
+   await builtin("builtin_mcp_call",{instance_id:newCatalog.instance_id,name:"new_page",arguments:{url:pageUrl}});
+   await driver("/session/"+ownerSession+"/url",{url:"about:blank"});
+   await driver("/session/"+ownerSession+"/url",{url:endpoint+"/browser-handoff#device="+device});
+   await eventually(()=>execute("return !document.querySelector('#devices').hidden && document.querySelector('#device-list button')!==null"),"revoke fixture discovery");
+   await execute("document.querySelector('#device-list button').click()");
+   await eventually(()=>execute("return frameReady && !document.querySelector('#control').hidden"),"active revoke fixture");
+   const revoked=parsed(await tool("revoke_device",{device_id:device}));
+   assert.equal(revoked.status,"revoked");
+   await eventually(()=>execute("return document.querySelector('#control').hidden && ws.readyState===WebSocket.CLOSED"),"revocation closes Owner",15000);
+   const count=await execute("return window.fixtureFrames.length");
+   await delay(1200);
+   assert.equal(await execute("return window.fixtureFrames.length"),count);
+   await eventually(async()=>!(await post(endpoint+"/browser-handoff/devices",{})).devices.some(x=>x.device_id===device),"revoked Session not discoverable");
+   console.log("PORTAL_REVOKE_PASS",JSON.stringify({ownerClosed:true,framesStopped:true,notDiscoverable:true}));
+ }else{
  const denied=parsed(await tool("builtin_mcp_call",{device_id:device,operation_id:randomUUID(),mcp_id:"chrome_devtools",instance_id,name:"list_pages",arguments:{}}));
  assert.equal(denied.status,"unavailable");
  await execute("document.querySelector('#text').value='合成接管';document.querySelector('#type').click()");
@@ -137,6 +206,7 @@ try{
 
 
  console.log("PORTAL_E2E_PASS",JSON.stringify({realWorker:true,signedSession:true,realOwnerChrome:true,jpegRendered:true,mcpFence:true,unicodeReadback:true,mouse:true,touch:true,drag:true,capturedDrag:true,scroll:true,disconnectFence:true,rediscovery:true,handback:true,syntheticIdentity:true}));
+ }
 } catch(e) {
  console.error("PROBE_FAIL",e.message);
  for(const [k,v] of logs)console.error(k,v.replaceAll(token,"[fixture-token]"));
