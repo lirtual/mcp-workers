@@ -20,8 +20,7 @@ function identifier(value: unknown): boolean {
 }
 export function parseBuiltinStart(input: unknown): boolean {
   const args = object(input);
-  return !!args && identifier(args.mcp_id) && (exact(args, ["mcp_id"]) ||
-    (exact(args, ["mcp_id", "mode"]) && args.mode === "default"));
+  return !!args && identifier(args.mcp_id) && exact(args, ["mcp_id"]);
 }
 export function parseBuiltinCall(input: unknown): boolean {
   const args = object(input);
@@ -131,10 +130,10 @@ export async function callBuiltinTool(owner:DurableObjectStub, name:string,input
     if(Object.hasOwn(result,"rpc_error"))return error(result);
     return text(result);
   }
-  // Cached clients may still send an explicit default. Preserve its wire
-  // identity for receipt recovery; never reinterpret a retired mode.
+  // Retired explicit modes are never dispatched. Historical results remain
+  // available through the separate receipt/result readers.
   if(name==="builtin_mcp_discover" && exact(upstream, ["mcp_id", "mode"]) &&
-      identifier(upstream.mcp_id) && identifier(upstream.mode) && upstream.mode!=="default"){
+      identifier(upstream.mcp_id) && identifier(upstream.mode)){
     return error({operation_id,status:"unsupported_mode",not_dispatched:true});
   }
   const tool=name==="builtin_mcp_discover"&&parseBuiltinStart(upstream)?"mcp_start":

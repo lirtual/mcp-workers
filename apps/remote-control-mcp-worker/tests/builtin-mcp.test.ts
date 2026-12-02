@@ -10,7 +10,7 @@ test("curated MCP wire requests cannot specify software or launch commands", () 
   assert.ok(parseBuiltinStart({ mcp_id: "other_curated" }));
   assert.equal(parseBuiltinStart({ mcp_id: "chrome_devtools", mode: "isolated" }), false);
   assert.equal(parseBuiltinStart({ mcp_id: "chrome_devtools", mode: "existing" }), false);
-  assert.ok(parseBuiltinStart({ mcp_id: "chrome_devtools", mode: "default" }));
+  assert.equal(parseBuiltinStart({ mcp_id: "chrome_devtools", mode: "default" }), false);
   const discover=BUILTIN_TOOLS.find(tool=>tool.name==="builtin_mcp_discover");
   assert.ok(discover);
   assert.equal(Object.hasOwn(discover.inputSchema.properties, "mode"), false);
@@ -84,7 +84,7 @@ test("existing DO routes MCP operations and result reads only to current authori
   }));
   assert.equal((await invoke("operation","mcp_start",{mcp_id:"chrome_devtools",command:"x"})).status,400);
   assert.equal((await invoke("operation","mcp_start",{mcp_id:"chrome_devtools"},other)).status,503);
-  for (const mode of ["existing", "isolated", "existing-system-default"]) {
+  for (const mode of ["default", "existing", "isolated", "existing-system-default"]) {
     assert.equal((await invoke("operation","mcp_start",{mcp_id:"chrome_devtools",mode})).status,400);
   }
   assert.equal(frames.length,0);
@@ -117,7 +117,7 @@ test("existing DO routes MCP operations and result reads only to current authori
   assert.equal(frames.length,5);
 });
 
-test("retired modes cannot reach either old or new Agent; default preserves wire identity", async () => {
+test("all retired explicit modes are rejected before dispatch", async () => {
   const device_id=randomUUID(), operation_id=randomUUID();
   const calls: Record<string,unknown>[]=[];
   const owner = {fetch: async (_url:string, init:RequestInit) => {
@@ -126,7 +126,7 @@ test("retired modes cannot reach either old or new Agent; default preserves wire
     return Response.json({operation_id:body.operation_id,status:"running"});
   }} as unknown as DurableObjectStub;
   const input={device_id,operation_id,mcp_id:"chrome_devtools"};
-  for(const mode of ["existing","isolated","existing-system-default","unknown"]){
+  for(const mode of ["default","existing","isolated","existing-system-default","unknown"]){
     const rejected=await callBuiltinTool(owner,"builtin_mcp_discover",{...input,mode});
     assert.equal(rejected.isError,true);
     assert.deepEqual(JSON.parse((rejected.content as {text:string}[])[0]!.text),{
@@ -134,8 +134,7 @@ test("retired modes cannot reach either old or new Agent; default preserves wire
   }
   assert.equal(calls.length,0);
   assert.equal((await callBuiltinTool(owner,"builtin_mcp_discover",input)).isError,false);
-  assert.equal((await callBuiltinTool(owner,"builtin_mcp_discover",{...input,mode:"default"})).isError,false);
-  assert.deepEqual(calls.map(call=>call.arguments),[{mcp_id:"chrome_devtools"},{mcp_id:"chrome_devtools",mode:"default"}]);
+  assert.deepEqual(calls.map(call=>call.arguments),[{mcp_id:"chrome_devtools"}]);
 });
 
 test("retained discovery receipts and native upstream results remain unchanged", async () => {
