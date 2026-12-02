@@ -98,7 +98,7 @@ function point(e){const r=el("screen").getBoundingClientRect();return{x:Math.max
 function pointerButton(e){if(e.type==="pointermove"){if(e.buttons&1)return "left";if(e.buttons&2)return "right";if(e.buttons&4)return "middle";return "none";}
  return e.button===1?"middle":e.button===2?"right":e.button===0?"left":"none";}
 const c=el("screen");
-c.addEventListener("pointerdown",e=>{c.setPointerCapture(e.pointerId);c.focus();send("pointer",{...point(e),phase:"down",button:pointerButton(e),pointer_type:e.pointerType==="touch"?"touch":"mouse"});});
+c.addEventListener("pointerdown",e=>{c.setPointerCapture(e.pointerId);c.focus({preventScroll:true});send("pointer",{...point(e),phase:"down",button:pointerButton(e),pointer_type:e.pointerType==="touch"?"touch":"mouse"});});
 c.addEventListener("pointermove",e=>{if(!e.buttons)return;const now=performance.now();if(now-lastMove<40)return;lastMove=now;
  send("pointer",{...point(e),phase:"move",button:pointerButton(e),pointer_type:e.pointerType==="touch"?"touch":"mouse"});});
 c.addEventListener("pointercancel",()=>cancel("Pointer interaction interrupted. Handoff cancelled."));
