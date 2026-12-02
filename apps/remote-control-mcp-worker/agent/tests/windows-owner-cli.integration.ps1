@@ -149,12 +149,16 @@ try {
   $env:PATH = $bin + ';' + $oldProcessPath
   Write-Output 'WINDOWS_OWNER_CLI_FIRST_REGISTER_BEGIN'
   $registered = Invoke-Registration 'Register'
+  Write-Output 'WINDOWS_OWNER_CLI_FIRST_REGISTER_RETURNED'
   if ($registered -notcontains 'RCA_OWNER_CLI_REGISTERED') { throw 'Stable CLI registration failed for REG_SZ PATH.' }
+  Write-Output 'WINDOWS_OWNER_CLI_REGISTRY_READBACK_BEGIN'
   $pathState = Get-CurrentUserPath
+  Write-Output 'WINDOWS_OWNER_CLI_REGISTRY_READBACK_COMPLETE'
   if ($pathState.kind -ne [Microsoft.Win32.RegistryValueKind]::String -or
       $pathState.value -cne ($expandedEntry + ';' + $bin)) {
     throw 'REG_SZ PATH value or type was not preserved when adding the absolute CLI directory.'
   }
+  Write-Output 'WINDOWS_OWNER_CLI_REPEAT_REGISTER_BEGIN'
   $repeat = Invoke-Registration 'Register'
   $pathState = Get-CurrentUserPath
   if (@($pathState.value.Split(';') | Where-Object { $_ -ceq $bin }).Count -ne 1) { throw 'Repeated registration duplicated the stable PATH entry.' }
