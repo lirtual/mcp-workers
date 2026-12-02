@@ -9,9 +9,7 @@ use crate::builtin_mcp::{BuiltinMcp, BuiltinMcpLaunch};
 use crate::darwin_managed::{DarwinManagedSessions as ManagedSessions, SessionState};
 #[cfg(target_os = "linux")]
 use crate::linux_managed::{LinuxManagedSessions as ManagedSessions, SessionState};
-use crate::mcp_client::{
-    call_intent, call_outcome, valid_tool_name, Client, Error, MAX_CATALOG_BYTES, MAX_FRAME_BYTES,
-};
+use crate::mcp_client::{call_intent, call_outcome, valid_tool_name, Client, Error};
 use crate::protocol_io::{ProtocolDeadline, ProtocolDiagnostics, ProtocolReader, ProtocolWriter};
 use crate::receipts::{Admission, Receipt, ReceiptError, ReceiptStore};
 use crate::session::ExecutionLease;
@@ -31,10 +29,10 @@ use std::time::{Duration, Instant};
 const START: &str = "mcp_start";
 const CALL: &str = "mcp_call";
 const RESULT: &str = "mcp_result";
-const PAGE_BYTES: usize = 32 * 1024;
+const PAGE_BYTES: usize = crate::protocol_limits::MCP_LEGACY_PAGE_BYTES;
 // Discovery combines a paginated catalog with serverInfo from initialize.
 // Ordinary tool results remain subject to the smaller wire-frame limit.
-const RESULT_BYTES: usize = MAX_CATALOG_BYTES + MAX_FRAME_BYTES + 4096;
+const RESULT_BYTES: usize = crate::protocol_limits::MCP_RESULT_BYTES;
 const CACHE_BYTES: usize = 8 * 1024 * 1024;
 const CACHE_COUNT: usize = 8;
 const CACHE_TTL: Duration = Duration::from_secs(30 * 60);
@@ -88,13 +86,19 @@ pub(crate) fn valid_operation(tool: &str, args: &Value) -> bool {
     }
 }
 
-pub(crate) fn valid_result_read(tool: &str, args: &Value) -> bool {
+pub(crate) fn valid_result_read(tool: &str, args: &Value, wire_bytes: usize) -> bool {
     tool == RESULT
-        && args.as_object().is_some_and(|o| o.len() == 2)
+        && args.as_object().is_some_and(|o| {
+            (o.len() == 2
+                && crate::native_read::integer_in_range(&args["offset"], 0, RESULT_BYTES as i64)
+                    .is_some())
+                || (wire_bytes > crate::protocol_limits::LEGACY_WIRE_BYTES
+                    && o.len() == 1
+                    && !o.contains_key("offset"))
+        })
         && args["operation_id"]
             .as_str()
             .is_some_and(crate::receipts::valid_id)
-        && crate::native_read::integer_in_range(&args["offset"], 0, RESULT_BYTES as i64).is_some()
 }
 
 pub(crate) fn operation_result(id: &str, status: &str, receipt: Option<&Receipt>) -> Value {
@@ -137,7 +141,7 @@ impl Results {
     fn remove(&mut self, id: &str) {
         self.0.retain(|v| v.id != id);
     }
-    fn page(&mut self, id: &str, offset: usize, receipt: Option<&Receipt>) -> Value {
+    fn read(&mut self, id: &str, offset: Option<usize>, receipt: Option<&Receipt>) -> Value {
         self.expire();
         let Some(receipt) = receipt.filter(|r| matches!(r.tool_name.as_str(), START | CALL)) else {
             return json!({"operation_id":id,"status":"not_found"});
@@ -148,6 +152,12 @@ impl Results {
                 _ => "result_unavailable",
             };
             return json!({"operation_id":id,"status":status,"receipt_state":receipt.state});
+        };
+        let Some(offset) = offset else {
+            return match serde_json::from_slice::<Value>(&value.bytes) {
+                Ok(result) => json!({"operation_id":id,"status":"available","result":result}),
+                Err(_) => json!({"operation_id":id,"status":"result_unavailable"}),
+            };
         };
         if offset > value.bytes.len() {
             return json!({"operation_id":id,"status":"invalid_offset"});
@@ -1227,9 +1237,9 @@ impl NativeMcp {
         let id = args["operation_id"]
             .as_str()
             .expect("validated operation ID");
-        let offset = args["offset"].as_f64().expect("validated offset") as usize;
+        let offset = args["offset"].as_f64().map(|v| v as usize);
         let receipt = receipts.get(id)?;
-        Ok(self.results.page(id, offset, receipt.as_ref()))
+        Ok(self.results.read(id, offset, receipt.as_ref()))
     }
 }
 

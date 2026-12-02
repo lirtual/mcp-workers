@@ -10,6 +10,7 @@ export type DeviceInfo = {
   capabilities?: Array<"read" | "file_write" | "shell">;
   /** Future native updater readiness, never inferred from a version or pairing. */
   upgrade_protocol?: "owner-one-shot-v1";
+  wire_protocol?: "bounded";
   builtin_mcp_protocol?: "curated" | "curated-unattended" | "curated-managed";
 };
 
@@ -30,7 +31,7 @@ export function parseDeviceInfo(raw: string): DeviceInfo | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const v = value as Record<string, unknown>;
   const allowed = new Set(["kind", "hostname", "os", "os_version", "arch",
-    "environment", "agent_version", "capabilities", "upgrade_protocol", "builtin_mcp_protocol"]);
+    "environment", "agent_version", "capabilities", "upgrade_protocol", "builtin_mcp_protocol", "wire_protocol"]);
   if (v.kind !== "device_info" || Object.keys(v).some(k => !allowed.has(k))) return null;
   const label = (x: unknown, max: number) =>
     typeof x === "string" && x.length > 0 && x.length <= max &&
@@ -38,6 +39,7 @@ export function parseDeviceInfo(raw: string): DeviceInfo | null {
   if (!label(v.hostname, 64) || !label(v.os_version, 96) ||
       !label(v.arch, 16) ||
       (v.agent_version !== undefined && !label(v.agent_version, 48)) ||
+      (v.wire_protocol !== undefined && v.wire_protocol !== "bounded") ||
       (v.builtin_mcp_protocol !== undefined && ((v.builtin_mcp_protocol !== "curated" && v.builtin_mcp_protocol !== "curated-unattended" && v.builtin_mcp_protocol !== "curated-managed") || !Array.isArray(v.capabilities) || !v.capabilities.includes("shell"))) ||
       (v.upgrade_protocol !== undefined &&
         (v.upgrade_protocol !== "owner-one-shot-v1" ||
@@ -61,6 +63,7 @@ export function parseDeviceInfo(raw: string): DeviceInfo | null {
     ...(v.agent_version !== undefined ? { agent_version: v.agent_version as string } : {}),
     ...(v.capabilities !== undefined && supportsRuntimeHints(v.agent_version)
       ? { capabilities: v.capabilities as DeviceInfo["capabilities"] } : {}),
+    ...(v.wire_protocol === "bounded" ? { wire_protocol: v.wire_protocol } : {}),
     ...(v.upgrade_protocol === "owner-one-shot-v1" ? { upgrade_protocol: v.upgrade_protocol } : {}),
     ...((v.builtin_mcp_protocol === "curated" || v.builtin_mcp_protocol === "curated-unattended" || v.builtin_mcp_protocol === "curated-managed") ? { builtin_mcp_protocol: v.builtin_mcp_protocol } : {}),
   };

@@ -83,14 +83,17 @@ try{
   }
   let pages=0,retainedBytes=0;
   async function payload(id){
+    const before=pages;
     const recovered=await readBuiltinResult(async offset=>{
       const r=await internal("read","mcp_result",{operation_id:id,offset});
       assert.equal(r.status,200);
-      const page=JSON.parse(r.body.text);
-      pages++;retainedBytes+=page.next_offset-offset;
+      const page=r.body.result??JSON.parse(r.body.text);
+      pages++;
+      retainedBytes+=page.result?Buffer.byteLength(JSON.stringify(page.result)):page.next_offset-offset;
       return page;
     },id);
     assert.equal(recovered.status,"available");
+    assert.equal(pages-before,1,"negotiated retained result must be fetched exactly once");
     return recovered.result;
   }
   const startArgs={mcp_id};
@@ -217,6 +220,26 @@ try{
   assert.notEqual(newPage.isError,true);
   const after=await call("native","chrome_devtools_list_pages",{device_id:device,operation_id:op()});
   assert.notEqual(after.isError,true);assert.notEqual(after.content[0].text,list.content[0].text);assert.match(after.content[0].text,/2:/);
+  // Four retained large native results exercise the actual Worker/DO concurrency budget.
+  const pressureIds=[];
+  for(let i=0;i<4;i++){
+    const id=op();
+    const admitted=await tool("builtin_mcp_call",{device_id:device,operation_id:id,mcp_id,instance_id,
+      name:"evaluate_script",arguments:{pageId:2,function:"() => 'pressure-"+i+"-' + 'a'.repeat(1400000)"}});
+    assert.equal(admitted.status,"running");
+    assert.equal((await wait(id)).status,"completed");
+    pressureIds.push(id);
+  }
+  const pressureStarted=Date.now();
+  const pressureResults=await Promise.all(pressureIds.map(operation_id=>rpc(endpoint+"/mcp","tools/call",{name:"builtin_mcp_result",arguments:{device_id:device,operation_id}})));
+  const sizes=pressureResults.map((r,i)=>{
+    assert.equal(r.status,200);
+    assert.notEqual(r.body.result.isError,true);
+    const text=r.body.result.content.find(c=>c.type==="text")?.text??"";
+    assert.ok(text.includes("pressure-"+i+"-"+ "a".repeat(1400000)),"large upstream result missing");
+    return Buffer.byteLength(JSON.stringify(r.body.result));
+  });
+  console.log("CONCURRENT_NATIVE_RESULTS_PASS",JSON.stringify({sizes,elapsedMs:Date.now()-pressureStarted}));
   // The same official tool can save large results into a completed local
   // file. No Chrome-specific file transfer: use the existing RCA read_file.
   const canvas=await call("fixed","chrome_devtools_call",{device_id:device,operation_id:op(),name:"evaluate_script",arguments:{pageId:2,function:"() => { const c=document.createElement('canvas'); c.width=1600; c.height=1200; document.body.style.margin='0'; document.body.replaceChildren(c); const ctx=c.getContext('2d'); const im=ctx.createImageData(c.width,c.height); let x=123456789; for(let i=0;i<im.data.length;i+=4){x^=x<<13;x^=x>>>17;x^=x<<5; im.data[i]=x&255;im.data[i+1]=(x>>>8)&255;im.data[i+2]=(x>>>16)&255;im.data[i+3]=255;}ctx.putImageData(im,0,0);return c.width*c.height; }"}});

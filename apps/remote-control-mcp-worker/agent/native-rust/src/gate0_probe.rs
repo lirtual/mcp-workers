@@ -67,7 +67,7 @@ impl Gate0Probe {
     /// One existing WSS operation frame and its bounded response. Invalid
     /// frames are refused so the caller can terminate the signed connection.
     pub fn handle(&mut self, frame: &str) -> Result<String, ProbeError> {
-        if frame.len() > 65_536 {
+        if frame.len() > crate::protocol_limits::LEGACY_WIRE_BYTES {
             return Err(ProbeError::InvalidFrame);
         }
         let req: Value = serde_json::from_str(frame).map_err(|_| ProbeError::InvalidFrame)?;

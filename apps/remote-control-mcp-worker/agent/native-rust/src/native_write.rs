@@ -12,7 +12,7 @@ use std::path::{Component, Path, PathBuf};
 use std::{fs::File, io};
 use thiserror::Error;
 
-const MAX_CONTENT_BYTES: usize = 49_152;
+const MAX_CONTENT_BYTES: usize = crate::protocol_limits::FILE_WRITE_BYTES;
 
 #[derive(Debug, Error)]
 pub enum NativeWriteError {

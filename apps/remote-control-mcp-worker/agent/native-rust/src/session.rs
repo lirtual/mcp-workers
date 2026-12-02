@@ -7,7 +7,6 @@ use crate::identity::{signed_session_proof, valid_device_id};
 use crate::linux_managed::LinuxManagedSessions as ManagedSessions;
 #[cfg(target_os = "linux")]
 use crate::linux_supervisor::CleanupState;
-use crate::native_read::parse_read_frame;
 #[cfg(windows)]
 use crate::windows_job::JobCleanup as CleanupState;
 #[cfg(windows)]
@@ -206,6 +205,7 @@ pub struct ExecutionRequest {
     frame: String,
     lease: ExecutionLease,
     reply_deadline: Instant,
+    wire_bytes: usize,
 }
 
 impl ExecutionRequest {
@@ -217,6 +217,9 @@ impl ExecutionRequest {
         &self.lease
     }
 
+    pub(crate) fn wire_bytes(&self) -> usize {
+        self.wire_bytes
+    }
     // The Worker waits five seconds, including time already spent in the
     // queue. Leave one second for transport and mandatory OS/receipt work.
     // This is an optional-result-wait budget, not a guarantee of IO latency.
@@ -262,6 +265,9 @@ impl SecureInputRequest {
 pub struct AuthenticatedSocket {
     pub device_id: String,
     builtin_mcp_protocol: Option<&'static str>,
+    wire_offered: bool,
+    wire_reported: bool,
+    wire_enabled: bool,
     runtime: Arc<Runtime>,
     socket: WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>,
     timing: HeartbeatTiming,
@@ -272,6 +278,13 @@ pub struct AuthenticatedSocket {
 }
 
 impl AuthenticatedSocket {
+    fn wire_bytes(&self) -> usize {
+        if self.wire_enabled {
+            crate::protocol_limits::MESSAGE_BYTES
+        } else {
+            crate::protocol_limits::LEGACY_WIRE_BYTES
+        }
+    }
     /// Default timing is the existing Node Agent's 60s/20s contract. Tests may
     /// choose shorter timing against a disposable loopback Worker.
     pub fn set_heartbeat_timing(&mut self, timing: HeartbeatTiming) -> Result<(), SessionError> {
@@ -299,7 +312,7 @@ impl AuthenticatedSocket {
     }
 
     async fn send_text_async(&mut self, frame: &str) -> Result<(), SessionError> {
-        if frame.len() > 65_536 {
+        if frame.len() > self.wire_bytes() {
             return Err(SessionError::Protocol);
         }
         self.send_message(Message::Text(frame.into())).await
@@ -381,7 +394,14 @@ impl AuthenticatedSocket {
                     self.awaiting_auth = None;
                 }
             }
-            Ok(tungstenite::Message::Text(frame)) if frame.len() <= 65_536 => {
+            Ok(tungstenite::Message::Text(frame))
+                if frame.as_str() == "rc-v2:wire-ok"
+                    && self.wire_reported
+                    && !self.wire_enabled =>
+            {
+                self.wire_enabled = true;
+            }
+            Ok(tungstenite::Message::Text(frame)) if frame.len() <= self.wire_bytes() => {
                 return Ok(Some(frame.to_string()));
             }
             // Tungstenite queues the matching transport-level pong.
@@ -619,13 +639,22 @@ impl AuthenticatedSocket {
                     }
                     let permitted = match &policy {
                         FramePolicy::Any => true,
-                        FramePolicy::ReadOnly => parse_read_frame(&frame).is_ok(),
+                        FramePolicy::ReadOnly => crate::native_read::parse_read_frame_with_limit(
+                            &frame,
+                            self.wire_bytes(),
+                        )
+                        .is_ok(),
                         FramePolicy::NativeFiles => {
-                            crate::native_file::parse_native_file_frame(&frame).is_ok()
+                            crate::native_file::parse_native_file_frame(&frame, self.wire_bytes())
+                                .is_ok()
                         }
                         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                         FramePolicy::NativeManaged { .. } => {
-                            crate::native_file::parse_native_managed_frame(&frame).is_ok()
+                            crate::native_file::parse_native_managed_frame(
+                                &frame,
+                                self.wire_bytes(),
+                            )
+                            .is_ok()
                         }
                     };
                     if !permitted {
@@ -644,6 +673,7 @@ impl AuthenticatedSocket {
                             frame,
                             lease: lease.clone(),
                             reply_deadline: Instant::now() + Duration::from_secs(4),
+                            wire_bytes: self.wire_bytes(),
                         })
                         .map_err(|_| SessionError::Queue)?;
                 }
@@ -919,13 +949,15 @@ fn maintain_transport_mode(
                     }
                     if let Some(health) = mode.receipt_health.as_ref() {
                         let info = crate::device_info::DeviceInfo::collect();
-                        socket.send_text(&info.frame(
+                        socket.wire_reported = socket.wire_offered;
+                        socket.send_text(&info.frame_with_wire(
                             health.load(Ordering::Acquire),
                             if mode.builtin_mcp {
                                 socket.builtin_mcp_protocol
                             } else {
                                 None
                             },
+                            socket.wire_reported,
                         ))?;
                     }
                     if let Some(on_connected) = mode.on_connected.as_ref() {
@@ -1071,9 +1103,10 @@ pub fn connect_authenticated(
     let mut config = WebSocketConfig::default();
     config.read_buffer_size = 8_192;
     config.write_buffer_size = 8_192;
-    config.max_write_buffer_size = 73_728;
-    config.max_message_size = Some(65_536);
-    config.max_frame_size = Some(65_536);
+    config.max_write_buffer_size =
+        crate::protocol_limits::MESSAGE_BYTES + config.write_buffer_size + 14;
+    config.max_message_size = Some(crate::protocol_limits::MESSAGE_BYTES);
+    config.max_frame_size = Some(crate::protocol_limits::MESSAGE_BYTES);
     // Resolve and connect explicitly so a stalled TCP dial or TLS/WS upgrade
     // cannot wait forever. Do not follow redirects with a signed proof.
     let host = origin.host_str().ok_or(SessionError::Endpoint)?;
@@ -1140,6 +1173,13 @@ pub fn connect_authenticated(
     }
     let authenticated = AuthenticatedSocket {
         builtin_mcp_protocol: negotiated_builtin_protocol(response.headers()),
+        wire_offered: response
+            .headers()
+            .get("x-rca-wire")
+            .and_then(|v| v.to_str().ok())
+            == Some("bounded"),
+        wire_reported: false,
+        wire_enabled: false,
         runtime,
         device_id: device_id.to_owned(),
         socket,

@@ -18,6 +18,7 @@ pub mod mcp_client;
 mod native_mcp;
 #[cfg(any(unix, windows))]
 pub mod protocol_io;
+pub mod protocol_limits;
 pub use device_info::installed_version;
 pub mod device_pairing;
 pub mod digest;
