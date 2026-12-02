@@ -24,6 +24,9 @@ test("the Windows package embeds the resolver in an existing archive member",()=
   assert.ok(store.includes("'CheckVersion'"));
   assert.ok(store.includes("Unexpected version ACL"));
   assert.ok(ownerTask.includes("Assert-PrivateVersion $directory"));
+  assert.ok(store.includes("$isProgramsRoot -and -not $acl.AreAccessRulesProtected"));
+  assert.ok(ownerTask.includes("$isProgramsRoot -and -not $acl.AreAccessRulesProtected"));
+  assert.ok(file("tests/windows-owner-cli.integration.ps1").includes("$versionAcl.SetAccessRuleProtection($false,$true)"));
   assert.ok(store.includes("'windows-private-store.ps1'"));
 });
 
