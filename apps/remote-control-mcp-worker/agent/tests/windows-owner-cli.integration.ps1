@@ -67,8 +67,6 @@ function Set-PrivateDirectory([string]$path) {
 }
 
 function Invoke-Registration([string]$action) {
-  $priorTrace = $env:RCA_OWNER_CLI_TRACE
-  $env:RCA_OWNER_CLI_TRACE = '1'
   try {
     # Each registration is a fresh module invocation, matching a real CLI or
     # installer process instead of reusing one ScriptBlock's function scope.
@@ -77,10 +75,6 @@ function Invoke-Registration([string]$action) {
     Write-Host ('WINDOWS_OWNER_CLI_MODULE_RETURNED:' + $action)
     return $output
   } catch { throw ('Embedded owner CLI ' + $action + ' failed: ' + $_.Exception.Message) }
-  finally {
-    if ($null -eq $priorTrace) { Remove-Item Env:RCA_OWNER_CLI_TRACE -ErrorAction SilentlyContinue }
-    else { $env:RCA_OWNER_CLI_TRACE = $priorTrace }
-  }
 }
 
 function Invoke-ChildRca([string[]]$arguments,[string]$pathValue) {
@@ -112,9 +106,13 @@ exit `$LASTEXITCODE
     $process = [Diagnostics.Process]::new()
     $process.StartInfo = $start
     $null = $process.Start()
+    if (-not $process.WaitForExit(30000)) {
+      & (Join-Path $env:SystemRoot 'System32/taskkill.exe') /PID $process.Id /T /F | Out-Null
+      $process.WaitForExit()
+      throw ('Synthetic RCA subprocess exceeded 30 seconds; process tree was stopped (arguments: ' + ($arguments -join ' ') + ').')
+    }
     $stdout = $process.StandardOutput.ReadToEnd()
     $stderr = $process.StandardError.ReadToEnd()
-    $process.WaitForExit()
     return [pscustomobject]@{exit_code=$process.ExitCode;stdout=$stdout;stderr=$stderr}
   } finally { Remove-Item -LiteralPath $script -Force -ErrorAction SilentlyContinue }
 }
@@ -176,12 +174,15 @@ try {
   [IO.File]::WriteAllText($registrationRecordPath,($interruptedRecord | ConvertTo-Json -Depth 4 -Compress),[Text.UTF8Encoding]::new($false))
   Set-CurrentUserPath $expandedEntry ([Microsoft.Win32.RegistryValueKind]::String)
   $recoveredRegistration = Invoke-Registration 'Register'
+  Write-Output 'WINDOWS_OWNER_CLI_RECOVERY_REGISTER_RETURNED'
   if ($recoveredRegistration -notcontains 'RCA_OWNER_CLI_REGISTERED' -or
       (Get-CurrentUserPath).value -cne ($expandedEntry + ';' + $bin)) {
     throw 'An interrupted pending registration did not safely restore its owned PATH entry.'
   }
 
+  Write-Output 'WINDOWS_OWNER_CLI_VERSION_CHILD_BEGIN'
   $newProcess = Invoke-ChildRca @('--version') ($bin + ';' + $oldProcessPath)
+  Write-Output 'WINDOWS_OWNER_CLI_VERSION_CHILD_RETURNED'
   if ($newProcess.exit_code -ne 0 -or $newProcess.stdout -notmatch [regex]::Escape($version)) {
     throw ('Stable CLI dispatch failed in a new PowerShell process: ' + $newProcess.stderr + $newProcess.stdout)
   }
