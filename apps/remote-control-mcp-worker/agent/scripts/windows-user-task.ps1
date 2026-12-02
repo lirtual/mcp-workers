@@ -224,13 +224,16 @@ function Invoke-AgentUpgradeFreeze([string]$keyPath,[string]$action,[bool]$allow
 }
 
 function Assert-PrivateVersion([string]$directory) {
+  # The programs root is the protected ACL anchor. The version directory may
+  # inherit its effective Owner/SYSTEM-only rules from that root.
   foreach ($folder in @($root, $directory)) {
+    $isProgramsRoot = [string]::Equals($folder,$root,[StringComparison]::OrdinalIgnoreCase)
     $item = Get-Item -LiteralPath $folder -Force
     if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
       throw 'Untrusted version directory'
     }
     $acl = [IO.Directory]::GetAccessControl($folder)
-    if (-not $acl.AreAccessRulesProtected -or
+    if (($isProgramsRoot -and -not $acl.AreAccessRulesProtected) -or
         $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $sid) {
       throw 'Untrusted version owner'
     }

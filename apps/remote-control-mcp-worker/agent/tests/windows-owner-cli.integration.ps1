@@ -66,8 +66,25 @@ function Set-PrivateDirectory([string]$path) {
   [IO.Directory]::SetAccessControl($path,$acl)
 }
 
+function Set-PrivateFile([string]$path) {
+  $acl = [Security.AccessControl.FileSecurity]::new()
+  $acl.SetOwner($ownerSid)
+  $acl.SetAccessRuleProtection($true,$false)
+  foreach ($identity in @($ownerSid,[Security.Principal.SecurityIdentifier]::new('S-1-5-18'))) {
+    $rule = [Security.AccessControl.FileSystemAccessRule]::new($identity,[Security.AccessControl.FileSystemRights]::FullControl,[Security.AccessControl.AccessControlType]::Allow)
+    $acl.AddAccessRule($rule)
+  }
+  [IO.File]::SetAccessControl($path,$acl)
+}
+
 function Invoke-Registration([string]$action) {
-  return @(& $module -Action $action -PackageRoot $versionDirectory -ModuleSource $moduleSource -StoreVerifierPath (Join-Path $package 'apps/remote-control-agent/scripts/windows-private-store.ps1'))
+  try {
+    # Each registration is a fresh module invocation, matching a real CLI or
+    # installer process instead of reusing one ScriptBlock's function scope.
+    $registrationModule = [ScriptBlock]::Create($moduleSource)
+    $output = @(& $registrationModule -Action $action -PackageRoot $versionDirectory -ModuleSource $moduleSource -StoreVerifierPath (Join-Path $package 'apps/remote-control-agent/scripts/windows-private-store.ps1'))
+    return $output
+  } catch { throw ('Embedded owner CLI ' + $action + ' failed: ' + $_.Exception.Message) }
 }
 
 function Invoke-ChildRca([string[]]$arguments,[string]$pathValue) {
@@ -78,8 +95,11 @@ function Invoke-ChildRca([string[]]$arguments,[string]$pathValue) {
 `$expected = [IO.Path]::GetFullPath('$($bin.Replace("'","''"))\rca.cmd')
 `$resolved = Get-Command -Name rca -CommandType Application -ErrorAction Stop | Select-Object -First 1
 if (-not [string]::Equals([IO.Path]::GetFullPath(`$resolved.Path),`$expected,[StringComparison]::OrdinalIgnoreCase)) { throw ('Unexpected command path: ' + `$resolved.Path) }
-`$where = & where.exe rca
-if (`$LASTEXITCODE -ne 0 -or -not [string]::Equals([IO.Path]::GetFullPath(`$where[0]),`$expected,[StringComparison]::OrdinalIgnoreCase)) { throw 'where.exe did not resolve the stable RCA command first.' }
+`$where = @(& where.exe rca | ForEach-Object { ([string]`$_).Trim() } | Where-Object { `$_ })
+`$whereExitCode = `$LASTEXITCODE
+if (`$whereExitCode -ne 0 -or `$where.Count -eq 0 -or -not [string]::Equals([IO.Path]::GetFullPath([string]`$where[0]),`$expected,[StringComparison]::OrdinalIgnoreCase)) {
+  throw ('where.exe did not resolve the stable RCA command first (exit=' + `$whereExitCode + '; output=' + (`$where -join '|') + '; expected=' + `$expected)
+}
 `$cliArguments = @($quotedArguments)
 & rca @cliArguments
 exit `$LASTEXITCODE
@@ -97,9 +117,19 @@ exit `$LASTEXITCODE
     $process = [Diagnostics.Process]::new()
     $process.StartInfo = $start
     $null = $process.Start()
-    $stdout = $process.StandardOutput.ReadToEnd()
-    $stderr = $process.StandardError.ReadToEnd()
-    $process.WaitForExit()
+    # Drain both redirected pipes while the child runs. Waiting first can
+    # deadlock when a failed assertion writes more than a pipe buffer.
+    $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+    $stderrTask = $process.StandardError.ReadToEndAsync()
+    if (-not $process.WaitForExit(30000)) {
+      & (Join-Path $env:SystemRoot 'System32/taskkill.exe') /PID $process.Id /T /F | Out-Null
+      $process.WaitForExit()
+      $timedOutStdout = $stdoutTask.GetAwaiter().GetResult()
+      $timedOutStderr = $stderrTask.GetAwaiter().GetResult()
+      throw ('Synthetic RCA subprocess exceeded 30 seconds; process tree was stopped (arguments: ' + ($arguments -join ' ') + '; stdout=' + $timedOutStdout.Substring(0,[Math]::Min(3000,$timedOutStdout.Length)) + '; stderr=' + $timedOutStderr.Substring(0,[Math]::Min(3000,$timedOutStderr.Length)) + ').')
+    }
+    $stdout = $stdoutTask.GetAwaiter().GetResult()
+    $stderr = $stderrTask.GetAwaiter().GetResult()
     return [pscustomobject]@{exit_code=$process.ExitCode;stdout=$stdout;stderr=$stderr}
   } finally { Remove-Item -LiteralPath $script -Force -ErrorAction SilentlyContinue }
 }
@@ -116,6 +146,11 @@ try {
   Set-PrivateDirectory $programs
   Copy-Item -LiteralPath $package -Destination $versionDirectory -Recurse
   Set-PrivateDirectory $versionDirectory
+  # A version root may safely inherit its effective Owner/SYSTEM ACL from
+  # the protected programs root; it need not carry a duplicate protected DACL.
+  $versionAcl = Get-Acl -LiteralPath $versionDirectory
+  $versionAcl.SetAccessRuleProtection($false,$true)
+  Set-Acl -LiteralPath $versionDirectory -AclObject $versionAcl
   & (Join-Path $package 'apps/remote-control-agent/scripts/verify-windows-native.ps1') -Root $versionDirectory -Version $version | Out-Null
 
   $trigger = New-ScheduledTaskTrigger -AtLogOn
@@ -187,9 +222,16 @@ try {
   if ($conflicted -contains 'RCA_OWNER_CLI_REGISTERED') { throw 'Registration claimed short-command availability despite an external rca conflict.' }
   $pathState = Get-CurrentUserPath
   if ($pathState.value -cne ($expandedEntry + ';' + $bin)) { throw 'Collision handling changed the existing registry PATH order.' }
-  $visible = & where.exe rca
-  if ($LASTEXITCODE -ne 0 -or -not [string]::Equals([IO.Path]::GetFullPath($visible[0]),[IO.Path]::GetFullPath((Join-Path $conflictDirectory 'rca.cmd')),[StringComparison]::OrdinalIgnoreCase)) {
-    throw 'An external rca command was not left ahead of RCA in the current process PATH.'
+  $record = Get-Content -LiteralPath (Join-Path $store 'owner-cli-registration.json') -Raw | ConvertFrom-Json
+  if ($record.path_registration -cne 'owned' -or $record.owned_path_entry -cne $bin) {
+    throw 'A confirmed PATH write followed by a command collision left PATH ownership pending or unowned.'
+  }
+  $visible = @(& where.exe rca | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+  $visibleExitCode = $LASTEXITCODE
+  $expectedConflictCommand = [IO.Path]::GetFullPath((Join-Path $conflictDirectory 'rca.cmd'))
+  $visibleFirst = if ($visible.Count -gt 0) { [IO.Path]::GetFullPath([string]$visible[0]) } else { '' }
+  if ($visibleExitCode -ne 0 -or -not [string]::Equals($visibleFirst,$expectedConflictCommand,[StringComparison]::OrdinalIgnoreCase)) {
+    throw ('External rca precedence check failed (exit=' + $visibleExitCode + '; first=' + $visibleFirst + '; expected=' + $expectedConflictCommand + '; output=' + ($visible -join '|') + '; PATH=' + $env:PATH + ').')
   }
   $cleanup = Invoke-Registration 'Remove'
   if ($cleanup -notcontains 'cli_registration_removed' -or (Get-CurrentUserPath).value -cne $expandedEntry) {
@@ -198,18 +240,30 @@ try {
   Remove-Item -LiteralPath $conflictDirectory -Recurse -Force
   $env:PATH = $bin + ';' + $oldProcessPath
 
-  Set-CurrentUserPath $expandedEntry ([Microsoft.Win32.RegistryValueKind]::String)
+  # Establish an RCA-owned registration first, then simulate the user's
+  # explicit removal while preserving the non-RCA PATH value and registry type.
+  $baselinePath = Join-Path $env:RUNNER_TEMP ('rca-user-path-' + [guid]::NewGuid().ToString('N'))
+  Set-CurrentUserPath $baselinePath ([Microsoft.Win32.RegistryValueKind]::String)
+  $env:PATH = $bin + ';' + $oldProcessPath
+  $ownedBeforeRemoval = Invoke-Registration 'Register'
+  if ($ownedBeforeRemoval -notcontains 'RCA_OWNER_CLI_REGISTERED' -or
+      (Get-CurrentUserPath).value -cne ($baselinePath + ';' + $bin)) {
+    throw 'Could not establish an RCA-owned PATH entry before simulating user removal.'
+  }
+  Set-CurrentUserPath $baselinePath ([Microsoft.Win32.RegistryValueKind]::String)
   $firstAfterRemoval = Invoke-Registration 'Register'
   $secondAfterRemoval = Invoke-Registration 'Register'
   if ($firstAfterRemoval -contains 'RCA_OWNER_CLI_REGISTERED' -or $secondAfterRemoval -contains 'RCA_OWNER_CLI_REGISTERED') {
     throw 'A later registration silently overrode the user-removal of PATH.'
   }
   $record = Get-Content -LiteralPath (Join-Path $store 'owner-cli-registration.json') -Raw | ConvertFrom-Json
-  if ($record.path_registration -cne 'user_modified' -or (Get-CurrentUserPath).value -cne $expandedEntry) {
+  if ($record.path_registration -cne 'user_modified' -or (Get-CurrentUserPath).value -cne $baselinePath) {
     throw 'User-modified PATH state was not retained across repeated registration.'
   }
   $cleanup = Invoke-Registration 'Remove'
-  if ($cleanup -notcontains 'cli_registration_removed') { throw 'Modified-PATH cleanup result not confirmed.' }
+  if ($cleanup -notcontains 'cli_registration_removed' -or (Get-CurrentUserPath).value -cne $baselinePath) {
+    throw 'Modified-PATH cleanup changed the user value or was not confirmed.'
+  }
 
   Set-CurrentUserPath $expandedEntry ([Microsoft.Win32.RegistryValueKind]::ExpandString)
   $preexisting = Invoke-Registration 'Register'
@@ -225,12 +279,21 @@ try {
   if (Test-Path -LiteralPath (Join-Path $bin 'rca.cmd')) { throw 'Uninstall retained an RCA command behind the user-owned PATH entry.' }
 
   $null = New-Item -ItemType Directory -Path $bin -Force
+  Set-PrivateDirectory $bin
   $staleCommand = Join-Path $bin 'rca.cmd'
   [IO.File]::WriteAllText($staleCommand,'@echo off' + [Environment]::NewLine)
+  Set-PrivateFile $staleCommand
   Set-CurrentUserPath $bin ([Microsoft.Win32.RegistryValueKind]::String)
   $staleRejected = $false
-  try { $null = Invoke-Registration 'Remove' } catch { $staleRejected = $_.Exception.Message -like '*ownership record is absent*' }
-  if (-not $staleRejected) { throw 'Removal without an ownership record silently left a stable CLI PATH entry.' }
+  $staleRejectionReason = ''
+  try { $null = Invoke-Registration 'Remove' } catch {
+    $staleRejectionReason = $_.Exception.Message
+    $staleRejected = $staleRejectionReason -like '*ownership record is absent*'
+  }
+  if (-not $staleRejected) { throw ('Expected cleanup to fail specifically for missing ownership evidence; received: ' + $staleRejectionReason) }
+  if ((Get-CurrentUserPath).value -cne $bin -or -not (Test-Path -LiteralPath $staleCommand -PathType Leaf)) {
+    throw 'Missing ownership evidence did not preserve the unknown PATH entry and stable command file.'
+  }
   Write-Output 'WINDOWS_OWNER_CLI_REGISTER_DISPATCH_ACL_PATH_TYPE_USER_REMOVAL_AND_RECOVERY_PASS'
 } finally {
   try { Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue } catch { }

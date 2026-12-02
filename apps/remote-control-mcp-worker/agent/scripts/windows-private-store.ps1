@@ -30,7 +30,9 @@ function Assert-PrivateAcl([string]$file, [bool]$directory, [bool]$requireProtec
   $acl = if ($directory) { [IO.Directory]::GetAccessControl($file) } else { [IO.File]::GetAccessControl($file) }
   if ($directory -and $requireProtected -and -not $acl.AreAccessRulesProtected) { throw 'Private directory inherits broad ACL' }
   $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
-  if ($owner -ne $userSid.Value) { throw 'Private path owner is not the current user' }
+  if ($owner -ne $userSid.Value) {
+    throw ('Private path owner is not the current user: ' + $file + ' (actual SID ' + $owner + '; expected SID ' + $userSid.Value + ')')
+  }
   $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
   $userFullControl = $false
   foreach ($rule in $rules) {
@@ -90,13 +92,17 @@ if ($Action -eq 'CheckVersion') {
       $leaf -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+(?:-rust-candidate\.[1-9][0-9]*)?-windows-x64$') {
     throw 'Untrusted version directory'
   }
+  # The programs root is the protected ACL anchor. A version directory may
+  # either keep a protected DACL or inherit from that root; the effective
+  # rules below still permit only the owner and SYSTEM.
   foreach ($folder in @($programs,$versionDirectory)) {
     $item = Get-Item -LiteralPath $folder -Force -ErrorAction Stop
     if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
       throw 'Untrusted version directory'
     }
     $acl = [IO.Directory]::GetAccessControl($folder)
-    if (-not $acl.AreAccessRulesProtected -or
+    $isProgramsRoot = [string]::Equals($folder,$programs,[StringComparison]::OrdinalIgnoreCase)
+    if (($isProgramsRoot -and -not $acl.AreAccessRulesProtected) -or
         $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $userSid.Value) {
       throw 'Untrusted version owner'
     }
