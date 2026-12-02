@@ -94,7 +94,7 @@ struct Control {
 #[derive(PartialEq, Eq)]
 pub(crate) enum End {
     Returned,
-    Unconfirmed,
+    Unconfirmed(&'static str),
 }
 pub(crate) struct Handoff {
     id: String,
@@ -115,8 +115,11 @@ impl Handoff {
         let (worker_stop, request_id) = (stop.clone(), id.clone());
         let thread = thread::Builder::new().name("rca-browser-owner".into()).spawn(move || {
             let outcome = run(browser, &request_id, &lease, &replies, rx, &worker_stop);
-            if outcome != End::Returned && lease.is_active() {
-                let _ = send(&lease, &replies, json!({"kind":"browser_handoff_failed","request_id":request_id,"code":"control_unavailable"}));
+            if let End::Unconfirmed(code) = &outcome {
+                crate::session::report_diagnostic(code);
+                if lease.is_active() {
+                    let _ = send(&lease, &replies, json!({"kind":"browser_handoff_failed","request_id":request_id,"code":code}));
+                }
             }
             outcome
         }).ok()?;
@@ -165,7 +168,7 @@ impl Handoff {
         self.thread
             .take()
             .and_then(|t| t.join().ok())
-            .unwrap_or(End::Unconfirmed)
+            .unwrap_or(End::Unconfirmed("handoff_thread_failed"))
     }
 }
 impl Drop for Handoff {
@@ -495,22 +498,25 @@ fn run(
     controls: Receiver<Control>,
     stop: &AtomicBool,
 ) -> End {
-    let result = (|| -> Result<(), ()> {
+    let result = (|| -> Result<(), &'static str> {
         let mut cdp = Cdp {
-            ws: browser.connect_cdp().ok_or(())?,
+            ws: browser.connect_cdp().ok_or("handoff_cdp_connect_failed")?,
             next: 0,
             latest: None,
             session: None,
         };
-        let mut available = tabs(&mut cdp)?;
-        let target = available[0]["target_id"].as_str().ok_or(())?.to_owned();
-        attach(&mut cdp, &target)?;
+        let mut available = tabs(&mut cdp).map_err(|_| "handoff_target_failed")?;
+        let target = available[0]["target_id"]
+            .as_str()
+            .ok_or("handoff_target_failed")?
+            .to_owned();
+        attach(&mut cdp, &target).map_err(|_| "handoff_attach_failed")?;
         if !send(
             lease,
             replies,
             json!({"kind":"browser_handoff_ready","request_id":id,"tabs":available}),
         ) {
-            return Err(());
+            return Err("handoff_ready_send_failed");
         }
         let deadline = Instant::now() + HANDOFF_LIMIT;
         let mut pending: Option<(u32, Value, Instant)> = None;
@@ -525,7 +531,7 @@ fn run(
         while lease.is_active() && !stop.load(Ordering::Acquire) && Instant::now() < deadline {
             if verify_at.elapsed() >= Duration::from_secs(1) {
                 if !browser.verified() {
-                    return Err(());
+                    return Err("handoff_ownership_lost");
                 }
                 verify_at = Instant::now();
             }
@@ -533,7 +539,7 @@ fn run(
                 .as_ref()
                 .is_some_and(|(_, _, at)| at.elapsed() >= FRAME_ACK_LIMIT)
             {
-                return Err(());
+                return Err("handoff_frame_ack_timeout");
             }
             let next = if pending.is_none() && deferred.is_some() {
                 Ok(deferred.take().expect("deferred input"))
@@ -543,35 +549,43 @@ fn run(
             match next {
                 Ok(c) if c.action == "frame_ack" => {
                     if pending.as_ref().is_some_and(|(n, _, _)| *n == c.seq) {
-                        let (_, frame, _) = pending.take().ok_or(())?;
-                        cdp.ack(&frame)?;
-                        let metrics = cdp.call("Page.getLayoutMetrics", json!({}), true)?;
+                        let (_, frame, _) = pending.take().ok_or("handoff_frame_ack_failed")?;
+                        cdp.ack(&frame).map_err(|_| "handoff_frame_ack_failed")?;
+                        let metrics = cdp
+                            .call("Page.getLayoutMetrics", json!({}), true)
+                            .map_err(|_| "handoff_viewport_failed")?;
                         let viewport = &metrics["cssVisualViewport"];
                         size = (
-                            viewport["clientWidth"].as_f64().ok_or(())?,
-                            viewport["clientHeight"].as_f64().ok_or(())?,
+                            viewport["clientWidth"]
+                                .as_f64()
+                                .ok_or("handoff_viewport_failed")?,
+                            viewport["clientHeight"]
+                                .as_f64()
+                                .ok_or("handoff_viewport_failed")?,
                         );
                         if size.0 <= 0.0 || size.1 <= 0.0 {
-                            return Err(());
+                            return Err("handoff_viewport_failed");
                         }
                         acknowledged = true;
                     }
                 }
                 Ok(c) => {
                     if !lease.is_active() || stop.load(Ordering::Acquire) || !browser.verified() {
-                        return Err(());
+                        return Err("handoff_ownership_lost");
                     }
                     if c.action == "return" {
                         if !input.clear() {
-                            return Err(());
+                            return Err("handoff_input_held");
                         }
-                        cdp.call("Page.stopScreencast", json!({}), true)?;
-                        let session = cdp.session.clone().ok_or(())?;
+                        cdp.call("Page.stopScreencast", json!({}), true)
+                            .map_err(|_| "handoff_return_failed")?;
+                        let session = cdp.session.clone().ok_or("handoff_return_failed")?;
                         cdp.call(
                             "Target.detachFromTarget",
                             json!({"sessionId":session}),
                             false,
-                        )?;
+                        )
+                        .map_err(|_| "handoff_return_failed")?;
                         return if send(
                             lease,
                             replies,
@@ -579,84 +593,93 @@ fn run(
                         ) {
                             Ok(())
                         } else {
-                            Err(())
+                            Err("handoff_return_failed")
                         };
                     }
                     if deferred.is_some() {
-                        return Err(());
+                        return Err("handoff_control_failed");
                     }
                     if c.action == "select_tab" {
                         if !input.clear() {
-                            return Err(());
+                            return Err("handoff_input_held");
                         }
                         if pending.is_some() {
                             deferred = Some(c);
                             continue;
                         }
-                        available = tabs(&mut cdp)?;
-                        let chosen = c.payload["target_id"].as_str().ok_or(())?;
+                        available = tabs(&mut cdp).map_err(|_| "handoff_target_failed")?;
+                        let chosen = c.payload["target_id"]
+                            .as_str()
+                            .ok_or("handoff_target_failed")?;
                         let index = available
                             .iter()
                             .position(|v| v["target_id"] == chosen)
-                            .ok_or(())?;
+                            .ok_or("handoff_target_failed")?;
                         available.swap(0, index);
-                        attach(&mut cdp, chosen)?;
+                        attach(&mut cdp, chosen).map_err(|_| "handoff_attach_failed")?;
                         acknowledged = false;
                         if !send(
                             lease,
                             replies,
                             json!({"kind":"browser_handoff_ready","request_id":id,"tabs":available}),
                         ) {
-                            return Err(());
+                            return Err("handoff_control_failed");
                         }
                     } else {
                         if !acknowledged {
-                            return Err(());
+                            return Err("handoff_control_failed");
                         }
-                        input.dispatch(&mut cdp, &c.action, &c.payload, size)?;
+                        input
+                            .dispatch(&mut cdp, &c.action, &c.payload, size)
+                            .map_err(|_| "handoff_input_failed")?;
                     }
                     if !send(
                         lease,
                         replies,
                         json!({"kind":"browser_handoff_control_result","request_id":id,"seq":c.seq,"status":"accepted"}),
                     ) {
-                        return Err(());
+                        return Err("handoff_control_failed");
                     }
                 }
-                Err(TryRecvError::Disconnected) => return Err(()),
+                Err(TryRecvError::Disconnected) => return Err("handoff_cancelled"),
                 Err(TryRecvError::Empty) => {}
             }
-            if let Some(v) = cdp.receive()? {
-                cdp.event(v)?;
+            if let Some(v) = cdp.receive().map_err(|_| "handoff_cdp_receive_failed")? {
+                cdp.event(v).map_err(|_| "handoff_cdp_receive_failed")?;
             }
             if pending.is_none() && deferred.is_none() {
                 if let Some(frame) = cdp.latest.take() {
-                    let data = frame["params"]["data"].as_str().ok_or(())?;
+                    let data = frame["params"]["data"]
+                        .as_str()
+                        .ok_or("handoff_frame_invalid")?;
                     let jpeg = base64::engine::general_purpose::STANDARD
                         .decode(data)
-                        .map_err(|_| ())?;
-                    seq = seq.checked_add(1).ok_or(())?;
+                        .map_err(|_| "handoff_frame_invalid")?;
+                    seq = seq.checked_add(1).ok_or("handoff_frame_invalid")?;
                     let Some(bytes) = encoded_frame(id, seq, &jpeg) else {
                         // No silent infinite black-screen or unbounded retry.
-                        return Err(());
+                        return Err("handoff_frame_invalid");
                     };
                     if !lease.is_active() || stop.load(Ordering::Acquire) {
-                        return Err(());
+                        return Err("handoff_control_failed");
                     }
                     if replies.try_send(lease.binary_response(bytes)).is_ok() {
                         pending = Some((seq, frame, Instant::now()));
                     } else {
-                        cdp.ack(&frame)?;
+                        cdp.ack(&frame).map_err(|_| "handoff_frame_ack_failed")?;
                     }
                 }
             }
         }
-        Err(())
+        Err(if Instant::now() >= deadline {
+            "handoff_deadline"
+        } else {
+            "handoff_cancelled"
+        })
     })();
-    if result.is_ok() {
-        End::Returned
-    } else {
-        End::Unconfirmed
+    match result {
+        Ok(()) => End::Returned,
+        Err(code) => End::Unconfirmed(code),
     }
 }
 

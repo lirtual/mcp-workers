@@ -741,33 +741,36 @@ fn execute_native_file(
                 payload,
             } = &command
             {
-                let accepted = !upgrade_frozen
-                    && writes.available()
-                    && mcp.as_mut().is_some_and(|m| {
-                        m.browser_handoff(
-                            request_id,
-                            action,
-                            *seq,
-                            payload.clone(),
-                            request.lease(),
-                            replies,
-                        )
-                    });
-                if accepted {
-                    if action != "frame_ack" {
-                        if let Some(activity) = writes.receipt_store_mut().session_activity.as_mut()
-                        {
-                            activity.touch();
-                        }
-                    }
+                let accepted = if upgrade_frozen || !writes.available() {
+                    Err("handoff_admission_denied")
+                } else if let Some(m) = mcp.as_mut() {
+                    m.browser_handoff(
+                        request_id,
+                        action,
+                        *seq,
+                        payload.clone(),
+                        request.lease(),
+                        replies,
+                    )
                 } else {
-                    let response = json!({"kind":"browser_handoff_failed","request_id":request_id,"code":"control_unavailable"});
+                    Err("handoff_instance_unavailable")
+                };
+                if let Err(code) = accepted {
+                    crate::session::report_diagnostic(code);
+                    let response = json!({"kind":"browser_handoff_failed","request_id":request_id,"code":code});
                     if replies
                         .try_send(request.response(response.to_string()))
                         .is_err()
                     {
                         stop.store(true, Ordering::Release);
                         return Err(NativeFileError::Queue);
+                    }
+                } else {
+                    if action != "frame_ack" {
+                        if let Some(activity) = writes.receipt_store_mut().session_activity.as_mut()
+                        {
+                            activity.touch();
+                        }
                     }
                 }
                 continue;

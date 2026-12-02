@@ -191,3 +191,24 @@ test("an ordinary large MCP result containing a nested handoff kind remains ordi
   await f.coordinator.webSocketMessage(f.agent as unknown as WebSocket,ordinary);
   assert.equal(f.agent.closed,undefined);
 });
+
+test("handoff failure preserves only its fixed stage classification and closes the Owner",async()=>{
+  const f=fixture();
+  const {request_id:id}=await (await post(f.coordinator,"/browser-handoff/start",{device_id:f.id})).json() as {request_id:string};
+  const record=f.rows.get("browser-handoff:active") as Record<string,unknown>;
+  f.rows.set("browser-handoff:active",{...record,owner_connected:true});
+  const owner=socket({role:"browser_owner",request_id:id,device_id:f.id,epoch:f.epoch});
+  f.owners.set("browser-owner:"+id,[owner as unknown as WebSocket]);
+  const send=(code:string)=>f.coordinator.webSocketMessage(f.agent as unknown as WebSocket,
+    JSON.stringify({kind:"browser_handoff_failed",request_id:id,code}));
+  await send("https://private.invalid/path?secret=fixture");
+  assert.equal((f.rows.get("browser-handoff:active") as Record<string,unknown>).state,"starting");
+  assert.equal(owner.sent.length,0);
+  await send("handoff_cdp_connect_failed");
+  const terminal=f.rows.get("browser-handoff:active") as Record<string,unknown>;
+  assert.equal(terminal.state,"failed");
+  assert.equal(terminal.failure_code,"handoff_cdp_connect_failed");
+  assert.deepEqual(JSON.parse(owner.sent.at(-1) as string),{kind:"failed",request_id:id,code:"handoff_cdp_connect_failed"});
+  assert.equal(owner.closed?.code,1011);
+  assert.equal(JSON.stringify([...f.rows.values()]).includes("secret=fixture"),false);
+});

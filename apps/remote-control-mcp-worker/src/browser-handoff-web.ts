@@ -76,7 +76,7 @@ async function start(device,button){
   if(m.kind==="ready"){frameReady=false;const select=el("tabs");select.replaceChildren();for(const t of m.tabs||[]){
    const o=document.createElement("option");o.value=t.target_id;o.textContent=(t.title||"Untitled")+" · "+(t.url||"");select.append(o);}
    el("control").hidden=false;say("You control the managed browser. Return control when finished.");el("screen").focus();}
-  if(m.kind==="failed"){stopped=true;frameReady=false;queue.length=0;el("control").hidden=true;say("Managed browser unavailable. Agent must rediscover before further automation.");}
+  if(m.kind==="failed"){stopped=true;frameReady=false;queue.length=0;el("control").hidden=true;say("Managed browser unavailable ("+(/^[a-z_]{1,64}$/.test(m.code??"")?m.code:"unknown")+"). Agent must rediscover before further automation.");}
   if(m.kind==="cancelled"){stopped=true;el("control").hidden=true;say("Handoff cancelled.");}
   if(m.kind==="returned"){stopped=true;el("control").hidden=true;say("Control returned to Agent.");}
   if(m.kind==="disconnected"){stopped=true;el("control").hidden=true;say("Agent disconnected.");}
