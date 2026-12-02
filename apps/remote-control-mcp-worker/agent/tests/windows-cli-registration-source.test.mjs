@@ -45,7 +45,7 @@ test("stable dispatch follows only the verified owner Task target",()=>{
   assert.doesNotMatch(registration,/\[IO\.File\]::Replace\([^\n]*\$null\)/);
   assert.ok(registration.includes("RCA upgrade transaction is unresolved"));
   assert.ok(registration.includes("Test-CommandCollision"));
-  assert.ok(registration.includes("An existing rca command takes precedence in this shell"));
+  assert.ok(registration.includes("An existing rca command takes precedence in a fresh PowerShell"));
   assert.ok(registration.includes("verify-windows-native.ps1"));
   assert.ok(registration.includes("-Action CheckVersion -Directory $store -VersionDirectory $directory"));
   assert.ok(registration.includes("An RCA-owned CLI file changed; preserving the entry and PATH."));
@@ -80,6 +80,10 @@ test("user PATH changes preserve original values and cleanup requires recorded o
   assert.ok(integration.includes("$packagedRegistration = Invoke-PackagedCliRegistration"), "initial registration must use the packaged user-task entrypoint");
   assert.ok(integration.includes("WaitForExit(30000)"), "synthetic CLI subprocesses must have a bounded wait");
   assert.match(integration,/\$record\.path_registration -cne 'owned'[\s\S]*command collision left PATH ownership pending or unowned/);
+  assert.ok(registration.includes("$oldPathStatus -ceq 'preexisting'"), "a user-removed pre-existing PATH entry must remain removed during upgrade");
+  assert.ok(registration.includes('Get-FreshEffectivePath'), "command collision checks must use current persisted machine and user PATH values");
+  assert.ok(integration.includes('Keep this installer process\'s PATH stale'), "the collision test must cover a stale installer PATH snapshot");
+  assert.ok(integration.includes('$afterPreexistingRemovalAgain = Invoke-Registration'), "a repeated upgrade must preserve removal of a pre-existing user PATH entry");
   assert.ok(ownerTask.includes("& $ownerCli -Action Remove"));
   assert.ok(ownerTask.includes("$ownerCliModuleBase64 -and $ownerCliModuleBase64.Length -ge 100"));
   assert.ok(ownerTask.includes('Owner Task was removed, but RCA CLI/PATH cleanup needs recovery'));

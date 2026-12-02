@@ -110,6 +110,34 @@ function Get-PathState {
   } catch { $key.Dispose(); throw }
 }
 
+function Get-FreshEffectivePath {
+  $machineKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager\Environment',$false)
+  $userState = Get-PathState
+  try {
+    $machineValue = ''
+    $machineKind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+    if ($machineKey -and @($machineKey.GetValueNames()) -contains 'Path') {
+      $machineKind = $machineKey.GetValueKind('Path')
+      if ($machineKind -notin @([Microsoft.Win32.RegistryValueKind]::String,[Microsoft.Win32.RegistryValueKind]::ExpandString)) {
+        throw 'System PATH has an unsupported registry type; command availability cannot be verified.'
+      }
+      $machineValue = [string]$machineKey.GetValue('Path',$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+    }
+    $machinePath = if ($machineKind -eq [Microsoft.Win32.RegistryValueKind]::ExpandString) {
+      [Environment]::ExpandEnvironmentVariables($machineValue)
+    } else { $machineValue }
+    $userPath = if ($userState.kind -eq [Microsoft.Win32.RegistryValueKind]::ExpandString) {
+      [Environment]::ExpandEnvironmentVariables($userState.value)
+    } else { $userState.value }
+    if ($machinePath -and $userPath) { return $machinePath + ';' + $userPath }
+    if ($machinePath) { return $machinePath }
+    return $userPath
+  } finally {
+    if ($machineKey) { $machineKey.Dispose() }
+    if ($userState.key) { $userState.key.Dispose() }
+  }
+}
+
 function Normalize-PathEntry([string]$entry,[Microsoft.Win32.RegistryValueKind]$kind) {
   if (-not $entry) { return $null }
   $value = $entry
@@ -181,16 +209,42 @@ function Set-PrivateFileOwner([string]$path) {
 }
 
 function Test-CommandCollision {
-  $resolved = Get-Command -Name 'rca' -ErrorAction SilentlyContinue | Select-Object -First 1
-  if (-not $resolved) { return $false }
   $expected = [IO.Path]::GetFullPath((Join-Path $bin 'rca.cmd'))
-  if ($resolved.CommandType -eq 'Application') {
-    $source = if ($resolved.Path) { [string]$resolved.Path } else { [string]$resolved.Source }
-    if ($source -and [string]::Equals([IO.Path]::GetFullPath($source),$expected,[StringComparison]::OrdinalIgnoreCase)) { return $false }
-  }
-  Write-Warning ('An existing rca command takes precedence in this shell: ' + [string]$resolved.Definition)
-  Write-Warning ('Use the stable absolute entry directly: ' + $expected)
-  return $true
+  $script = '$resolved = Get-Command -Name ''rca'' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1; if ($resolved) { $source = if ($resolved.Path) { [string]$resolved.Path } else { [string]$resolved.Source }; [Console]::Out.WriteLine($source); exit 0 }; exit 2'
+  $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
+  $start = [Diagnostics.ProcessStartInfo]::new()
+  $start.FileName = Join-Path $PSHOME 'powershell.exe'
+  $start.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ' + $encoded
+  $start.UseShellExecute = $false
+  $start.RedirectStandardOutput = $true
+  $start.RedirectStandardError = $true
+  $start.EnvironmentVariables['PATH'] = Get-FreshEffectivePath
+  $process = [Diagnostics.Process]::new()
+  $process.StartInfo = $start
+  try {
+    $null = $process.Start()
+    $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+    $stderrTask = $process.StandardError.ReadToEndAsync()
+    if (-not $process.WaitForExit(5000)) {
+      $process.Kill()
+      $process.WaitForExit()
+      Write-Warning 'Could not verify RCA command resolution in a fresh PowerShell; stable CLI availability remains unconfirmed.'
+      return $true
+    }
+    $source = $stdoutTask.GetAwaiter().GetResult().Trim()
+    $stderr = $stderrTask.GetAwaiter().GetResult().Trim()
+    if ($process.ExitCode -ne 0 -or -not $source) {
+      Write-Warning ('Could not verify RCA command resolution in a fresh PowerShell; stable CLI availability remains unconfirmed.' + $(if ($stderr) { ' ' + $stderr } else { '' }))
+      return $true
+    }
+    if ([IO.Path]::IsPathRooted($source) -and [string]::Equals([IO.Path]::GetFullPath($source),$expected,[StringComparison]::OrdinalIgnoreCase)) { return $false }
+    Write-Warning ('An existing rca command takes precedence in a fresh PowerShell: ' + $source)
+    Write-Warning ('Use the stable absolute entry directly: ' + $expected)
+    return $true
+  } catch {
+    Write-Warning ('Could not verify RCA command resolution in a fresh PowerShell; stable CLI availability remains unconfirmed. ' + $_.Exception.Message)
+    return $true
+  } finally { $process.Dispose() }
 }
 
 function Ensure-PrivateBin {
@@ -307,6 +361,11 @@ function Register-OwnerCli {
     $oldPathStatus = if ($old) { [string]$old.path_registration } else { '' }
     if (-not $equivalent.Count -and $oldPathStatus -ceq 'user_modified') {
       Write-Warning 'RCA PATH was removed or changed by the user; preserving that choice during upgrade.'
+      return $false
+    }
+    if (-not $equivalent.Count -and $oldPathStatus -ceq 'preexisting') {
+      Write-Record @{schema=2;owner_sid=$sid;directory=$bin;file_hashes=$hashes;owned_files=$ownedFiles;owned_path_entry=$null;path_registration='user_modified';path_existed_before=$old.path_existed_before;path_value_kind=$old.path_value_kind;owned_directory=$ownedDirectory}
+      Write-Warning 'The pre-existing RCA PATH entry was removed or changed by the user; preserving that choice during upgrade.'
       return $false
     }
     $oldStillOwned = $owned -and @($entries | Where-Object { $_ -ceq $owned }).Count -eq 1 -and @($entries | Where-Object { (Normalize-PathEntry $_ $pathState.kind) -ceq (Normalize-PathEntry $bin $pathState.kind) }).Count -eq 1
