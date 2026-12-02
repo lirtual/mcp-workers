@@ -90,6 +90,9 @@ if ($Action -eq 'CheckVersion') {
       $leaf -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+(?:-rust-candidate\.[1-9][0-9]*)?-windows-x64$') {
     throw 'Untrusted version directory'
   }
+  # The programs root is the protected ACL anchor. A version directory may
+  # either keep a protected DACL or inherit from that root; the effective
+  # rules below still permit only the owner and SYSTEM.
   foreach ($folder in @($programs,$versionDirectory)) {
     $item = Get-Item -LiteralPath $folder -Force -ErrorAction Stop
     if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
