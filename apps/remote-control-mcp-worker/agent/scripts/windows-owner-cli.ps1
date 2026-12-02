@@ -170,6 +170,19 @@ function Write-Record([object]$record) {
 
 function Get-Sha256([string]$path) { return (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() }
 
+function Test-CommandCollision {
+  $resolved = Get-Command -Name 'rca' -ErrorAction SilentlyContinue | Select-Object -First 1
+  if (-not $resolved) { return $false }
+  $expected = [IO.Path]::GetFullPath((Join-Path $bin 'rca.cmd'))
+  if ($resolved.CommandType -eq 'Application') {
+    $source = if ($resolved.Path) { [string]$resolved.Path } else { [string]$resolved.Source }
+    if ($source -and [string]::Equals([IO.Path]::GetFullPath($source),$expected,[StringComparison]::OrdinalIgnoreCase)) { return $false }
+  }
+  Write-Warning ('An existing rca command takes precedence in this shell: ' + [string]$resolved.Definition)
+  Write-Warning ('Use the stable absolute entry directly: ' + $expected)
+  return $true
+}
+
 function Ensure-PrivateBin {
   if (Test-Path -LiteralPath $bin) {
     $item = Get-Item -LiteralPath $bin -Force
@@ -297,6 +310,7 @@ function Register-OwnerCli {
     try {
       if (-not (@((Get-Entries $check.value) | Where-Object { (Normalize-PathEntry $_) -ceq (Normalize-PathEntry $bin) }).Count)) { throw 'RCA user PATH registration could not be confirmed.' }
     } finally { if ($check.key) { $check.key.Dispose() } }
+    if (Test-CommandCollision) { return $false }
     if ($owned -and $oldPathStatus -cne 'owned') {
       Write-Record @{schema=2;owner_sid=$sid;directory=$bin;file_hashes=$hashes;owned_files=$ownedFiles;owned_path_entry=$owned;path_registration='owned';path_existed_before=$existedBefore;path_value_kind=$kindBefore;owned_directory=$ownedDirectory}
     }
@@ -424,7 +438,7 @@ function Remove-OwnerCli {
 switch ($Action) {
   Register {
     if (Register-OwnerCli) { Write-Output 'RCA_OWNER_CLI_REGISTERED' }
-    else { Write-Output 'RCA_OWNER_CLI_NOT_IN_PATH' }
+    else { Write-Output 'RCA_OWNER_CLI_UNCONFIRMED' }
   }
   Dispatch {
     Assert-PrivateStore

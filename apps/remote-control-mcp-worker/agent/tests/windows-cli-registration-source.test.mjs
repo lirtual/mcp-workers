@@ -29,6 +29,8 @@ test("stable dispatch follows only the verified owner Task target",()=>{
   assert.ok(registration.includes("RCA-Remote-Control-v2-"));
   assert.ok(registration.includes("windows-native-upgrade.json"));
   assert.ok(registration.includes("RCA upgrade transaction is unresolved"));
+  assert.ok(registration.includes("Test-CommandCollision"));
+  assert.ok(registration.includes("An existing rca command takes precedence in this shell"));
   assert.ok(registration.includes("verify-windows-native.ps1"));
   assert.ok(registration.includes("An RCA-owned CLI file changed; preserving the entry and PATH."));
   assert.ok(registration.includes("RCA owner Task changed while resolving its manager"));
