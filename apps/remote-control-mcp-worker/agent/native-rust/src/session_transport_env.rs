@@ -67,6 +67,12 @@ pub fn session_transport_environment(
         && source.get("GITHUB_REPOSITORY").map(String::as_str) == Some("autoactions/github-actions")
         && source.get("SESSION_ACTION_RCA").map(String::as_str) == Some("1")
     {
+        if source.get("RUNNER_ENVIRONMENT").map(String::as_str) == Some("github-hosted")
+            && source.get("SESSION_TAILSCALE_HOSTNAME").map(String::as_str)
+                == Some("session-ubuntu")
+        {
+            clean.insert("SESSION_TAILSCALE_HOSTNAME".into(), "session-ubuntu".into());
+        }
         if let Some(home) = source.get("HOME").filter(|home| home.starts_with('/')) {
             let expected = format!("{home}/.config/session-actions/rca-env.bash");
             if source
@@ -91,6 +97,30 @@ pub fn apply_transport_environment(command: &mut Command, source: &BTreeMap<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fixed_ubuntu_browser_scope_never_transports_cache_key_or_temporary_session() {
+        let mut source = BTreeMap::from([
+            ("GITHUB_ACTIONS".into(), "true".into()),
+            ("RUNNER_ENVIRONMENT".into(), "github-hosted".into()),
+            ("GITHUB_WORKFLOW".into(), "ubuntu".into()),
+            (
+                "GITHUB_REPOSITORY".into(),
+                "autoactions/github-actions".into(),
+            ),
+            ("SESSION_ACTION_RCA".into(), "1".into()),
+            ("SESSION_TAILSCALE_HOSTNAME".into(), "session-ubuntu".into()),
+            ("SESSION_BROWSER_CACHE_KEY".into(), "fixture".into()),
+        ]);
+        let clean = session_transport_environment(&source);
+        assert_eq!(
+            clean.get("SESSION_TAILSCALE_HOSTNAME").map(String::as_str),
+            Some("session-ubuntu")
+        );
+        assert!(!clean.contains_key("SESSION_BROWSER_CACHE_KEY"));
+        source.insert("SESSION_TAILSCALE_HOSTNAME".into(), "sa-123-a1".into());
+        assert!(!session_transport_environment(&source).contains_key("SESSION_TAILSCALE_HOSTNAME"));
+    }
 
     #[test]
     fn windows_transport_allowlist_drops_oidc_and_cli_credentials() {

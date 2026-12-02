@@ -229,9 +229,18 @@ struct McpInstance {
     selection: Option<LaunchSelection>,
     idle_since: Instant,
     consent_generation: Option<String>,
+    session_browser: bool,
+    #[cfg(target_os = "linux")]
+    closed_browser: Option<(String, crate::session_browser::Browser)>,
+    #[cfg(target_os = "linux")]
+    handoff: Option<crate::browser_handoff::Handoff>,
 }
 impl McpInstance {
-    fn new(sessions: Arc<ManagedSessions>, launch: BuiltinMcpLaunch) -> Self {
+    fn new(
+        sessions: Arc<ManagedSessions>,
+        launch: BuiltinMcpLaunch,
+        session_browser: bool,
+    ) -> Self {
         Self {
             sessions,
             builtin: launch.builtin(),
@@ -243,7 +252,73 @@ impl McpInstance {
             selection: None,
             idle_since: Instant::now(),
             consent_generation: None,
+            session_browser,
+            #[cfg(target_os = "linux")]
+            closed_browser: None,
+            #[cfg(target_os = "linux")]
+            handoff: None,
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn browser_handoff(
+        &mut self,
+        id: &str,
+        action: &str,
+        seq: u32,
+        payload: Value,
+        lease: &ExecutionLease,
+        replies: &tokio::sync::mpsc::Sender<crate::session::ExecutionResponse>,
+    ) -> bool {
+        if action == "start" {
+            if !self.session_browser
+                || self.handoff.is_some()
+                || self.preparing.is_some()
+                || self.pending.is_some()
+                || !lease.is_active()
+                || self.current_consent() != self.consent_generation
+            {
+                return false;
+            }
+            let Some(active) = self.active.as_ref().filter(|a| {
+                a.lease.same_incarnation(lease) && a.lease.is_active() && self.running(&a.instance)
+            }) else {
+                return false;
+            };
+            let Some(profile) = self
+                .selection
+                .as_ref()
+                .and_then(LaunchSelection::session_profile)
+            else {
+                return false;
+            };
+            let Some(owner) = self.sessions.protocol_supervisor(&active.instance) else {
+                return false;
+            };
+            let Some(browser) = crate::session_browser::Browser::connect_target(&profile, owner)
+            else {
+                return false;
+            };
+            let Some(handoff) = crate::browser_handoff::Handoff::start(
+                browser,
+                id.to_owned(),
+                lease.clone(),
+                replies.clone(),
+            ) else {
+                return false;
+            };
+            self.handoff = Some(handoff);
+            self.idle_since = Instant::now();
+            return true;
+        }
+        let Some(handoff) = self.handoff.as_mut().filter(|h| h.id() == id) else {
+            return false;
+        };
+        let accepted = handoff.control(action.to_owned(), seq, payload);
+        if accepted && action != "frame_ack" {
+            self.idle_since = Instant::now();
+        }
+        accepted
     }
 
     fn current_consent(&self) -> Option<String> {
@@ -260,6 +335,51 @@ impl McpInstance {
         self.sessions.request_stop(instance);
     }
 
+    fn stop_idle_instance(&mut self) {
+        #[cfg(target_os = "linux")]
+        if self.handoff.is_some() {
+            return;
+        }
+        let Some(active) = self.active.take() else {
+            return;
+        };
+        #[cfg(target_os = "linux")]
+        if self.session_browser {
+            let browser = self
+                .selection
+                .as_ref()
+                .and_then(LaunchSelection::session_profile)
+                .and_then(|profile| {
+                    let owner = self.sessions.protocol_supervisor(&active.instance)?;
+                    crate::session_browser::Browser::connect_target(&profile, owner)
+                });
+            match browser {
+                Some(browser) if browser.close() => {
+                    self.closed_browser = Some((active.instance.clone(), browser));
+                }
+                _ => crate::session::report_diagnostic("session_browser_clean_close_unconfirmed"),
+            }
+        }
+        self.stop_instance(&active.instance);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn drainable_browser(&self) -> Option<&str> {
+        if !self.session_browser
+            || self.handoff.is_some()
+            || self.preparing.is_some()
+            || self.pending.is_some()
+            || self.closed_browser.is_some()
+        {
+            return None;
+        }
+        let active = self.active.as_ref()?;
+        if !active.lease.is_active() || !self.running(&active.instance) {
+            return None;
+        }
+        Some(&active.instance)
+    }
+
     fn running(&self, instance: &str) -> bool {
         self.sessions
             .get(instance)
@@ -274,6 +394,10 @@ impl McpInstance {
     }
 
     pub(crate) fn cancel(&mut self) {
+        #[cfg(target_os = "linux")]
+        if let Some(mut handoff) = self.handoff.take() {
+            handoff.finish();
+        }
         if let Some(preparing) = &self.preparing {
             preparing.cancel.store(true, Ordering::Release);
         }
@@ -291,6 +415,24 @@ impl McpInstance {
         receipts: &mut ReceiptStore,
         results: &mut Results,
     ) -> Result<(), ReceiptError> {
+        #[cfg(target_os = "linux")]
+        if self
+            .handoff
+            .as_ref()
+            .is_some_and(crate::browser_handoff::Handoff::finished)
+        {
+            if let Some(mut handoff) = self.handoff.take() {
+                // An unconfirmed handback must not permit an old MCP instance
+                // to resume operations. Fresh discovery after owned cleanup
+                // can safely observe the browser again, not replay input.
+                if handoff.finish() != crate::browser_handoff::End::Returned {
+                    if let Some(active) = self.active.take() {
+                        self.stop_instance(&active.instance);
+                    }
+                }
+                self.idle_since = Instant::now();
+            }
+        }
         // Re-read the local consent only when an instance or installation is live.
         // Disabling never requires restarting RCA or withdrawing the device grant.
         let enabled = (self.active.is_none() && self.pending.is_none() && self.preparing.is_none())
@@ -299,13 +441,36 @@ impl McpInstance {
         if !enabled {
             self.cancel();
         }
-        if self.active.as_ref().is_some_and(|a| {
-            !a.lease.is_active()
-                || !self.running(&a.instance)
-                || self.idle_since.elapsed() >= IDLE_LIMIT
-        }) {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|a| !a.lease.is_active() || !self.running(&a.instance))
+        {
+            #[cfg(target_os = "linux")]
+            if let Some(mut handoff) = self.handoff.take() {
+                handoff.finish();
+            }
             if let Some(active) = self.active.take() {
                 self.stop_instance(&active.instance);
+            }
+        } else if self.active.is_some() && self.idle_since.elapsed() >= IDLE_LIMIT {
+            self.stop_idle_instance();
+        }
+        #[cfg(target_os = "linux")]
+        if let Some((id, browser)) = &self.closed_browser {
+            use crate::linux_supervisor::CleanupState;
+            let state = self.sessions.get(id);
+            if state
+                .as_ref()
+                .is_none_or(|s| s.state != SessionState::Running)
+            {
+                if !(state.is_some_and(|s| s.cleanup == Some(CleanupState::Confirmed))
+                    && browser.closed()
+                    && crate::session_browser::mark_closed(&browser.profile).is_ok())
+                {
+                    crate::session::report_diagnostic("session_browser_snapshot_unconfirmed");
+                }
+                self.closed_browser = None;
             }
         }
         if self.active.is_none() && self.pending.is_none() {
@@ -841,6 +1006,10 @@ impl McpInstance {
             return Ok(operation_result(id, "unavailable", None));
         }
         let old = receipts.get(id)?;
+        #[cfg(target_os = "linux")]
+        if self.handoff.is_some() && old.is_none() {
+            return Ok(operation_result(id, "unavailable", None));
+        }
         let same_pending = self.pending.as_ref().is_some_and(|p| p.id == id)
             || self.preparing.as_ref().is_some_and(|p| p.id == id);
         if tool == START {
@@ -948,8 +1117,15 @@ impl McpInstance {
                     let command = command.clone();
                     return self.start_prepared(receipts, id, lease, &command, None);
                 }
-                BuiltinMcpLaunch::Installed { .. } => {
-                    self.selection = match LaunchSelection::resolve(self.builtin.id) {
+                BuiltinMcpLaunch::Installed {
+                    identity_parent, ..
+                } => {
+                    let selected = if self.session_browser {
+                        LaunchSelection::for_session(self.builtin.id, identity_parent)
+                    } else {
+                        LaunchSelection::resolve(self.builtin.id)
+                    };
+                    self.selection = match selected {
                         Ok(selection) => Some(selection),
                         Err(error) => {
                             let r =
@@ -1073,6 +1249,7 @@ impl NativeMcp {
     pub(crate) fn new(
         sessions: Arc<ManagedSessions>,
         launches: Vec<BuiltinMcpLaunch>,
+        session_browser: bool,
     ) -> Option<Self> {
         let mut ids = std::collections::HashSet::new();
         if launches.iter().any(|launch| {
@@ -1085,7 +1262,7 @@ impl NativeMcp {
         Some(Self {
             instances: launches
                 .into_iter()
-                .map(|launch| McpInstance::new(Arc::clone(&sessions), launch))
+                .map(|launch| McpInstance::new(Arc::clone(&sessions), launch, session_browser))
                 .collect(),
             results: Results::default(),
         })
@@ -1093,6 +1270,40 @@ impl NativeMcp {
     pub(crate) fn is_quiescent(&self) -> bool {
         self.instances.iter().all(McpInstance::is_quiescent)
     }
+    #[cfg(target_os = "linux")]
+    pub(crate) fn drainable_browser(&self) -> Option<&str> {
+        let mut instances = self.instances.iter().filter(|i| !i.is_quiescent());
+        let browser = instances.next()?.drainable_browser()?;
+        instances.next().is_none().then_some(browser)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn drain_browser(&mut self) {
+        if self.drainable_browser().is_some() {
+            for instance in &mut self.instances {
+                if instance.drainable_browser().is_some() {
+                    instance.stop_idle_instance();
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn browser_handoff(
+        &mut self,
+        id: &str,
+        action: &str,
+        seq: u32,
+        payload: Value,
+        lease: &ExecutionLease,
+        replies: &tokio::sync::mpsc::Sender<crate::session::ExecutionResponse>,
+    ) -> bool {
+        self.instances
+            .iter_mut()
+            .find(|i| i.builtin.id == crate::builtin_mcp::CHROME_DEVTOOLS.id)
+            .is_some_and(|i| i.browser_handoff(id, action, seq, payload, lease, replies))
+    }
+
     pub(crate) fn cancel(&mut self) {
         for instance in &mut self.instances {
             instance.cancel();
@@ -1233,6 +1444,7 @@ for line in sys.stdin:
                 builtin: CHROME_DEVTOOLS,
                 command: format!("exec python3 -u '{}'", script.display()),
             }],
+            false,
         )
         .unwrap();
         let mut receipts = ReceiptStore::open(&root.path().join("receipts")).unwrap();

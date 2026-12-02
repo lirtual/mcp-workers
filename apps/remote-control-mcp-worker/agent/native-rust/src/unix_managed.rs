@@ -122,6 +122,8 @@ struct Entry {
     stdin: Mutex<Option<ChildStdin>>,
     stop: Arc<AtomicBool>,
     protocol: bool,
+    #[cfg(target_os = "linux")]
+    supervisor_process: Mutex<Option<crate::session_browser::Process>>,
     protocol_workers: Mutex<Option<ProtocolWorkers>>,
 }
 
@@ -384,6 +386,8 @@ impl UnixManagedSessions {
             stdin: Mutex::new(None),
             stop: Arc::new(AtomicBool::new(false)),
             protocol: protocol_deadline.is_some(),
+            #[cfg(target_os = "linux")]
+            supervisor_process: Mutex::new(None),
             protocol_workers: Mutex::new(None),
         });
         {
@@ -428,6 +432,11 @@ impl UnixManagedSessions {
                 return Err(LaunchError::owned(error, &id));
             }
         };
+        #[cfg(target_os = "linux")]
+        if entry.protocol {
+            *lock(&entry.supervisor_process) =
+                crate::session_browser::Process::capture(supervisor.process_id());
+        }
         let stdin = match supervisor.take_stdin() {
             Some(stdin) => stdin,
             None => {
@@ -494,6 +503,20 @@ impl UnixManagedSessions {
             ));
         }
         Ok((snapshot(&id, &entry), protocol))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn protocol_supervisor(&self, id: &str) -> Option<crate::session_browser::Process> {
+        let registry = lock(&self.inner);
+        let entry = registry.entries.get(id)?;
+        if !entry.protocol
+            || entry.stop.load(Ordering::Acquire)
+            || lock(&entry.record).state != SessionState::Running
+        {
+            return None;
+        }
+        let process = *lock(&entry.supervisor_process);
+        process
     }
 
     pub fn get(&self, id: &str) -> Option<SessionSnapshot> {

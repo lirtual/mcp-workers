@@ -19,6 +19,8 @@ pub enum UpgradeCommand {
     Release,
     IdleStatus,
     IdleFreeze,
+    #[cfg(target_os = "linux")]
+    SnapshotFreeze,
 }
 
 pub struct UpgradeRequest {
@@ -146,6 +148,8 @@ fn handle_connection(mut stream: UnixStream, sender: &SyncSender<UpgradeRequest>
                 b"release\n" => UpgradeCommand::Release,
                 b"idle-status\n" => UpgradeCommand::IdleStatus,
                 b"idle-freeze\n" => UpgradeCommand::IdleFreeze,
+                #[cfg(target_os = "linux")]
+                b"snapshot-freeze\n" => UpgradeCommand::SnapshotFreeze,
                 _ => return,
             };
         }

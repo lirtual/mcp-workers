@@ -106,7 +106,7 @@ fn challenge(mut stream: TcpStream) {
 }
 
 #[allow(clippy::result_large_err)]
-fn signed_socket(listener: TcpListener) -> WebSocket<TcpStream> {
+fn signed_socket(listener: TcpListener, ubuntu_session: bool) -> WebSocket<TcpStream> {
     let http = accept_disposable(&listener);
     challenge(http);
     let ws = accept_disposable(&listener);
@@ -127,6 +127,16 @@ fn signed_socket(listener: TcpListener) -> WebSocket<TcpStream> {
         );
         resp.headers_mut()
             .insert(SEC_WEBSOCKET_PROTOCOL, "rc-v2".parse().unwrap());
+        if ubuntu_session {
+            resp.headers_mut()
+                .insert("x-rca-wire", "bounded".parse().unwrap());
+            resp.headers_mut()
+                .insert("x-rca-managed-browser", "1".parse().unwrap());
+            resp.headers_mut()
+                .insert("x-rca-builtin-mcp", "curated-unattended".parse().unwrap());
+            resp.headers_mut()
+                .insert("x-rca-browser-handoff", "v1".parse().unwrap());
+        }
         Ok(resp)
     })
     .unwrap()
@@ -153,12 +163,35 @@ fn read(socket: &mut WebSocket<TcpStream>, tool: &str, args: Value) -> Value {
 #[test]
 #[ignore = "requires isolated Linux runner, official npm access, Chrome and native supervisor"]
 fn signed_installed_mcp_starts_on_demand_and_calls_official_server() {
+    installed_mcp_fixture(false);
+}
+
+#[test]
+#[ignore = "requires isolated Linux runner, official npm access, Chrome and native supervisor"]
+fn signed_ubuntu_session_installed_mcp_preserves_idle_control() {
+    installed_mcp_fixture(true);
+}
+
+fn installed_mcp_fixture(ubuntu_session: bool) {
     use base64::Engine;
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     let root = tempfile::tempdir().unwrap();
     let identity = root.path().canonicalize().unwrap();
     std::fs::set_permissions(&identity, std::fs::Permissions::from_mode(0o700)).unwrap();
     let receipt_dir = identity.join("receipts");
+    if ubuntu_session {
+        let root = identity.join("browser-data");
+        let profile = root.join("browser-profile");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&root)
+            .unwrap();
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&profile)
+            .unwrap();
+        std::fs::write(profile.join("restored-fixture"), b"from-prior-run").unwrap();
+    }
     let server_identity = identity.clone();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}/", listener.local_addr().unwrap());
@@ -202,8 +235,43 @@ fn signed_installed_mcp_starts_on_demand_and_calls_official_server() {
     let observed_sessions = Arc::clone(&sessions);
     let server = thread::spawn(move || {
         let _guard = StopOnPanic(server_stop);
-        let mut socket = signed_socket(listener);
-        common::receive_device_info(&mut socket, true);
+        let mut socket = signed_socket(listener, ubuntu_session);
+        let info = common::receive_device_info(&mut socket, true);
+        if ubuntu_session {
+            assert_eq!(info["browser_handoff_protocol"], "v1");
+            socket.send(Message::Text("rc-v2:wire-ok".into())).unwrap();
+        } else {
+            assert!(info.get("browser_handoff_protocol").is_none());
+        }
+        let idle = |command: &str| {
+            use std::os::unix::net::UnixStream;
+            let mut stream = UnixStream::connect(server_identity.join("upgrade.sock")).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            writeln!(stream, "{command}").unwrap();
+            let mut result = String::new();
+            stream.read_to_string(&mut result).unwrap();
+            result
+        };
+        if ubuntu_session {
+            let state: Value = serde_json::from_str(&idle("idle-status")).unwrap();
+            assert_eq!(state["state"], "idle");
+            assert!(state["last_activity_ms"].is_null());
+            assert_eq!(idle("idle-freeze"), "ready\n");
+            assert_eq!(
+                reply(
+                    &mut socket,
+                    operation(
+                        "frozen-official-mcp",
+                        "mcp_start",
+                        json!({"mcp_id": CHROME_DEVTOOLS.id})
+                    )
+                )["result"]["status"],
+                "unavailable"
+            );
+            assert_eq!(idle("release"), "released\n");
+        }
         let wait = |socket: &mut WebSocket<TcpStream>, id: &str| {
             let deadline = Instant::now() + Duration::from_secs(180);
             loop {
@@ -275,6 +343,12 @@ fn signed_installed_mcp_starts_on_demand_and_calls_official_server() {
         );
         let installed = wait(&mut socket, "install");
         assert_eq!(installed["status"], "completed", "{installed}");
+        if ubuntu_session {
+            let state: Value = serde_json::from_str(&idle("idle-status")).unwrap();
+            assert_eq!(state["state"], "busy");
+            assert!(state["last_activity_ms"].as_u64().unwrap() > 0);
+            assert_eq!(idle("idle-freeze"), "busy\n");
+        }
         let catalog = payload(&mut socket, "install");
         assert_eq!(catalog["serverInfo"]["name"], CHROME_DEVTOOLS.server_name);
         assert!(catalog.get("mode").is_none());
@@ -391,8 +465,19 @@ fn signed_installed_mcp_starts_on_demand_and_calls_official_server() {
         thread::sleep(Duration::from_secs(8));
 
         // The actual Chrome launched in the managed profile, outside the package slot.
-        let profile = dir.join("browser-profile");
+        let profile = if ubuntu_session {
+            server_identity.join("browser-data").join("browser-profile")
+        } else {
+            dir.join("browser-profile")
+        };
         assert!(profile.join("Local State").is_file());
+        if ubuntu_session {
+            assert_eq!(
+                std::fs::read(profile.join("restored-fixture")).unwrap(),
+                b"from-prior-run"
+            );
+            assert!(!dir.join("browser-profile").exists());
+        }
         let marker = profile.join("test-retention-marker");
         std::fs::write(&marker, b"retained").unwrap();
 
@@ -579,6 +664,148 @@ rl.on('line', line => {
             )["result"]["status"],
             "completed"
         );
+        if ubuntu_session {
+            let instance = new_catalog["instance_id"].as_str().unwrap();
+            let handoff_id = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+            let control = |action: &str, seq: u32, payload: Value| {
+                json!({"kind":"browser_handoff_control",
+                "request_id":handoff_id,"action":action,"seq":seq,"payload":payload})
+                .to_string()
+            };
+            let prepared = browser_call(
+                &mut socket,
+                "handoff-prepare",
+                &new_catalog["instance_id"],
+                "evaluate_script",
+                json!({"pageId":restored_page,"function":"() => { document.body.innerHTML='<input id=owner>'; document.querySelector('input').focus(); return true; }"}),
+            );
+            assert!(prepared.to_string().contains("true"));
+            let ready = reply(&mut socket, control("start", 0, json!({})));
+            assert_eq!(ready["kind"], "browser_handoff_ready", "{ready}");
+            let ack_frame = |socket: &mut WebSocket<TcpStream>, frame: &[u8]| {
+                assert_eq!(&frame[..4], b"RCH1");
+                assert!(frame.len() > 32);
+                assert_eq!(&frame[28..30], &[255, 216]);
+                let seq = u32::from_be_bytes(frame[20..24].try_into().unwrap());
+                socket
+                    .send(Message::Text(control("frame_ack", seq, json!({})).into()))
+                    .unwrap();
+            };
+            let first = socket.read().unwrap().into_data();
+            ack_frame(&mut socket, &first);
+            let next_text = |socket: &mut WebSocket<TcpStream>| loop {
+                match socket.read().unwrap() {
+                    Message::Text(text) => break serde_json::from_str::<Value>(&text).unwrap(),
+                    Message::Binary(frame) => ack_frame(socket, &frame),
+                    _ => panic!("unexpected frame type"),
+                }
+            };
+            assert_eq!(idle("snapshot-freeze"), "busy\n");
+            let blocked = operation(
+                "handoff-blocked",
+                "mcp_call",
+                json!({"mcp_id":CHROME_DEVTOOLS.id,"instance_id":instance,"name":"list_pages","arguments":{}}),
+            );
+            socket.send(Message::Text(blocked.into())).unwrap();
+            let denied = next_text(&mut socket);
+            assert_eq!(denied["result"]["status"], "unavailable", "{denied}");
+            let selected = ready["tabs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["title"] == "RCA persistence test")
+                .unwrap();
+            let mut seq = 1;
+            if ready["tabs"][0]["target_id"] != selected["target_id"] {
+                socket
+                    .send(Message::Text(
+                        control(
+                            "select_tab",
+                            seq,
+                            json!({"target_id":selected["target_id"]}),
+                        )
+                        .into(),
+                    ))
+                    .unwrap();
+                assert_eq!(next_text(&mut socket)["kind"], "browser_handoff_ready");
+                assert_eq!(next_text(&mut socket)["status"], "accepted");
+                let frame = socket.read().unwrap().into_data();
+                ack_frame(&mut socket, &frame);
+                seq += 1;
+            }
+            socket
+                .send(Message::Text(
+                    control("insert_text", seq, json!({"text":"接管测试"})).into(),
+                ))
+                .unwrap();
+            let typed = next_text(&mut socket);
+            assert_eq!(typed["status"], "accepted", "{typed}");
+            socket
+                .send(Message::Text(control("return", seq + 1, json!({})).into()))
+                .unwrap();
+            let returned = next_text(&mut socket);
+            assert_eq!(returned["kind"], "browser_handoff_returned", "{returned}");
+            thread::sleep(Duration::from_millis(150));
+            let checked = browser_call(
+                &mut socket,
+                "handoff-readback",
+                &new_catalog["instance_id"],
+                "evaluate_script",
+                json!({"pageId":restored_page,"function":"() => document.querySelector('#owner').value"}),
+            );
+            assert!(checked.to_string().contains("接管测试"), "{checked}");
+            let close_marker = profile.with_extension("clean-close");
+            assert!(!close_marker.exists());
+            assert!(profile.join("DevToolsActivePort").is_file());
+            assert_eq!(idle("snapshot-freeze"), "draining\n");
+            let deadline = Instant::now() + Duration::from_secs(12);
+            loop {
+                let state = idle("snapshot-freeze");
+                if state == "ready\n" {
+                    break;
+                }
+                assert_eq!(state, "draining\n");
+                assert!(Instant::now() < deadline, "snapshot drain did not settle");
+                thread::sleep(Duration::from_millis(100));
+            }
+            assert_eq!(std::fs::read(&close_marker).unwrap(), b"closed\n");
+            assert!(std::fs::symlink_metadata(profile.join("SingletonLock")).is_err());
+            let state = observed_sessions.get(instance).unwrap();
+            assert_eq!(
+                state.cleanup,
+                Some(rca_native_agent::linux_supervisor::CleanupState::Confirmed)
+            );
+            assert_eq!(
+                reply(
+                    &mut socket,
+                    operation(
+                        "frozen-after-close",
+                        "mcp_start",
+                        json!({"mcp_id": CHROME_DEVTOOLS.id})
+                    )
+                )["result"]["status"],
+                "unavailable"
+            );
+            assert_eq!(idle("release"), "released\n");
+            assert_eq!(
+                reply(
+                    &mut socket,
+                    operation(
+                        "restart-after-close",
+                        "mcp_start",
+                        json!({"mcp_id": CHROME_DEVTOOLS.id})
+                    )
+                )["result"]["status"],
+                "running"
+            );
+            assert_eq!(
+                wait(&mut socket, "restart-after-close")["status"],
+                "completed"
+            );
+            assert!(!close_marker.exists());
+            assert_eq!(reply(&mut socket,json!({"kind":"revoke_cleanup","request_id":"cccccccc-cccc-cccc-cccc-cccccccccccc"}).to_string())["status"],"confirmed");
+            return;
+        }
         // Owner-local disable stops only the curated instance, not RCA.
         let instance = new_catalog["instance_id"].as_str().unwrap();
         rca_native_agent::builtin_install::disable(&server_identity, DEVICE_ID, CHROME_DEVTOOLS.id)
@@ -679,22 +906,46 @@ rl.on('line', line => {
         }
         assert_eq!(reply(&mut socket,json!({"kind":"revoke_cleanup","request_id":"cccccccc-cccc-cccc-cccc-cccccccccccc"}).to_string())["status"],"confirmed");
     });
-    let agent = run_native_managed_session_with_builtin_mcp(
-        &endpoint,
-        &common::test_pem(),
-        DEVICE_ID,
-        &receipt_dir,
-        sessions,
-        &stop,
-        BuiltinMcpRuntimeOptions {
-            timing: HeartbeatTiming::default(),
-            launches: vec![BuiltinMcpLaunch::Installed {
-                builtin: CHROME_DEVTOOLS,
-                identity_parent: identity,
-                device_id: DEVICE_ID.into(),
-            }],
-        },
-    );
+    let agent = if ubuntu_session {
+        use rca_native_agent::native_file::run_native_session_with_idle;
+        use rca_native_agent::session_enrollment::SessionPhysicalAttempt;
+        let key = identity.join("identity.json");
+        run_native_session_with_idle(
+            &endpoint,
+            &common::test_pem(),
+            DEVICE_ID,
+            &receipt_dir,
+            sessions,
+            &stop,
+            (
+                &key,
+                SessionPhysicalAttempt {
+                    attempt_id: "11111111-1111-4111-8111-111111111111".into(),
+                    github_run_id: 123,
+                    github_run_attempt: 1,
+                    workflow_name: "ubuntu".into(),
+                },
+                true,
+            ),
+        )
+    } else {
+        run_native_managed_session_with_builtin_mcp(
+            &endpoint,
+            &common::test_pem(),
+            DEVICE_ID,
+            &receipt_dir,
+            sessions,
+            &stop,
+            BuiltinMcpRuntimeOptions {
+                timing: HeartbeatTiming::default(),
+                launches: vec![BuiltinMcpLaunch::Installed {
+                    builtin: CHROME_DEVTOOLS,
+                    identity_parent: identity,
+                    device_id: DEVICE_ID.into(),
+                }],
+            },
+        )
+    };
     let server_result = server.join();
     stop.store(true, Ordering::Release);
     page_server.join().unwrap();

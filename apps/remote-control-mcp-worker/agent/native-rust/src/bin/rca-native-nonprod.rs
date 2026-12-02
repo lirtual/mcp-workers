@@ -31,16 +31,22 @@ mod unix {
         SIGNAL_STOP.store(true, Ordering::Release);
     }
 
-    fn private_disposable_root(root: &Path) -> bool {
+    fn private_disposable_root(root: &Path, session: bool) -> bool {
         let Ok(metadata) = fs::symlink_metadata(root) else {
             return false;
         };
-        root.is_absolute()
-            && root.parent() == fs::canonicalize("/tmp").ok().as_deref()
+        let ordinary = root.parent() == fs::canonicalize("/tmp").ok().as_deref()
             && root
                 .file_name()
                 .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with("rca-rust-probe-"))
+                .is_some_and(|name| name.starts_with("rca-rust-probe-"));
+        let nested_session = session
+            && root.file_name().is_some_and(|name| name == "session-rca")
+            && root
+                .parent()
+                .is_some_and(|parent| private_disposable_root(parent, false));
+        root.is_absolute()
+            && (ordinary || nested_session)
             && metadata.is_dir()
             && !metadata.file_type().is_symlink()
             && metadata.uid() == unsafe { libc::geteuid() }
@@ -127,18 +133,19 @@ mod unix {
         let args: Vec<String> = std::env::args().skip(1).collect();
         let [mode, device_id, root] = args.as_slice() else {
             return Err(
-                "usage: rca-native-nonprod (--local|--local-managed|--local-builtin-mcp) DEVICE_UUID DISPOSABLE_ROOT",
+                "usage: rca-native-nonprod (--local|--local-managed|--local-builtin-mcp|--local-session-browser) DEVICE_UUID DISPOSABLE_ROOT",
             );
         };
         if !matches!(
             mode.as_str(),
-            "--local" | "--local-managed" | "--local-builtin-mcp"
-        ) || !valid_device_id(device_id)
+            "--local" | "--local-managed" | "--local-builtin-mcp" | "--local-session-browser"
+        ) || (mode == "--local-session-browser" && !cfg!(target_os = "linux"))
+            || !valid_device_id(device_id)
         {
             return Err("only explicit local modes and a disposable device UUID are accepted");
         }
         let root = Path::new(root);
-        if !private_disposable_root(root) {
+        if !private_disposable_root(root, mode == "--local-session-browser") {
             return Err("untrusted disposable root");
         }
         let key = root.join("gate0-test-key.pem");
@@ -174,6 +181,41 @@ mod unix {
         });
 
         let outcome = if let Some(managed) = managed {
+            #[cfg(target_os = "linux")]
+            if mode == "--local-session-browser" {
+                use rca_native_agent::native_file::run_native_session_with_idle;
+                use rca_native_agent::session_enrollment::SessionPhysicalAttempt;
+                let outcome = run_native_session_with_idle(
+                    LOCAL_WORKER,
+                    &private_pem,
+                    device_id,
+                    &root.join("receipts"),
+                    managed,
+                    &stop,
+                    (
+                        &key,
+                        SessionPhysicalAttempt {
+                            attempt_id: "11111111-1111-4111-8111-111111111111".into(),
+                            github_run_id: std::env::var("RCA_FIXTURE_RUN_ID")
+                                .ok()
+                                .and_then(|s| s.parse().ok())
+                                .unwrap_or(123),
+                            github_run_attempt: std::env::var("RCA_FIXTURE_RUN_ATTEMPT")
+                                .ok()
+                                .and_then(|s| s.parse().ok())
+                                .unwrap_or(1),
+                            workflow_name: "ubuntu".into(),
+                        },
+                        true,
+                    ),
+                );
+                stop.store(true, Ordering::Release);
+                monitor.join().map_err(|_| "stop monitor failed")?;
+                return match outcome {
+                    Ok(()) | Err(NativeFileError::Session(SessionError::Policy)) => Ok(()),
+                    Err(_) => Err("nonproduction signed Session failed"),
+                };
+            }
             if mode == "--local-builtin-mcp" {
                 use rca_native_agent::builtin_mcp::{BuiltinMcpLaunch, CHROME_DEVTOOLS};
                 run_native_managed_session_with_builtin_mcp(

@@ -736,8 +736,10 @@ impl ReceiptStore {
         )?;
         tx.commit()?;
         if let Some(activity) = self.session_activity.as_mut() {
-            if previous.tool_name == "start_process"
-                && previous.state != state
+            if matches!(
+                previous.tool_name.as_str(),
+                "start_process" | "mcp_start" | "mcp_call"
+            ) && previous.state != state
                 && matches!(state, "completed" | "failed" | "unknown")
             {
                 activity.touch();
@@ -760,6 +762,49 @@ mod runtime_fault_tests {
         crate::seal_new_windows_private_directory(root.path()).unwrap();
         let store = ReceiptStore::open(&root.path().join("receipts")).unwrap();
         (root, store)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_mcp_terminal_transition_is_activity_but_replay_is_not() {
+        let (_root, mut store) = temporary_store();
+        store.enable_session_activity().unwrap();
+        let attempt = crate::session_enrollment::SessionPhysicalAttempt {
+            attempt_id: "11111111-1111-4111-8111-111111111111".into(),
+            github_run_id: 1,
+            github_run_attempt: 1,
+            workflow_name: "ubuntu".into(),
+        };
+        let activity = |store: &mut ReceiptStore| {
+            let (_, frame) = store
+                .session_activity
+                .as_mut()
+                .unwrap()
+                .snapshot(&attempt, true, false);
+            serde_json::from_str::<Value>(&frame).unwrap()["last_activity_ms"]
+                .as_u64()
+                .unwrap()
+        };
+        for (id, tool) in [("browser-start", "mcp_start"), ("browser-call", "mcp_call")] {
+            let args = serde_json::json!({"mcp_id":"chrome_devtools"});
+            assert!(matches!(
+                store.admit(id, tool, &args).unwrap(),
+                Admission::New(_)
+            ));
+            let admitted = activity(&mut store);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            store
+                .update(id, "completed", "fixture", None, false)
+                .unwrap();
+            let terminal = activity(&mut store);
+            assert!(terminal > admitted);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            assert!(matches!(
+                store.admit(id, tool, &args).unwrap(),
+                Admission::Same(_)
+            ));
+            assert_eq!(activity(&mut store), terminal);
+        }
     }
 
     #[cfg(unix)]

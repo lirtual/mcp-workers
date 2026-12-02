@@ -20,6 +20,8 @@ mod native_mcp;
 pub mod protocol_io;
 pub mod protocol_limits;
 pub use device_info::installed_version;
+#[cfg(target_os = "linux")]
+mod browser_handoff;
 pub mod device_pairing;
 pub mod digest;
 pub mod gate0_probe;
@@ -47,6 +49,8 @@ pub mod receipts;
 pub mod secure_input;
 pub mod secure_input_cli;
 pub mod session;
+#[cfg(target_os = "linux")]
+mod session_browser;
 pub mod session_enrollment;
 mod session_idle;
 pub mod session_recovery;

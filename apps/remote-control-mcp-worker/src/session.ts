@@ -372,6 +372,7 @@ export async function acceptAuthenticatedSocket(
     "x-rca-builtin-mcp": "curated-unattended",
     "x-rca-managed-browser": "1",
     "x-rca-wire": "bounded",
+    "x-rca-browser-handoff": "v1",
   } });
 }
 
@@ -410,7 +411,7 @@ export async function handleDeviceInfoMessage(
     });
     if (!stored) { socket.close(1008, "revoked"); return true; }
     if (info.wire_protocol === "bounded") socket.send("rc-v2:wire-ok");
-    socket.serializeAttachment({ ...attached, device_info_reported: true, wire_protocol: info.wire_protocol ?? null });
+    socket.serializeAttachment({ ...attached, device_info_reported: true, wire_protocol: info.wire_protocol ?? null, browser_handoff_protocol: info.browser_handoff_protocol ?? null });
   } catch {
     try { socket.close(1011, "metadata unavailable"); } catch { /* already closed */ }
   }

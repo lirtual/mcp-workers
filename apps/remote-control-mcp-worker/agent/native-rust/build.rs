@@ -15,6 +15,7 @@ fn main() {
         ("mcpUpstreamFrameBytes", "MCP_UPSTREAM_FRAME_BYTES"),
         ("mcpCatalogBytes", "MCP_CATALOG_BYTES"),
         ("mcpResultEnvelopeBytes", "MCP_RESULT_ENVELOPE_BYTES"),
+        ("browserJpegBytes", "BROWSER_JPEG_BYTES"),
     ];
     let object = limits.as_object().expect("limits object");
     assert_eq!(object.len(), names.len(), "unknown protocol limit");
