@@ -70,7 +70,12 @@ function Invoke-Registration([string]$action) {
   $priorTrace = $env:RCA_OWNER_CLI_TRACE
   $env:RCA_OWNER_CLI_TRACE = '1'
   try {
-    return @(& $module -Action $action -PackageRoot $versionDirectory -ModuleSource $moduleSource -StoreVerifierPath (Join-Path $package 'apps/remote-control-agent/scripts/windows-private-store.ps1'))
+    # Each registration is a fresh module invocation, matching a real CLI or
+    # installer process instead of reusing one ScriptBlock's function scope.
+    $registrationModule = [ScriptBlock]::Create($moduleSource)
+    $output = @(& $registrationModule -Action $action -PackageRoot $versionDirectory -ModuleSource $moduleSource -StoreVerifierPath (Join-Path $package 'apps/remote-control-agent/scripts/windows-private-store.ps1'))
+    Write-Host ('WINDOWS_OWNER_CLI_MODULE_RETURNED:' + $action)
+    return $output
   } catch { throw ('Embedded owner CLI ' + $action + ' failed: ' + $_.Exception.Message) }
   finally {
     if ($null -eq $priorTrace) { Remove-Item Env:RCA_OWNER_CLI_TRACE -ErrorAction SilentlyContinue }
@@ -160,7 +165,9 @@ try {
   }
   Write-Output 'WINDOWS_OWNER_CLI_REPEAT_REGISTER_BEGIN'
   $repeat = Invoke-Registration 'Register'
+  Write-Output 'WINDOWS_OWNER_CLI_REPEAT_REGISTER_RETURNED'
   $pathState = Get-CurrentUserPath
+  Write-Output 'WINDOWS_OWNER_CLI_REPEAT_PATH_READBACK_COMPLETE'
   if (@($pathState.value.Split(';') | Where-Object { $_ -ceq $bin }).Count -ne 1) { throw 'Repeated registration duplicated the stable PATH entry.' }
 
   $registrationRecordPath = Join-Path $store 'owner-cli-registration.json'
