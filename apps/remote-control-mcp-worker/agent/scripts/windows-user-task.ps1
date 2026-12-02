@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 16070)
-Total output lines: 1215
-
 # Windows native Remote Control user task; only interactive user logon.
 # Does not create an elevated service, use a password or touch cloud grants.
 [CmdletBinding()]
@@ -496,7 +493,160 @@ function Assert-AutomaticEligibility($program,$expectedAction,[string]$target=''
   }
   $current = Read-OwnedTask
   if ($current.State -ne 'Running' -or -not (Test-SameAction $current.Actions[0] $expectedAction)) {
-    throw 'A…2070 tokens truncated…dAgent $original $oldAction $false $true $managementCaller) -ceq 'busy') {
+    throw 'Automatic update target changed'
+  }
+  $before = Get-OwnedAgentProcess $program
+  $raw = & $program.Entry --cli status --json
+  if ($LASTEXITCODE -ne 0) { throw 'Automatic update policy unconfirmed' }
+  $facts = $raw | ConvertFrom-Json
+  if ($facts.identity_present -ne $true -or $facts.automatic_update -cne 'on') {
+    throw 'Automatic update policy is not enabled'
+  }
+  $prior = Get-NativeAutomaticResult
+  if ($target -and -not (Test-AutomaticResultTransition $prior $target 'admit')) {
+    throw 'Previously recovered failed version suppressed for automatic update'
+  }
+  Invoke-AgentUpgradeFreeze $identityFile 'verify-online'
+  $after = Get-OwnedAgentProcess $program
+  if ($after.ProcessId -ne $before.ProcessId -or $after.CreationDate -ne $before.CreationDate) {
+    throw 'Automatic update Agent changed'
+  }
+}
+function Freeze-OwnedAgent($program,$expectedAction,[bool]$recovering=$false,[bool]$allowBusy=$false,$managementCaller=$null) {
+  $observed = Read-OwnedTask
+  if ($observed.State -ne 'Running' -or -not (Test-SameAction $observed.Actions[0] $expectedAction)) {
+    throw 'Agent task changed before freeze'
+  }
+  $process = Get-OwnedAgentProcess $program $managementCaller
+  if ($recovering) {
+    try { Invoke-AgentUpgradeFreeze $identityFile 'verify-frozen' }
+    catch { Invoke-AgentUpgradeFreeze $identityFile 'freeze' }
+  } else {
+    if ((Invoke-AgentUpgradeFreeze $identityFile 'freeze' $allowBusy) -ceq 'busy') { return 'busy' }
+  }
+  Invoke-AgentUpgradeFreeze $identityFile 'verify-frozen'
+  $after = Read-OwnedTask
+  $currentProcess = Get-OwnedAgentProcess $program $managementCaller
+  if ($after.State -ne 'Running' -or -not (Test-SameAction $after.Actions[0] $expectedAction) -or
+      $currentProcess.ProcessId -ne $process.ProcessId -or $currentProcess.CreationDate -ne $process.CreationDate) {
+    throw 'Agent changed during freeze'
+  }
+}
+function Restore-NativeOriginal($record,$original,$target,$oldAction,$newAction,$managementCaller=$null) {
+  Assert-UpgradeIdentity $record
+  $current = Read-OwnedTask
+  if (Test-SameAction $current.Actions[0] $newAction) {
+    if ($current.State -eq 'Running') {
+      Freeze-OwnedAgent $target $newAction $true $false $managementCaller
+      Stop-ScheduledTask -TaskName $name -ErrorAction Stop
+    }
+    Wait-VersionExited $target $managementCaller
+    Assert-UpgradeState $target $record
+    $current = Read-OwnedTask
+    if ($current.State -eq 'Running' -or -not (Test-SameAction $current.Actions[0] $newAction)) {
+      throw 'Target Task changed during rollback'
+    }
+    Set-ScheduledTask -TaskName $name -Action $oldAction -ErrorAction Stop | Out-Null
+  } elseif (-not (Test-SameAction $current.Actions[0] $oldAction)) {
+    throw 'Unknown Task action; no automatic recovery permitted'
+  }
+  Wait-VersionExited $target $managementCaller
+  Assert-UpgradeIdentity $record
+  $current = Read-OwnedTask
+  if (-not (Test-SameAction $current.Actions[0] $oldAction)) { throw 'Previous task action not restored' }
+  if ($current.State -eq 'Running') {
+    $null = Get-OwnedAgentProcess $original $managementCaller
+    Invoke-AgentUpgradeFreeze $identityFile 'release'
+  } else {
+    Wait-VersionExited $original $managementCaller
+    Assert-UpgradeState $target $record
+    Start-ScheduledTask -TaskName $name -ErrorAction Stop
+  }
+  $null = Wait-OwnedAgent $original $oldAction $managementCaller
+  Assert-UpgradeIdentity $record
+}
+
+# The journal doubles as the exclusive per-owner transaction lock. A killed
+# updater cannot silently discard it; attended recovery never replays upgrade.
+function Open-NativeJournal {
+  Check-UpgradeStore
+  $item = Get-Item -LiteralPath $nativeJournal -Force -ErrorAction Stop
+  if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+      $item.Length -lt 1 -or $item.Length -gt 4096) { throw 'Untrusted native upgrade journal' }
+  [IO.File]::Open($nativeJournal,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+}
+# Forward native versions: numeric increase, or candidate to final Stable.
+# Candidate-to-candidate replacement at the same number remains forbidden.
+function Test-NativeForwardVersion([string]$original,[string]$target) {
+  if ($original -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+(?:-[a-z0-9.-]+)?$' -or
+      $target -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+(?:-rust-candidate\.[1-9][0-9]*)?$') { return $false }
+  $old = [version](($original.Substring(1) -split '-')[0])
+  $new = [version](($target.Substring(1) -split '-')[0])
+  return ($new -gt $old -or ($new -eq $old -and
+      $original -cmatch '-rust-candidate\.[1-9][0-9]*$' -and $target -cnotmatch '-'))
+}
+function Read-NativeJournal($stream) {
+  $reader = [IO.StreamReader]::new($stream,[Text.Encoding]::UTF8,$false,4096,$true)
+  try { $record = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
+  if ($record.schema -ne 1 -or
+      $record.key_hash -cnotmatch '^[A-F0-9]{64}$' -or $record.id_hash -cnotmatch '^[A-F0-9]{64}$' -or
+      -not (Test-NativeForwardVersion $record.original $record.target)) {
+    throw 'Unreviewed native upgrade journal'
+  }
+  $record
+}
+# Match the installer digest of the reviewed version, identity and exact Task.
+function Assert-AutomaticSwitchBinding($record,$action) {
+  $bytes = [Text.Encoding]::UTF8.GetBytes((@($record.original,$record.key_hash,$record.id_hash,
+    [string]$action.Execute,[string]$action.Arguments,[string]$action.WorkingDirectory) | ConvertTo-Json -Compress))
+  $sha = [Security.Cryptography.SHA256]::Create()
+  try { $digest = [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLowerInvariant() }
+  finally { $sha.Dispose() }
+  if ($digest -cne $AutomaticBinding) { throw 'Original automatic update target changed' }
+}
+function Invoke-NativeUpgrade([string]$oldVersion,[string]$newVersion,$launch) {
+  $managementCaller = Get-LocalSwitchCaller 'Upgrade' $newVersion
+  Check-UpgradeStore
+  $original = Get-ReviewedProgram $oldVersion
+  $target = Get-ReviewedProgram $newVersion
+  $oldAction = New-ReviewedAction $original $launch.Endpoint $launch.Generation
+  $generationValue = [guid]::NewGuid().ToString('D')
+  $newAction = New-ReviewedAction $target $launch.Endpoint $generationValue
+  $observed = Read-OwnedTask
+  if ($observed.State -ne 'Running' -or -not (Test-SameAction $observed.Actions[0] $oldAction)) {
+    throw 'Existing reviewed running Task required'
+  }
+  if ($Automatic) {
+    if ($newVersion -cnotmatch '^v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$') { throw 'Automatic target must be Stable' }
+    Assert-AutomaticEligibility $original $oldAction $newVersion
+  }
+  Wait-VersionExited $target $managementCaller
+  $raw = & $target.Entry --cli status --json
+  if ($LASTEXITCODE -ne 0) { throw 'Candidate local identity validation failed' }
+  $localStatus = $raw | ConvertFrom-Json
+  if ($localStatus.identity_present -ne $true -or
+      $localStatus.device_id -cnotmatch '^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$') { throw 'Existing paired identity required' }
+  $record = [pscustomobject]@{ schema=1; original=$oldVersion; target=$newVersion;
+    endpoint=$launch.Endpoint; original_generation=$launch.Generation; target_generation=$generationValue;
+    key_hash=(Get-FileHash -LiteralPath $identityFile -Algorithm SHA256).Hash;
+    id_hash=(Get-FileHash -LiteralPath ($identityFile + '.device-id') -Algorithm SHA256).Hash }
+  Assert-UpgradeIdentity $record
+  if ($Automatic) { Assert-AutomaticSwitchBinding $record $observed.Actions[0] }
+  $bytes = [Text.Encoding]::UTF8.GetBytes(($record | ConvertTo-Json -Compress))
+  $stream = [IO.File]::Open($nativeJournal,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+  try { $stream.Write($bytes,0,$bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }
+  & (Join-Path $PSScriptRoot 'windows-private-store.ps1') -Action Seal -Directory $identityRoot -FileName 'windows-native-upgrade.json'
+  $stream = Open-NativeJournal
+  $complete = $false
+  $restored = $false
+  $frozen = $false
+  $deferred = $false
+  $switchStarted = $false
+  $stage = 'freeze'
+  try {
+    $saved = Read-NativeJournal $stream
+    if (($saved | ConvertTo-Json -Compress) -cne ($record | ConvertTo-Json -Compress)) { throw 'Journal changed' }
+    if ((Freeze-OwnedAgent $original $oldAction $false $true $managementCaller) -ceq 'busy') {
       $deferred = $true
       throw 'Agent busy; no switch attempted'
     }
