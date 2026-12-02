@@ -29,6 +29,10 @@ exit $LASTEXITCODE
 '@
 $registryPath = 'Environment'
 
+function Write-OwnerCliTrace([string]$stage) {
+  if ($env:RCA_OWNER_CLI_TRACE -eq '1') { Write-Host ('RCA_OWNER_CLI_TRACE:' + $stage) }
+}
+
 function Assert-PrivateStore {
   $check = if ($StoreVerifierPath) { $StoreVerifierPath } else { Join-Path $PSScriptRoot 'windows-private-store.ps1' }
   if (-not (Test-Path -LiteralPath $check -PathType Leaf)) {
@@ -345,8 +349,10 @@ function Register-OwnerCli {
 }
 
 function Get-CurrentManager {
+  Write-OwnerCliTrace 'manager:task-query-start'
   $name = 'RCA-Remote-Control-v2-' + $sid.Replace('-','_')
   $tasks = @(Get-ScheduledTask -TaskPath '\' -ErrorAction Stop | Where-Object { $_.TaskName -ieq $name })
+  Write-OwnerCliTrace 'manager:task-query-complete'
   if ($tasks.Count -ne 1) { throw 'The RCA owner Task is missing or ambiguous; use the versioned recovery entry if available.' }
   $task = $tasks[0]
   try {
@@ -389,10 +395,13 @@ function Get-CurrentManager {
   $storeVerifier = Join-Path $bin 'windows-private-store.ps1'
   if (-not (Test-Path -LiteralPath $storeVerifier -PathType Leaf)) { throw 'RCA version ACL verifier is missing.' }
   & $storeVerifier -Action CheckVersion -Directory $store -VersionDirectory $directory | Out-Null
+  Write-OwnerCliTrace 'manager:version-acl-verified'
   $verify = Join-Path $PSScriptRoot 'verify-windows-native.ps1'
   & $verify -Root $directory -Version $version | Out-Null
+  Write-OwnerCliTrace 'manager:package-verified'
   $storeVerifier = [IO.Path]::Combine($directory,'apps','remote-control-agent','scripts','windows-private-store.ps1')
   & $storeVerifier -Action Check -Directory $store | Out-Null
+  Write-OwnerCliTrace 'manager:store-rechecked'
   $manager = [IO.Path]::Combine($directory,'rca.cmd')
   if (-not (Test-Path -LiteralPath $manager -PathType Leaf)) { throw 'RCA installed manager is missing.' }
   $again = @(Get-ScheduledTask -TaskPath '\' -ErrorAction Stop | Where-Object { $_.TaskName -ieq $name })
@@ -477,13 +486,19 @@ switch ($Action) {
     else { Write-Output 'RCA_OWNER_CLI_UNCONFIRMED' }
   }
   Dispatch {
+    Write-OwnerCliTrace 'dispatch:start'
     Assert-PrivateStore
+    Write-OwnerCliTrace 'dispatch:store-verified'
     $null = Get-Registration
+    Write-OwnerCliTrace 'dispatch:registration-verified'
     if (Test-Path -LiteralPath ([IO.Path]::Combine($store,'windows-native-upgrade.json'))) {
       throw ('RCA upgrade transaction is unresolved. Use a verified versioned recovery entry from ' + $programs)
     }
     $manager = Get-CurrentManager
+    Write-OwnerCliTrace 'dispatch:manager-resolved'
+    Write-OwnerCliTrace 'dispatch:version-manager-start'
     & $manager @Arguments
+    Write-OwnerCliTrace 'dispatch:version-manager-returned'
     exit $LASTEXITCODE
   }
   Remove { Remove-OwnerCli }
