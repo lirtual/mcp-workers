@@ -57,11 +57,11 @@ HASH = re.compile(r"sha256:([0-9a-f]{64})\Z")
 
 
 
-def print_local_manager_hint(home):
+def print_local_manager_hint(home, show_path_advice=True):
     launcher = pathlib.Path(home) / ".local/bin/rca"
     print("Local manager: " + str(launcher) + " --help",
           file=sys.stderr, flush=True)
-    if str(launcher.parent) not in os.environ.get("PATH", "").split(os.pathsep):
+    if show_path_advice and str(launcher.parent) not in os.environ.get("PATH", "").split(os.pathsep):
         print('Current shell: export PATH="$HOME/.local/bin:$PATH"',
               file=sys.stderr, flush=True)
         print('For future shells, add that export to your shell startup file; no file was changed.',
@@ -980,7 +980,7 @@ def install(tag, commit, endpoint, name=None, upgrade=False,
                 result = native_cutover(account_home(), version, endpoint,
                                         expected_binding=expected_binding)
             print(json.dumps(result, indent=2))
-            print_local_manager_hint(account_home())
+            print_local_manager_hint(account_home(), show_path_advice=not detached_upgrade)
             return
 
 
