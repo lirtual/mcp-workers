@@ -660,6 +660,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Installer archive preflight contract failed' }
           $nativeVerifier = 'apps/remote-control-mcp-worker/agent/scripts/verify-windows-native.ps1'
           & $nativeVerifier -Root $nativeStage -Version $nativeTag
+          # Run the stable Owner CLI integration in every PR/main candidate
+          # build, reusing the package already assembled above.
+          & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File apps/remote-control-mcp-worker/agent/tests/windows-owner-cli.integration.ps1 -PackageRoot $nativeStage
+          if ($LASTEXITCODE -ne 0) { throw 'Windows owner CLI integration acceptance failed' }
           # The packaged native CLI must remain offline and read-only even
           # before a device is paired; there is no bundled Node executable.
           $nativeStatus = & (Join-Path $nativeStage 'rca.cmd') status | ConvertFrom-Json
