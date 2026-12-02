@@ -1,5 +1,5 @@
 import { renderPage } from "@mcp-workers/ui";
-import { clerkIssuer, clerkBrowserSdk, clerkOwnerSignInUrl, pairingOrigin, clerkOwnerConfigured, verifyClerkOwner } from "./clerk-owner-session.ts";
+import { clerkIssuer, clerkScriptSources, clerkConnectSources, clerkFrameSources, clerkWorkerSources, clerkBrowserSdk, clerkOwnerSignInUrl, pairingOrigin, clerkOwnerConfigured, verifyClerkOwner } from "./clerk-owner-session.ts";
 import type { ClerkOwnerConfig } from "./clerk-owner-session.ts";
 import { approvalArgs, pairingCode, lookupOwnerPairing, approveOwnerPairing } from "./pairing-owner.ts";
 
@@ -127,8 +127,8 @@ if(!stopped){
 }
 `});
   return new Response(html,{headers:{...headers(),"content-type":"text/html; charset=utf-8",
-    "content-security-policy":"default-src 'none'; script-src 'nonce-"+nonce+"' "+clerkIssuer+
-      "; connect-src 'self' "+clerkIssuer+"; frame-src "+clerkIssuer+
+    "content-security-policy":"default-src 'none'; script-src 'nonce-"+nonce+"' "+clerkScriptSources+
+      "; connect-src 'self' "+clerkConnectSources+"; worker-src "+clerkWorkerSources+"; frame-src "+clerkFrameSources+
       "; style-src 'self' 'unsafe-inline'; img-src 'self' data: "+clerkIssuer+
       "; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"}});
 }

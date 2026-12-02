@@ -1,5 +1,5 @@
 import { escapeHtml, renderPage } from "@mcp-workers/ui";
-import { clerkIssuer, clerkBrowserSdk, clerkOwnerSignInUrl, clerkOwnerConfigured, clerkOwnerOrigin, verifyClerkOwner, type ClerkOwnerConfig } from "./clerk-owner-session.ts";
+import { clerkScriptSources, clerkConnectSources, clerkFrameSources, clerkWorkerSources, clerkBrowserSdk, clerkOwnerSignInUrl, clerkOwnerConfigured, clerkOwnerOrigin, verifyClerkOwner, type ClerkOwnerConfig } from "./clerk-owner-session.ts";
 import { validateSecureInputSecret, MAX_SECURE_INPUT_BYTES } from "./secure-input.ts";
 
 const ROUTE = /^\/secure-input\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})(?:\/(details|submit|cancel))?$/;
@@ -408,9 +408,9 @@ document.getElementById("refresh").addEventListener("click", async () => {
 `, script});
   const csp = [
     "default-src 'none'", "base-uri 'none'", "object-src 'none'", "frame-ancestors 'none'",
-    "form-action 'self'", "script-src 'self' 'nonce-" + token + "' " + clerkIssuer,
-    "connect-src 'self' " + clerkIssuer, "style-src 'self' 'nonce-" + token + "'",
-    "img-src 'self' data:", "font-src 'self'", "frame-src " + clerkIssuer,
+    "form-action 'self'", "script-src 'self' 'nonce-" + token + "' " + clerkScriptSources,
+    "connect-src 'self' " + clerkConnectSources, "style-src 'self' 'nonce-" + token + "'",
+    "img-src 'self' data:", "font-src 'self'", "frame-src " + clerkFrameSources, "worker-src " + clerkWorkerSources,
   ].join("; ");
   return new Response(body, { headers: { ...headers, "content-type": "text/html; charset=utf-8",
     "content-security-policy": csp } });

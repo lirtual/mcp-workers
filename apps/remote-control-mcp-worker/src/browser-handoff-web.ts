@@ -1,5 +1,5 @@
 import { renderPage } from "@mcp-workers/ui";
-import { clerkIssuer, clerkBrowserSdk, clerkOwnerSignInUrl, clerkOwnerOrigin,
+import { clerkScriptSources, clerkConnectSources, clerkFrameSources, clerkWorkerSources, clerkBrowserSdk, clerkOwnerSignInUrl, clerkOwnerOrigin,
   clerkOwnerConfigured, verifyClerkOwner, type ClerkOwnerConfig } from "./clerk-owner-session.ts";
 
 const ROOT="/browser-handoff";
@@ -155,9 +155,9 @@ sdk.onerror=()=>say("Clerk could not be loaded.");document.head.appendChild(sdk)
 <p class="muted">Typed text is sent directly to the browser and is not saved here.</p>
 <div class="row"><button class="button primary" id="return">Return control to Agent</button><button class="button" id="cancel">Cancel handoff</button></div></section>`,script:script+scriptRest});
   return new Response(html,{headers:{...headers,"content-type":"text/html; charset=utf-8",
-    "content-security-policy":"default-src 'none'; script-src 'nonce-"+nonce+"' "+clerkIssuer+
-      "; connect-src 'self' wss://"+new URL(clerkOwnerOrigin).host+" "+clerkIssuer+
-      "; frame-src "+clerkIssuer+"; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"}});
+    "content-security-policy":"default-src 'none'; script-src 'nonce-"+nonce+"' "+clerkScriptSources+
+      "; connect-src 'self' wss://"+new URL(clerkOwnerOrigin).host+" "+clerkConnectSources+
+      "; worker-src "+clerkWorkerSources+"; frame-src "+clerkFrameSources+"; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"}});
 }
 
 export async function handleBrowserHandoff(
