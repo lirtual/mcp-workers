@@ -29,6 +29,10 @@ exit $LASTEXITCODE
 '@
 $registryPath = 'Environment'
 
+function Write-OwnerCliTrace([string]$stage) {
+  if ($env:RCA_OWNER_CLI_TRACE -eq '1') { Write-Host ('RCA_OWNER_CLI_TRACE:' + $stage) }
+}
+
 function Assert-PrivateStore {
   $check = if ($StoreVerifierPath) { $StoreVerifierPath } else { Join-Path $PSScriptRoot 'windows-private-store.ps1' }
   if (-not (Test-Path -LiteralPath $check -PathType Leaf)) {
@@ -142,6 +146,7 @@ function Remove-PathValue {
 }
 
 function Notify-EnvironmentChanged {
+  Write-OwnerCliTrace 'environment-notify:start'
   try {
     if (-not ('RcaOwnerCli.EnvironmentNotify' -as [type])) {
       Add-Type -TypeDefinition @'
@@ -159,16 +164,20 @@ namespace RcaOwnerCli {
     $ignored = [UIntPtr]::Zero
     [void][RcaOwnerCli.EnvironmentNotify]::SendMessageTimeout([IntPtr]0xffff,0x001a,[UIntPtr]::Zero,'Environment',2,5000,[ref]$ignored)
   } catch { }
+  Write-OwnerCliTrace 'environment-notify:complete'
 }
 
 function Write-Record([object]$record) {
+  Write-OwnerCliTrace 'record:write-start'
   $temporary = $recordPath + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
   $json = $record | ConvertTo-Json -Depth 4 -Compress
   [IO.File]::WriteAllText($temporary,$json + "`n",[Text.UTF8Encoding]::new($false))
   try {
     Set-PrivateFileOwner $temporary
+    Write-OwnerCliTrace 'record:owner-set'
     if (Test-Path -LiteralPath $recordPath) { [IO.File]::Replace($temporary,$recordPath,[NullString]::Value) }
     else { [IO.File]::Move($temporary,$recordPath) }
+    Write-OwnerCliTrace 'record:replace-complete'
   } finally { if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force } }
 }
 
@@ -215,6 +224,7 @@ function Ensure-PrivateBin {
 }
 
 function Register-OwnerCli {
+  Write-OwnerCliTrace 'register:start'
   if (-not $PackageRoot) { throw 'Verified RCA package root required.' }
   $package = [IO.Path]::GetFullPath($PackageRoot)
   if (-not $package.StartsWith($programs + '\',[StringComparison]::OrdinalIgnoreCase)) { throw 'RCA package is outside its private programs directory.' }
@@ -223,8 +233,11 @@ function Register-OwnerCli {
       [IO.Path]::GetFileName($package) -cne ($version + '-windows-x64')) { throw 'RCA package version is not canonical.' }
   $verifier = Join-Path $package 'apps/remote-control-agent/scripts/verify-windows-native.ps1'
   & $verifier -Root $package -Version $version | Out-Null
+  Write-OwnerCliTrace 'register:package-verified'
   Assert-PrivateStore
+  Write-OwnerCliTrace 'register:store-verified'
   $createdBin = Ensure-PrivateBin
+  Write-OwnerCliTrace 'register:bin-ready'
   if ($ModuleSource) { $sourceHelperBytes = [Text.UTF8Encoding]::new($false).GetBytes($ModuleSource) }
   elseif ($PSScriptRoot) {
     $sourceHelper = Join-Path $PSScriptRoot 'windows-owner-cli.ps1'
@@ -281,6 +294,7 @@ function Register-OwnerCli {
     # retry can then repair a partial write, and uninstall can identify its files.
     $previousHashes = if ($old) { $old.file_hashes } else { $expectedHashes }
     Write-Record @{schema=2;owner_sid=$sid;directory=$bin;file_hashes=$expectedHashes;previous_file_hashes=$previousHashes;owned_files=$ownedFiles;owned_path_entry=$priorOwnedPath;path_registration=$priorPathStatus;path_existed_before=$priorPathExisted;path_value_kind=$priorPathKind;owned_directory=$ownedDirectory}
+    Write-OwnerCliTrace 'register:initial-record-written'
   } finally { if ($priorPath.key) { $priorPath.key.Dispose() } }
   $hashes = [ordered]@{}
   foreach ($name in $files) {
@@ -296,6 +310,7 @@ function Register-OwnerCli {
       finally { if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force } }
     }
     $hashes[$name] = Get-Sha256 $target
+    Write-OwnerCliTrace ('register:file-written:' + $name)
   }
   $pathState = Get-PathState
   try {
@@ -321,6 +336,7 @@ function Register-OwnerCli {
       $next = if ($pathState.exists) { $pathState.value + ';' + $bin } else { $bin }
       Write-Record @{schema=2;owner_sid=$sid;directory=$bin;file_hashes=$hashes;owned_files=$ownedFiles;owned_path_entry=$owned;path_registration='pending';path_existed_before=$existedBefore;path_value_kind=$kindBefore;owned_directory=$ownedDirectory}
       Write-Path $next $pathState.kind $pathState.exists
+      Write-OwnerCliTrace 'register:path-written'
       Notify-EnvironmentChanged
     } else {
       $retained = if ($oldStillOwned) { $owned } else { $null }
@@ -330,6 +346,7 @@ function Register-OwnerCli {
     try {
       if (-not (@((Get-Entries $check.value) | Where-Object { (Normalize-PathEntry $_ $check.kind) -ceq (Normalize-PathEntry $bin $check.kind) }).Count)) { throw 'RCA user PATH registration could not be confirmed.' }
     } finally { if ($check.key) { $check.key.Dispose() } }
+    Write-OwnerCliTrace 'register:path-readback-confirmed'
     # The registry write and read-back are complete at this point. Record the
     # ownership transition before checking current-process command precedence;
     # a collision makes short-command availability false, not the PATH write
@@ -337,7 +354,9 @@ function Register-OwnerCli {
     if ($owned -and $oldPathStatus -cne 'owned') {
       Write-Record @{schema=2;owner_sid=$sid;directory=$bin;file_hashes=$hashes;owned_files=$ownedFiles;owned_path_entry=$owned;path_registration='owned';path_existed_before=$existedBefore;path_value_kind=$kindBefore;owned_directory=$ownedDirectory}
     }
+    Write-OwnerCliTrace 'register:collision-check-start'
     if (Test-CommandCollision) { return $false }
+    Write-OwnerCliTrace 'register:collision-check-clear'
     Write-Output ('RCA command: ' + (Join-Path $bin 'rca.cmd'))
     Write-Output 'Open a new terminal to refresh PATH. Existing terminals and an already-running Agent keep their current environment.'
     return $true
