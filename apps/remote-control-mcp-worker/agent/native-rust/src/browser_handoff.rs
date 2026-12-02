@@ -448,7 +448,7 @@ impl Input {
                 (
                     "Input.dispatchMouseEvent",
                     json!({"type":typ,"x":x,"y":y,
-                    "button":if phase=="move"{"none"}else{button},"buttons":self.buttons,
+                    "button":button,"buttons":self.buttons,
                     "clickCount":if phase=="move"{0}else{1}}),
                 )
             }

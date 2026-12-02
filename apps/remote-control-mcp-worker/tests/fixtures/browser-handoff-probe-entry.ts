@@ -22,7 +22,21 @@ export default {async fetch(request:Request,env:LocalEnv){
   const owner=env.DEVICE_COORDINATOR.get(env.DEVICE_COORDINATOR.idFromName("single-owner-v2"));
   const config={...env,CLERK_OWNER_USER_ID:"user_fixture",
     CLERK_PUBLISHABLE_KEY:"pk_live_"+btoa("clerk.lirtual.dpdns.org$")};
-  if(path==="/fixture/site")return new Response('<!doctype html><title>Owner fixture</title><input id="target" style="font-size:24px"><button id="button" onclick="this.dataset.clicked=1">Click</button>',{headers:{"content-type":"text/html"}});
+  if(path==="/fixture/site")return new Response(`<!doctype html><title>Owner fixture</title>
+<style>body{height:220vh}button{position:fixed;transform:translate(-50%,-50%);width:110px;height:46px}
+#button{left:25%;top:25%}#touch{left:75%;top:25%}#drag{position:fixed;left:45%;top:45%;width:20%;height:20%;background:#09a;touch-action:none}</style>
+<input id="target" style="font-size:24px">
+<button id="button" onclick="this.dataset.clicked=1">Click</button>
+<button id="touch" onclick="this.dataset.clicked=1">Touch</button><div id="drag" onpointerdown="this.dataset.start=event.clientX;this.dataset.pointer=event.pointerId;this.setPointerCapture(event.pointerId)" onpointerup="this.dataset.capturedDistance=event.clientX-Number(this.dataset.start)">Drag</div>
+<script>
+const drag=document.querySelector('#drag');
+document.addEventListener('pointerup',e=>{
+  if(drag.dataset.pointer===String(e.pointerId)&&drag.dataset.start!==undefined){
+    drag.dataset.distance=e.clientX-Number(drag.dataset.start);delete drag.dataset.pointer;
+  }
+});
+</script>`,
+    {headers:{"content-type":"text/html"}});
   if(path==="/fixture/clerk.js")return new Response(
     "window.Clerk={isSignedIn:true,load:async()=>{},session:{getToken:async()=>"+
     JSON.stringify(env.MCP_ACCESS_TOKEN)+"}};",

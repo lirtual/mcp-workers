@@ -88,18 +88,55 @@ try{
  await driver("/session/"+ownerSession+"/url",{url:endpoint+"/browser-handoff#device="+device});
  await eventually(()=>execute("return !document.querySelector('#devices').hidden && document.querySelector('#device-list button')!==null"),"Owner page discovery");
  await execute("document.querySelector('#device-list button').click()");
- await eventually(()=>execute("return !document.querySelector('#control').hidden && document.querySelector('#screen').width>300"),"rendered JPEG");
+ await eventually(()=>execute("return !document.querySelector('#control').hidden && document.querySelector('#screen').width>300 && frameReady"),"rendered JPEG");
  await execute("const t=document.querySelector('#tabs');const o=[...t.options].find(o=>o.textContent.includes('Owner fixture'));if(o&&t.value!==o.value){t.value=o.value;t.dispatchEvent(new Event('change'));}return true;");
  await eventually(()=>execute("return frameReady && pendingSeq===0"),"selected target frame");
  const denied=parsed(await tool("builtin_mcp_call",{device_id:device,operation_id:randomUUID(),mcp_id:"chrome_devtools",instance_id,name:"list_pages",arguments:{}}));
  assert.equal(denied.status,"unavailable");
  await execute("document.querySelector('#text').value='合成接管';document.querySelector('#type').click()");
  await eventually(()=>execute("return pendingSeq===0 && queue.length===0"),"input acknowledgement");
+ const point=async(x,y)=>execute("const r=document.querySelector('#screen').getBoundingClientRect();return {x:Math.round(r.left+r.width*arguments[0]),y:Math.round(r.top+r.height*arguments[1])}",[x,y]);
+ const waitInput=()=>eventually(()=>execute("return frameReady && pendingSeq===0 && queue.length===0"),"input drained");
+ const pointer=async(type,x,y,endX=x,endY=y)=>{
+   const start=await point(x,y),end=await point(endX,endY);
+   const actions=[{type:"pointerMove",duration:0,origin:"viewport",...start},{type:"pointerDown",button:0},
+      {type:"pointerMove",duration:320,origin:"viewport",...end},{type:"pointerUp",button:0}];
+   await driver("/session/"+ownerSession+"/actions",{actions:[{type:"pointer",id:type,parameters:{pointerType:type},actions}]});
+   await waitInput();
+ };
+ await pointer("mouse",0.25,0.25);
+ await pointer("touch",0.75,0.25);
+ await pointer("mouse",0.5,0.5,0.65,0.5);
+ const wheel=await point(0.35,0.6);
+ await driver("/session/"+ownerSession+"/actions",{actions:[{type:"wheel",id:"wheel",actions:[{type:"scroll",duration:100,origin:"viewport",...wheel,deltaX:0,deltaY:350}]}]});
+ await waitInput();
  await execute("document.querySelector('#return').click()");
  await eventually(()=>execute("return document.querySelector('#status').textContent.includes('Control returned')"),"explicit handback");
- const checked=await readback("() => document.querySelector('#target').value");
- assert.ok(JSON.stringify(checked).includes("合成接管"),"same browser input was not retained");
- console.log("PORTAL_E2E_PASS",JSON.stringify({realWorker:true,signedSession:true,realOwnerChrome:true,jpegRendered:true,mcpFence:true,unicodeReadback:true,handback:true,syntheticIdentity:true}));
+ const checked=await readback("() => ({text:document.querySelector('#target').value,mouse:document.querySelector('#button').dataset.clicked==='1',touch:document.querySelector('#touch').dataset.clicked==='1',drag:Number(document.querySelector('#drag').dataset.distance)>50,capturedDrag:Number(document.querySelector('#drag').dataset.capturedDistance)>50,scroll:scrollY>0})");
+ const value=JSON.parse(checked.content[0].text.split("\n").find(line=>line.startsWith("{")));
+ assert.deepEqual(value,{text:"合成接管",mouse:true,touch:true,drag:true,capturedDrag:true,scroll:true});
+ console.log("PORTAL_INTERACTIONS_PASS",JSON.stringify(value));
+ // Disconnect the Owner without explicit handback: the old MCP instance must
+ // become unavailable, not replay input or silently continue on uncertainty.
+ await driver("/session/"+ownerSession+"/url",{url:"about:blank"});
+ await driver("/session/"+ownerSession+"/url",{url:endpoint+"/browser-handoff#device="+device});
+ await eventually(()=>execute("return !document.querySelector('#devices').hidden && document.querySelector('#device-list button')!==null"),"second Owner discovery");
+ await execute("document.querySelector('#device-list button').click()");
+ await eventually(()=>execute("return frameReady && !document.querySelector('#control').hidden"),"second handoff");
+ await execute("ws.close(1000,'fixture disconnect')");
+ await eventually(()=>execute("return document.querySelector('#control').hidden"),"disconnected Owner");
+ const deniedOld=parsed(await tool("builtin_mcp_call",{device_id:device,operation_id:randomUUID(),mcp_id:"chrome_devtools",instance_id,name:"list_pages",arguments:{}}));
+ assert.equal(deniedOld.status,"unavailable");
+ const rediscovered=await eventually(async()=>{
+   const operation_id=randomUUID(),start=parsed(await tool("builtin_mcp_discover",{device_id:device,operation_id,mcp_id:"chrome_devtools"}));
+   if(start.status==="unavailable")return null;
+   assert.equal((await receipt(operation_id)).status,"completed");
+   return parsed(await tool("builtin_mcp_result",{device_id:device,operation_id}));
+ },"explicit rediscovery",20000);
+ assert.notEqual(rediscovered.instance_id,instance_id);
+
+
+ console.log("PORTAL_E2E_PASS",JSON.stringify({realWorker:true,signedSession:true,realOwnerChrome:true,jpegRendered:true,mcpFence:true,unicodeReadback:true,mouse:true,touch:true,drag:true,capturedDrag:true,scroll:true,disconnectFence:true,rediscovery:true,handback:true,syntheticIdentity:true}));
 } catch(e) {
  console.error("PROBE_FAIL",e.message);
  for(const [k,v] of logs)console.error(k,v.replaceAll(token,"[fixture-token]"));
