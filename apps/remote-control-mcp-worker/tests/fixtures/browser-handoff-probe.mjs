@@ -226,6 +226,21 @@ window.WebSocket=class extends RealSocket{
  }else{
  const denied=parsed(await tool("builtin_mcp_call",{device_id:device,operation_id:randomUUID(),mcp_id:"chrome_devtools",instance_id,name:"list_pages",arguments:{}}));
  assert.equal(denied.status,"unavailable");
+ // Actual Portal event handlers, with the OS shortcut's missing down/up
+ // and focus transitions simulated deterministically.
+ assert.equal(await execute("return document.activeElement===document.querySelector('#screen')"),false,"no automatic keyboard capture");
+ await execute("const c=document.querySelector('#screen');c.focus();window.beforeShortcut=seq;c.dispatchEvent(new KeyboardEvent('keyup',{key:'PrintScreen',code:'PrintScreen'}));c.dispatchEvent(new KeyboardEvent('keydown',{key:'Meta',code:'MetaLeft',metaKey:true}));c.dispatchEvent(new KeyboardEvent('keydown',{key:'s',code:'KeyS',metaKey:true}));c.dispatchEvent(new KeyboardEvent('keyup',{key:'s',code:'KeyS',metaKey:true}));c.dispatchEvent(new KeyboardEvent('keyup',{key:'Meta',code:'MetaLeft'}));");
+ assert.equal(await execute("return seq===window.beforeShortcut && queue.length===0 && !document.querySelector('#control').hidden"),true,"local screenshot shortcut stays local");
+ // Old clients can send a release without a down; verify the actual signed
+ // RCA consumes it as a no-op instead of terminating the handoff.
+ await execute("send('key',{phase:'up',key:'PrintScreen',code:'PrintScreen'})");
+ await eventually(()=>execute("return pendingSeq===0 && queue.length===0 && !document.querySelector('#control').hidden"),"unmatched release is acknowledged");
+ await execute("const c=document.querySelector('#screen');c.focus({preventScroll:true});c.dispatchEvent(new KeyboardEvent('keydown',{key:'Shift',code:'ShiftLeft'}));");
+ await eventually(()=>execute("return heldKeys.size===1 && pendingSeq===0 && queue.length===0"),"shift down acknowledged");
+ // Headless Chrome has no foreground window in this fixture; explicitly
+ // deliver the window blur that an OS shortcut generates.
+ await execute("window.dispatchEvent(new FocusEvent('blur'))");
+ await eventually(()=>execute("return heldKeys.size===0 && pendingSeq===0 && queue.length===0 && !document.querySelector('#control').hidden"),"focus loss releases forwarded key");
  assert.equal(await execute("return document.querySelector('#text').type"),"text");
  await execute("document.querySelector('#hide-text').click()");
  assert.equal(await execute("return document.querySelector('#text').type"),"password");
@@ -244,7 +259,7 @@ window.WebSocket=class extends RealSocket{
  assert.equal(await execute("return seq"),beforeSeq+1,"one committed text send");
  assert.equal(await execute("return document.querySelector('#text').value"),"");
  console.log("PORTAL_IME_PASS",JSON.stringify({composition:true,oneSend:true,cleared:true,optionalMask:true}));
- const point=async(x,y)=>execute("const r=document.querySelector('#screen').getBoundingClientRect();return {x:Math.round(r.left+r.width*arguments[0]),y:Math.round(r.top+r.height*arguments[1])}",[x,y]);
+ const point=async(x,y)=>execute("const c=document.querySelector('#screen'),r=c.getBoundingClientRect();const y=r.top+r.height*arguments[1];if(y<0||y>=innerHeight)window.scrollBy(0,y-innerHeight/2);const p=c.getBoundingClientRect();return {x:Math.round(p.left+p.width*arguments[0]),y:Math.round(p.top+p.height*arguments[1])}",[x,y]);
  const waitInput=()=>eventually(()=>execute("return frameReady && pendingSeq===0 && queue.length===0"),"input drained");
  const pointer=async(type,x,y,endX=x,endY=y)=>{
    const start=await point(x,y),end=await point(endX,endY);

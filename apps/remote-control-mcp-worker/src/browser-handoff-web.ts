@@ -19,9 +19,10 @@ function page(config:ClerkOwnerConfig):Response{
   const script=`
 const cfg=${cfg},el=id=>document.getElementById(id),status=el("status");
 let ws=null,rid=null,seq=0,stopped=false,lastMove=0,frameReady=false,pendingSeq=0,returning=false;
-const queue=[];
+const queue=[],heldKeys=new Map();
 let composing=false;
 function clearText(){el("text").value="";composing=false;el("type").disabled=false;}
+
 const targetMatch=/^#device=([a-f0-9-]{36})$/.exec(location.hash);
 const requestedDevice=targetMatch?.[1]||null;
 function say(s){status.textContent=s;}
@@ -35,7 +36,7 @@ function pumpInput(){
  ws.send(JSON.stringify({kind:"control",request_id:rid,seq:pendingSeq,action:item.action,payload:item.payload}));
 }
 function cancel(reason){
- queue.length=0;clearText();returning=true;frameReady=false;el("control").hidden=true;
+ queue.length=0;heldKeys.clear();clearText();returning=true;frameReady=false;el("control").hidden=true;
  if(ws&&ws.readyState===WebSocket.OPEN)ws.close(1000,"Owner cancelled");
  stopped=true;say(reason||"Cancellation requested. Agent must rediscover the browser before further automation.");
 }
@@ -67,17 +68,17 @@ async function draw(buffer){
 }
 async function start(device,button){
  button.disabled=true;say("Starting managed browser…");
- try{const r=await post(cfg.start,{device_id:device});rid=r.request_id;seq=0;pendingSeq=0;returning=false;stopped=false;frameReady=false;queue.length=0;
+ try{const r=await post(cfg.start,{device_id:device});rid=r.request_id;seq=0;pendingSeq=0;returning=false;stopped=false;frameReady=false;queue.length=0;heldKeys.clear();
  el("devices").hidden=true;
  const scheme=location.protocol==="https:"?"wss:":"ws:";
  ws=new WebSocket(scheme+"//"+location.host+"/browser-handoff/ws/"+rid,["rca-handoff.v1","rca-handoff."+r.ticket]);ws.binaryType="arraybuffer";
  ws.onopen=()=>say("Connected. Waiting for the managed browser…");
  ws.onerror=()=>say("Browser connection failed.");
- ws.onclose=()=>{queue.length=0;clearText();frameReady=false;returning=true;if(!stopped){el("control").hidden=true;say("Browser connection closed. Agent must rediscover before further automation.");}};
+ ws.onclose=()=>{queue.length=0;heldKeys.clear();clearText();frameReady=false;returning=true;if(!stopped){el("control").hidden=true;say("Browser connection closed. Agent must rediscover before further automation.");}};
  ws.onmessage=e=>{if(e.data instanceof ArrayBuffer){void draw(e.data);return;}let m;try{m=JSON.parse(e.data)}catch{return;}
   if(m.kind==="ready"){frameReady=false;const select=el("tabs");select.replaceChildren();for(const t of m.tabs||[]){
    const o=document.createElement("option");o.value=t.target_id;o.textContent=(t.title||"Untitled")+" · "+(t.url||"");select.append(o);}
-   el("control").hidden=false;say("You control the managed browser. Return control when finished.");el("screen").focus({preventScroll:true});}
+   el("control").hidden=false;say("You control the managed browser. Return control when finished.");}
   if(m.kind==="failed"){stopped=true;frameReady=false;queue.length=0;el("control").hidden=true;say("Managed browser unavailable ("+(/^[a-z_]{1,64}$/.test(m.code??"")?m.code:"unknown")+"). Agent must rediscover before further automation.");}
   if(m.kind==="cancelled"){stopped=true;el("control").hidden=true;say("Handoff cancelled.");}
   if(m.kind==="returned"){stopped=true;el("control").hidden=true;say("Control returned to Agent.");}
@@ -106,17 +107,33 @@ c.addEventListener("pointermove",e=>{if(!e.buttons)return;const now=performance.
 c.addEventListener("pointercancel",()=>cancel("Pointer interaction interrupted. Handoff cancelled."));
 c.addEventListener("pointerup",e=>send("pointer",{...point(e),phase:"up",button:pointerButton(e),pointer_type:e.pointerType==="touch"?"touch":"mouse"}));
 c.addEventListener("wheel",e=>{e.preventDefault();send("scroll",{...point(e),delta_x:e.deltaX,delta_y:e.deltaY});},{passive:false});
-c.addEventListener("keydown",e=>{e.preventDefault();send("key",{phase:"down",key:e.key,code:e.code});});
-c.addEventListener("keyup",e=>{e.preventDefault();send("key",{phase:"up",key:e.key,code:e.code});});
+// The canvas is focused only by deliberate interaction. Local OS shortcuts
+// (including screenshot keys) are not remote webpage input. A blur may
+// swallow keyup; release only keys actually forwarded to this handoff.
+function releaseKeys(){
+ for(const [id,k] of heldKeys){heldKeys.delete(id);send("key",{phase:"up",...k});}
+}
+function localKey(e){return e.metaKey||e.key==="Meta"||e.code.startsWith("Meta")||e.key==="PrintScreen"||e.code==="PrintScreen";}
+c.addEventListener("keydown",e=>{
+ if(localKey(e)||e.isComposing||!frameReady||returning||!ws||ws.readyState!==WebSocket.OPEN)return;
+ e.preventDefault();const k={key:e.key,code:e.code},id=e.code||e.key;
+ heldKeys.set(id,k);send("key",{phase:"down",...k});
+});
+c.addEventListener("keyup",e=>{
+ const id=e.code||e.key,k=heldKeys.get(id);if(!k)return;
+ heldKeys.delete(id);e.preventDefault();send("key",{phase:"up",...k});
+});
+c.addEventListener("blur",releaseKeys);
+window.addEventListener("blur",releaseKeys);
 const textInput=el("text"),typeButton=el("type");
 textInput.addEventListener("compositionstart",()=>{composing=true;typeButton.disabled=true;});
 textInput.addEventListener("compositionend",()=>{composing=false;typeButton.disabled=false;});
 el("hide-text").onchange=()=>{if(composing){el("hide-text").checked=textInput.type==="password";return;}textInput.type=el("hide-text").checked?"password":"text";textInput.focus();};
 function submitText(){if(!composing&&textInput.value&&send("insert_text",{text:textInput.value}))clearText();}
-el("tabs").onchange=()=>{clearText();send("select_tab",{target_id:el("tabs").value});};
+el("tabs").onchange=()=>{releaseKeys();clearText();send("select_tab",{target_id:el("tabs").value});};
 typeButton.onclick=submitText;
 textInput.addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.isComposing&&!composing&&e.keyCode!==229){e.preventDefault();submitText();}});
-el("return").onclick=()=>{if(composing)return;clearText();send("return");say("Returning control to Agent…");};
+el("return").onclick=()=>{releaseKeys();clearText();if(send("return"))say("Returning control to Agent…");};
 el("cancel").onclick=()=>cancel();
 el("refresh").onclick=()=>void refresh().catch(e=>say(e.message));
 el("login").onclick=()=>location.assign(cfg.login+(requestedDevice?encodeURIComponent("#device="+requestedDevice):""));
