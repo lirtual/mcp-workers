@@ -153,6 +153,16 @@ fn read(socket: &mut WebSocket<TcpStream>, tool: &str, args: Value) -> Value {
 #[test]
 #[ignore = "requires isolated Linux runner, official npm access, Chrome and native supervisor"]
 fn signed_installed_mcp_starts_on_demand_and_calls_official_server() {
+    installed_mcp_fixture(false);
+}
+
+#[test]
+#[ignore = "requires isolated Linux runner, official npm access, Chrome and native supervisor"]
+fn signed_ubuntu_session_installed_mcp_preserves_idle_control() {
+    installed_mcp_fixture(true);
+}
+
+fn installed_mcp_fixture(ubuntu_session: bool) {
     use base64::Engine;
     use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir().unwrap();
@@ -204,6 +214,35 @@ fn signed_installed_mcp_starts_on_demand_and_calls_official_server() {
         let _guard = StopOnPanic(server_stop);
         let mut socket = signed_socket(listener);
         common::receive_device_info(&mut socket, true);
+        let idle = |command: &str| {
+            use std::os::unix::net::UnixStream;
+            let mut stream = UnixStream::connect(server_identity.join("upgrade.sock")).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            writeln!(stream, "{command}").unwrap();
+            let mut result = String::new();
+            stream.read_to_string(&mut result).unwrap();
+            result
+        };
+        if ubuntu_session {
+            let state: Value = serde_json::from_str(&idle("idle-status")).unwrap();
+            assert_eq!(state["state"], "idle");
+            assert!(state["last_activity_ms"].is_null());
+            assert_eq!(idle("idle-freeze"), "ready\n");
+            assert_eq!(
+                reply(
+                    &mut socket,
+                    operation(
+                        "frozen-official-mcp",
+                        "mcp_start",
+                        json!({"mcp_id": CHROME_DEVTOOLS.id})
+                    )
+                )["result"]["status"],
+                "unavailable"
+            );
+            assert_eq!(idle("release"), "released\n");
+        }
         let wait = |socket: &mut WebSocket<TcpStream>, id: &str| {
             let deadline = Instant::now() + Duration::from_secs(180);
             loop {
@@ -275,6 +314,12 @@ fn signed_installed_mcp_starts_on_demand_and_calls_official_server() {
         );
         let installed = wait(&mut socket, "install");
         assert_eq!(installed["status"], "completed", "{installed}");
+        if ubuntu_session {
+            let state: Value = serde_json::from_str(&idle("idle-status")).unwrap();
+            assert_eq!(state["state"], "busy");
+            assert!(state["last_activity_ms"].as_u64().unwrap() > 0);
+            assert_eq!(idle("idle-freeze"), "busy\n");
+        }
         let catalog = payload(&mut socket, "install");
         assert_eq!(catalog["serverInfo"]["name"], CHROME_DEVTOOLS.server_name);
         assert!(catalog.get("mode").is_none());
@@ -679,22 +724,45 @@ rl.on('line', line => {
         }
         assert_eq!(reply(&mut socket,json!({"kind":"revoke_cleanup","request_id":"cccccccc-cccc-cccc-cccc-cccccccccccc"}).to_string())["status"],"confirmed");
     });
-    let agent = run_native_managed_session_with_builtin_mcp(
-        &endpoint,
-        &common::test_pem(),
-        DEVICE_ID,
-        &receipt_dir,
-        sessions,
-        &stop,
-        BuiltinMcpRuntimeOptions {
-            timing: HeartbeatTiming::default(),
-            launches: vec![BuiltinMcpLaunch::Installed {
-                builtin: CHROME_DEVTOOLS,
-                identity_parent: identity,
-                device_id: DEVICE_ID.into(),
-            }],
-        },
-    );
+    let agent = if ubuntu_session {
+        use rca_native_agent::native_file::run_native_session_with_idle;
+        use rca_native_agent::session_enrollment::SessionPhysicalAttempt;
+        let key = identity.join("identity.json");
+        run_native_session_with_idle(
+            &endpoint,
+            &common::test_pem(),
+            DEVICE_ID,
+            &receipt_dir,
+            sessions,
+            &stop,
+            (
+                &key,
+                SessionPhysicalAttempt {
+                    attempt_id: "11111111-1111-4111-8111-111111111111".into(),
+                    github_run_id: 123,
+                    github_run_attempt: 1,
+                    workflow_name: "ubuntu".into(),
+                },
+            ),
+        )
+    } else {
+        run_native_managed_session_with_builtin_mcp(
+            &endpoint,
+            &common::test_pem(),
+            DEVICE_ID,
+            &receipt_dir,
+            sessions,
+            &stop,
+            BuiltinMcpRuntimeOptions {
+                timing: HeartbeatTiming::default(),
+                launches: vec![BuiltinMcpLaunch::Installed {
+                    builtin: CHROME_DEVTOOLS,
+                    identity_parent: identity,
+                    device_id: DEVICE_ID.into(),
+                }],
+            },
+        )
+    };
     let server_result = server.join();
     stop.store(true, Ordering::Release);
     page_server.join().unwrap();

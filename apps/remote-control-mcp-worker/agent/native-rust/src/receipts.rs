@@ -736,8 +736,10 @@ impl ReceiptStore {
         )?;
         tx.commit()?;
         if let Some(activity) = self.session_activity.as_mut() {
-            if previous.tool_name == "start_process"
-                && previous.state != state
+            if matches!(
+                previous.tool_name.as_str(),
+                "start_process" | "mcp_start" | "mcp_call"
+            ) && previous.state != state
                 && matches!(state, "completed" | "failed" | "unknown")
             {
                 activity.touch();

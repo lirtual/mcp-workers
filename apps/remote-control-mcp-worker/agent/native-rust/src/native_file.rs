@@ -1095,7 +1095,12 @@ pub fn run_native_session_with_idle(
         managed,
         stop,
         ManagedRunOptions {
-            builtin_mcp: None,
+            // The verified Session uses the same release-curated, on-demand
+            // launch policy as a permanent device without losing its idle IPC.
+            builtin_mcp: identity
+                .0
+                .parent()
+                .map(|parent| crate::builtin_install::installed_launches(parent, device_id)),
             timing: HeartbeatTiming::default(),
             upgrade_key: Some(identity.0),
             idle_attempt: Some(identity.1),

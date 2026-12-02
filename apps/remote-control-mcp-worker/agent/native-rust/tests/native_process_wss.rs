@@ -104,6 +104,11 @@ fn challenge(mut stream: TcpStream) {
 
 #[allow(clippy::result_large_err)]
 fn signed_socket(listener: TcpListener) -> WebSocket<TcpStream> {
+    signed_socket_with_mcp(listener, false)
+}
+
+#[allow(clippy::result_large_err)]
+fn signed_socket_with_mcp(listener: TcpListener, builtin: bool) -> WebSocket<TcpStream> {
     let http = accept_disposable(&listener);
     challenge(http);
     let ws = accept_disposable(&listener);
@@ -124,6 +129,12 @@ fn signed_socket(listener: TcpListener) -> WebSocket<TcpStream> {
         );
         resp.headers_mut()
             .insert(SEC_WEBSOCKET_PROTOCOL, "rc-v2".parse().unwrap());
+        if builtin {
+            resp.headers_mut()
+                .insert("x-rca-builtin-mcp", "curated-unattended".parse().unwrap());
+            resp.headers_mut()
+                .insert("x-rca-managed-browser", "1".parse().unwrap());
+        }
         Ok(resp)
     })
     .unwrap()
@@ -672,8 +683,9 @@ fn ubuntu_session_idle_protocol_preserves_activity_freeze_and_attempt() {
     let server_stop = Arc::clone(&stop);
     let server = thread::spawn(move || {
         let _stop = StopOnPanic(server_stop);
-        let mut ws = signed_socket(listener);
-        common::receive_device_info(&mut ws, true);
+        let mut ws = signed_socket_with_mcp(listener, true);
+        let info = common::receive_device_info(&mut ws, true);
+        assert_eq!(info["builtin_mcp_protocol"], "curated-managed");
         let ipc = |cmd: &str| {
             let mut s = UnixStream::connect(&path).unwrap();
             s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
@@ -722,8 +734,32 @@ fn ubuntu_session_idle_protocol_preserves_activity_freeze_and_attempt() {
             "unavailable"
         );
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "idle-fixture");
+        assert_eq!(
+            reply(
+                &mut ws,
+                operation(
+                    "idle-frozen-mcp",
+                    "mcp_start",
+                    json!({"mcp_id":"chrome_devtools"})
+                )
+            )["result"]["status"],
+            "unavailable"
+        );
         assert_eq!(status()["last_activity_ms"], touched);
         assert_eq!(ipc("release"), "released\n");
+        // Exercise the actual curated dispatcher without installing npm packages
+        // or launching a real browser from this deterministic fixture.
+        let invalid = reply(
+            &mut ws,
+            operation(
+                "idle-retired-browser-mode",
+                "mcp_start",
+                json!({"mcp_id":"chrome_devtools","mode":"existing"}),
+            ),
+        );
+        assert_eq!(invalid["result"]["status"], "unsupported_mode");
+        assert_eq!(invalid["result"]["not_dispatched"], true);
+        assert_eq!(status()["last_activity_ms"], touched);
         let started = reply(
             &mut ws,
             operation(
