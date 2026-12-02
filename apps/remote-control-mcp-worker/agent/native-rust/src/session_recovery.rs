@@ -16,7 +16,7 @@ use zeroize::Zeroize;
 
 pub(crate) const ORIGIN: &str = "https://rca.lirtual.dpdns.org/";
 const BODY_LIMIT: usize = 1024;
-const SECURE_INPUT_CHALLENGE_LIMIT: usize = 16 * 1024;
+const SECURE_INPUT_CHALLENGE_LIMIT: usize = 65_536;
 
 #[derive(Debug, Error)]
 pub enum SessionRecoveryError {

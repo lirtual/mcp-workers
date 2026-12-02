@@ -1,6 +1,6 @@
 import { escapeHtml, renderPage } from "@mcp-workers/ui";
 import { clerkIssuer, clerkBrowserSdk, clerkOwnerSignInUrl, clerkOwnerConfigured, clerkOwnerOrigin, verifyClerkOwner, type ClerkOwnerConfig } from "./clerk-owner-session.ts";
-import { validateSecureInputSecret } from "./secure-input.ts";
+import { validateSecureInputSecret, MAX_SECURE_INPUT_BYTES } from "./secure-input.ts";
 
 const ROUTE = /^\/secure-input\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})(?:\/(details|submit|cancel))?$/;
 const MAX_BODY = 65_536;
@@ -52,10 +52,47 @@ const cancel = document.getElementById("cancel");
 const hiddenInputSupported = typeof CSS !== "undefined" && typeof CSS.supports === "function" &&
   CSS.supports("-webkit-text-security", "disc");
 let busy = false, inputAttempted = false, reviewed = null;
+let formFields = [], fieldDeclaration = null;
+function renderFields(target) {
+  const fields = target.kind === "task_process" && Array.isArray(target.fields) ? target.fields : null;
+  const declaration = fields ? JSON.stringify(fields) : null;
+  if (declaration === fieldDeclaration) return;
+  clearValues();
+  fieldDeclaration = declaration;
+  formFields = [];
+  document.getElementById("single-value").hidden = !!fields;
+  const container = document.getElementById("form-fields");
+  container.replaceChildren();
+  if (!fields) return;
+  for (const entry of fields) {
+    const label = document.createElement("label"), input = document.createElement("input");
+    input.id = "field-" + entry.id;
+    label.htmlFor = input.id;
+    label.textContent = entry.label;
+    input.type = entry.type;
+    input.required = true;
+    input.disabled = true;
+    input.autocomplete = "off";
+    input.autocapitalize = "off";
+    input.spellcheck = false;
+    container.append(label, input);
+    formFields.push({ id: entry.id, input });
+  }
+}
+function clearValues() {
+  field.value = "";
+  for (const { input } of formFields) input.value = "";
+}
+function canHideInput() { return fieldDeclaration !== null || hiddenInputSupported; }
+function formValue() {
+  if (fieldDeclaration === null) return field.value;
+  if (formFields.some(({input}) => !input.value.trim() || input.value.includes(String.fromCharCode(0)))) return null;
+  return JSON.stringify(Object.fromEntries(formFields.map(({id, input}) => [id, input.value])));
+}
 function text(id, value) { document.getElementById(id).textContent = value == null ? "—" : String(value); }
 function describeTarget(target) {
   if (!target || typeof target.kind !== "string") return "Unsupported target";
-  if (target.kind === "task_process") return "Process input · " + target.name;
+  if (target.kind === "task_process") return "Process input · " + (target.fields ? target.fields.length + " fields" : target.name);
   if (target.kind === "github_repository_secret" || target.kind === "github_repository_variable") {
     const kind = target.kind.endsWith("_variable") ? "Variable" : "Secret";
     return "GitHub repository " + kind + " · " + target.repository + " · " + target.name;
@@ -107,6 +144,7 @@ function exactTarget(value) {
     ...(target.worker_name ? ["Worker: " + target.worker_name] : []),
     ...(target.kind === "cloudflare_worker_secret" ? ["Worker environment: " + target.environment, "Cloudflare mode: " + target.mode] : []),
     ...(target.name ? [(target.kind === "task_process" ? "Input name: " : "Name: ") + target.name] : []),
+    ...(target.fields || []).map(f => "Field: " + f.id + " · " + f.label + " · " + f.type),
   ].join("\\n");
 }
 let expiryTimer, needsStatus = false, checkingDelivery = false;
@@ -118,9 +156,10 @@ function isExpired() {
 function updateControls() {
   const pending = reviewed?.state === "pending";
   const expired = isExpired();
-  const canSubmit = pending && !expired && !busy && !inputAttempted && !needsStatus && hiddenInputSupported;
+  const canSubmit = pending && !expired && !busy && !inputAttempted && !needsStatus && canHideInput();
   form.hidden = !pending || expired;
-  field.disabled = !canSubmit;
+  field.disabled = !canSubmit || fieldDeclaration !== null;
+  for (const { input } of formFields) input.disabled = !canSubmit;
   submit.disabled = !canSubmit;
   cancel.disabled = !pending || expired || busy || needsStatus;
   refreshButton.disabled = busy;
@@ -128,7 +167,7 @@ function updateControls() {
   document.getElementById("pending-info").hidden = !pending || expired;
   document.getElementById("target-summary").hidden = !pending || expired;
   document.getElementById("exact-target-details").hidden = !pending || expired;
-  if (!pending || expired) field.value = "";
+  if (!pending || expired) clearValues();
   if (expired) {
     if (!inputAttempted && !busy) status.textContent = "Input deadline reached. Check status or request a new input.";
   }
@@ -144,7 +183,7 @@ function showState(value) {
   needsStatus = false;
   text("error-code", value.error_code || "");
   document.getElementById("error-code").hidden = !value.error_code;
-  if (value.state === "pending" && !hiddenInputSupported) {
+  if (value.state === "pending" && !canHideInput()) {
     status.textContent = "This browser cannot hide secure input. Use the Owner CLI or a supported browser; no input was sent.";
   } else if (value.state === "pending" && inputAttempted) {
     status.textContent = "Request still pending. Do not submit again; check the original ChatGPT request.";
@@ -206,6 +245,7 @@ async function followDelivery() {
 }
 function renderDetails(value) {
   reviewed = value;
+  renderFields(value.target);
   text("purpose", value.purpose);
   text("target", describeTarget(value.target));
   const execution = value.execution;
@@ -264,13 +304,16 @@ form.addEventListener("submit", async event => {
   event.preventDefault();
   updateControls();
   if (submit.disabled) return;
-  const value = field.value;
-  if (!value.trim()) { status.textContent = "Enter a non-empty value."; return; }
+  const value = formValue();
+  if (value === null || !value.trim()) { status.textContent = "Complete every required field."; return; }
+  if (fieldDeclaration !== null && new TextEncoder().encode(value).byteLength > ${MAX_SECURE_INPUT_BYTES}) {
+    status.textContent = "Combined input exceeds the delivery limit."; return;
+  }
   const productionAuthorized = reviewed.is_production && document.getElementById("production-authorized").checked;
   if (reviewed.is_production && !productionAuthorized) {
     status.textContent = "Authorize the production operation before submitting."; return;
   }
-  field.value = ""; busy = true; inputAttempted = true; needsStatus = true;
+  clearValues(); busy = true; inputAttempted = true; needsStatus = true;
   updateControls();
   status.textContent = "Submitting…";
   let dispatched = false;
@@ -281,6 +324,11 @@ form.addEventListener("submit", async event => {
       return [response, await response.json()];
     });
     if (!response.ok) {
+      if (fieldDeclaration !== null && response.status === 400 && result.error === "input_rejected") {
+        dispatched = false; inputAttempted = false; needsStatus = false;
+        status.textContent = "Input rejected before delivery. Complete the form again.";
+        return;
+      }
       status.textContent = "Submission not confirmed. Do not retry; check the original request.";
       if (response.status === 410 && result.error === "expired") showState({ state: "expired" });
       else if (response.status === 409 && result.error === "target_changed") showState({ state: "failed", error_code: "target_changed" });
@@ -300,7 +348,7 @@ form.addEventListener("submit", async event => {
 cancel.addEventListener("click", async () => {
   updateControls();
   if (cancel.disabled) return;
-  field.value = ""; busy = true; inputAttempted = true; needsStatus = true;
+  clearValues(); busy = true; inputAttempted = true; needsStatus = true;
   updateControls();
   let dispatched = false;
   status.textContent = "Cancelling…";
@@ -346,8 +394,9 @@ document.getElementById("refresh").addEventListener("click", async () => {
 <div id="pending-info" hidden><p id="effect"></p>
 <small><span id="scope"></span> · Expires at <span id="expires"></span></small></div>
 <form id="secure-form" hidden>
-<label for="secret">Value</label>
-<textarea id="secret" disabled autocomplete="off" autocapitalize="off" spellcheck="false" required></textarea>
+<div id="single-value"><label for="secret">Value</label>
+<textarea id="secret" disabled autocomplete="off" autocapitalize="off" spellcheck="false" required></textarea></div>
+<div id="form-fields"></div>
 <div id="production-authorization" hidden><label class="check warning"><input id="production-authorized" type="checkbox"> I authorize this production operation.</label></div>
 <div class="actions"><button class="button primary" id="submit" type="submit" disabled>Confirm &amp; submit</button>
 <button class="button" id="cancel" type="button" disabled>Cancel</button></div>

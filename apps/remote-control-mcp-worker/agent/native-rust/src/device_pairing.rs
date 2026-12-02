@@ -376,6 +376,10 @@ impl PairingClient {
             || secret.is_empty()
             || secret.len() > 8_192
             || secret.contains(char::from(0))
+            || (challenge["target"].get("fields").is_some()
+                && !crate::secure_input::parse_target(&challenge["target"]).is_some_and(|target| {
+                    crate::secure_input::valid_target_secret(&target, secret)
+                }))
         {
             return Err(SessionRecoveryError::Rejected);
         }

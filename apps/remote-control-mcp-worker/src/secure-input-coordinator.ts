@@ -3,7 +3,8 @@ import {
   cancelSecureInputRecord, consumeSecureInputRecord, createSecureInputRecord,
   getSecureInputRecord, markSecureInputUnknownForSocket, parseSecureInputRequest,
   pruneSecureInputRecords, publicSecureInputRecord, hasSecureInputCapacity, SECURE_INPUT_MAX_RECORDS,
-  startSecureInputDispatch, updateSecureInputStatus, validateSecureInputSecret, type SecureInputProviderPrincipal,
+  startSecureInputDispatch, updateSecureInputStatus, validateSecureInputSecret, normalizeSecureInputValue,
+  secureInputFrame, secureInputFrameFits, MAX_SECURE_INPUT_FRAME_BYTES, type SecureInputProviderPrincipal,
   type SecureInputRecord,
 } from "./secure-input.ts";
 
@@ -11,7 +12,7 @@ type Attachment = { device_id?: unknown; epoch?: unknown };
 type PrepareResult = { status: "ready" | "failed"; provider_principal?: SecureInputProviderPrincipal; error_code?: string };
 type PendingPrepare = { socket: WebSocket; resolve: (result: PrepareResult) => void };
 const MAX_BODY = 65_536;
-const MAX_FRAME = 65_536;
+const MAX_FRAME = MAX_SECURE_INPUT_FRAME_BYTES;
 // Keep read-only provider identity preflight within the Durable Object request budget.
 const PROVIDER_PREFLIGHT_TIMEOUT_MS = 4_000;
 const ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -157,6 +158,7 @@ export class SecureInputCoordinator {
       );
       return json(publicSecureInputRecord(record));
     } catch (error) {
+      if (error instanceof Error && error.message === "secure_input_form_too_large") return json({ error: "input_rejected" }, 400);
       return json({ error: error instanceof Error && error.message === "secure_input_capacity" ? "capacity" : "unavailable" },
         error instanceof Error && error.message === "secure_input_capacity" ? 429 : 503);
     }
@@ -210,10 +212,7 @@ export class SecureInputCoordinator {
       value = "";
       return json({ request_id: record.request_id, state: "unknown", error_code: "execution_interrupted" }, 503);
     }
-    const frame = JSON.stringify({
-      kind: "secure_input", request_id: record.request_id, target: record.target,
-      provider_principal: record.provider_principal ?? null, secret: value,
-    });
+    const frame = secureInputFrame(record, value);
     value = "";
     if (new TextEncoder().encode(frame).byteLength > MAX_FRAME) {
       await updateSecureInputStatus(this.state.storage, record.request_id, record.execution.device_id,
@@ -237,11 +236,17 @@ export class SecureInputCoordinator {
         typeof body.request_id !== "string" || !ID.test(body.request_id) ||
         !validateSecureInputSecret(body.secret) || typeof body.target_confirmed !== "boolean" ||
         typeof body.production_authorized !== "boolean") return json({ error: "bad_request" }, 400);
+    let value = "";
     const consumed = await consumeSecureInputRecord(this.state.storage, body.request_id, body.owner_user_id, {
       target_confirmed: body.target_confirmed, production_authorized: body.production_authorized,
+    }, Date.now(), record => {
+      const normalized = normalizeSecureInputValue(record.target, body.secret);
+      if (normalized === null || !secureInputFrameFits(record, normalized)) return false;
+      value = normalized;
+      return true;
     });
     if (consumed.status !== 200 || !consumed.record) return json(consumed.body, consumed.status);
-    return this.dispatchConsumed(consumed.record, body.secret);
+    return this.dispatchConsumed(consumed.record, value);
   }
 
   async handleSocketMessage(socket: WebSocket, message: string | ArrayBuffer): Promise<boolean> {

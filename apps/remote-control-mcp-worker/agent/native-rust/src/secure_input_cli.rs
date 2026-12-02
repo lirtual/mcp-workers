@@ -386,7 +386,26 @@ fn run_owner_flow(
     // Entering the hidden value after reviewing the exact target is the
     // Owner's confirmation. Ctrl+C cancels without submitting.
     println!("Enter the value to confirm and submit to the displayed target; Ctrl+C cancels.");
-    let secret = read_hidden_secret()?;
+    let target =
+        crate::secure_input::parse_target(&challenge["target"]).ok_or(SecureInputCliError)?;
+    let secret = if let crate::secure_input::SecureInputTarget::TaskForm { fields, .. } = &target {
+        let mut values = std::collections::BTreeMap::new();
+        for field in fields {
+            println!("{} ({})", field.label, field.id);
+            values.insert(field.id.as_str(), read_hidden_secret()?);
+        }
+        let borrowed: std::collections::BTreeMap<_, _> = values
+            .iter()
+            .map(|(id, value)| (*id, value.as_str()))
+            .collect();
+        Zeroizing::new(serde_json::to_string(&borrowed).map_err(|_| SecureInputCliError)?)
+    } else {
+        read_hidden_secret()?
+    };
+    if !crate::secure_input::valid_target_secret(&target, &secret) {
+        eprintln!("Invalid or oversized input; nothing submitted.");
+        return Err(SecureInputCliError);
+    }
     match client.secure_input_owner_intent(pem, device_id, &challenge, &secret, true, production) {
         Ok(()) => {
             println!("Submitted once. Check status for this same request ID: {request_id}");
@@ -455,15 +474,20 @@ mod terminal_tests {
 
     #[test]
     fn real_pty_owner_flow_displays_target_hides_secret_and_submits_once() {
-        verify_owner_flow(false);
+        verify_owner_flow(false, false);
     }
 
     #[test]
     fn real_pty_production_owner_flow_requires_only_production_authorization() {
-        verify_owner_flow(true);
+        verify_owner_flow(true, false);
     }
 
-    fn verify_owner_flow(production: bool) {
+    #[test]
+    fn real_pty_owner_flow_collects_form_before_one_submission() {
+        verify_owner_flow(false, true);
+    }
+
+    fn verify_owner_flow(production: bool, form: bool) {
         use crate::session_recovery::tests::{recv_request, reply};
         use serde_json::json;
         use std::net::TcpListener;
@@ -475,6 +499,7 @@ mod terminal_tests {
         const NONCE: &str = "AAAAAAAAAAAAAAAAAAAAAAAA";
         const BINDING: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         const SECRET: &str = "synthetic-secure-input-pty-1039";
+        const USER: &str = " 中文 ";
 
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -500,7 +525,7 @@ mod terminal_tests {
                     "action":"secure_input","device_id":OWNER,"request_id":REQUEST,
                     "nonce":NONCE,"generation":3,"expires_at":expiry,"target_binding":BINDING,
                     "purpose":"Synthetic task input",
-                    "target":{"kind":"task_process","session_id":TARGET,"name":"SECURE_INPUT_FIXTURE"},
+                    "target":if form {json!({"kind":"task_process","session_id":TARGET,"fields":[{"id":"USER","label":"账号","type":"text"},{"id":"SECURE_INPUT_FIXTURE","label":"密码","type":"password"}]})} else {json!({"kind":"task_process","session_id":TARGET,"name":"SECURE_INPUT_FIXTURE"})},
                     "execution":{"device_id":TARGET,"grant_type":"session","session_attempt_id":REQUEST,
                         "session_run_id":123,"session_run_attempt":1,"session_workflow_name":"ubuntu",
                         "expires_at":expiry},
@@ -527,7 +552,7 @@ mod terminal_tests {
                 json!({
                     "action":"secure_input","device_id":OWNER,"request_id":REQUEST,
                     "nonce":NONCE,"generation":3,"target_confirmed":true,
-                    "production_authorized":production,"proof":proof,"secret":SECRET
+                    "production_authorized":production,"proof":proof,"secret":if form {json!({"SECURE_INPUT_FIXTURE":SECRET,"USER":USER}).to_string()} else {SECRET.into()}
                 })
             );
             reply(
@@ -574,7 +599,8 @@ mod terminal_tests {
         let deadline = Instant::now() + Duration::from_secs(8);
         let mut output = Vec::new();
         let mut confirmed = !production;
-        let mut secret_sent = false;
+        let mut fields_sent = 0;
+        let count = if form { 2 } else { 1 };
         loop {
             assert!(Instant::now() < deadline, "Owner CLI PTY timed out");
             let mut poll = libc::pollfd {
@@ -602,16 +628,24 @@ mod terminal_tests {
                         master.write_all(b"y\n").unwrap();
                         confirmed = true;
                     }
-                    if !secret_sent && visible.contains("Secret (input hidden): ") {
+                    if fields_sent < count
+                        && visible.matches("Secret (input hidden): ").count() > fields_sent
+                    {
                         assert!(confirmed);
                         assert!(visible.contains(OWNER));
                         assert!(visible.contains(TARGET));
                         assert!(visible.contains("SECURE_INPUT_FIXTURE"));
                         assert!(visible.contains("\"session_run_id\":123"));
                         assert_eq!(terminal_flags(&slave) & (libc::ECHO | libc::ECHONL), 0);
-                        master.write_all(SECRET.as_bytes()).unwrap();
+                        master
+                            .write_all(if form && fields_sent == 0 {
+                                USER.as_bytes()
+                            } else {
+                                SECRET.as_bytes()
+                            })
+                            .unwrap();
                         master.write_all(b"\n").unwrap();
-                        secret_sent = true;
+                        fields_sent += 1;
                     }
                 } else if let Some(status) = child.0.try_wait().unwrap() {
                     assert!(
@@ -633,7 +667,7 @@ mod terminal_tests {
                 }
             }
         }
-        assert!(confirmed && secret_sent);
+        assert!(confirmed && fields_sent == count);
         let output = String::from_utf8_lossy(&output);
         assert!(output.contains("Synthetic task input"));
         assert!(output.contains("SECURE_INPUT_FIXTURE"));
@@ -643,6 +677,9 @@ mod terminal_tests {
             !output.contains(SECRET),
             "secret appeared in terminal output"
         );
+        if form {
+            assert!(!output.contains(USER));
+        }
         server.join().unwrap();
     }
 

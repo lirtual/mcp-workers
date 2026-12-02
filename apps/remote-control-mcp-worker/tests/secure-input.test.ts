@@ -5,7 +5,7 @@ import {
   cancelSecureInputRecord, consumeSecureInputRecord, createSecureInputRecord,
   getSecureInputRecord, markSecureInputUnknownForSocket, parseSecureInputRequest,
   pruneSecureInputRecords, publicSecureInputRecord, secureInputTargetBinding,
-  startSecureInputDispatch, updateSecureInputStatus, validateSecureInputSecret, type SecureInputRecord,
+  startSecureInputDispatch, updateSecureInputStatus, validateSecureInputSecret, normalizeSecureInputValue, type SecureInputRecord,
 } from "../src/secure-input.ts";
 
 const MINUTE = 60_000;
@@ -228,4 +228,35 @@ test("bounded pruning recovers a previously over-capacity store without deleting
   assert.equal(await pruneSecureInputRecords(store as never, now), true);
   assert.equal(store.rows.size, 64);
   await assert.rejects(createPending(store, now), /secure_input_capacity/);
+});
+
+test("task form declaration and canonical input reject ambiguous or oversized values before consumption", async () => {
+  const store = makeStore();
+  const target = { kind: "task_process", session_id: randomUUID(), fields: [
+    { id: "USER", label: "账号", type: "text" }, { id: "PASS", label: "密码", type: "password" },
+  ] };
+  const parsed = parseSecureInputRequest(githubInput({ target, is_production: false }));
+  assert.ok(parsed);
+  for (const bad of [{ ...target, name: "TOKEN" }, { ...target, fields: [] },
+    { ...target, fields: [target.fields[0], target.fields[0]] },
+    { ...target, fields: [{ ...target.fields[0], type: "email" }] },
+    { ...target, fields: [{ ...target.fields[0], label: "\ud800" }] }]) {
+    assert.equal(parseSecureInputRequest(githubInput({ target: bad })), null);
+  }
+  const value = JSON.stringify({ USER: " 中文 ", PASS: " synthetic-form-marker-1133 " });
+  assert.equal(normalizeSecureInputValue(parsed.target, value), JSON.stringify({ PASS: " synthetic-form-marker-1133 ", USER: " 中文 " }));
+  const record = await createSecureInputRecord(store as never, parsed, "owner_user_1", execution, undefined);
+  store.rows.set("session:epoch:" + deviceId, execution.epoch);
+  for (const bad of ["old-scalar", '{"USER":"x"}', '{"USER":"x","PASS":12}', '{"USER":"x","PASS":" "}',
+    '{"USER":"x","USER":"y","PASS":"z"}', '{"USER":"x","PASS":"y","OTHER":"z"}',
+    JSON.stringify({USER:"x".repeat(8192), PASS:"y"}), JSON.stringify({USER:"\ud800", PASS:"y"})]) {
+    assert.equal(normalizeSecureInputValue(parsed.target, bad), null);
+    const refused = await consumeSecureInputRecord(store as never, record.request_id, "owner_user_1", confirmed, Date.now(),
+      r => normalizeSecureInputValue(r.target, bad) !== null);
+    assert.equal(refused.status, 400);
+    assert.equal((store.rows.get("secure-input:" + record.request_id) as SecureInputRecord).state, "pending");
+  }
+  assert.equal((await consumeSecureInputRecord(store as never, record.request_id, "owner_user_1", confirmed, Date.now(),
+    r => normalizeSecureInputValue(r.target, value) !== null)).status, 200);
+  assert.ok(!JSON.stringify([...store.rows]).includes(" synthetic-form-marker-1133 "));
 });

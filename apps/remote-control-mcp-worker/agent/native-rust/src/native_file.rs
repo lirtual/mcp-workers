@@ -475,6 +475,10 @@ fn execute_native_file(
                                     crate::secure_input::SecureInputTarget::TaskProcess {
                                         session_id,
                                         ..
+                                    }
+                                    | crate::secure_input::SecureInputTarget::TaskForm {
+                                        session_id,
+                                        ..
                                     } => {
                                         if processes.as_ref().is_some_and(|engine| {
                                             engine.sessions.secure_input_ready(session_id)
@@ -511,6 +515,10 @@ fn execute_native_file(
                                 let mut secret = std::mem::take(secret);
                                 let (status, error_code) = match target {
                                     crate::secure_input::SecureInputTarget::TaskProcess {
+                                        session_id,
+                                        ..
+                                    }
+                                    | crate::secure_input::SecureInputTarget::TaskForm {
                                         session_id,
                                         ..
                                     } => {
