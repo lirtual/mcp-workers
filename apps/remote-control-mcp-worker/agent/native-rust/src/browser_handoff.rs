@@ -371,7 +371,7 @@ fn encoded_frame(id: &str, seq: u32, jpeg: &[u8]) -> Option<Vec<u8>> {
     }
     let mut frame = Vec::with_capacity(28 + jpeg.len());
     frame.extend_from_slice(b"RCH1");
-    for pair in compact.as_bytes().chunks_exact(2) {
+    for pair in compact.as_bytes().as_chunks::<2>().0 {
         frame.push(u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?);
     }
     frame.extend_from_slice(&seq.to_be_bytes());
