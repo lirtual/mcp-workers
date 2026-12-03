@@ -1555,6 +1555,63 @@ fn prepare_session_display(
     )?;
     active(check)
 }
+/// Unique private working directory per ingress. No previous URL can be
+/// returned by a new access attempt, including after a failed launch.
+#[cfg(target_os = "linux")]
+pub(crate) fn session_access_command(identity_parent: &Path) -> Result<(PathBuf, String)> {
+    let tools = identity_parent.join("browser-gui-tools");
+    private_path(&tools, true)?;
+    let script = tools.join("ubuntu_browser_gui.py");
+    for path in [
+        &script,
+        &tools.join("start-tunnel.sh"),
+        &tools.join("tunnel-diagnostics.py"),
+        &tools.join("owner-email"),
+    ] {
+        private_path(path, false)?;
+    }
+    let temp = identity_parent.parent().ok_or(InstallError::State)?;
+    let access = identity_parent.join(random_name("browser-access-")?);
+    private_directory(&access)?;
+    let command = format!(
+        "exec /usr/bin/env -i PATH=/usr/bin:/bin RUNNER_TEMP={} /usr/bin/python3 {} access {}",
+        quote(text(temp)?),
+        quote(text(&script)?),
+        quote(text(&access)?)
+    );
+    Ok((access, command))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn session_access_url(directory: &Path) -> Option<String> {
+    let path = directory.join("session-tunnel-url");
+    private_path(&path, false).ok()?;
+    if fs::metadata(&path).ok()?.len() > 256 {
+        return None;
+    }
+    let raw = fs::read_to_string(&path).ok()?;
+    let value = raw.strip_suffix('\n')?;
+    let parsed = url::Url::parse(value).ok()?;
+    let host = parsed.host_str()?;
+    let subdomain = host.strip_suffix(".trycloudflare.com")?;
+    if parsed.scheme() != "https"
+        || parsed.port().is_some()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.path() != "/"
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || subdomain.is_empty()
+        || !subdomain
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        || value != format!("https://{host}")
+    {
+        return None;
+    }
+    Some(value.to_owned())
+}
+
 fn browser_launch_args(
     dir: &Path,
     config: Config,

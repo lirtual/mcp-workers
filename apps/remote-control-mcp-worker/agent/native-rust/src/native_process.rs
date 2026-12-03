@@ -339,9 +339,13 @@ impl NativeProcessEngine {
 
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub(crate) fn is_quiescent_except(&self, excluded: Option<&str>) -> bool {
+        self.is_quiescent_excluding(&excluded.into_iter().collect::<Vec<_>>())
+    }
+
+    pub(crate) fn is_quiescent_excluding(&self, excluded: &[&str]) -> bool {
         self.starts.is_empty()
             && self.sessions.list().iter().all(|session| {
-                excluded == Some(session.session_id.as_str())
+                excluded.contains(&session.session_id.as_str())
                     || (matches!(
                         session.state,
                         SessionState::Completed | SessionState::Failed
