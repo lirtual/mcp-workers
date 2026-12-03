@@ -803,7 +803,9 @@ impl McpInstance {
                         );
                     let summary = error.to_string();
                     let (state, owned, diagnostic_session) = match error {
-                        InstallError::Owned(id) => ("unknown", Some(id), None),
+                        InstallError::Owned { session_id, .. } => {
+                            ("unknown", Some(session_id), None)
+                        }
                         InstallError::State => ("unknown", None, None),
                         InstallError::CommandFailed { session_id, .. } => {
                             ("failed", None, Some(session_id))

@@ -189,21 +189,34 @@ impl SupervisorSession {
     /// A confirmed cleanup requires the C subreaper to exit normally after
     /// reaping descendants. SIGKILL of the leader is always Unknown.
     pub fn terminate_and_wait(&mut self, grace: Duration) -> io::Result<SupervisorExit> {
-        let control = self
-            .requests
-            .as_mut()
-            .ok_or_else(|| io::Error::new(ErrorKind::BrokenPipe, "supervisor closed"))?;
-        control.write_all(b"T")?;
-        if read_ack(&mut self.responses, READY_LIMIT)? != b'O' {
-            return Err(io::Error::other("supervisor did not confirm TERM"));
+        // A natural exit can race both the stop request and its ACK. Only
+        // the owned supervisor's actual wait status proves cleanup, not pipe
+        // availability or the delivery of a signal.
+        if let Some(exit) = self.wait_for_exit(Duration::ZERO)? {
+            return Ok(exit);
         }
-        if let Some(status) = self.wait_bounded(grace)? {
-            return Ok(SupervisorExit::observed(status));
+        let term = (|| {
+            let control = self
+                .requests
+                .as_mut()
+                .ok_or_else(|| io::Error::new(ErrorKind::BrokenPipe, "supervisor closed"))?;
+            control.write_all(b"T")?;
+            if read_ack(&mut self.responses, READY_LIMIT)? != b'O' {
+                return Err(io::Error::other("supervisor did not confirm TERM"));
+            }
+            Ok(())
+        })();
+        if let Err(error) = term {
+            return self.wait_for_exit(grace)?.ok_or(error);
         }
-        self.requests.as_mut().unwrap().write_all(b"K")?;
-        self.wait_bounded(KILL_LIMIT)?
-            .map(SupervisorExit::observed)
-            .ok_or_else(|| io::Error::new(ErrorKind::TimedOut, "cleanup unconfirmed"))
+        if let Some(exit) = self.wait_for_exit(grace)? {
+            return Ok(exit);
+        }
+        let kill = self.requests.as_mut().unwrap().write_all(b"K");
+        self.wait_for_exit(KILL_LIMIT)?.ok_or_else(|| {
+            kill.err()
+                .unwrap_or_else(|| io::Error::new(ErrorKind::TimedOut, "cleanup unconfirmed"))
+        })
     }
 
     /// Control EOF asks the C helper to kill its group. Its own signal exit

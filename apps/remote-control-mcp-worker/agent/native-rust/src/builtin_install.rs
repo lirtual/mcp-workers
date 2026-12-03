@@ -64,8 +64,11 @@ pub enum InstallError {
     Busy,
     #[error("installation cancelled")]
     Cancelled,
-    #[error("installation process cleanup is uncertain: {0}")]
-    Owned(String),
+    #[error("{phase} cleanup uncertain: {session_id}")]
+    Owned {
+        phase: &'static str,
+        session_id: String,
+    },
 }
 type Result<T> = std::result::Result<T, InstallError>;
 
@@ -733,10 +736,21 @@ fn active(check: &impl Fn() -> bool) -> Result<()> {
         Err(InstallError::Cancelled)
     }
 }
-fn launch_error(error: crate::protocol_io::LaunchError, kind: InstallError) -> InstallError {
-    error.session_id.map_or(kind, InstallError::Owned)
+fn launch_error(
+    error: crate::protocol_io::LaunchError,
+    kind: InstallError,
+    phase: &'static str,
+) -> InstallError {
+    error
+        .session_id
+        .map_or(kind, |session_id| InstallError::Owned { phase, session_id })
 }
-fn settled(sessions: &ManagedSessions, id: &str, limit: Instant) -> Result<()> {
+fn settled(
+    sessions: &ManagedSessions,
+    id: &str,
+    limit: Instant,
+    phase: &'static str,
+) -> Result<()> {
     loop {
         match sessions.get(id) {
             Some(s) if matches!(s.state, SessionState::Completed | SessionState::Failed) => {
@@ -745,7 +759,12 @@ fn settled(sessions: &ManagedSessions, id: &str, limit: Instant) -> Result<()> {
             Some(s) if s.state == SessionState::Running && Instant::now() < limit => {
                 std::thread::sleep(Duration::from_millis(30))
             }
-            _ => return Err(InstallError::Owned(id.into())),
+            _ => {
+                return Err(InstallError::Owned {
+                    phase,
+                    session_id: id.into(),
+                })
+            }
         }
     }
 }
@@ -773,13 +792,13 @@ fn run_with_limit(
     };
     let start = sessions
         .start_owned(cmd)
-        .map_err(|e| launch_error(e, kind))?;
+        .map_err(|e| launch_error(e, kind, phase))?;
     let id = &start.session_id;
     let deadline = Instant::now() + limit;
     loop {
         if !check() || Instant::now() >= deadline {
             sessions.request_stop(id);
-            settled(sessions, id, Instant::now() + Duration::from_secs(7))?;
+            settled(sessions, id, Instant::now() + Duration::from_secs(7), phase)?;
             return if check() {
                 Err(InstallError::CommandFailed {
                     phase,
@@ -811,7 +830,12 @@ fn run_with_limit(
                     .page;
                 return Ok(page.output);
             }
-            _ => return Err(InstallError::Owned(id.clone())),
+            _ => {
+                return Err(InstallError::Owned {
+                    phase,
+                    session_id: id.clone(),
+                })
+            }
         }
     }
 }
@@ -933,9 +957,9 @@ impl NodeRuntime {
     ) -> Result<bool> {
         match self.verify_version(root, config, sessions, check) {
             Ok(()) => Ok(true),
-            Err(e @ (InstallError::Owned(_) | InstallError::Cancelled | InstallError::State)) => {
-                Err(e)
-            }
+            Err(
+                e @ (InstallError::Owned { .. } | InstallError::Cancelled | InstallError::State),
+            ) => Err(e),
             Err(_) => Ok(false),
         }
     }
@@ -1102,7 +1126,7 @@ fn download_node(
         }
         Ok(installed)
     })();
-    if !matches!(outcome, Err(InstallError::Owned(_))) {
+    if !matches!(outcome, Err(InstallError::Owned { .. })) {
         let _ = fs::remove_dir_all(&stage);
     }
     outcome
@@ -1876,7 +1900,7 @@ fn probe(
             &launch(dir, config, slot, true)?,
             Instant::now() + PROBE_LIMIT,
         )
-        .map_err(|e| launch_error(e, InstallError::Probe))?;
+        .map_err(|e| launch_error(e, InstallError::Probe, "candidate probe launch"))?;
     let id = started.session_id;
     let diagnostics = io.diagnostics();
     let outcome = (|| {
@@ -1893,7 +1917,12 @@ fn probe(
         probe_catalog(config, &mut client, check)
     })();
     sessions.request_stop(&id);
-    settled(sessions, &id, Instant::now() + Duration::from_secs(7))?;
+    settled(
+        sessions,
+        &id,
+        Instant::now() + Duration::from_secs(7),
+        "candidate probe stop",
+    )?;
     if let Err(error) = &outcome {
         if check() && !matches!(error, InstallError::Cancelled) {
             record_protocol_failure(
@@ -1966,7 +1995,7 @@ fn install(
         let _ = fs::remove_dir_all(base.join("npm-cache"));
         Ok(slot.clone())
     })();
-    if outcome.is_err() && !matches!(outcome, Err(InstallError::Owned(_))) {
+    if outcome.is_err() && !matches!(outcome, Err(InstallError::Owned { .. })) {
         let _ = fs::remove_dir_all(&base);
     }
     outcome
@@ -2131,7 +2160,7 @@ fn prepare_latest(
         }),
         Err(
             e @ (InstallError::Cancelled
-            | InstallError::Owned(_)
+            | InstallError::Owned { .. }
             | InstallError::State
             | InstallError::ManagedBrowser(_)
             | InstallError::NotEnabled
@@ -2215,7 +2244,12 @@ pub(crate) fn prepare_selected(
     }
     active(&check)?;
     if let Some((instance, _)) = rollback {
-        settled(sessions, instance, Instant::now() + Duration::from_secs(7))?;
+        settled(
+            sessions,
+            instance,
+            Instant::now() + Duration::from_secs(7),
+            "previous MCP rollback",
+        )?;
         active(&check)?;
     }
     let shared = identity_parent.join("builtin-mcp");
@@ -2941,6 +2975,25 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "requires independently built native supervisor"]
+    fn unknown_install_command_preserves_safe_phase_and_owned_session() {
+        let sessions = sessions();
+        let error = run(&sessions, "exit 125", &|| true, InstallError::Package).unwrap_err();
+        let summary = error.to_string();
+        assert!(summary.contains("npm installation"), "{summary}");
+        assert!(summary.contains("cleanup"), "{summary}");
+        assert!(matches!(error, InstallError::Owned { .. }));
+        let unknown = sessions
+            .list()
+            .into_iter()
+            .find(|s| s.state == SessionState::Unknown)
+            .unwrap();
+        assert!(summary.contains(&unknown.session_id), "{summary}");
+        assert!(summary.len() <= 128);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires independently built native supervisor"]
     fn failed_install_command_retains_existing_managed_diagnostics() {
         let sessions = sessions();
         let failed = run(
@@ -3012,6 +3065,7 @@ mod tests {
             &sessions,
             &started.session_id,
             Instant::now() + Duration::from_secs(7),
+            "test MCP stop",
         )
         .unwrap();
         let (started, io) = sessions
@@ -3148,6 +3202,7 @@ mod tests {
             &sessions,
             &started.session_id,
             Instant::now() + Duration::from_secs(7),
+            "test MCP stop",
         )
         .unwrap();
         assert!(browser.closed(), "Chrome process and lock released");
