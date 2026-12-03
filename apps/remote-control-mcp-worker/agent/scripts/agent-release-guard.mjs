@@ -81,6 +81,33 @@ function bundleMatches(spec, bundle, input) {
     && bundle.session_runtime === 'rust-session-v1';
 }
 
+// Require the complete current same-run validation contract, not only a
+// workflow conclusion that could belong to the historical package-only entry.
+function requireCandidateChecks(run, receipt, manual) {
+  const corePrefix = manual ? 'Manual candidate Rust core / ' : 'Native Rust core / ';
+  const packagePrefix = manual ? '' : 'Five-platform native candidates / ';
+  const required = [
+    ...['ubuntu-24.04', 'ubuntu-24.04-arm', 'macos-15', 'macos-15-intel', 'windows-2025']
+      .map(os => corePrefix + 'RCA Rust core checks / ' + os),
+    ...['Native Agent / ubuntu-24.04', 'Native Agent / ubuntu-24.04-arm',
+      'Real systemd Linux upgrade / linux-x64-glibc',
+      'Real systemd Linux upgrade / linux-arm64-glibc',
+      'Native macOS package / arm64', 'Native macOS package / x64',
+      'Native Windows package and lifecycle / x64'].map(name => packagePrefix + name),
+    ...(manual ? [] : ['Required checks gate']),
+  ];
+  const jobs = receipt?.jobs;
+  if (!Number.isSafeInteger(run.id) || run.id < 1 || !Number.isSafeInteger(run.run_attempt)
+      || run.run_attempt < 1 || !Array.isArray(jobs) || receipt.total_count !== jobs.length
+      || jobs.length > 100) fail('incomplete candidate validation receipt');
+  for (const name of required) {
+    const matches = jobs.filter(job => job.name === name);
+    if (matches.length !== 1 || matches[0].run_id !== run.id
+        || matches[0].run_attempt !== run.run_attempt || matches[0].status !== 'completed'
+        || matches[0].conclusion !== 'success') fail('incomplete candidate validation receipt: ' + name);
+  }
+}
+
 export function reviewAgentPublication(input) {
   if (input?.event === 'push') fail('push-triggered publication is refused');
   if (input?.event !== 'workflow_dispatch'
@@ -111,6 +138,7 @@ export function reviewAgentPublication(input) {
     fail('candidate source drifted');
   }
   if (mainCI && nextCandidateTag(input.currentLatest) !== input.releaseTag) fail('main CI candidate version is stale');
+  requireCandidateChecks(run, input.candidateJobs, manual);
 
   const candidates = Array.isArray(input.candidates) ? input.candidates : [];
   const targets = candidates.map((item) => item?.target);

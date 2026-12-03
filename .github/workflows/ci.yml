@@ -35,15 +35,19 @@ env:
 jobs:
   scope:
     name: Select validation scope
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     outputs:
       apps: ${{ steps.scope.outputs.apps }}
       portal_auth_changed: ${{ steps.scope.outputs.portal_auth_changed }}
       database_changed: ${{ steps.scope.outputs.database_changed }}
       remote_control_changed: ${{ steps.scope.outputs.remote_control_changed }}
-      agent_native_changed: ${{ steps.scope.outputs.agent_native_changed }}
+      native_candidate_required: ${{ steps.scope.outputs.native_candidate_required }}
+      legacy_candidate_required: ${{ steps.scope.outputs.legacy_candidate_required }}
+      rust_core_full: ${{ steps.scope.outputs.rust_core_full }}
       agent_candidate_tag: ${{ steps.native_tag.outputs.tag }}
-      agent_legacy_changed: ${{ steps.scope.outputs.agent_legacy_changed }}
       rust_core_changed: ${{ steps.scope.outputs.rust_core_changed }}
     steps:
       - uses: actions/checkout@v4
@@ -54,6 +58,7 @@ jobs:
         name: Select affected applications
         shell: bash
         env:
+          GH_TOKEN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.token || '' }}
           EVENT_NAME: ${{ github.event_name }}
           BEFORE_SHA: ${{ github.event.before }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -63,7 +68,7 @@ jobs:
         run: node scripts/select-affected-apps.mjs
       - name: Select native candidate version
         id: native_tag
-        if: steps.scope.outputs.agent_native_changed == 'true'
+        if: steps.scope.outputs.native_candidate_required == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -146,6 +151,13 @@ jobs:
         if: needs.scope.outputs.apps != '' || needs.scope.outputs.remote_control_changed == 'true'
         run: pnpm install --frozen-lockfile --ignore-scripts
 
+      - name: Verify Linux x64 Agent build tools and contracts on PR
+        if: github.event_name == 'pull_request' && needs.scope.outputs.rust_core_changed == 'true'
+        run: |
+          pnpm --filter remote-control-agent typecheck
+          pnpm --filter remote-control-agent test
+          python3 -B apps/remote-control-mcp-worker/agent/tests/linux-stage-only.test.py
+
       - name: Check manual release safeguards offline
         if: needs.scope.outputs.apps != ''
         run: node --test scripts/database-catalog-stage.test.mjs scripts/database-runtime.test.mjs scripts/reviewed-actions-provider-pin.test.mjs scripts/actions-consumer-cutover-gate.test.mjs scripts/actions-cutover-prepare.test.mjs scripts/manual-worker-release.test.mjs scripts/workflow-release-schema-selection.test.mjs scripts/worker-release-binding-contract.test.mjs scripts/bootstrap-worker-secrets.test.mjs scripts/worker-release-variables.test.mjs scripts/verify-database-hyperdrive.test.mjs
@@ -169,9 +181,9 @@ jobs:
 
   agent-native-candidates:
     name: Five-platform native candidates
-    # Main CI retains its verified next stable candidate; PR artifacts remain unuploaded.
+    # Only main builds the verified next stable candidate.
     needs: scope
-    if: needs.scope.outputs.agent_native_changed == 'true'
+    if: needs.scope.outputs.native_candidate_required == 'true'
     uses: ./.github/workflows/agent-native-candidates.yml
     with:
       candidate_tag: ${{ needs.scope.outputs.agent_candidate_tag }}
@@ -181,7 +193,7 @@ jobs:
   agent-legacy-candidate:
     name: Independent Legacy candidate
     needs: scope
-    if: needs.scope.outputs.agent_legacy_changed == 'true'
+    if: needs.scope.outputs.legacy_candidate_required == 'true'
     uses: ./.github/workflows/agent-legacy-candidate.yml
     with:
       candidate_tag: v0.1.61
@@ -189,89 +201,15 @@ jobs:
       contents: read
 
   rust-core-checks:
-    # Native source checks; packaged CLI and lifecycle checks belong to the
-    # native candidate workflow. Neither path authorizes a Release.
-    name: RCA Rust core checks / ${{ matrix.os }}
+    name: Native Rust core
     needs: scope
     if: needs.scope.outputs.rust_core_changed == 'true'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        # Cover the five supported native Standard targets.
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-2025]
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24.21.0'
-      - name: Check Rust formatting
-        if: matrix.os == 'ubuntu-24.04'
-        working-directory: apps/remote-control-mcp-worker/agent/native-rust
-        run: cargo fmt --all -- --check
-      - name: Compile and lint Rust core for host OS (no Agent package)
-        working-directory: apps/remote-control-mcp-worker/agent/native-rust
-        run: cargo clippy --locked --all-targets -- -D warnings
-      - name: Run Unix Rust core tests on host OS (no Owner identity)
-        if: runner.os != 'Windows'
-        timeout-minutes: 8
-        working-directory: apps/remote-control-mcp-worker/agent/native-rust
-        # A hung platform-specific test must leave a bounded CI failure with
-        # enough progress output to identify the last running test binary.
-        run: cargo test --locked --all-targets -- --nocapture
-      - name: Run Windows-supported Rust core and owner-private SQLite ACL checks
-        if: runner.os == 'Windows'
-        timeout-minutes: 8
-        working-directory: apps/remote-control-mcp-worker/agent/native-rust
-        # Exercise real NTFS ACLs, signed localhost WSS with receipt-protected
-        # Windows Job sessions, and verified Owner cleanup on disposable runners.
-        # Installed lifecycle checks run in the separate package workflow.
-        run: >-
-          cargo test --locked --lib
-          --test golden_digest --test golden_identity --test heartbeat_session
-          --test loopback_session --test native_browse --test native_read
-          --test native_read_wss --test reconnect_transport --test windows_private_state
-          --test windows_job --test windows_output --test windows_managed
-          --test windows_managed_wss --test windows_cli --test mcp_client
-          --test session_enrollment --test session_transport_env
-          -- --nocapture
-      - name: Verify receipt isolation and ownership on Windows
-        if: runner.os == 'Windows'
-        timeout-minutes: 3
-        working-directory: apps/remote-control-mcp-worker/agent/native-rust
-        run: cargo test --locked --test native_file_wss receipt_runtime_ -- --nocapture
-      - name: Verify Linux owned-group and Standard CLI cleanup on disposable host
-        if: runner.os == 'Linux'
-        timeout-minutes: 5
-        shell: bash
-        run: |
-          set -euo pipefail
-          node apps/remote-control-mcp-worker/agent/scripts/build-session-supervisor.mjs
-          RCA_NATIVE_SUPERVISOR_BIN="$GITHUB_WORKSPACE/apps/remote-control-mcp-worker/agent/.build/session-supervisor" \
-            cargo test --manifest-path apps/remote-control-mcp-worker/agent/native-rust/Cargo.toml \
-            --locked --test linux_supervisor --test native_process_wss --test native_file_wss --test standard_linux_wss -- --ignored --nocapture
-          RCA_NATIVE_SUPERVISOR_BIN="$GITHUB_WORKSPACE/apps/remote-control-mcp-worker/agent/.build/session-supervisor" \
-            cargo test --manifest-path apps/remote-control-mcp-worker/agent/native-rust/Cargo.toml \
-            --locked --test linux_managed secure_stdin_suppresses_echo_and_preserves_unrelated_output -- --ignored
-          RCA_NATIVE_SUPERVISOR_BIN="$GITHUB_WORKSPACE/apps/remote-control-mcp-worker/agent/.build/session-supervisor" \
-            cargo test --manifest-path apps/remote-control-mcp-worker/agent/native-rust/Cargo.toml \
-            --locked --test native_process protocol_ -- --ignored --nocapture
-      - name: Verify Darwin owned-group and signed managed WSS on disposable host
-        if: runner.os == 'macOS'
-        timeout-minutes: 5
-        shell: bash
-        run: |
-          set -euo pipefail
-          cc -std=c11 -O2 -Wall -Wextra -Werror -fstack-protector-strong \
-            apps/remote-control-mcp-worker/agent/scripts/darwin-session-supervisor.c \
-            -o "$RUNNER_TEMP/rca-darwin-supervisor"
-          chmod 700 "$RUNNER_TEMP/rca-darwin-supervisor"
-          RCA_DARWIN_SUPERVISOR_BIN="$RUNNER_TEMP/rca-darwin-supervisor" \
-            cargo test --manifest-path apps/remote-control-mcp-worker/agent/native-rust/Cargo.toml \
-            --locked --test darwin_supervisor --test native_process --test native_process_wss --test native_file_wss --test cli_managed -- --ignored --nocapture
+    uses: ./.github/workflows/agent-core-checks.yml
+    with:
+      full: ${{ needs.scope.outputs.rust_core_full == 'true' }}
+    permissions:
+      contents: read
+
   database-integration:
     name: Database integration
     needs: scope
@@ -369,9 +307,9 @@ jobs:
           DATABASE_RESULT: ${{ needs.database-integration.result }}
           RUST_CHANGED: ${{ needs.scope.outputs.rust_core_changed }}
           RUST_RESULT: ${{ needs.rust-core-checks.result }}
-          NATIVE_CHANGED: ${{ needs.scope.outputs.agent_native_changed }}
+          NATIVE_CHANGED: ${{ needs.scope.outputs.native_candidate_required }}
           NATIVE_RESULT: ${{ needs.agent-native-candidates.result }}
-          LEGACY_CHANGED: ${{ needs.scope.outputs.agent_legacy_changed }}
+          LEGACY_CHANGED: ${{ needs.scope.outputs.legacy_candidate_required }}
           LEGACY_RESULT: ${{ needs.agent-legacy-candidate.result }}
         run: |
           set -euo pipefail

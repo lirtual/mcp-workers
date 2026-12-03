@@ -5,19 +5,19 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { selectionDetails, selectionForEvent } from '../../../../scripts/select-affected-apps.mjs';
+import { selectionDetails, selectionForEvent, stageSelection } from '../../../../scripts/select-affected-apps.mjs';
 
 const root = fileURLToPath(new URL('../../../../', import.meta.url));
 const read = (name) => readFileSync(path.join(root, name), 'utf8');
 
-test('five native candidate jobs are scheduled only by a nested Agent change and do not publish', () => {
+test('five native candidate jobs are scheduled only by applicable main validation and do not publish', () => {
   const ci = read('.github/workflows/ci.yml');
   const candidates = read('.github/workflows/agent-native-candidates.yml');
   const release = read('.github/workflows/release.yml');
 
-  assert.match(ci, /agent_native_changed: \$\{\{ steps\.scope\.outputs\.agent_native_changed \}\}/);
-  assert.match(ci, /needs: scope\n    if: needs\.scope\.outputs\.agent_native_changed == 'true'\n    uses: \.\/\.github\/workflows\/agent-native-candidates\.yml\n    with:\n      candidate_tag: \$\{\{ needs\.scope\.outputs\.agent_candidate_tag \}\}/);
-  assert.ok(ci.includes("if: steps.scope.outputs.agent_native_changed == 'true'"));
+  assert.match(ci, /native_candidate_required: \$\{\{ steps\.scope\.outputs\.native_candidate_required \}\}/);
+  assert.match(ci, /needs: scope\n    if: needs\.scope\.outputs\.native_candidate_required == 'true'\n    uses: \.\/\.github\/workflows\/agent-native-candidates\.yml\n    with:\n      candidate_tag: \$\{\{ needs\.scope\.outputs\.agent_candidate_tag \}\}/);
+  assert.ok(ci.includes("if: steps.scope.outputs.native_candidate_required == 'true'"));
   assert.ok(ci.includes('gh api "repos/$GITHUB_REPOSITORY/releases/latest"'));
   assert.ok(ci.includes('next-candidate-tag'));
   assert.ok(candidates.includes("github.event_name == 'push' && github.workflow_ref == 'lirtual/mcp-workers/.github/workflows/ci.yml@refs/heads/main'"));
@@ -52,7 +52,7 @@ test('five native candidate jobs are scheduled only by a nested Agent change and
   assert.match(macosReview,/--artifact-profile rust-native-only-v1/);
   assert.match(macosReview,/--rust-agent-bin/);
   assert.ok(macosReview.includes('name: ${{ inputs.candidate_tag }}-${{ matrix.target }}'));
-  const core=ci.slice(ci.indexOf('  rust-core-checks:'),ci.indexOf('  database-integration:'));
+  const core=read('.github/workflows/agent-core-checks.yml');
   assert.doesNotMatch(core,/cargo build --locked --release|build-agent-release[.]mjs|macos-native-local-lifecycle[.]integration[.]mjs/);
   assert.match(core,/--test darwin_supervisor --test native_process --test native_process_wss --test native_file_wss --test cli_managed -- --ignored/);
   const macJob=macosReview;
@@ -109,7 +109,7 @@ test('five native candidate jobs are scheduled only by a nested Agent change and
   assert.deepEqual(candidateWorkflow.apps, ['remote-control-mcp-worker']);
 
   const publishWorkflow = selectionDetails(['.github/workflows/agent-release.yml']);
-  assert.equal(publishWorkflow.agentNativeChanged, false);
+  assert.equal(publishWorkflow.agentNativeChanged, true);
   assert.deepEqual(publishWorkflow.apps, ['remote-control-mcp-worker']);
 
   const placeholder = selectionForEvent({
@@ -117,7 +117,7 @@ test('five native candidate jobs are scheduled only by a nested Agent change and
     MANUAL_REF: 'refs/heads/main',
     BEFORE_SHA: 'abc',
   });
-  assert.equal(selectionDetails(placeholder.changedFiles).agentNativeChanged, false);
+  assert.equal(placeholder.fullNative, true);
   assert.ok(placeholder.selected.includes('ssh-mcp-worker'));
 
   const history = temporaryPushHistory();
@@ -129,7 +129,7 @@ test('five native candidate jobs are scheduled only by a nested Agent change and
       MANUAL_REF: 'refs/heads/main',
       BEFORE_SHA: history.base,
       GITHUB_SHA: history.worker,
-    });
+    }, () => true);
     assert.deepEqual(workerOnlyPush.changedFiles, ['apps/remote-control-mcp-worker/src/worker.ts']);
     assert.equal(selectionDetails(workerOnlyPush.changedFiles).agentNativeChanged, false);
     assert.ok(workerOnlyPush.selected.includes('remote-control-mcp-worker'));
@@ -140,9 +140,32 @@ test('five native candidate jobs are scheduled only by a nested Agent change and
       MANUAL_REF: 'refs/heads/main',
       BEFORE_SHA: history.worker,
       GITHUB_SHA: history.agent,
-    });
+    }, () => true);
     assert.deepEqual(agentPush.changedFiles, ['apps/remote-control-mcp-worker/agent/scripts/build-session-supervisor.mjs']);
     assert.equal(selectionDetails(agentPush.changedFiles).agentNativeChanged, true);
+    const pr = stageSelection({EVENT_NAME:'pull_request',PR_BASE_SHA:history.worker,GITHUB_SHA:history.agent});
+    assert.equal(pr.rustCoreChanged,true);
+    assert.equal(pr.rustCoreFull,false);
+    assert.equal(pr.nativeCandidateRequired,false);
+    assert.equal(pr.legacyCandidateRequired,false);
+    const main = stageSelection({EVENT_NAME:'push',MANUAL_REF:'refs/heads/main',BEFORE_SHA:history.worker,GITHUB_SHA:history.agent},()=>true);
+    assert.equal(main.rustCoreFull,true);
+    assert.equal(main.nativeCandidateRequired,true);
+    assert.equal(main.legacyCandidateRequired,true);
+    const ordinary = stageSelection({EVENT_NAME:'push',MANUAL_REF:'refs/heads/main',BEFORE_SHA:history.base,GITHUB_SHA:history.worker},()=>true);
+    assert.equal(ordinary.rustCoreChanged,false);
+    assert.equal(ordinary.nativeCandidateRequired,false);
+    const git = args => execFileSync('git',args,{cwd:history.dir,env:{...process.env,GIT_AUTHOR_NAME:'test',GIT_AUTHOR_EMAIL:'test@example.com',GIT_COMMITTER_NAME:'test',GIT_COMMITTER_EMAIL:'test@example.com'}}).toString().trim();
+    git(['mv','apps/remote-control-mcp-worker/agent/scripts/build-session-supervisor.mjs','renamed']);
+    git(['commit','-qm','rename']);
+    const renamed=git(['rev-parse','HEAD']);
+    const move=stageSelection({EVENT_NAME:'push',MANUAL_REF:'refs/heads/main',BEFORE_SHA:history.agent,GITHUB_SHA:renamed},()=>true);
+    assert.equal(move.nativeCandidateRequired,true);
+    assert.ok(move.changedFiles.includes('renamed'));
+    assert.ok(move.changedFiles.includes('apps/remote-control-mcp-worker/agent/scripts/build-session-supervisor.mjs'));
+    const missing=stageSelection({EVENT_NAME:'push',MANUAL_REF:'refs/heads/main',BEFORE_SHA:'b'.repeat(40),GITHUB_SHA:renamed},()=>true);
+    assert.equal(missing.fullNative,true);
+
   } finally {
     process.chdir(previous);
     rmSync(history.dir, { recursive: true, force: true });
@@ -157,7 +180,7 @@ test('Legacy candidate is isolated from the Standard release gate and built on s
   const release = read('.github/workflows/agent-release.yml');
   assert.doesNotMatch(standard, /linux-legacy-candidate|linux-x64-legacy-glibc/);
   assert.doesNotMatch(release, /agent-legacy-candidate|linux-x64-legacy-glibc/);
-  assert.match(ci, /agent-legacy-candidate:\n[^\n]*\n    needs: scope\n    if: needs\.scope\.outputs\.agent_legacy_changed == 'true'\n    uses: \.\/\.github\/workflows\/agent-legacy-candidate\.yml/);
+  assert.match(ci, /agent-legacy-candidate:\n[^\n]*\n    needs: scope\n    if: needs\.scope\.outputs\.legacy_candidate_required == 'true'\n    uses: \.\/\.github\/workflows\/agent-legacy-candidate\.yml/);
   assert.match(legacy, /if: github.event_name == 'workflow_dispatch' && github.ref != 'refs\/heads\/main'/);
   assert.match(legacy, /if: github.event_name == 'workflow_dispatch'\n\s+uses: actions\/upload-artifact@/);
   assert.match(legacy, /name: \$\{\{ inputs\.candidate_tag \}\}-linux-x64-legacy-glibc/);
@@ -201,3 +224,41 @@ function temporaryPushHistory() {
   const agent = git(['rev-parse', 'HEAD']).toString().trim();
   return { dir, base, worker, agent };
 }
+
+
+test('manual candidates reuse the core with the correct platform scope', () => {
+  for(const [file,full] of [['agent-native-candidates.yml','true'],['agent-legacy-candidate.yml','false']]) {
+    const workflow=read('.github/workflows/'+file);
+    assert.ok(workflow.includes("if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'\n    uses: ./.github/workflows/agent-core-checks.yml\n    with:\n      full: "+full));
+  }
+});
+
+test('main scope checks the real ancestry and exact predecessor API before narrowing', () => {
+  const history=temporaryPushHistory();
+  const previous=process.cwd();
+  try {
+    process.chdir(history.dir);
+    const bin=path.join(history.dir,'bin');
+    mkdirSync(bin);
+    const repo='lirtual/mcp-workers';
+    const response={total_count:1,workflow_runs:[{head_sha:history.base,head_branch:'main',event:'push',
+      path:'.github/workflows/ci.yml',repository:{full_name:repo},status:'completed',conclusion:'success',run_attempt:1}]};
+    writeFileSync(path.join(bin,'gh'), '#!/bin/sh\n[ "$1" = api ] && [ "$2" = --method ] && [ "$3" = GET ] && [ "$4" = "repos/lirtual/mcp-workers/actions/workflows/ci.yml/runs" ] && [ "$5" = -f ] && [ "$6" = branch=main ] && [ "$7" = -f ] && [ "$8" = event=push ] && [ "$9" = -f ] && [ "${10}" = "head_sha=$BEFORE_SHA" ] || exit 2\n[ "$FAIL_QUERY" != 1 ] || exit 1\nprintf "%s" "$FIXTURE"\n',{mode:0o700});
+    const env={...process.env,PATH:bin+path.delimiter+process.env.PATH,GITHUB_REPOSITORY:repo,EVENT_NAME:'push',
+      MANUAL_REF:'refs/heads/main',BEFORE_SHA:history.base,GITHUB_SHA:history.worker,FIXTURE:JSON.stringify(response)};
+    const valid=stageSelection(env);
+    assert.equal(valid.fullNative,false);
+    assert.equal(valid.nativeCandidateRequired,false);
+    for(const patch of [{FAIL_QUERY:'1'}, {BEFORE_SHA:'0'.repeat(40)},
+      {BEFORE_SHA:history.agent}, {BEFORE_SHA:'b'.repeat(40)},
+      {FIXTURE:JSON.stringify({...response,workflow_runs:[{...response.workflow_runs[0],conclusion:'failure'}]})}]) {
+      const invalid=stageSelection({...env,...patch});
+      assert.equal(invalid.fullNative,true,JSON.stringify(patch));
+      assert.equal(invalid.rustCoreFull,true);
+      assert.equal(invalid.nativeCandidateRequired,true);
+    }
+  } finally {
+    process.chdir(previous);
+    rmSync(history.dir,{recursive:true,force:true});
+  }
+});
