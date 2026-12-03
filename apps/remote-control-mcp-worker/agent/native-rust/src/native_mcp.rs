@@ -2012,34 +2012,45 @@ exec sleep 600
             println!(
                 "New locator, Unknown admission fence, consent revoke and confirmed cleanup: PASS"
             );
-            // Reconstruct RCA's in-memory admission owner while the old
-            // manual resource paths still exist, as after an Agent restart.
+            // Kill only an isolated RCA admission-owner child process, not
+            // the running Session Agent. The real supervisor must observe
+            // control-pipe HUP; Docker remains a separate owned resource.
             builtin_install::enable(&root, device, CHROME_DEVTOOLS.id).unwrap();
-            assert_eq!(mcp.browser_access(BrowserOpen).0, "starting\n");
-            let end = Instant::now() + Duration::from_secs(180);
-            while !mcp.browser_access(BrowserStatus).0.starts_with("ready ") {
-                mcp.reconcile(&mut receipts).unwrap();
-                assert!(Instant::now() < end, "restart fixture ready");
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            let old_service = mcp.instances[0]
-                .browser_access
-                .as_ref()
-                .unwrap()
-                .service
-                .clone()
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "native_mcp::tests::abrupt_manual_access_child",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env("RCA_MANUAL_CRASH_ROOT", &root)
+                .stdin(std::process::Stdio::null())
+                .spawn()
                 .unwrap();
-            sessions.request_stop(&old_service);
-            let end = Instant::now() + Duration::from_secs(20);
-            while !sessions.get(&old_service).is_some_and(|s| {
-                s.cleanup == Some(crate::linux_supervisor::CleanupState::Confirmed)
-            }) {
-                assert!(Instant::now() < end, "old ingress cleanup");
+            let end = Instant::now() + Duration::from_secs(180);
+            let ready = loop {
+                if root.join("manual-crash-ready").exists() {
+                    break true;
+                }
+                if child.try_wait().unwrap().is_some() || Instant::now() >= end {
+                    break false;
+                }
                 std::thread::sleep(Duration::from_millis(50));
-            }
+            };
+            let _ = child.kill();
+            assert!(!child.wait().unwrap().success());
+            assert!(ready, "isolated manual owner never became ready");
             drop(mcp);
+            let restarted = Arc::new(
+                ManagedSessions::new(
+                    Path::new(&helper),
+                    Path::new("/bin/sh"),
+                    Duration::from_secs(180),
+                )
+                .unwrap(),
+            );
             let mut recovered = NativeMcp::new(
-                Arc::clone(&sessions),
+                Arc::clone(&restarted),
                 vec![BuiltinMcpLaunch::Installed {
                     builtin: CHROME_DEVTOOLS,
                     identity_parent: root.clone(),
@@ -2066,6 +2077,12 @@ exec sleep 600
             let end = Instant::now() + Duration::from_secs(60);
             while recovered.browser_access(BrowserStatus).0 != "closed\n" {
                 recovered.reconcile(&mut receipts).unwrap();
+                if recovered.browser_access(BrowserStatus).0 == "unknown\n" {
+                    // Retry observation only after the earlier process was
+                    // reaped; the recovery helper still fences live ingress.
+                    std::thread::sleep(Duration::from_millis(250));
+                    recovered.browser_access(BrowserClose);
+                }
                 assert!(
                     Instant::now() < end,
                     "recovery: {:?}",
@@ -2077,7 +2094,50 @@ exec sleep 600
             assert!(root
                 .join("browser-data/browser-profile.clean-close")
                 .exists());
-            println!("Reconstructed RCA admission owner, persisted manual fence and verified recovery: PASS");
+            println!("Abrupt isolated RCA owner process death, real supervisor HUP, persisted manual fence and verified recovery: PASS");
+        }
+    }
+
+    #[test]
+    #[ignore = "child harness for local_browser_access_gate only"]
+    fn abrupt_manual_access_child() {
+        use crate::upgrade_control::UpgradeCommand::*;
+        let Some(root) = std::env::var_os("RCA_MANUAL_CRASH_ROOT") else {
+            return;
+        };
+        let root = std::path::PathBuf::from(root);
+        let helper = std::env::var("RCA_NATIVE_SUPERVISOR_BIN").unwrap();
+        let sessions = Arc::new(
+            ManagedSessions::new(
+                Path::new(&helper),
+                Path::new("/bin/sh"),
+                Duration::from_secs(180),
+            )
+            .unwrap(),
+        );
+        let mut mcp = NativeMcp::new(
+            sessions,
+            vec![BuiltinMcpLaunch::Installed {
+                builtin: CHROME_DEVTOOLS,
+                identity_parent: root.clone(),
+                device_id: "123e4567-e89b-42d3-a456-426614174000".into(),
+            }],
+            true,
+        )
+        .unwrap();
+        let mut receipts = ReceiptStore::open(&root.join("manual-crash-receipts")).unwrap();
+        assert_eq!(mcp.browser_access(BrowserOpen).0, "starting\n");
+        let end = Instant::now() + Duration::from_secs(150);
+        loop {
+            mcp.reconcile(&mut receipts).unwrap();
+            if mcp.browser_access(BrowserStatus).0.starts_with("ready ") {
+                std::fs::write(root.join("manual-crash-ready"), b"ready").unwrap();
+                loop {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
 
