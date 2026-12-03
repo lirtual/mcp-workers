@@ -9,7 +9,7 @@ on:
         required: true
         type: string
       candidate_run_id:
-        description: Successful manual native candidate run for this main commit
+        description: Successful main CI or manual native candidate run for this main commit
         required: true
         type: string
 
@@ -76,6 +76,10 @@ jobs:
             immutable='{"enabled":false,"pendingProbe":true}'
           fi
           run="$(gh api "repos/$GH_REPO/actions/runs/$CANDIDATE_RUN_ID")"
+          current_latest=null
+          if [[ "$(jq -r .event <<<"$run")" == push ]]; then
+            current_latest="$(gh api "repos/$GH_REPO/releases/latest")"
+          fi
           existing_release=false
           set +e
           gh release view "$RELEASE_TAG" --repo "$GH_REPO" >"$work/release-view.json" 2>"$work/release-view.err"
@@ -148,8 +152,9 @@ jobs:
             --argjson existingRelease "$existing_release" \
             --argjson existingTag "$existing_tag" \
             --argjson run "$run" \
+            --argjson currentLatest "$current_latest" \
             --argjson candidates "$candidates" \
-            '{event:$event,ref:$ref,actor:$actor,deployWorker:false,releaseTag:$releaseTag,sourceSha:$sourceSha,immutableReleases:$immutable,existingRelease:$existingRelease,existingTag:$existingTag,candidateRun:{event:$run.event,path:$run.path,head_branch:$run.head_branch,head_sha:$run.head_sha,status:$run.status,conclusion:$run.conclusion},candidates:$candidates}' \
+            '{event:$event,ref:$ref,actor:$actor,deployWorker:false,releaseTag:$releaseTag,sourceSha:$sourceSha,immutableReleases:$immutable,existingRelease:$existingRelease,existingTag:$existingTag,currentLatest:$currentLatest,candidateRun:{event:$run.event,path:$run.path,head_branch:$run.head_branch,head_sha:$run.head_sha,status:$run.status,conclusion:$run.conclusion},candidates:$candidates}' \
             > "$work/preflight.json"
           node apps/remote-control-mcp-worker/agent/scripts/agent-release-guard.mjs preflight < "$work/preflight.json"
           while IFS= read -r archive; do
