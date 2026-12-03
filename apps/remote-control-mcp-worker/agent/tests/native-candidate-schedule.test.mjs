@@ -24,7 +24,7 @@ test('five native candidate jobs are scheduled only by applicable main validatio
   assert.ok(candidates.includes("github.event_name == 'workflow_dispatch' && github.workflow_ref == 'lirtual/mcp-workers/.github/workflows/agent-native-candidates.yml@refs/heads/main'"));
   assert.ok(candidates.includes("RCA_SAVE_CANDIDATE: ${{ github.ref == 'refs/heads/main' &&"));
   assert.ok(candidates.includes('cp -- "$RCA_TEST_TEMP/package/$asset" "$output/$asset"'));
-  assert.ok(candidates.includes("Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'upgrade-package.zip') -Destination $zip"));
+  assert.ok(candidates.includes("Copy-Item -LiteralPath $testedArchive -Destination $zip"));
   assert.doesNotMatch(ci, /\bgh release create\b/);
   assert.doesNotMatch(release, /\bgh release create\b|agent-native-candidates|release-pins/);
   assert.doesNotMatch(candidates, /^  push:/m);
@@ -67,7 +67,7 @@ test('five native candidate jobs are scheduled only by applicable main validatio
   assert.doesNotMatch(macosReview,/macos-packaged-runtime-smoke|macos-local[.]test[.]mjs|macos-remote-upgrade[.]test[.]mjs/);
   assert.doesNotMatch(macosReview,/macos-local[.]sh install/);
   const windowsReview=candidates.slice(candidates.indexOf('  windows-native-package:'));
-  assert.match(windowsReview,/'--artifact-profile','rust-native-only-v1'/);
+  assert.match(windowsReview,/--artifact-profile rust-native-only-v1/);
   assert.doesNotMatch(windowsReview,/\$nativeOnly = \$tag/);
   assert.doesNotMatch(candidates,/candidate-rust-version\.zip|windows-rust-candidate-reopened/);
   assert.match(candidates, /WINDOWS_RUNNING_WITHOUT_SIGNED_WSS_REJECTED/);
@@ -261,4 +261,25 @@ test('main scope checks the real ancestry and exact predecessor API before narro
     process.chdir(previous);
     rmSync(history.dir,{recursive:true,force:true});
   }
+});
+
+
+test('automatic and manual Standard retain the actual lifecycle-tested archive without repackaging', () => {
+  const workflow=read('.github/workflows/agent-native-candidates.yml');
+  const linux=workflow.slice(workflow.indexOf('  linux-systemd-upgrade-recovery:'),workflow.indexOf('  macos-native-candidate:'));
+  const mac=workflow.slice(workflow.indexOf('  macos-native-candidate:'),workflow.indexOf('  windows-native-package:'));
+  const win=workflow.slice(workflow.indexOf('  windows-native-package:'));
+  assert.ok(workflow.includes('RCA_TEST_TARGET_VERSION: ${{ inputs.candidate_tag }}'));
+  assert.doesNotMatch(workflow,/v0[.]1[.]61/);
+  assert.doesNotMatch(mac,/GITHUB_EVENT_NAME/);
+  assert.ok(mac.includes('RCA_MACOS_NATIVE_CANDIDATE_ARCHIVE="$archive"'));
+  assert.ok(mac.includes('node --test "$source_root/tests/macos-native-local-lifecycle.integration.mjs"'));
+  assert.equal((linux.match(/build-agent-release[.]mjs/g)||[]).length,1);
+  assert.equal((win.match(/build-windows-release[.]mjs/g)||[]).length,1);
+  assert.ok(linux.indexOf('linux-systemd-upgrade-recovery.integration.mjs')<linux.indexOf('name: Verify and retain lifecycle-tested Linux archive'));
+  assert.ok(linux.includes('sha256sum -c "$RCA_TEST_TEMP/lifecycle-archive.sha256"'));
+  assert.ok(win.includes('Lifecycle-tested Windows archive changed'));
+  assert.ok(win.includes('Retained Windows archive differs from lifecycle-tested bytes'));
+  assert.ok(mac.includes('= "$lifecycle_digest"'));
+  assert.ok(read('.github/workflows/agent-release.yml').includes('steps:[.steps[]|{name,status,conclusion}]'));
 });
