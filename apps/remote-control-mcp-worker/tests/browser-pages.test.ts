@@ -44,7 +44,7 @@ test("Clerk Owner pages allow only the documented Protect and challenge sources"
   const install = await page("/");
   const installPolicy = install.headers.get("content-security-policy")!;
   assert.doesNotMatch(installPolicy, /protect\.clerk\.com|challenges\.cloudflare\.com|blob:|static\.cloudflareinsights\.com/);
-  for (const path of ["/pair", inputPath, "/browser-handoff"]) {
+  for (const path of ["/pair", inputPath]) {
     const { headers, html } = await page(path);
     const policy = headers.get("content-security-policy")!;
     const directives = new Map(policy.split(";").map(d => {
@@ -59,7 +59,7 @@ test("Clerk Owner pages allow only the documented Protect and challenge sources"
       "https://clerk.lirtual.dpdns.org", "https://*.protect.clerk.com", "https://challenges.cloudflare.com",
     ]);
     assert.deepEqual(directives.get("connect-src"), [
-      "'self'", ...(path === "/browser-handoff" ? ["wss://rca.lirtual.dpdns.org"] : []),
+      "'self'",
       "https://clerk.lirtual.dpdns.org", "https://*.protect.clerk.com:*",
     ]);
     assert.deepEqual(directives.get("frame-src"), [
@@ -70,6 +70,13 @@ test("Clerk Owner pages allow only the documented Protect and challenge sources"
     assert.deepEqual(directives.get("frame-ancestors"), ["'none'"]);
     assert.deepEqual(directives.get("form-action"), [path === inputPath ? "'self'" : "'none'"]);
     assert.doesNotMatch(policy, /static\.cloudflareinsights\.com|unsafe-eval/);
+  }
+});
+
+test("retired browser handoff page and subroutes are not served", async () => {
+  for (const path of ["/browser-handoff", "/browser-handoff/start", "/browser-handoff/ws"]) {
+    const response = await worker.fetch(new Request(origin + path), env);
+    assert.equal(response.status, 404);
   }
 });
 
