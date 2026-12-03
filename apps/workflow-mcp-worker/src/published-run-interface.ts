@@ -4,7 +4,7 @@ import {isLitterboxPlan} from './litterbox-executor.ts';
 import {isDropPlan} from './drop-file-contract.ts';
 import {selectedFilePlan} from './selected-file-plan.ts';
 import {cloudflareSelectedFilePlan} from './cloudflare-selected-file.ts';
-import {isSessionDurationInputRef,isChromeProfileInputRef,CHROME_PROFILE_MODES,CHROME_ACTION_PATH} from './github-action-inputs.ts';
+import {isSessionDurationInputRef} from './github-action-inputs.ts';
 
 type UnknownField={type:'not_declared';required:'not_declared';default:'not_declared'};
 const UNKNOWN:UnknownField={type:'not_declared',required:'not_declared',default:'not_declared'};
@@ -18,7 +18,8 @@ export function publishedRunInterface(plan:Plan,published_version_id:string){
  const declared=plan.inputs&&typeof plan.inputs==='object'&&!Array.isArray(plan.inputs)
    ?Object.keys(plan.inputs):[];
  const inputs:Record<string,unknown>=Object.create(null) as Record<string,unknown>;
- for(const key of declared)inputs[key]=UNKNOWN;
+ const session=plan.steps.some(s=>s.uses==='github.run'&&(s.with.action as {type?:unknown})?.type==='session');
+ for(const key of declared)if(!session||key!=='profile_mode')inputs[key]=UNKNOWN;
  const base={
    published_version_id,
    inputs,
@@ -94,10 +95,6 @@ export function publishedRunInterface(plan:Plan,published_version_id:string){
  })&&plan.inputs?.duration_minutes===300){
    inputs.duration_minutes={type:'integer',required:false,default:300,
      minimum:1,maximum:300};
- }
- const chrome=sessions.filter(s=>(s.with.action as {workflowPath?:unknown})?.workflowPath===CHROME_ACTION_PATH);
- if(chrome.length&&chrome.every(s=>isChromeProfileInputRef((s.with.action as {inputs?:Record<string,unknown>}).inputs?.profile_mode))&&plan.inputs?.profile_mode==='independent'){
-   inputs.profile_mode={type:'string',required:false,default:'independent',enum:[...CHROME_PROFILE_MODES]};
  }
  return {...base,kind:'generic',note:'Unproven field types, required flags and defaults are not declared.'};
 }

@@ -80,9 +80,9 @@ test('Session override only when every Published Session opts into explicit 1-30
    .inputs.duration_minutes.type,'not_declared');
 });
 
-test('Published Chrome exposes optional independent/shared Profile choice only when bound',()=>{
+test('historical Chrome Profile selection is not advertised as a current input',()=>{
  const make=(mode:unknown)=>({inputs:{profile_mode:'independent'},steps:[{uses:'github.run',
   with:{action:{type:'session',workflowPath:'.github/workflows/chrome.yml',inputs:{profile_mode:mode}}}}]});
- assert.deepEqual(describe(make({ref:'inputs.profile_mode'})).inputs.profile_mode,{type:'string',required:false,default:'independent',enum:['independent','shared']});
- assert.equal(describe(make('shared')).inputs.profile_mode.type,'not_declared');
+ for(const mode of ['shared','independent',{ref:'inputs.profile_mode'}])
+  assert.ok(!Object.hasOwn(describe(make(mode)).inputs,'profile_mode'));
 });

@@ -55,19 +55,15 @@ Remote Control is a single-owner MCP Worker backed by a signed per-device WebSoc
 
 The executable implementation, tests, [Agent skill](../../apps/remote-control-mcp-worker/skills/remote-control/SKILL.md), existing release gates and reviewed GitHub Issues are authoritative for current details. High-impact rationale still relevant to implementation is retained in selected ADRs; completed migration and version acceptance logs remain in Git/Issues.
 
-- Shared Browser Profile (#1119): persistent browser state for human-Agent
-  collaboration, independent of the current execution environment. The Agent
-  currently uses Ubuntu Session and the human uses Chrome Session in shared
-  mode; they alternate exclusive access to the same encrypted Profile.
-  Ordinary Chrome uses its independent Profile. Shared Chrome occupies the
-  generic shared Session identity, separate from ordinary type singletons;
-  admission and the four-slot total are owned by [Workflow](../../apps/workflow-mcp-worker/README.md).
-  Check the selected executable against the recovered Profile version before
-  starting it. Normal GUI finish stops ingress, closes Chrome, confirms
-  container exit, then saves. The old Browser handoff page and control protocol
-  are retired after actual cross-Workflow acceptance (#1119). Private CDP
-  remains necessary for normal close. No new tunnel or service is required.
-
+- Fixed Ubuntu Browser Profile (#1119): the fixed Ubuntu Session is the sole
+  persistent Profile owner. Its official MCP starts host Chrome and the
+  display on demand. Human access uses the existing protected temporary
+  ingress in the same Runner, with browser admission blocked until confirmed
+  ingress cleanup. Normal Session stop coordinates RCA, GUI and SSH, closes
+  Chrome via verified local CDP, then stops the display before encrypted Cache
+  save. Independent Chrome Session is disposable and may coexist; there is no
+  shared slot or cross-Runner Profile handoff. See the
+  [Workflow contract](../../apps/workflow-mcp-worker/README.md) and Agent skill.
 
 ## Standard Agent candidate promotion (#1149)
 

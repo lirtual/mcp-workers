@@ -8,7 +8,7 @@ import {verifyPinnedGitHubActionIdentity,type GithubActionKeys} from './github-a
 import {inspectPersistedGitHubActionAttempt} from './github-action-attempt-inspection.ts';
 import {isPublishedGitHubActionApproved,type ReviewedGitHubAction} from './github-action-review.ts';
 import type {Plan} from './plan.ts';
-import {resolveSessionActionInputs,isChromeProfileMode,CHROME_ACTION_PATH} from './github-action-inputs.ts';
+import {resolveSessionActionInputs,CHROME_ACTION_PATH} from './github-action-inputs.ts';
 import {isDynamicMainAction} from './github-action-main.ts';
 import {readWorkflowGitHubExecutor,isCurrentWorkflowGitHubAction,isWellFormedWorkflowGitHubRepository} from './workflow-github-executor.ts';
 
@@ -23,35 +23,18 @@ const WEB_PATHS=new Set(['.github/workflows/chrome.yml',
 // Keep this separate from the Runner's Tailnet hostname choice.
 const SINGLETON_PATHS=new Set([...WEB_PATHS,
   '.github/workflows/ubuntu.yml','.github/workflows/windows.yml']);
-// A shared Session is a single global identity, independent of Action type
-// or repository. Currently only reviewed Chrome Profile handoff uses it.
-// Its resource conflict with Ubuntu is distinct from ordinary type identity.
-const SHARED_SESSION_KEY='session:shared';
-const legacySharedSessionKey=(repositoryId:number|string)=>String(repositoryId)+':'+CHROME_ACTION_PATH+':shared';
-
-// Report the logical slot category of the recorded allocation, independent of
-// singleton enforcement or browser Profile ownership. Historical allocations
-// using the former combined Ubuntu key occupied a normal slot.
-export function sessionSlotType(fixedKey:string|null):'normal'|'shared'{
- return fixedKey!==null&&(fixedKey===SHARED_SESSION_KEY||
-   fixedKey===legacySharedSessionKey(fixedKey.split(':',1)[0]))?'shared':'normal';
-}
+// During cutover, an admitted old shared Profile writer still fences Ubuntu
+// until its physical terminal state is verified. Never allocate a shared key.
 function sessionKeys(repositoryId:number|string,path:string,inputs:Record<string,string>):
  [string|null,string|null,string|null,string|null]{
  const prefix=String(repositoryId)+':';
  const ubuntu=prefix+'.github/workflows/ubuntu.yml';
- const chrome=prefix+CHROME_ACTION_PATH;
- const legacyShared=legacySharedSessionKey(repositoryId);
- if(path===CHROME_ACTION_PATH){
-  const mode=inputs.profile_mode??'independent';
-  if(!isChromeProfileMode(mode))throw Error('github_session_profile_mode_invalid');
-  return mode==='shared'?[SHARED_SESSION_KEY,ubuntu,legacyShared,null]:[chrome,null,null,ubuntu];
- }
- // Ubuntu and shared Chrome are the current exclusive users of the Shared Browser Profile.
- if(path==='.github/workflows/ubuntu.yml')return [ubuntu,SHARED_SESSION_KEY,legacyShared,null];
+ if(path===CHROME_ACTION_PATH)return [prefix+path,null,null,ubuntu];
+ if(path==='.github/workflows/ubuntu.yml')
+  return [ubuntu,'session:shared',prefix+CHROME_ACTION_PATH+':shared',null];
  return [inputs.session_mode==='fixed'||SINGLETON_PATHS.has(path)?prefix+path:null,null,null,null];
 }
-// The former repository-specific shared key remains fenced during rollout.
+// Historical holders remain fenced until verified termination during cutover.
 // The fourth key is checked only for independent Chrome during transition
 // from the former combined key. A proven Ubuntu holder does not conflict;
 // an old Chrome or unrecognized holder still fences the Chrome singleton.
