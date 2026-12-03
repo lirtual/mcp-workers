@@ -1,1 +1,0 @@
-This folder contains the built output assets for the worker "remote-control-mcp-worker" generated at 2026-12-03T02:52:32.181Z.
