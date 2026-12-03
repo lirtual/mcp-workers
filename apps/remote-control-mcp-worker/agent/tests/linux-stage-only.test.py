@@ -15,7 +15,7 @@ import unittest
 from unittest import mock
 
 SOURCE = pathlib.Path(__file__).resolve().parents[1] / "scripts" / "bootstrap-v2.py"
-SPEC = importlib.util.spec_from_file_location("rca_bootstrap_v2_stage", SOURCE)
+SPEC = importlib.util.spec_from_file_location("rca_bootstrap_stage", SOURCE)
 bootstrap = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(bootstrap)
 TAG = "v0.1.33"

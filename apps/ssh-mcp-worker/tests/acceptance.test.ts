@@ -7,7 +7,7 @@ import { getHost, getSshHostCredentials, HostError } from '../src/hosts.ts';
 import { resolvePublicAddress } from '../src/public-target.ts';
 import type { D1Database, D1Statement, Env } from '../src/types.ts';
 
-const fixture = JSON.parse(await readFile(new URL('./fixtures/edge-ssh-host-v1.json', import.meta.url), 'utf8')) as {
+const fixture = JSON.parse(await readFile(new URL('./fixtures/edge-ssh-host.json', import.meta.url), 'utf8')) as {
   key: string; accountId: string; hostId: string; encryptedPayload: string;
   changedEncryptedPayload: string; host: Record<string, unknown>; changedHost: { fingerprint: string };
 };
