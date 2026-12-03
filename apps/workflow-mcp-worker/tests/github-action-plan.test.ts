@@ -232,14 +232,9 @@ test('Session accepts only explicit opt-in numeric duration Run binding',async()
  }
 });
 
-test('only Chrome may bind runtime Profile mode, default independent',async()=>{
- const chrome={...action,workflowPath:'.github/workflows/chrome.yml',inputs:{profile_mode:{ref:'inputs.profile_mode'}}};
- const source={version:1,name:'Chrome Profile selection',inputs:{profile_mode:'independent'},
-  steps:[{id:'start',uses:'github.run',with:{capability:'github.action',action:chrome}}]};
- assert.deepEqual((await compilePlan(source)).plan.inputs,source.inputs);
- for(const bad of [
-  {...source,inputs:{profile_mode:'shared'}},
-  {...source,steps:[{...source.steps[0],with:{capability:'github.action',action:{...chrome,workflowPath:'.github/workflows/ubuntu.yml'}}}]},
-  {...source,steps:[{...source.steps[0],with:{capability:'github.action',action:{...chrome,inputs:{profile_mode:'unknown'}}}}]},
- ])await assert.rejects(()=>compilePlan(bad));
+test('Chrome Session no longer accepts a Profile mode',async()=>{
+ for(const mode of ['shared','independent',{ref:'inputs.profile_mode'}]){
+  const chrome={...action,workflowPath:'.github/workflows/chrome.yml',inputs:{profile_mode:mode}};
+  await assert.rejects(()=>compilePlan({version:1,name:'Chrome Session',steps:[{id:'start',uses:'github.run',with:{capability:'github.action',action:chrome}}]}),/session_profile_mode_retired/);
+ }
 });

@@ -16,26 +16,11 @@ The compiler and immutable Published Plan determine valid steps, inputs, grants 
 
 For current accepted values and input schemas, use the live Workflow MCP tools, compiler and Action manifests rather than copying example payloads from README.
 
-Spec #1119: ordinary Sessions retain their per-type singleton identities.
-The shared Session is for human-Agent collaboration: one global shared
-identity independent of Action type, using the same four physical slots
-without consuming an ordinary type's singleton. Chrome is currently the
-only reviewed shared Session consumer. Independent Chrome can coexist
-with Ubuntu or shared Chrome; Ubuntu (Agent) and shared Chrome (human)
-alternate exclusive access to the encrypted Shared Browser Profile.
-The existing atomic admission INSERT checks identities, actual resource
-conflicts and legacy holders; no extra capacity, lock service or Workflow.
-`workflow_list.active_sessions` and `workflow_status.sessions` report
-`slot_type`: `normal` for ordinary allocations (including those without
-singleton constraints), or `shared` for the shared allocation, including
-the former per-Chrome shared key. Historical combined Ubuntu-key
-allocations report normal. This is the recorded slot category, not a
-Profile ownership or live health claim. The four physical slots are
-one pool; the Worker allocates and releases them. `slot` is a read-only
-diagnostic number in the list, not a run input. The existing
-`session_mode` and admission constraints remain unchanged.
-The reviewed Chrome Plan can bind profile_mode to {"ref":"inputs.profile_mode"}
-with Plan default "independent"; the only choices are independent and shared.
-Before enabling shared Profile on the execution repository, deploy this fence
-and drain old holders and unresolved Attempts. Parent Ready/success is not
-physical release.
+Spec #1119: fixed Ubuntu alone owns the persistent browser Profile and starts
+its GUI on demand in the same Runner. Independent Chrome always uses a
+disposable Profile and can coexist with Ubuntu. All Sessions retain their
+ordinary singleton identities and share four physical slots. The old
+shared Profile allocation and runtime mode are retired. An old physical
+holder remains fenced until verified termination; historical Run records
+remain readable. Parent Ready/success is not physical release.
+Slot numbers are read-only diagnostics, assigned by the Worker.

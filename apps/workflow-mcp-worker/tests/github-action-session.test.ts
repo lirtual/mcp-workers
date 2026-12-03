@@ -1537,171 +1537,88 @@ test('Workflow admission only permits opted-in Session duration override within 
  }finally{f.db.close();}
 });
 
-test('ordinary Chrome coexists with shared Chrome or Ubuntu; shared Profile remains exclusive',async()=>{
- for(const [first,second,allowed] of [
-   ['ubuntu','independent',true],['independent','ubuntu',true],
-   ['ubuntu','shared',false],['shared','ubuntu',false],
-   ['independent','shared',true],['shared','independent',true],
-   ['shared','shared',false],['independent','independent',false],
- ] as const){
-  const f=fixture();
-  try{
-   function select(mode:string,index:number){
-    const reviewed={...action,workflowPath:mode==='ubuntu'?action.workflowPath:'.github/workflows/chrome.yml'};
-    const inputs=mode==='ubuntu'?{session_mode:'fixed'}:{profile_mode:{ref:'inputs.profile_mode'}};
-    const current={...plan,inputs:{profile_mode:'independent'},github_action_approvals:[reviewed],steps:[{...plan.steps[0],
-     with:{...plan.steps[0].with,action:{...plan.steps[0].with.action,...reviewed,inputs}}}]};
-    freezePlan(f,index,current);
-    f.db.prepare('UPDATE runs SET inputs=? WHERE id=?').run(JSON.stringify(mode==='ubuntu'?{}:{profile_mode:mode}),run(index));
-   }
-   select(first,1);
-   assert.equal(await reservePublishedSessionSlot(f.adapter,run(1),'launch'),'reserved');
-   assert.equal(f.db.prepare('SELECT fixed_key FROM session_executions WHERE run_id=?').get(run(1))?.fixed_key,
-    first==='shared'?'session:shared':first==='ubuntu'?'123:.github/workflows/ubuntu.yml':'123:.github/workflows/chrome.yml');
-   select(second,2);
-   f.claim(1,'claimed',true);
-   if(allowed){
-    assert.equal(await reservePublishedSessionSlot(f.adapter,run(2),'launch'),'reserved');
-   }else{
-    for(const state of ['ready','stopping','uncertain']){
-     f.db.prepare('UPDATE session_executions SET state=? WHERE run_id=?').run(state,run(1));
-     assert.equal(await reservePublishedSessionSlot(f.adapter,run(2),'launch'),'fixed_conflict');
-    }
-    assert.equal(await releaseVerifiedSessionSlot(f.adapter,run(1),'launch'),'held');
-    f.db.prepare("UPDATE step_attempts SET state='succeeded' WHERE run_id=?").run(run(1));
-    assert.equal(await releaseVerifiedSessionSlot(f.adapter,run(1),'launch'),'released');
-    assert.equal(await reservePublishedSessionSlot(f.adapter,run(2),'launch'),'reserved');
-   }
-  }finally{f.db.close();}
- }
-});
-
-test('legacy combined-key Chrome is still fenced, but a proven Ubuntu holder is not',async()=>{
- for(const first of ['ubuntu','chrome']){
-  const f=fixture();
-  try{
-   const old={...action,workflowPath:'.github/workflows/'+first+'.yml'};
-   const current={...plan,github_action_approvals:[old],steps:[{...plan.steps[0],
-    with:{...plan.steps[0].with,action:{...plan.steps[0].with.action,...old}}}]};
-   freezePlan(f,1,current);
-   // An already admitted old Worker reservation uses the collapsed Ubuntu key.
-   f.db.prepare("INSERT INTO session_executions(run_id,step_id,slot,fixed_key,state,created_at,updated_at) VALUES(?,'launch',1,'123:.github/workflows/ubuntu.yml','ready',1,1)").run(run(1));
-   const chrome={...action,workflowPath:'.github/workflows/chrome.yml'};
-   const next={...plan,github_action_approvals:[chrome],steps:[{...plan.steps[0],
-    with:{...plan.steps[0].with,action:{...plan.steps[0].with.action,...chrome,inputs:{profile_mode:'independent'}}}}]};
-   freezePlan(f,2,next);
-   assert.equal(await reservePublishedSessionSlot(f.adapter,run(2),'launch'),first==='ubuntu'?'reserved':'fixed_conflict');
-  }finally{f.db.close();}
- }
-});
-
-test('published Chrome mode override rejects unbound or invalid input before durable run admission',async()=>{
- const f=fixture();
- try{
-  const chrome={...action,workflowPath:'.github/workflows/chrome.yml'};
-  const current={...plan,inputs:{profile_mode:'independent'},github_action_approvals:[chrome],steps:[{...plan.steps[0],
-   with:{...plan.steps[0].with,action:{...plan.steps[0].with.action,...chrome,ref:'refs/heads/main',inputs:{profile_mode:{ref:'inputs.profile_mode'}}}}}]};
-  f.db.prepare('UPDATE workflows SET active_version_id=? WHERE id=?').run('v','wf');
-  f.db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify(current),'v');
-  const service=new WorkflowService({DB:f.adapter,WORKFLOW_GITHUB_DISPATCH_TOKEN:'token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:'workflow-github-test',WORKFLOW:{create:async()=>({})}} as unknown as Env);
-  for(const invalid of [true,'SHARED','',null,{}])
-   await assert.rejects(()=>service.start('wf',{profile_mode:invalid}),/github_session_profile_mode_invalid/);
-  assert.equal(f.db.prepare('SELECT count(*) AS n FROM runs').get()?.n,6);
-  current.steps[0].with.action.inputs={profile_mode:'independent'} as any;
-  f.db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify(current),'v');
-  await assert.rejects(()=>service.start('wf',{profile_mode:'shared'}),/session_profile_override_not_enabled/);
- }finally{f.db.close();}
-});
-
-function selectSession(f:ReturnType<typeof fixture>,index:number,path:string,mode?:string,repositoryId=123){
- const reviewed={...action,repositoryId,workflowPath:'.github/workflows/'+path+'.yml'};
- const inputs=mode===undefined?{}:{profile_mode:mode};
+function selectSession(f:ReturnType<typeof fixture>,index:number,path:string,inputs:Record<string,unknown>={}){
+ const reviewed={...action,workflowPath:'.github/workflows/'+path+'.yml'};
  const current={...plan,github_action_approvals:[reviewed],steps:[{...plan.steps[0],
   with:{...plan.steps[0].with,action:{...plan.steps[0].with.action,...reviewed,inputs}}}]};
  freezePlan(f,index,current);
 }
-test('shared singleton identity is global, not derived from Chrome path or repository',async()=>{
+test('fixed Ubuntu and disposable Chrome coexist; each ordinary type is singleton',async()=>{
+ for(const first of ['ubuntu','chrome']){
+  const f=fixture();
+  try{
+   const second=first==='ubuntu'?'chrome':'ubuntu';
+   selectSession(f,1,first);
+   selectSession(f,2,second);
+   selectSession(f,3,first);
+   assert.equal(await reservePublishedSessionSlot(f.adapter,run(1),'launch'),'reserved');
+   assert.equal(await reservePublishedSessionSlot(f.adapter,run(2),'launch'),'reserved');
+   assert.equal(await reservePublishedSessionSlot(f.adapter,run(3),'launch'),'fixed_conflict');
+   f.claim(1,'claimed',true);
+   for(const state of ['ready','stopping','uncertain']){
+    f.db.prepare('UPDATE session_executions SET state=? WHERE run_id=?').run(state,run(1));
+    assert.equal(await reservePublishedSessionSlot(f.adapter,run(3),'launch'),'fixed_conflict');
+   }
+   assert.equal(await releaseVerifiedSessionSlot(f.adapter,run(1),'launch'),'held');
+   f.db.prepare("UPDATE step_attempts SET state='succeeded' WHERE run_id=?").run(run(1));
+   assert.equal(await releaseVerifiedSessionSlot(f.adapter,run(1),'launch'),'released');
+   assert.equal(await reservePublishedSessionSlot(f.adapter,run(3),'launch'),'reserved');
+  }finally{f.db.close();}
+ }
+});
+test('four physical slots remain a single pool',async()=>{
  const f=fixture();
  try{
-  selectSession(f,1,'chrome','shared',123);
-  selectSession(f,2,'chrome','shared',456);
-  assert.equal(await reservePublishedSessionSlot(f.adapter,run(1),'launch'),'reserved');
-  assert.equal(f.db.prepare('SELECT fixed_key FROM session_executions WHERE run_id=?').get(run(1))?.fixed_key,'session:shared');
-  assert.equal(await reservePublishedSessionSlot(f.adapter,run(2),'launch'),'fixed_conflict');
-  // The existing unique index protects the same generic identity regardless
-  // of which future reviewed consumer produced it.
-  assert.throws(()=>f.db.prepare("INSERT INTO session_executions(run_id,step_id,slot,fixed_key,state,created_at,updated_at) VALUES(?,'launch',2,'session:shared','ready',1,1)").run(run(3)));
-  f.claim(1,'claimed',true);
-  assert.equal(await releaseVerifiedSessionSlot(f.adapter,run(1),'launch'),'held');
-  f.db.prepare("UPDATE step_attempts SET state='succeeded' WHERE run_id=?").run(run(1));
+  for(const [i,path] of ['ubuntu','chrome','windows','code-server','openlist'].entries()){
+   selectSession(f,i+1,path);
+   assert.equal(await reservePublishedSessionSlot(f.adapter,run(i+1),'launch'),i===4?'full':'reserved');
+  }
+  f.claim(1,'succeeded',true);
   assert.equal(await releaseVerifiedSessionSlot(f.adapter,run(1),'launch'),'released');
-  assert.equal(await reservePublishedSessionSlot(f.adapter,run(2),'launch'),'reserved');
+  assert.equal(await reservePublishedSessionSlot(f.adapter,run(5),'launch'),'reserved');
  }finally{f.db.close();}
 });
-test('shared identity occupies one of the existing four slots, without reserving a fifth',async()=>{
- for(const sharedFirst of [true,false]){
+test('old shared holders still fence Ubuntu until physical termination; history remains readable',async()=>{
+ for(const key of ['session:shared','123:.github/workflows/chrome.yml:shared','123:.github/workflows/ubuntu.yml']){
   const f=fixture();
   try{
-   const modes=sharedFirst?[['chrome','shared'],['chrome','independent'],['windows'],['code-server'],['openlist']]:
-    [['chrome','independent'],['windows'],['code-server'],['openlist'],['chrome','shared']];
-   for(const [i,[path,mode]] of modes.entries()){
-    selectSession(f,i+1,path,mode);
-    assert.equal(await reservePublishedSessionSlot(f.adapter,run(i+1),'launch'),i===4?'full':'reserved');
-   }
-   assert.equal(f.db.prepare("SELECT count(*) AS n FROM session_executions WHERE state!='terminated'").get()?.n,4);
-   f.claim(1,'succeeded',true);
+   selectSession(f,1,'chrome',{profile_mode:'shared'});
+   f.db.prepare("INSERT INTO session_executions(run_id,step_id,slot,fixed_key,state,created_at,updated_at) VALUES(?,'launch',1,?,'uncertain',1,1)").run(run(1),key);
+   selectSession(f,2,'ubuntu');
+   selectSession(f,3,'chrome');
+   assert.equal(await reservePublishedSessionSlot(f.adapter,run(2),'launch'),'fixed_conflict');
+   assert.equal(await reservePublishedSessionSlot(f.adapter,run(3),'launch'),key.endsWith('ubuntu.yml')?'fixed_conflict':'reserved');
+   const service=new WorkflowService({DB:f.adapter,WORKFLOW:{},WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity} as Env);
+   f.claim(1,'claimed',true);
+   const status=await service.status(run(1));
+   assert.ok(status.sessions?.length);
+   assert.ok(!Object.hasOwn(status.sessions![0],'slot_type'));
+   assert.ok((await service.list()).active_sessions.some(s=>s.run_id===run(1)));
+   assert.equal(await releaseVerifiedSessionSlot(f.adapter,run(1),'launch'),'held');
+   f.db.prepare("UPDATE step_attempts SET state='succeeded' WHERE run_id=?").run(run(1));
    assert.equal(await releaseVerifiedSessionSlot(f.adapter,run(1),'launch'),'released');
-   assert.equal(await reservePublishedSessionSlot(f.adapter,run(5),'launch'),'reserved');
+   assert.equal(await reservePublishedSessionSlot(f.adapter,run(2),'launch'),'reserved');
+   assert.equal((await service.status(run(1))).sessions?.[0]?.recorded_state,'terminated');
+   assert.ok((await service.list()).active_sessions.every(s=>s.run_id!==run(1)));
   }finally{f.db.close();}
  }
 });
-test('former per-Chrome shared identity fences resource and shared admission, not ordinary Chrome',async()=>{
- for(const [path,mode,expected] of [['ubuntu',undefined,'fixed_conflict'],['chrome','shared','fixed_conflict'],['chrome','independent','reserved']] as const){
-  const f=fixture();
-  try{
-   selectSession(f,1,'chrome','shared');
-   f.db.prepare("INSERT INTO session_executions(run_id,step_id,slot,fixed_key,state,created_at,updated_at) VALUES(?,'launch',1,'123:.github/workflows/chrome.yml:shared','uncertain',1,1)").run(run(1));
-   selectSession(f,2,path,mode);
-   assert.equal(await reservePublishedSessionSlot(f.adapter,run(2),'launch'),expected);
-  }finally{f.db.close();}
- }
-});
-
-test('list and status report normal/shared slot type without changing admission or exposing internal keys',async()=>{
+test('retired profile override and old Plan reject new admission before dispatch',async()=>{
  const f=fixture();
  try{
-  selectSession(f,1,'chrome','independent');
-  selectSession(f,2,'chrome','shared');
-  selectSession(f,3,'custom-test');
-  for(const i of [1,2,3]){
-   assert.equal(await reservePublishedSessionSlot(f.adapter,run(i),'launch'),'reserved');
-   f.claim(i,'claimed',true);
-  }
-  // A previous shared key may still exist in historical receipts.
-  selectSession(f,4,'chrome','shared');
-  f.db.prepare("INSERT INTO session_executions(run_id,step_id,slot,fixed_key,state,created_at,updated_at) VALUES(?,'launch',4,'123:.github/workflows/chrome.yml:shared','terminated',1,1)").run(run(4));
-  selectSession(f,5,'chrome','shared');
-  // The original collapsed key occupied the ordinary Ubuntu identity.
-  f.db.prepare("INSERT INTO session_executions(run_id,step_id,slot,fixed_key,state,created_at,updated_at) VALUES(?,'launch',4,'123:.github/workflows/ubuntu.yml','terminated',1,1)").run(run(5));
-  const service=new WorkflowService({DB:f.adapter,WORKFLOW:{},WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity} as Env);
-  const listed=await service.list('not-present');
-  assert.deepEqual(listed.active_sessions.map(s=>s.slot_type),['normal','shared','normal']);
-  assert.deepEqual(listed.active_sessions.map(s=>s.session_mode),['fixed','fixed','temporary']);
-  assert.ok(listed.active_sessions.every(s=>!('fixed_key' in s)));
-  for(const [i,slotType,sessionMode] of [[1,'normal','fixed'],[2,'shared','fixed'],[3,'normal','temporary'],[4,'shared','fixed'],[5,'normal','fixed']] as const){
-   const status=await service.status(run(i));
-   assert.equal(status.sessions?.[0]?.slot_type,slotType);
-   assert.equal(status.sessions?.[0]?.session_mode,sessionMode);
-   assert.ok(!('fixed_key' in status.sessions![0]));
-  }
-  // Parent success and uncertain physical state do not change identity.
-  f.db.prepare("UPDATE runs SET outcome='succeeded' WHERE id=?").run(run(2));
-  f.db.prepare("UPDATE session_executions SET state='uncertain' WHERE run_id=?").run(run(2));
-  assert.equal((await service.status(run(2))).sessions?.[0]?.slot_type,'shared');
-  assert.equal((await service.list()).active_sessions[1]?.slot_type,'shared');
-  f.db.prepare("UPDATE step_attempts SET state='succeeded' WHERE run_id=?").run(run(2));
-  assert.equal(await releaseVerifiedSessionSlot(f.adapter,run(2),'launch'),'released');
-  assert.equal((await service.status(run(2))).sessions?.[0]?.slot_type,'shared');
-  assert.ok((await service.list()).active_sessions.every(s=>s.run_id!==run(2)));
+  selectSession(f,1,'chrome',{profile_mode:'shared'});
+  assert.equal(await reservePublishedSessionSlot(f.adapter,run(1),'launch'),'denied');
+  const chrome={...action,workflowPath:'.github/workflows/chrome.yml'};
+  const current={...plan,github_action_approvals:[chrome],steps:[{...plan.steps[0],
+   with:{...plan.steps[0].with,action:{...plan.steps[0].with.action,...chrome,ref:'refs/heads/main',inputs:{}}}}]};
+  f.db.prepare('UPDATE workflows SET active_version_id=? WHERE id=?').run('v','wf');
+  f.db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify(current),'v');
+  const service=new WorkflowService({DB:f.adapter,WORKFLOW_GITHUB_DISPATCH_TOKEN:'token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:'workflow-github-test',WORKFLOW:{create:async()=>({})}} as unknown as Env);
+  for(const mode of ['shared','independent',null])
+   await assert.rejects(()=>service.start('wf',{profile_mode:mode}),/session_profile_mode_retired/);
+  current.steps[0].with.action.inputs={profile_mode:'independent'} as any;
+  f.db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify(current),'v');
+  await assert.rejects(()=>service.start('wf',{}),/session_profile_mode_retired/);
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM runs').get()?.n,6);
  }finally{f.db.close();}
 });

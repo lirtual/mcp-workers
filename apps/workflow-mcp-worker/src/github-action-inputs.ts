@@ -9,20 +9,13 @@ export function isSessionDurationInputRef(value: unknown): value is {ref:'inputs
 }
 
 export const CHROME_ACTION_PATH = ".github/workflows/chrome.yml";
-export const CHROME_PROFILE_MODES = ["independent", "shared"] as const;
-export function isChromeProfileMode(value: unknown): value is typeof CHROME_PROFILE_MODES[number] {
- return value === "independent" || value === "shared";
-}
-export function isChromeProfileInputRef(value: unknown): value is {ref:"inputs.profile_mode"} {
- return value !== null && typeof value === "object" && !Array.isArray(value) &&
-  Object.keys(value).length === 1 && (value as {ref?:unknown}).ref === "inputs.profile_mode";
-}
-
 export function resolveSessionActionInputs(
   pinned: Record<string,unknown>,
   defaults: Record<string,unknown> | undefined,
   supplied: Record<string,unknown>,
 ): Record<string,string> {
+  if(Object.hasOwn(pinned,'profile_mode')||Object.hasOwn(supplied,'profile_mode'))
+    throw Error('session_profile_mode_retired');
   const result:Record<string,string> = {};
   for(const [key,value] of Object.entries(pinned)){
     if(key==='duration_minutes' && isSessionDurationInputRef(value)){
@@ -33,11 +26,6 @@ export function resolveSessionActionInputs(
       if(!Number.isSafeInteger(duration) || Number(duration)<1 || Number(duration)>300)
         throw Error('github_action_invalid_duration');
       result[key]=String(duration);
-    }else if(key==='profile_mode' && isChromeProfileInputRef(value)){
-      if(defaults?.profile_mode!=='independent')throw Error('github_session_profile_binding_invalid');
-      const mode=Object.hasOwn(supplied,'profile_mode')?supplied.profile_mode:defaults.profile_mode;
-      if(!isChromeProfileMode(mode))throw Error('github_session_profile_mode_invalid');
-      result[key]=mode;
     }else{
       if(typeof value!=='string' && typeof value!=='boolean' &&
          (typeof value!=='number'||!Number.isFinite(value)))

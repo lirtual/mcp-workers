@@ -8,10 +8,10 @@ import {cancelAwaitedChild} from './child-cancel.ts';
 import {ACTIVE_CAPACITY_UNITS_SQL,capacityAdmissionPredicate} from './child-capacity.ts';
 import { PRODUCTION_PORTAL_ENDPOINT } from './mcp-public-fetch.ts';
 import {reconcilePersistedGitHubActionAttempt} from './github-action-attempt-reconcile.ts';
-import {releaseVerifiedSessionSlot,releaseNeverDispatchedSessionSlot,sessionSlotType} from './github-action-session.ts';
+import {releaseVerifiedSessionSlot,releaseNeverDispatchedSessionSlot} from './github-action-session.ts';
 import { discoverGitHubActions } from './github-action-discovery.ts';
 import { verifyActionDispatchRef } from './github-action-dispatch-ref.ts';
-import {containsDynamicForeachTaskInputs,validateForeachTaskInputTemplate,isSessionDurationInputRef,isChromeProfileInputRef,isChromeProfileMode,CHROME_ACTION_PATH} from './github-action-inputs.ts';
+import {containsDynamicForeachTaskInputs,validateForeachTaskInputTemplate,isSessionDurationInputRef} from './github-action-inputs.ts';
 import { reviewedGitHubAction, assertReviewedGitHubAction, type ReviewedGitHubAction } from './github-action-review.ts';
 import { currentExecutorRepository } from './github-action-catalog.ts';
 import {hasHistoricalTaggedGitHubAction,isDynamicMainAction} from './github-action-main.ts';
@@ -183,7 +183,6 @@ export class WorkflowService {
     return {workflows:out.results.map(r=>({workflow_id:r.id,name:r.name,draft_revision:r.draft_revision,published_version_id:r.active_version_id,state:r.state})),
       active_sessions:held.results.map(x=>({slot:x.slot,run_id:x.run_id,
         step_id:x.step_id,session_mode:x.fixed_key?'fixed':'temporary',
-        slot_type:sessionSlotType(x.fixed_key),
         recorded_state:x.state,recorded_at:x.updated_at,
         attempt_state:x.attempt_state,physical_health:'unverified' as const}))};
   }
@@ -267,15 +266,7 @@ export class WorkflowService {
           expected.type==='session'?{
             ...given,
             ...(isSessionDurationInputRef(given.duration_minutes)?{duration_minutes:300}:{}),
-            ...(expected.workflowPath===CHROME_ACTION_PATH&&isChromeProfileInputRef(given.profile_mode)?{profile_mode:'independent'}:{}),
           }:given;
-        if(expected.type==='session'&&expected.workflowPath===CHROME_ACTION_PATH&&isChromeProfileInputRef(given.profile_mode)){
-          const field=candidate.contract.inputs.profile_mode;
-          if(field?.type!=='choice'||field.default!=='independent'||
-             field.options?.length!==2||!field.options.every(isChromeProfileMode)||
-             !field.options.includes('independent')||!field.options.includes('shared'))
-            throw Error('invalid_chrome_profile_contract');
-        }
         await assertReviewedGitHubAction(expected,candidate,this.env.WORKFLOW_GITHUB_ACTION_IDENTITY,validated);
         if(!isDynamic){
           // Only a source re-fetched at the reviewed GitHub SHA supplies output fields.
@@ -1042,16 +1033,11 @@ throw new StateError('reserved_idempotency_key');
         throw new StateError('github_action_invalid_duration');
     }
 
-    if(Object.hasOwn(inputs,'profile_mode')){
-      const sessions=activePlan.steps.filter(s=>s.uses==='github.run'&&
-        (s.with.action as {type?:unknown}|undefined)?.type==='session');
-      const chrome=sessions.filter(s=>(s.with.action as {workflowPath?:unknown}).workflowPath===CHROME_ACTION_PATH);
-      if(sessions.length&&(!chrome.length||!chrome.every(s=>isChromeProfileInputRef(
-        (s.with.action as {inputs?:Record<string,unknown>}).inputs?.profile_mode))))
-        throw new StateError('session_profile_override_not_enabled');
-      if(chrome.length&&!isChromeProfileMode(inputs.profile_mode))
-        throw new StateError('github_session_profile_mode_invalid');
-    }
+    const sessionSteps=activePlan.steps.filter(s=>s.uses==='github.run'&&
+      (s.with.action as {type?:unknown}|undefined)?.type==='session');
+    if(sessionSteps.length&&(Object.hasOwn(inputs,'profile_mode')||
+      sessionSteps.some(s=>Object.hasOwn((s.with.action as {inputs?:Record<string,unknown>}).inputs??{},'profile_mode'))))
+      throw new StateError('session_profile_mode_retired');
 
     // Secret never reaches durable D1 inputs, Action outputs or ordinary result.
     // Litterbox bytes and signed file locator are never durable Run inputs.
@@ -1326,7 +1312,6 @@ throw new StateError('reserved_idempotency_key');
       WHERE s.run_id=? ORDER BY s.step_id`).bind(run_id)
       .all<{step_id:string;state:string;session_url:string|null;fixed_key:string|null;updated_at:number;candidate_run_id:number|null;candidate_run_attempt:number|null;attempt_state:string|null}>()).results
       .map(record=>({step_id:record.step_id,session_mode:record.fixed_key?'fixed':'temporary',
-        slot_type:sessionSlotType(record.fixed_key),
         recorded_state:record.state,
         recorded_at:record.updated_at,
         session_url:record.state==='ready'?record.session_url:null,

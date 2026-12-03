@@ -57,6 +57,8 @@ const MAX_SESSIONS: usize = 10;
 const MAX_HISTORY: usize = 10;
 const HISTORY_TTL: Duration = Duration::from_secs(30 * 60);
 const MAX_LIFETIME: Duration = Duration::from_secs(60 * 60);
+#[cfg(target_os = "linux")]
+const SESSION_SERVICE_LIFETIME: Duration = Duration::from_secs(300 * 60);
 const POLL: Duration = Duration::from_millis(50);
 const STOP_GRACE: Duration = Duration::from_millis(500);
 const DEADLINE_GRACE: Duration = Duration::from_secs(5);
@@ -345,7 +347,7 @@ impl UnixManagedSessions {
     }
 
     pub(crate) fn start_owned(&self, command: &str) -> Result<SessionSnapshot, LaunchError> {
-        self.start_inner(command, None)
+        self.start_inner(command, None, self.lifetime)
             .map(|(snapshot, _)| snapshot)
     }
 
@@ -356,17 +358,40 @@ impl UnixManagedSessions {
         command: &str,
         deadline: Instant,
     ) -> Result<(SessionSnapshot, ProtocolIo), LaunchError> {
-        let (snapshot, protocol) = self.start_inner(command, Some(deadline))?;
+        let (snapshot, protocol) = self.start_inner(command, Some(deadline), self.lifetime)?;
         Ok((
             snapshot,
             protocol.expect("protocol start returns its exclusive pipes"),
         ))
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn start_session_browser(
+        &self,
+        command: &str,
+        deadline: Instant,
+    ) -> Result<(SessionSnapshot, ProtocolIo), LaunchError> {
+        let (snapshot, protocol) =
+            self.start_inner(command, Some(deadline), SESSION_SERVICE_LIFETIME)?;
+        Ok((snapshot, protocol.expect("exclusive browser protocol")))
+    }
+
+    /// Fixed hosted Ubuntu GUI ingress shares the existing owned process
+    /// registry but is bounded by the physical Session rather than Shell TTL.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn start_session_service(
+        &self,
+        command: &str,
+    ) -> Result<SessionSnapshot, LaunchError> {
+        self.start_inner(command, None, SESSION_SERVICE_LIFETIME)
+            .map(|(snapshot, _)| snapshot)
+    }
+
     fn start_inner(
         &self,
         command: &str,
         protocol_deadline: Option<Instant>,
+        lifetime: Duration,
     ) -> Result<(SessionSnapshot, Option<ProtocolIo>), LaunchError> {
         if !valid_command_text(command) {
             return Err(io::Error::new(ErrorKind::InvalidInput, "invalid command text").into());
@@ -486,7 +511,7 @@ impl UnixManagedSessions {
             None
         };
         let worker = Arc::clone(&entry);
-        let deadline = spawned_at + self.lifetime;
+        let deadline = spawned_at + lifetime;
         if let Err(error) = thread::Builder::new()
             .name("rca-owned-unix-session".to_owned())
             .spawn(move || supervise(supervisor, worker, deadline))

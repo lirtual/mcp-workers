@@ -597,6 +597,18 @@ fn execute_native_file(
                         .as_ref()
                         .is_some_and(NativeProcessEngine::is_quiescent_for_upgrade)
                         && mcp.as_ref().is_none_or(NativeMcp::is_quiescent);
+                    #[cfg(target_os = "linux")]
+                    let session_idle = quiescent
+                        || mcp
+                            .as_ref()
+                            .and_then(NativeMcp::idle_browser_processes)
+                            .is_some_and(|ids| {
+                                processes
+                                    .as_ref()
+                                    .is_some_and(|p| p.is_quiescent_excluding(&ids))
+                            });
+                    #[cfg(all(unix, not(target_os = "linux")))]
+                    let session_idle = quiescent;
                     let previously_frozen = upgrade_frozen;
                     let answer: String = match request.command {
                         UpgradeCommand::Freeze
@@ -622,6 +634,45 @@ fn execute_native_file(
                             }
                         }
                         #[cfg(target_os = "linux")]
+                        UpgradeCommand::BrowserOpen
+                        | UpgradeCommand::BrowserClose
+                        | UpgradeCommand::BrowserStatus => {
+                            if control.idle_attempt.is_none()
+                                || !healthy
+                                || (request.command == UpgradeCommand::BrowserOpen
+                                    && (upgrade_frozen || pending.is_some()))
+                            {
+                                "unavailable\n".into()
+                            } else {
+                                let (answer, opened) = mcp
+                                    .as_mut()
+                                    .map(|m| m.browser_access(request.command))
+                                    .unwrap_or_else(|| ("unavailable\n".into(), false));
+                                if opened {
+                                    if let Some(activity) =
+                                        writes.receipt_store_mut().session_activity.as_mut()
+                                    {
+                                        activity.touch();
+                                    }
+                                }
+                                answer
+                            }
+                        }
+                        #[cfg(target_os = "linux")]
+                        UpgradeCommand::BrowserFreeze => {
+                            if control.idle_attempt.is_some()
+                                && healthy
+                                && session_idle
+                                && pending.is_none()
+                                && !upgrade_frozen
+                            {
+                                upgrade_frozen = true;
+                                "ready\n".into()
+                            } else {
+                                "busy\n".into()
+                            }
+                        }
+                        #[cfg(target_os = "linux")]
                         UpgradeCommand::SnapshotFreeze => {
                             if control.idle_attempt.is_none()
                                 || mcp.is_none()
@@ -632,8 +683,6 @@ fn execute_native_file(
                             } else if quiescent {
                                 upgrade_frozen = true;
                                 "ready\n".into()
-                            } else if upgrade_frozen {
-                                "draining\n".into()
                             } else if mcp
                                 .as_ref()
                                 .and_then(NativeMcp::drainable_browser)
@@ -645,6 +694,10 @@ fn execute_native_file(
                             {
                                 upgrade_frozen = true;
                                 drain_requested = true;
+                                "draining\n".into()
+                            } else if upgrade_frozen {
+                                // The previously admitted drain may still be
+                                // settling its process/close marker.
                                 "draining\n".into()
                             } else {
                                 "busy\n".into()
@@ -666,14 +719,17 @@ fn execute_native_file(
                                         activity.snapshot(
                                             attempt,
                                             healthy,
-                                            !quiescent || pending.is_some(),
+                                            !session_idle || pending.is_some(),
                                         )
                                     },
                                 )
                             });
                             if request.command == UpgradeCommand::IdleStatus {
                                 snapshot.map(|(_, frame)| frame).unwrap_or_default()
-                            } else if !upgrade_frozen && snapshot.is_some_and(|(idle, _)| idle) {
+                            } else if !upgrade_frozen
+                                && quiescent
+                                && snapshot.is_some_and(|(idle, _)| idle)
+                            {
                                 upgrade_frozen = true;
                                 "ready\n".into()
                             } else {
