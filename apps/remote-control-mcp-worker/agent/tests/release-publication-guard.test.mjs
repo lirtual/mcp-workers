@@ -11,6 +11,7 @@ import {
   acceptImmutableBeforeLatest,
   requireReadbackAfterPromotion,
   reviewAgentPublication,
+  nextCandidateTag,
 } from '../scripts/agent-release-guard.mjs';
 
 const root = fileURLToPath(new URL('../../../../', import.meta.url));
@@ -131,6 +132,41 @@ function published() {
 test('a reviewed five-platform candidate can be published manually and read back as immutable Latest', () => {
   assert.deepEqual(reviewAgentPublication(reviewed()), { ok: true });
   assert.deepEqual(acceptAgentReleaseReadback(published()), { ok: true });
+});
+
+test('derive a single next patch only from the official immutable stable Latest', () => {
+  const latest = {tag_name:'v0.1.99', draft:false, prerelease:false, immutable:true};
+  assert.equal(nextCandidateTag(latest), 'v0.1.100');
+  for (const invalid of [null, {}, {...latest, draft:true}, {...latest, prerelease:true},
+    {...latest, immutable:false}, {...latest, tag_name:'v0.1.99-legacy'},
+    {...latest, tag_name:'v0.1.099'}, {...latest, tag_name:'v0.1.9007199254740991'}]) {
+    assert.throws(() => nextCandidateTag(invalid), /Latest|patch/);
+  }
+});
+
+test('only an exact successful main CI candidate at the next patch may be promoted', () => {
+  const currentLatest = {tag_name:'v0.2.0', draft:false, prerelease:false, immutable:true};
+  const tag = nextCandidateTag(currentLatest);
+  const input = reviewed();
+  input.releaseTag = tag;
+  input.currentLatest = currentLatest;
+  input.candidateRun = {...input.candidateRun, event:'push', path:'.github/workflows/ci.yml'};
+  input.candidates = input.candidates.map(c => ({...c, artifact:c.artifact.replace(TAG,tag),
+    name:c.name.replace(TAG,tag), bundle:{...c.bundle,version:tag}}));
+  assert.deepEqual(reviewAgentPublication(input), {ok:true});
+  for (const changed of [{head_branch:'feature'}, {event:'pull_request'},
+    {event:'workflow_dispatch'}, {path:'.github/workflows/release.yml'},
+    {status:'in_progress'}, {conclusion:'cancelled'}, {head_sha:'f'.repeat(40)}]) {
+    assert.throws(() => reviewAgentPublication({...input,candidateRun:{...input.candidateRun,...changed}}),
+      /unreviewed native candidate|candidate source drifted/);
+  }
+  assert.throws(() => reviewAgentPublication({...input,currentLatest:{...currentLatest,tag_name:tag}}), /stale/);
+  assert.throws(() => reviewAgentPublication({...input,currentLatest:null}), /Latest/);
+  assert.throws(() => reviewAgentPublication({...input,candidates:[]}), /incomplete/);
+  assert.throws(() => reviewAgentPublication({...input,existingTag:true}), /overwritten/);
+  const mixed = structuredClone(input);
+  mixed.candidates[0].bundle.version = TAG;
+  assert.throws(() => reviewAgentPublication(mixed), /damaged/);
 });
 
 test('push, an incomplete set, a duplicate, an unreviewed run, drift, damage, and an existing tag are refused', () => {

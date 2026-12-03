@@ -67,3 +67,8 @@ The executable implementation, tests, [Agent skill](../../apps/remote-control-mc
   container exit, then saves. The old Browser handoff page and control protocol
   are retired after actual cross-Workflow acceptance (#1119). Private CDP
   remains necessary for normal close. No new tunnel or service is required.
+
+
+## Standard Agent candidate promotion (#1149)
+
+When native validation is selected, protected main push CI resolves the next patch from the current immutable stable Latest once and retains all five verified, unpublished native candidates under that run ID. PR CI retains its test tag and never uploads promotable candidates. Manual main-only native candidates remain available for explicit tags or missing/expired artifacts. The separate Owner-authorized manual Agent Release accepts only a successful exact-source main CI or manual candidate run, rejects stale automatic tags and existing tags, verifies all five archives and the manifest, and reads back immutable Stable Latest. No merge, candidate upload or ordinary CI publishes a Release, deploys a Worker or upgrades devices. Legacy remains independent.

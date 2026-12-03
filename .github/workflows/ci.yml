@@ -42,6 +42,7 @@ jobs:
       database_changed: ${{ steps.scope.outputs.database_changed }}
       remote_control_changed: ${{ steps.scope.outputs.remote_control_changed }}
       agent_native_changed: ${{ steps.scope.outputs.agent_native_changed }}
+      agent_candidate_tag: ${{ steps.native_tag.outputs.tag }}
       agent_legacy_changed: ${{ steps.scope.outputs.agent_legacy_changed }}
       rust_core_changed: ${{ steps.scope.outputs.rust_core_changed }}
     steps:
@@ -60,6 +61,19 @@ jobs:
           REUSABLE_WORKER: ${{ !contains(github.workflow_ref, '/.github/workflows/ci.yml@') && inputs.worker || '' }}
           MANUAL_REF: ${{ github.ref }}
         run: node scripts/select-affected-apps.mjs
+      - name: Select native candidate version
+        id: native_tag
+        if: steps.scope.outputs.agent_native_changed == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=v0.1.61
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
+            tag="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" | node apps/remote-control-mcp-worker/agent/scripts/agent-release-guard.mjs next-candidate-tag)"
+          fi
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
 
   checks:
     name: Application checks
@@ -155,12 +169,12 @@ jobs:
 
   agent-native-candidates:
     name: Five-platform native candidates
-    # Agent packaging uses a stable product-version shape; PR artifacts remain unuploaded.
+    # Main CI retains its verified next stable candidate; PR artifacts remain unuploaded.
     needs: scope
     if: needs.scope.outputs.agent_native_changed == 'true'
     uses: ./.github/workflows/agent-native-candidates.yml
     with:
-      candidate_tag: v0.1.61
+      candidate_tag: ${{ needs.scope.outputs.agent_candidate_tag }}
     permissions:
       contents: read
 

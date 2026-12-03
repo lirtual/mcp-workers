@@ -9,6 +9,7 @@ const TAG = /^v0\.[1-9][0-9]*\.[0-9]+$/;
 const SHA = /^[a-f0-9]{40}$/;
 const DIGEST = /^[a-f0-9]{64}$/;
 const CANDIDATE_WORKFLOW = '.github/workflows/agent-native-candidates.yml';
+const CI_WORKFLOW = '.github/workflows/ci.yml';
 const TARGETS = [
   { target: 'linux-x64-glibc', artifact: 'ubuntu-24.04', extension: '.tar.gz', kind: 'linux' },
   { target: 'linux-arm64-glibc', artifact: 'ubuntu-24.04-arm', extension: '.tar.gz', kind: 'linux' },
@@ -19,6 +20,16 @@ const TARGETS = [
 
 function fail(message) {
   throw new Error(message);
+}
+
+export function nextCandidateTag(latest) {
+  const match = /^v0\.([1-9][0-9]*)\.(0|[1-9][0-9]*)$/.exec(latest?.tag_name ?? '');
+  if (!match || latest.draft !== false || latest.prerelease !== false || latest.immutable !== true) {
+    fail('official immutable stable Latest is unavailable');
+  }
+  const patch = Number(match[2]);
+  if (!Number.isSafeInteger(patch) || !Number.isSafeInteger(patch + 1)) fail('invalid Latest patch');
+  return 'v0.' + match[1] + '.' + (patch + 1);
 }
 
 function absent(value) {
@@ -88,8 +99,9 @@ export function reviewAgentPublication(input) {
   if (input.existingRelease || input.existingTag) fail('existing release may not be overwritten');
 
   const run = input.candidateRun ?? {};
-  if (run.event !== 'workflow_dispatch'
-    || run.path !== CANDIDATE_WORKFLOW
+  const manual = run.event === 'workflow_dispatch' && run.path === CANDIDATE_WORKFLOW;
+  const mainCI = run.event === 'push' && run.path === CI_WORKFLOW;
+  if ((!manual && !mainCI)
     || run.head_branch !== 'main'
     || run.status !== 'completed'
     || run.conclusion !== 'success') {
@@ -98,6 +110,7 @@ export function reviewAgentPublication(input) {
   if (run.head_sha !== input.sourceSha) {
     fail('candidate source drifted');
   }
+  if (mainCI && nextCandidateTag(input.currentLatest) !== input.releaseTag) fail('main CI candidate version is stale');
 
   const candidates = Array.isArray(input.candidates) ? input.candidates : [];
   const targets = candidates.map((item) => item?.target);
@@ -226,7 +239,8 @@ function main() {
     process.exit(1);
   }
   try {
-    if (mode === 'preflight') reviewAgentPublication(input);
+    if (mode === 'next-candidate-tag') process.stdout.write(nextCandidateTag(input) + '\n');
+    else if (mode === 'preflight') reviewAgentPublication(input);
     else if (mode === 'probe') acceptImmutableBeforeLatest(input);
     else if (mode === 'readback') acceptAgentReleaseReadback(input);
     else {

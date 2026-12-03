@@ -16,7 +16,15 @@ test('five native candidate jobs are scheduled only by a nested Agent change and
   const release = read('.github/workflows/release.yml');
 
   assert.match(ci, /agent_native_changed: \$\{\{ steps\.scope\.outputs\.agent_native_changed \}\}/);
-  assert.match(ci, /needs: scope\n    if: needs\.scope\.outputs\.agent_native_changed == 'true'\n    uses: \.\/\.github\/workflows\/agent-native-candidates\.yml\n    with:\n      candidate_tag: v0\.1\.61/);
+  assert.match(ci, /needs: scope\n    if: needs\.scope\.outputs\.agent_native_changed == 'true'\n    uses: \.\/\.github\/workflows\/agent-native-candidates\.yml\n    with:\n      candidate_tag: \$\{\{ needs\.scope\.outputs\.agent_candidate_tag \}\}/);
+  assert.ok(ci.includes("if: steps.scope.outputs.agent_native_changed == 'true'"));
+  assert.ok(ci.includes('gh api "repos/$GITHUB_REPOSITORY/releases/latest"'));
+  assert.ok(ci.includes('next-candidate-tag'));
+  assert.ok(candidates.includes("github.event_name == 'push' && github.workflow_ref == 'lirtual/mcp-workers/.github/workflows/ci.yml@refs/heads/main'"));
+  assert.ok(candidates.includes("github.event_name == 'workflow_dispatch' && github.workflow_ref == 'lirtual/mcp-workers/.github/workflows/agent-native-candidates.yml@refs/heads/main'"));
+  assert.ok(candidates.includes("RCA_SAVE_CANDIDATE: ${{ github.ref == 'refs/heads/main' &&"));
+  assert.ok(candidates.includes('cp -- "$RCA_TEST_TEMP/package/$asset" "$output/$asset"'));
+  assert.ok(candidates.includes("Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'upgrade-package.zip') -Destination $zip"));
   assert.doesNotMatch(ci, /\bgh release create\b/);
   assert.doesNotMatch(release, /\bgh release create\b|agent-native-candidates|release-pins/);
   assert.doesNotMatch(candidates, /^  push:/m);
@@ -65,7 +73,7 @@ test('five native candidate jobs are scheduled only by a nested Agent change and
   assert.match(candidates, /WINDOWS_RUNNING_WITHOUT_SIGNED_WSS_REJECTED/);
   for (const job of [linuxReview, macosReview, windowsReview]) {
     assert.equal((job.match(/uses: actions\/upload-artifact@/g)||[]).length, 1);
-    assert.match(job, /if: github.event_name == 'workflow_dispatch'\n\s+uses: actions\/upload-artifact@/);
+    assert.match(job, /if: env.RCA_SAVE_CANDIDATE == 'true'\n\s+uses: actions\/upload-artifact@/);
   }
 
 
