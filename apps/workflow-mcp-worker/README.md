@@ -24,6 +24,13 @@ independent Chrome can coexist with either Ubuntu or shared Chrome; shared
 Chrome and Ubuntu conflict because they use the same encrypted Profile.
 The existing atomic admission INSERT checks identities, actual resource
 conflicts and legacy holders; no extra capacity, lock service or Workflow.
+`workflow_list.active_sessions` and `workflow_status.sessions` report
+`singleton_scope`: `type` for an ordinary type singleton, `shared` for the
+global shared singleton (including the former per-Chrome shared key), or
+`null` without a singleton. This is the recorded admission identity, not
+a requested Profile mode or a proof of live health. Historical collapsed
+Ubuntu-key reservations retain their recorded type scope. The existing
+`session_mode` remains unchanged; no internal key is exposed.
 The reviewed Chrome Plan can bind profile_mode to {"ref":"inputs.profile_mode"}
 with Plan default "independent"; the only choices are independent and shared.
 Before enabling shared Profile on the execution repository, deploy this fence

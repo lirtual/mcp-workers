@@ -27,12 +27,23 @@ const SINGLETON_PATHS=new Set([...WEB_PATHS,
 // or repository. Currently only reviewed Chrome Profile handoff uses it.
 // Its resource conflict with Ubuntu is distinct from ordinary type identity.
 const SHARED_SESSION_KEY='session:shared';
+const legacySharedSessionKey=(repositoryId:number|string)=>String(repositoryId)+':'+CHROME_ACTION_PATH+':shared';
+
+// Describe the persisted admission identity, not the requested Profile or
+// Tailnet hostname. A historical combined Ubuntu key held a type singleton;
+// the later per-Chrome shared key occupied the shared identity.
+export function sessionSingletonScope(fixedKey:string|null):'type'|'shared'|null{
+ if(fixedKey===null)return null;
+ if(fixedKey===SHARED_SESSION_KEY||
+   fixedKey===legacySharedSessionKey(fixedKey.split(':',1)[0]))return 'shared';
+ return 'type';
+}
 function sessionKeys(repositoryId:number|string,path:string,inputs:Record<string,string>):
  [string|null,string|null,string|null,string|null]{
  const prefix=String(repositoryId)+':';
  const ubuntu=prefix+'.github/workflows/ubuntu.yml';
  const chrome=prefix+CHROME_ACTION_PATH;
- const legacyShared=chrome+':shared';
+ const legacyShared=legacySharedSessionKey(repositoryId);
  if(path===CHROME_ACTION_PATH){
   const mode=inputs.profile_mode??'independent';
   if(!isChromeProfileMode(mode))throw Error('github_session_profile_mode_invalid');
