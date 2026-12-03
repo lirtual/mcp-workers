@@ -1619,6 +1619,41 @@ pub(crate) fn session_access_url(directory: &Path) -> Option<String> {
     Some(value.to_owned())
 }
 
+#[cfg(target_os = "linux")]
+fn session_chrome_launcher(root: &Path, profile: &Path, executable: &Path) -> Result<PathBuf> {
+    use std::os::unix::fs::OpenOptionsExt;
+    private_path(root, true)?;
+    let launcher = root.join("chrome-launch");
+    if fs::symlink_metadata(&launcher).is_ok() {
+        private_path(&launcher, false)?;
+    }
+    let stage = root.join(random_name(".chrome-launch-")?);
+    let script = format!(
+        "#!/bin/sh\nset -eu\nif [ \"$#\" = 1 ] && [ \"$1\" = --version ]; then exec {} \"$@\"; fi\nfor arg do\n  if [ \"$arg\" = {} ]; then\n    /usr/bin/rm -f -- {}\n    exec {} \"$@\"\n  fi\ndone\nexit 1\n",
+        quote(text(executable)?),
+        quote(&format!("--user-data-dir={}", text(profile)?)),
+        quote(text(&crate::session_browser::marker(profile))?),
+        quote(text(executable)?),
+    );
+    let result = (|| -> io::Result<()> {
+        let mut file = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o700)
+            .open(&stage)?;
+        file.write_all(script.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&stage, &launcher)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&stage);
+        return Err(InstallError::State);
+    }
+    Ok(launcher)
+}
+
 fn browser_launch_args(
     dir: &Path,
     config: Config,
@@ -1632,8 +1667,10 @@ fn browser_launch_args(
                 "selected browser executable no longer exists",
             ));
         }
-        args.push("--executablePath".into());
-        args.push(text(&browser.executable)?.to_owned());
+        if probe || config.session_browser_root.is_none() || !cfg!(target_os = "linux") {
+            args.push("--executablePath".into());
+            args.push(text(&browser.executable)?.to_owned());
+        }
     }
     // Probe uses an isolated profile and never loads managed browser data.
     Ok(if probe {
@@ -1666,7 +1703,12 @@ fn browser_launch_args(
                     "cached Chrome version newer or unknown",
                 ));
             }
-            crate::session_browser::invalidate(&profile).map_err(|_| InstallError::State)?;
+            // The official MCP can discover its catalog without starting
+            // Chrome. Invalidate at the actual executable boundary instead.
+            let browser = config.browser.ok_or(InstallError::State)?;
+            let executable = session_chrome_launcher(dir, &profile, &browser.executable)?;
+            args.push("--executablePath".into());
+            args.push(text(&executable)?.to_owned());
             args.push("--chromeArg=--remote-debugging-port=0".into());
             args.push("--chromeArg=--remote-debugging-address=127.0.0.1".into());
         }
@@ -2454,6 +2496,50 @@ mod tests {
         assert_eq!(fs::read_to_string(&sentinel).unwrap(), "preserve");
         fs::remove_file(executable).unwrap();
         assert!(browser_launch_args(&root, config, false, probe_home, &mut vec![]).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn fixed_session_invalidates_close_evidence_at_actual_chrome_exec() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(temp.path()).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        private_directory(&root).unwrap();
+        let profile = root.join("browser-profile");
+        private_directory(&profile).unwrap();
+        let marker = crate::session_browser::marker(&profile);
+        fs::write(&marker, b"closed\n").unwrap();
+        let chrome = root.join("fixture-chrome");
+        fs::write(
+            &chrome,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = --version ]; then exit 0; fi\ntest ! -e {}\n",
+                quote(text(&marker).unwrap())
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&chrome, fs::Permissions::from_mode(0o700)).unwrap();
+        let launcher = session_chrome_launcher(&root, &profile, &chrome).unwrap();
+        assert!(marker.exists());
+        assert!(std::process::Command::new(&launcher)
+            .arg("--version")
+            .status()
+            .unwrap()
+            .success());
+        assert!(marker.exists());
+        assert!(!std::process::Command::new(&launcher)
+            .arg("--user-data-dir=/wrong-profile")
+            .status()
+            .unwrap()
+            .success());
+        assert!(marker.exists());
+        assert!(std::process::Command::new(&launcher)
+            .arg(format!("--user-data-dir={}", profile.display()))
+            .status()
+            .unwrap()
+            .success());
+        assert!(!marker.exists());
     }
 
     #[cfg(target_os = "linux")]
