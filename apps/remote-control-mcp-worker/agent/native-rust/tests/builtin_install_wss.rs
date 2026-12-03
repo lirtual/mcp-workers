@@ -134,8 +134,6 @@ fn signed_socket(listener: TcpListener, ubuntu_session: bool) -> WebSocket<TcpSt
                 .insert("x-rca-managed-browser", "1".parse().unwrap());
             resp.headers_mut()
                 .insert("x-rca-builtin-mcp", "curated-unattended".parse().unwrap());
-            resp.headers_mut()
-                .insert("x-rca-browser-handoff", "v1".parse().unwrap());
         }
         Ok(resp)
     })
@@ -190,6 +188,19 @@ fn installed_mcp_fixture(ubuntu_session: bool) {
             .mode(0o700)
             .create(&profile)
             .unwrap();
+        // A restored, nonempty Profile must carry its actual Chrome version.
+        // Use the disposable runner's installed browser, not a made-up marker.
+        let output = std::process::Command::new("/usr/bin/google-chrome")
+            .arg("--version")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let version = std::str::from_utf8(&output.stdout)
+            .unwrap()
+            .strip_prefix("Google Chrome ")
+            .unwrap()
+            .trim();
+        std::fs::write(profile.join("Last Version"), version).unwrap();
         std::fs::write(profile.join("restored-fixture"), b"from-prior-run").unwrap();
     }
     let server_identity = identity.clone();
@@ -237,11 +248,9 @@ fn installed_mcp_fixture(ubuntu_session: bool) {
         let _guard = StopOnPanic(server_stop);
         let mut socket = signed_socket(listener, ubuntu_session);
         let info = common::receive_device_info(&mut socket, true);
+        assert!(info.get("browser_handoff_protocol").is_none());
         if ubuntu_session {
-            assert_eq!(info["browser_handoff_protocol"], "v1");
             socket.send(Message::Text("rc-v2:wire-ok".into())).unwrap();
-        } else {
-            assert!(info.get("browser_handoff_protocol").is_none());
         }
         let idle = |command: &str| {
             use std::os::unix::net::UnixStream;
@@ -666,94 +675,6 @@ rl.on('line', line => {
         );
         if ubuntu_session {
             let instance = new_catalog["instance_id"].as_str().unwrap();
-            let handoff_id = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
-            let control = |action: &str, seq: u32, payload: Value| {
-                json!({"kind":"browser_handoff_control",
-                "request_id":handoff_id,"action":action,"seq":seq,"payload":payload})
-                .to_string()
-            };
-            let prepared = browser_call(
-                &mut socket,
-                "handoff-prepare",
-                &new_catalog["instance_id"],
-                "evaluate_script",
-                json!({"pageId":restored_page,"function":"() => { document.body.innerHTML='<input id=owner>'; document.querySelector('input').focus(); return true; }"}),
-            );
-            assert!(prepared.to_string().contains("true"));
-            let ready = reply(&mut socket, control("start", 0, json!({})));
-            assert_eq!(ready["kind"], "browser_handoff_ready", "{ready}");
-            let ack_frame = |socket: &mut WebSocket<TcpStream>, frame: &[u8]| {
-                assert_eq!(&frame[..4], b"RCH1");
-                assert!(frame.len() > 32);
-                assert_eq!(&frame[28..30], &[255, 216]);
-                let seq = u32::from_be_bytes(frame[20..24].try_into().unwrap());
-                socket
-                    .send(Message::Text(control("frame_ack", seq, json!({})).into()))
-                    .unwrap();
-            };
-            let first = socket.read().unwrap().into_data();
-            ack_frame(&mut socket, &first);
-            let next_text = |socket: &mut WebSocket<TcpStream>| loop {
-                match socket.read().unwrap() {
-                    Message::Text(text) => break serde_json::from_str::<Value>(&text).unwrap(),
-                    Message::Binary(frame) => ack_frame(socket, &frame),
-                    _ => panic!("unexpected frame type"),
-                }
-            };
-            assert_eq!(idle("snapshot-freeze"), "busy\n");
-            let blocked = operation(
-                "handoff-blocked",
-                "mcp_call",
-                json!({"mcp_id":CHROME_DEVTOOLS.id,"instance_id":instance,"name":"list_pages","arguments":{}}),
-            );
-            socket.send(Message::Text(blocked.into())).unwrap();
-            let denied = next_text(&mut socket);
-            assert_eq!(denied["result"]["status"], "unavailable", "{denied}");
-            let selected = ready["tabs"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|t| t["title"] == "RCA persistence test")
-                .unwrap();
-            let mut seq = 1;
-            if ready["tabs"][0]["target_id"] != selected["target_id"] {
-                socket
-                    .send(Message::Text(
-                        control(
-                            "select_tab",
-                            seq,
-                            json!({"target_id":selected["target_id"]}),
-                        )
-                        .into(),
-                    ))
-                    .unwrap();
-                assert_eq!(next_text(&mut socket)["kind"], "browser_handoff_ready");
-                assert_eq!(next_text(&mut socket)["status"], "accepted");
-                let frame = socket.read().unwrap().into_data();
-                ack_frame(&mut socket, &frame);
-                seq += 1;
-            }
-            socket
-                .send(Message::Text(
-                    control("insert_text", seq, json!({"text":"接管测试"})).into(),
-                ))
-                .unwrap();
-            let typed = next_text(&mut socket);
-            assert_eq!(typed["status"], "accepted", "{typed}");
-            socket
-                .send(Message::Text(control("return", seq + 1, json!({})).into()))
-                .unwrap();
-            let returned = next_text(&mut socket);
-            assert_eq!(returned["kind"], "browser_handoff_returned", "{returned}");
-            thread::sleep(Duration::from_millis(150));
-            let checked = browser_call(
-                &mut socket,
-                "handoff-readback",
-                &new_catalog["instance_id"],
-                "evaluate_script",
-                json!({"pageId":restored_page,"function":"() => document.querySelector('#owner').value"}),
-            );
-            assert!(checked.to_string().contains("接管测试"), "{checked}");
             let close_marker = profile.with_extension("clean-close");
             assert!(!close_marker.exists());
             assert!(profile.join("DevToolsActivePort").is_file());

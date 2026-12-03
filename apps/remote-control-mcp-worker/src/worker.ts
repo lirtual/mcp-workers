@@ -4,7 +4,6 @@ import { handleAgentInstallerRequest, renderLinuxLatestInstallShell } from "./in
 import { handleLatestMacInstallRequest, rejectLatestInstallRequest } from "./install-macos-latest.ts";
 import { handleBrowserPairing, isBrowserPairingPath } from "./browser-pairing.ts";
 import { handleSecureInput, isSecureInputPath } from "./secure-input-web.ts";
-import { handleBrowserHandoff, isBrowserHandoffPath } from "./browser-handoff-web.ts";
 import { clerkOwnerConfigured, clerkOwnerOrigin } from "./clerk-owner-session.ts";
 import type { ClerkOwnerConfig } from "./clerk-owner-session.ts";
 import { OwnerCoordinator } from "./pairing.ts";
@@ -1147,9 +1146,6 @@ export default {
       return jsonError(503, "owner_worker_unconfigured", "The owner Worker is not configured.");
     }
     const url = new URL(request.url);
-    if (isBrowserHandoffPath(url.pathname)) {
-      return handleBrowserHandoff(request, env as WorkerEnv, () => deviceCoordinator(env), readBounded);
-    }
     if (isSecureInputPath(url.pathname)) {
       const owner = deviceCoordinator(env);
       if (!owner) return jsonError(404, "not_found", "The route was not found.");

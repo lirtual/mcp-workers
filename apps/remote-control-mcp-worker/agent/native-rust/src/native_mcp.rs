@@ -232,8 +232,6 @@ struct McpInstance {
     session_browser: bool,
     #[cfg(target_os = "linux")]
     closed_browser: Option<(String, crate::session_browser::Browser)>,
-    #[cfg(target_os = "linux")]
-    handoff: Option<crate::browser_handoff::Handoff>,
 }
 impl McpInstance {
     fn new(
@@ -255,73 +253,6 @@ impl McpInstance {
             session_browser,
             #[cfg(target_os = "linux")]
             closed_browser: None,
-            #[cfg(target_os = "linux")]
-            handoff: None,
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    fn browser_handoff(
-        &mut self,
-        id: &str,
-        action: &str,
-        seq: u32,
-        payload: Value,
-        lease: &ExecutionLease,
-        replies: &tokio::sync::mpsc::Sender<crate::session::ExecutionResponse>,
-    ) -> Result<(), &'static str> {
-        if action == "start" {
-            if !self.session_browser
-                || self.handoff.is_some()
-                || self.preparing.is_some()
-                || self.pending.is_some()
-                || !lease.is_active()
-                || self.current_consent() != self.consent_generation
-            {
-                return Err("handoff_admission_denied");
-            }
-            let Some(active) = self.active.as_ref().filter(|a| {
-                a.lease.same_incarnation(lease) && a.lease.is_active() && self.running(&a.instance)
-            }) else {
-                return Err("handoff_instance_unavailable");
-            };
-            let Some(profile) = self
-                .selection
-                .as_ref()
-                .and_then(LaunchSelection::session_profile)
-            else {
-                return Err("handoff_profile_unavailable");
-            };
-            let Some(owner) = self.sessions.protocol_supervisor(&active.instance) else {
-                return Err("handoff_supervisor_unavailable");
-            };
-            let Some(browser) = crate::session_browser::Browser::connect_target(&profile, owner)
-            else {
-                return Err("handoff_ownership_lost");
-            };
-            let Some(handoff) = crate::browser_handoff::Handoff::start(
-                browser,
-                id.to_owned(),
-                lease.clone(),
-                replies.clone(),
-            ) else {
-                return Err("handoff_thread_failed");
-            };
-            self.handoff = Some(handoff);
-            self.idle_since = Instant::now();
-            return Ok(());
-        }
-        let Some(handoff) = self.handoff.as_mut().filter(|h| h.id() == id) else {
-            return Err("handoff_instance_unavailable");
-        };
-        let accepted = handoff.control(action.to_owned(), seq, payload);
-        if accepted && action != "frame_ack" {
-            self.idle_since = Instant::now();
-        }
-        if accepted {
-            Ok(())
-        } else {
-            Err("handoff_control_failed")
         }
     }
 
@@ -340,10 +271,6 @@ impl McpInstance {
     }
 
     fn stop_idle_instance(&mut self) {
-        #[cfg(target_os = "linux")]
-        if self.handoff.is_some() {
-            return;
-        }
         let Some(active) = self.active.take() else {
             return;
         };
@@ -370,7 +297,6 @@ impl McpInstance {
     #[cfg(target_os = "linux")]
     fn drainable_browser(&self) -> Option<&str> {
         if !self.session_browser
-            || self.handoff.is_some()
             || self.preparing.is_some()
             || self.pending.is_some()
             || self.closed_browser.is_some()
@@ -398,10 +324,6 @@ impl McpInstance {
     }
 
     pub(crate) fn cancel(&mut self) {
-        #[cfg(target_os = "linux")]
-        if let Some(mut handoff) = self.handoff.take() {
-            handoff.finish();
-        }
         if let Some(preparing) = &self.preparing {
             preparing.cancel.store(true, Ordering::Release);
         }
@@ -419,24 +341,6 @@ impl McpInstance {
         receipts: &mut ReceiptStore,
         results: &mut Results,
     ) -> Result<(), ReceiptError> {
-        #[cfg(target_os = "linux")]
-        if self
-            .handoff
-            .as_ref()
-            .is_some_and(crate::browser_handoff::Handoff::finished)
-        {
-            if let Some(mut handoff) = self.handoff.take() {
-                // An unconfirmed handback must not permit an old MCP instance
-                // to resume operations. Fresh discovery after owned cleanup
-                // can safely observe the browser again, not replay input.
-                if handoff.finish() != crate::browser_handoff::End::Returned {
-                    if let Some(active) = self.active.take() {
-                        self.stop_instance(&active.instance);
-                    }
-                }
-                self.idle_since = Instant::now();
-            }
-        }
         // Re-read the local consent only when an instance or installation is live.
         // Disabling never requires restarting RCA or withdrawing the device grant.
         let enabled = (self.active.is_none() && self.pending.is_none() && self.preparing.is_none())
@@ -450,10 +354,6 @@ impl McpInstance {
             .as_ref()
             .is_some_and(|a| !a.lease.is_active() || !self.running(&a.instance))
         {
-            #[cfg(target_os = "linux")]
-            if let Some(mut handoff) = self.handoff.take() {
-                handoff.finish();
-            }
             if let Some(active) = self.active.take() {
                 self.stop_instance(&active.instance);
             }
@@ -1010,10 +910,6 @@ impl McpInstance {
             return Ok(operation_result(id, "unavailable", None));
         }
         let old = receipts.get(id)?;
-        #[cfg(target_os = "linux")]
-        if self.handoff.is_some() && old.is_none() {
-            return Ok(operation_result(id, "unavailable", None));
-        }
         let same_pending = self.pending.as_ref().is_some_and(|p| p.id == id)
             || self.preparing.as_ref().is_some_and(|p| p.id == id);
         if tool == START {
@@ -1290,23 +1186,6 @@ impl NativeMcp {
                 }
             }
         }
-    }
-
-    #[cfg(target_os = "linux")]
-    pub(crate) fn browser_handoff(
-        &mut self,
-        id: &str,
-        action: &str,
-        seq: u32,
-        payload: Value,
-        lease: &ExecutionLease,
-        replies: &tokio::sync::mpsc::Sender<crate::session::ExecutionResponse>,
-    ) -> Result<(), &'static str> {
-        self.instances
-            .iter_mut()
-            .find(|i| i.builtin.id == crate::builtin_mcp::CHROME_DEVTOOLS.id)
-            .ok_or("handoff_instance_unavailable")?
-            .browser_handoff(id, action, seq, payload, lease, replies)
     }
 
     pub(crate) fn cancel(&mut self) {

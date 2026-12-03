@@ -71,3 +71,24 @@ test("wire capability is a fixed opt-in and malformed values are rejected",()=>{
   assert.equal(parseDeviceInfo(JSON.stringify({...info,wire_protocol:"bounded"}))?.wire_protocol,"bounded");
   assert.equal(parseDeviceInfo(JSON.stringify({...info,wire_protocol:5*1024*1024})),null);
 });
+
+test("legacy browser handoff metadata remains readable without advertising the retired capability", () => {
+  const info = {kind:"device_info", hostname:"fixture", os:"linux", os_version:"test", arch:"x64", environment:"native",
+    agent_version:"v0.1.81", capabilities:["read","shell"], wire_protocol:"bounded", builtin_mcp_protocol:"curated-managed"};
+  const legacy = parseDeviceInfo(JSON.stringify({...info, browser_handoff_protocol:"v1"}));
+  assert.ok(legacy);
+  assert.deepEqual(legacy, parseDeviceInfo(JSON.stringify(info)));
+  assert.equal(Object.hasOwn(legacy, "browser_handoff_protocol"), false);
+});
+
+test("hibernated retired Owner socket cannot enter Agent dispatch", async () => {
+  let closed: number | undefined;
+  const socket = {
+    deserializeAttachment: () => ({role:"browser_owner"}),
+    close: (code: number) => { closed = code; },
+  } as unknown as WebSocket;
+  // No other handlers may be reached by a retired Owner message.
+  const owner = new OwnerCoordinator({} as DurableObjectState);
+  await owner.webSocketMessage(socket, JSON.stringify({kind:"device_info"}));
+  assert.equal(closed, 1008);
+});

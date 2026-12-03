@@ -13,7 +13,6 @@ import { issueSessionChallenge, authorizeSession, acceptAuthenticatedSocket, han
 import { sessionAllowedByWorkflow, type WorkflowSessionAuthorization } from "./session-workflow-authorization.ts";
 import {issueOwnerIntentChallenge,commitOwnerIntent} from './owner-intent.ts';
 import { SecureInputCoordinator } from "./secure-input-coordinator.ts";
-import { BrowserHandoffCoordinator } from "./browser-handoff-coordinator.ts";
 import {registerSessionDevice} from "./session-device-registration.ts";
 import { parseLocalRead, parseReadMultiple, parseListDirectory, parseFileInfo, parseSearchStart, parseSearchSessionId, parseLocalWriteFile, parseLocalCreateDirectory, parseLocalEditBlock, parseLocalMoveFile, parseLocalDeleteFile, parseStartProcess, parseLocalProcessOutput, parseListSessions, parseLocalProcessInteraction, parseLocalProcessTermination, parseOperationId } from "./local-read.ts";
 
@@ -306,7 +305,6 @@ export class OwnerCoordinator {
     kind: "read" | "operation"; operationId?: string; wireBytes: number; directResultId?: string;
   }>();
   private readonly secureInput: SecureInputCoordinator;
-  private readonly browserHandoff: BrowserHandoffCoordinator;
 
   private async readFile(request: Request, isOperation = false): Promise<Response> {
     let body: unknown;
@@ -659,7 +657,6 @@ export class OwnerCoordinator {
 
   async webSocketClose(socket: WebSocket, code: number, reason: string, _wasClean: boolean): Promise<void> {
     this.rejectSocketReads(socket);
-    await this.browserHandoff.socketClosed(socket);
     const attached = (() => { try { return socket.deserializeAttachment() as { role?: unknown } | null; } catch { return null; } })();
     if (attached?.role !== "browser_owner") {
       await this.secureInput.socketClosed(socket);
@@ -671,7 +668,6 @@ export class OwnerCoordinator {
 
   async webSocketError(socket: WebSocket, _error: unknown): Promise<void> {
     this.rejectSocketReads(socket);
-    await this.browserHandoff.socketClosed(socket);
     const attached = (() => { try { return socket.deserializeAttachment() as { role?: unknown } | null; } catch { return null; } })();
     if (attached?.role !== "browser_owner") {
       await this.secureInput.socketClosed(socket);
@@ -687,7 +683,6 @@ export class OwnerCoordinator {
     this.env = env;
     this.sessionCheck = sessionAllowedByWorkflow(env?.WORKFLOW_SESSION_AUTHORIZATION);
     this.secureInput = new SecureInputCoordinator(state, this.sessionCheck);
-    this.browserHandoff = new BrowserHandoffCoordinator(state, this.sessionCheck);
     // Cloudflare replies to these liveness frames without waking a hibernating
     // DO. The response is NOT proof of current authorization; every future
     // application command must independently check the durable device/epoch.
@@ -698,7 +693,12 @@ export class OwnerCoordinator {
     }
   }
   async webSocketMessage(socket: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    if (await this.browserHandoff.handleSocketMessage(socket, message)) return;
+    // A hibernated Owner socket from the retired page is never an Agent.
+    const attached = (() => { try { return socket.deserializeAttachment() as { role?: unknown } | null; } catch { return null; } })();
+    if (attached?.role === "browser_owner") {
+      try { socket.close(1008, "retired"); } catch { /* Already disconnected. */ }
+      return;
+    }
     if (await this.secureInput.handleSocketMessage(socket, message)) return;
     if (typeof message === "string" && this.handleCleanupAck(socket, message)) return;
     if (typeof message === "string" && await this.handleReadResult(socket, message)) return;
@@ -710,7 +710,6 @@ export class OwnerCoordinator {
       return acceptAuthenticatedSocket(this.state.storage, this.state, request, this.sessionCheck, this.idleMs);
     }
     const path = new URL(request.url).pathname;
-    if (path.startsWith("/browser-handoff/")) return this.browserHandoff.fetch(request);
     if (request.method !== "POST") return new Response(null, { status: 405 });
     if (path.startsWith("/secure-input/")) return this.secureInput.fetch(request);
     if (path === "/rename") {
