@@ -228,14 +228,6 @@ pub(crate) fn marker(profile: &Path) -> PathBuf {
     profile.with_extension("clean-close")
 }
 
-pub(crate) fn invalidate(profile: &Path) -> io::Result<()> {
-    match fs::remove_file(marker(profile)) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
-    }
-}
-
 pub(crate) fn mark_closed(profile: &Path) -> io::Result<()> {
     // A process disappearing after Browser.close is not sufficient: Chrome
     // must also have committed its normal exit state before this writer's

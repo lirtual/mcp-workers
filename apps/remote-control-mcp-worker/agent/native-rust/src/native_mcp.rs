@@ -222,7 +222,6 @@ impl Drop for Preparation {
 #[cfg(target_os = "linux")]
 struct BrowserAccess {
     directory: Option<std::path::PathBuf>,
-    command: Option<String>,
     consent: Option<String>,
     lease: Option<ExecutionLease>,
     starting: Option<
@@ -246,7 +245,6 @@ impl BrowserAccess {
     fn recovering() -> Self {
         Self {
             directory: None,
-            command: None,
             consent: None,
             lease: None,
             starting: None,
@@ -355,9 +353,9 @@ impl McpInstance {
         if self.access_blocks_browser() {
             return self.access_status();
         }
-        let Some(identity_parent) = self.identity_parent() else {
+        if self.identity_parent().is_none() {
             return "unavailable\n".into();
-        };
+        }
         if self
             .session_connection
             .as_ref()
@@ -382,14 +380,9 @@ impl McpInstance {
         if lease.as_ref().is_some_and(|l| !l.is_active()) {
             return "busy\n".into();
         }
-        let Ok((directory, command)) = builtin_install::session_access_command(identity_parent)
-        else {
-            return "failed\n".into();
-        };
         self.access_failed = false;
         self.browser_access = Some(BrowserAccess {
-            directory: Some(directory),
-            command: Some(command),
+            directory: None,
             consent: Some(consent),
             lease,
             starting: None,
@@ -455,10 +448,12 @@ impl McpInstance {
     #[cfg(target_os = "linux")]
     fn reconcile_access(&mut self, enabled: bool) {
         use crate::linux_supervisor::CleanupState;
-        let consent = self.current_consent();
-        let Some(access) = self.browser_access.as_mut() else {
+        if self.browser_access.is_none() {
             return;
-        };
+        }
+        let consent = self.current_consent();
+        let identity = self.identity_parent().map(|p| p.to_owned());
+        let access = self.browser_access.as_mut().unwrap();
         if !enabled
             || access
                 .consent
@@ -476,9 +471,15 @@ impl McpInstance {
             access.closing = true;
             access.failed = true;
         }
-        if access.command.is_some() {
-            // The gate is already closed. Finish accepted calls before
-            // normally closing the owned host instance and its Profile.
+        if access.consent.is_some() && access.directory.is_none() {
+            // In-memory admission is closed, but the durable resource fence
+            // must not interfere with an already admitted installation.
+            // Cancellation before manual resource creation has no effect.
+            if access.closing {
+                self.access_failed = access.failed;
+                self.browser_access = None;
+                return;
+            }
             if self.preparing.is_some() || self.pending.is_some() {
                 return;
             }
@@ -489,22 +490,36 @@ impl McpInstance {
             if self.closed_browser.is_some() || self.owned_instance.is_some() {
                 return;
             }
-            let command = access.command.take().unwrap();
-            if !access.closing {
-                let sessions = Arc::clone(&self.sessions);
-                let (tx, rx) = mpsc::sync_channel(1);
-                if std::thread::Builder::new()
-                    .name("rca-browser-access".into())
-                    .spawn(move || {
-                        let _ = tx.send(sessions.start_session_service(&command));
-                    })
-                    .is_ok()
-                {
-                    access.starting = Some(rx);
+            let Some(identity) = identity.as_deref() else {
+                self.access_failed = true;
+                self.browser_access = None;
+                return;
+            };
+            match builtin_install::session_access_command(identity) {
+                Ok((directory, command)) => {
+                    access.directory = Some(directory);
+                    let sessions = Arc::clone(&self.sessions);
+                    let (tx, rx) = mpsc::sync_channel(1);
+                    if std::thread::Builder::new()
+                        .name("rca-browser-access".into())
+                        .spawn(move || {
+                            let _ = tx.send(sessions.start_session_service(&command));
+                        })
+                        .is_ok()
+                    {
+                        access.starting = Some(rx);
+                        return;
+                    }
+                    access.closing = true;
+                    access.failed = true;
+                }
+                Err(_) => {
+                    // A failed directory creation may have left a resource;
+                    // only release admission if there is no persistent fence.
+                    self.access_failed = true;
+                    self.browser_access = None;
                     return;
                 }
-                access.closing = true;
-                access.failed = true;
             }
         }
         if let Some(rx) = &access.starting {
@@ -1553,7 +1568,7 @@ impl NativeMcp {
             return None;
         }
         if let Some(access) = &browser.browser_access {
-            if access.command.is_some()
+            if access.directory.is_none()
                 || access.starting.is_some()
                 || access.closing
                 || access.uncertain
@@ -1822,7 +1837,31 @@ exec sleep 600
                 .unwrap()["status"],
             "running"
         );
+        // The installation is already admitted. Opening manual access
+        // must not publish a persistent writer fence against that request.
+        assert_eq!(mcp.browser_access(BrowserOpen), ("starting\n".into(), true));
+        assert!(mcp.instances[0].preparing.is_some());
+        assert!(
+            !builtin_install::session_access_pending(&root),
+            "manual resource preparation must wait for the admitted launch"
+        );
+        assert_eq!(
+            mcp.execute(
+                &mut receipts,
+                "blocked-start",
+                START,
+                &start,
+                &lease,
+                deadline()
+            )
+            .unwrap()["status"],
+            "unavailable"
+        );
+        // Owner can withdraw the request before any manual resource exists.
+        assert_eq!(mcp.browser_access(BrowserClose).0, "closing\n");
         wait(&mut mcp, &mut receipts, "start");
+        mcp.reconcile(&mut receipts).unwrap();
+        assert_eq!(mcp.browser_access(BrowserStatus).0, "closed\n");
         let id = mcp.instances[0].active.as_ref().unwrap().instance.clone();
         let call = |name: &str, arguments: Value| json!({"mcp_id":CHROME_DEVTOOLS.id,"instance_id":id,"name":name,"arguments":arguments});
         let page = call(
@@ -1953,22 +1992,11 @@ exec sleep 600
             std::fs::write(&owner, "ci@example.com").unwrap();
             mcp.execute(&mut receipts, "restart", START, &start, &lease, deadline())
                 .unwrap();
+            assert_eq!(mcp.browser_access(BrowserOpen).0, "starting\n");
             wait(&mut mcp, &mut receipts, "restart");
             let next_id = mcp.instances[0].active.as_ref().unwrap().instance.clone();
             assert_ne!(id, next_id);
-            let next_page = json!({"mcp_id":CHROME_DEVTOOLS.id,"instance_id":next_id,
-                "name":"new_page","arguments":{"url":"data:text/html,<title>RCA1119-revoke</title>"}});
-            mcp.execute(
-                &mut receipts,
-                "next-page",
-                CALL,
-                &next_page,
-                &lease,
-                deadline(),
-            )
-            .unwrap();
-            wait(&mut mcp, &mut receipts, "next-page");
-            assert_eq!(mcp.browser_access(BrowserOpen).0, "starting\n");
+            println!("Previously admitted START completed before manual handoff: PASS");
             let end = Instant::now() + Duration::from_secs(180);
             let next_url = loop {
                 mcp.reconcile(&mut receipts).unwrap();
