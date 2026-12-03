@@ -531,6 +531,7 @@ impl AuthenticatedSocket {
         outgoing: &mut Receiver<ExecutionResponse>,
         managed: &Arc<ManagedSessions>,
         secure_input: &SyncSender<SecureInputRequest>,
+        #[cfg(target_os = "linux")] manual_browser_root: Option<&std::path::Path>,
     ) -> Result<(), SessionError> {
         let lease = ExecutionLease::new(stop);
         let result = self.pump_scoped(
@@ -538,13 +539,25 @@ impl AuthenticatedSocket {
             incoming,
             outgoing,
             &lease,
-            || match managed.stop_all(Duration::from_millis(1_800)) {
-                CleanupState::Confirmed => CleanupStatus::Confirmed,
-                CleanupState::Unknown => CleanupStatus::Uncertain,
+            || {
+                let cleanup = managed.stop_all(Duration::from_millis(1_800));
+                // Docker's manual Chrome is not a child of the managed
+                // ingress group. Its persistent fence must be reconciled
+                // before claiming that all owned resources have exited.
+                #[cfg(target_os = "linux")]
+                if manual_browser_root.is_some_and(crate::builtin_install::session_access_pending) {
+                    return CleanupStatus::Uncertain;
+                }
+                match cleanup {
+                    CleanupState::Confirmed => CleanupStatus::Confirmed,
+                    CleanupState::Unknown => CleanupStatus::Uncertain,
+                }
             },
             FramePolicy::NativeManaged {
                 managed: Arc::clone(managed),
                 secure_input: secure_input.clone(),
+                #[cfg(target_os = "linux")]
+                manual_browser_root: manual_browser_root.map(std::path::Path::to_owned),
             },
         );
         lease.revoke();
@@ -781,6 +794,8 @@ enum FramePolicy {
     NativeManaged {
         managed: Arc<ManagedSessions>,
         secure_input: SyncSender<SecureInputRequest>,
+        #[cfg(target_os = "linux")]
+        manual_browser_root: Option<std::path::PathBuf>,
     },
 }
 
@@ -889,6 +904,8 @@ pub struct ManagedTransportConfig {
     pub timing: HeartbeatTiming,
     pub managed: Arc<ManagedSessions>,
     pub secure_input: SyncSender<SecureInputRequest>,
+    #[cfg(target_os = "linux")]
+    pub manual_browser_root: Option<std::path::PathBuf>,
     pub on_connected: Option<Arc<dyn Fn() + Send + Sync>>,
     pub on_disconnected: Option<Arc<dyn Fn() + Send + Sync>>,
     pub on_diagnostic: Option<DiagnosticSink>,
@@ -918,6 +935,8 @@ pub fn maintain_native_managed_transport(
             policy: FramePolicy::NativeManaged {
                 managed: config.managed,
                 secure_input: config.secure_input,
+                #[cfg(target_os = "linux")]
+                manual_browser_root: config.manual_browser_root,
             },
             on_connected: config.on_connected,
             on_disconnected: config.on_disconnected,
@@ -981,12 +1000,16 @@ fn maintain_transport_mode(
                         FramePolicy::NativeManaged {
                             managed,
                             secure_input,
+                            #[cfg(target_os = "linux")]
+                            manual_browser_root,
                         } => socket.pump_native_managed(
                             stop,
                             incoming,
                             outgoing,
                             managed,
                             secure_input,
+                            #[cfg(target_os = "linux")]
+                            manual_browser_root.as_deref(),
                         ),
                     };
                     if let Some(on_disconnected) = mode.on_disconnected.as_ref() {

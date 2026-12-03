@@ -1006,14 +1006,26 @@ exec sleep 600
             assert!(Instant::now() < end && status == "starting\n", "{status}");
             thread::sleep(Duration::from_millis(100));
         }
-        assert_eq!(control("browser-close"), "closing\n");
-        let end = Instant::now() + Duration::from_secs(45);
-        while control("browser-status") != "closed\n" {
-            assert!(Instant::now() < end);
-            thread::sleep(Duration::from_millis(100));
-        }
-        server_stop.store(true, Ordering::Release);
-        println!("Actual signed WebSocket disconnect, ingress/container cleanup, reconnect and second manual access: PASS");
+        // Permanent device revocation terminates the owned ingress group.
+        // It must not claim all processes stopped while the detached
+        // container's physical cleanup is still outstanding.
+        let ack = reply(
+            &mut second,
+            json!({"kind":"revoke_cleanup",
+            "request_id":"cccccccc-cccc-cccc-cccc-cccccccccccc"})
+            .to_string(),
+        );
+        assert_eq!(
+            ack["status"], "uncertain",
+            "manual container is still fenced"
+        );
+        assert!(server_identity.join("browser-gui").exists());
+        assert!(!server_identity
+            .join("browser-data/browser-profile.clean-close")
+            .exists());
+        println!(
+            "Actual signed WSS disconnect/reconnect and truthful permanent revoke cleanup: PASS"
+        );
     });
     let result = run_native_session_with_idle(
         &endpoint,
@@ -1034,5 +1046,8 @@ exec sleep 600
         ),
     );
     server.join().unwrap();
-    assert!(result.is_ok(), "{result:?}");
+    assert!(
+        matches!(result, Err(NativeFileError::Session(SessionError::Policy))),
+        "{result:?}"
+    );
 }

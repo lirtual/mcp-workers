@@ -1294,6 +1294,15 @@ fn run_native_managed_session_inner(
     stop: &Arc<AtomicBool>,
     options: ManagedRunOptions<'_>,
 ) -> Result<(), NativeFileError> {
+    #[cfg(target_os = "linux")]
+    let manual_browser_root = if options.idle_attempt.is_some() && options.builtin_mcp.is_some() {
+        options
+            .upgrade_key
+            .and_then(Path::parent)
+            .map(Path::to_owned)
+    } else {
+        None
+    };
     let writes =
         NativeWriteExecutor::open_runtime(receipt_directory, options.on_diagnostic.clone())?;
     let health = writes.health();
@@ -1387,6 +1396,8 @@ fn run_native_managed_session_inner(
             timing: options.timing,
             managed: Arc::clone(&managed),
             secure_input: secure_sender,
+            #[cfg(target_os = "linux")]
+            manual_browser_root,
             on_connected,
             on_disconnected,
             on_diagnostic: options.on_diagnostic,
