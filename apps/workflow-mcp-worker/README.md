@@ -17,20 +17,23 @@ The compiler and immutable Published Plan determine valid steps, inputs, grants 
 For current accepted values and input schemas, use the live Workflow MCP tools, compiler and Action manifests rather than copying example payloads from README.
 
 Spec #1119: ordinary Sessions retain their per-type singleton identities.
-A shared Session has one global singleton identity independent of Action type,
-uses one of the same four physical slots, and does not consume an ordinary
-type's singleton. Chrome currently is the only reviewed shared consumer:
-independent Chrome can coexist with either Ubuntu or shared Chrome; shared
-Chrome and Ubuntu conflict because they use the same encrypted Profile.
+The shared Session is for human-Agent collaboration: one global shared
+identity independent of Action type, using the same four physical slots
+without consuming an ordinary type's singleton. Chrome is currently the
+only reviewed shared Session consumer. Independent Chrome can coexist
+with Ubuntu or shared Chrome; Ubuntu (Agent) and shared Chrome (human)
+alternate exclusive access to the encrypted Shared Browser Profile.
 The existing atomic admission INSERT checks identities, actual resource
 conflicts and legacy holders; no extra capacity, lock service or Workflow.
 `workflow_list.active_sessions` and `workflow_status.sessions` report
-`singleton_scope`: `type` for an ordinary type singleton, `shared` for the
-global shared singleton (including the former per-Chrome shared key), or
-`null` without a singleton. This is the recorded admission identity, not
-a requested Profile mode or a proof of live health. Historical collapsed
-Ubuntu-key reservations retain their recorded type scope. The existing
-`session_mode` remains unchanged; no internal key is exposed.
+`slot_type`: `normal` for ordinary allocations (including those without
+singleton constraints), or `shared` for the shared allocation, including
+the former per-Chrome shared key. Historical combined Ubuntu-key
+allocations report normal. This is the recorded slot category, not a
+Profile ownership or live health claim. The four physical slots are
+one pool; the Worker allocates and releases them. `slot` is a read-only
+diagnostic number in the list, not a run input. The existing
+`session_mode` and admission constraints remain unchanged.
 The reviewed Chrome Plan can bind profile_mode to {"ref":"inputs.profile_mode"}
 with Plan default "independent"; the only choices are independent and shared.
 Before enabling shared Profile on the execution repository, deploy this fence
