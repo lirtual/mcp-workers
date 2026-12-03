@@ -216,6 +216,9 @@ jobs:
       inputs.deploy_to_production == true &&
       inputs.actions_gate_freeze != true && inputs.actions_gate_reopen != true }}
     uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+      actions: read
     with:
       worker: ${{ inputs.worker }}
 

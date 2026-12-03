@@ -76,6 +76,7 @@ jobs:
             immutable='{"enabled":false,"pendingProbe":true}'
           fi
           run="$(gh api "repos/$GH_REPO/actions/runs/$CANDIDATE_RUN_ID")"
+          jobs="$(gh api "repos/$GH_REPO/actions/runs/$CANDIDATE_RUN_ID/jobs?filter=latest&per_page=100" --jq '{total_count,jobs:[.jobs[]|{name,run_id,run_attempt,status,conclusion}]}')"
           current_latest=null
           if [[ "$(jq -r .event <<<"$run")" == push ]]; then
             current_latest="$(gh api "repos/$GH_REPO/releases/latest")"
@@ -152,9 +153,10 @@ jobs:
             --argjson existingRelease "$existing_release" \
             --argjson existingTag "$existing_tag" \
             --argjson run "$run" \
+            --argjson jobs "$jobs" \
             --argjson currentLatest "$current_latest" \
             --argjson candidates "$candidates" \
-            '{event:$event,ref:$ref,actor:$actor,deployWorker:false,releaseTag:$releaseTag,sourceSha:$sourceSha,immutableReleases:$immutable,existingRelease:$existingRelease,existingTag:$existingTag,currentLatest:$currentLatest,candidateRun:{event:$run.event,path:$run.path,head_branch:$run.head_branch,head_sha:$run.head_sha,status:$run.status,conclusion:$run.conclusion},candidates:$candidates}' \
+            '{event:$event,ref:$ref,actor:$actor,deployWorker:false,releaseTag:$releaseTag,sourceSha:$sourceSha,immutableReleases:$immutable,existingRelease:$existingRelease,existingTag:$existingTag,currentLatest:$currentLatest,candidateJobs:$jobs,candidateRun:{id:$run.id,run_attempt:$run.run_attempt,event:$run.event,path:$run.path,head_branch:$run.head_branch,head_sha:$run.head_sha,status:$run.status,conclusion:$run.conclusion},candidates:$candidates}' \
             > "$work/preflight.json"
           node apps/remote-control-mcp-worker/agent/scripts/agent-release-guard.mjs preflight < "$work/preflight.json"
           while IFS= read -r archive; do

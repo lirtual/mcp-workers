@@ -72,6 +72,20 @@ function candidateFor([target, artifact, extension, digestByte]) {
   };
 }
 
+function candidateJobs(manual = true) {
+  const core = manual ? 'Manual candidate Rust core / ' : 'Native Rust core / ';
+  const pkg = manual ? '' : 'Five-platform native candidates / ';
+  const names = [
+    ...['ubuntu-24.04','ubuntu-24.04-arm','macos-15','macos-15-intel','windows-2025'].map(os => core + 'RCA Rust core checks / ' + os),
+    ...['Native Agent / ubuntu-24.04','Native Agent / ubuntu-24.04-arm',
+      'Real systemd Linux upgrade / linux-x64-glibc','Real systemd Linux upgrade / linux-arm64-glibc',
+      'Native macOS package / arm64','Native macOS package / x64',
+      'Native Windows package and lifecycle / x64'].map(n => pkg+n),
+    ...(manual ? [] : ['Required checks gate']),
+  ];
+  return {total_count:names.length,jobs:names.map(name=>({name,run_id:123,run_attempt:1,status:'completed',conclusion:'success'}))};
+}
+
 function reviewed() {
   return {
     event: 'workflow_dispatch',
@@ -83,7 +97,9 @@ function reviewed() {
     immutableReleases: { enabled: true },
     existingRelease: false,
     existingTag: false,
+    candidateJobs: candidateJobs(),
     candidateRun: {
+      id:123, run_attempt:1,
       event: 'workflow_dispatch',
       path: '.github/workflows/agent-native-candidates.yml',
       head_branch: 'main',
@@ -151,6 +167,7 @@ test('only an exact successful main CI candidate at the next patch may be promot
   input.releaseTag = tag;
   input.currentLatest = currentLatest;
   input.candidateRun = {...input.candidateRun, event:'push', path:'.github/workflows/ci.yml'};
+  input.candidateJobs = candidateJobs(false);
   input.candidates = input.candidates.map(c => ({...c, artifact:c.artifact.replace(TAG,tag),
     name:c.name.replace(TAG,tag), bundle:{...c.bundle,version:tag}}));
   assert.deepEqual(reviewAgentPublication(input), {ok:true});
@@ -368,4 +385,19 @@ test('only the manual Agent workflow can publish, and it does not deploy the Wor
   assert.equal(existsSync(path.join(root, 'install.ps1')), false);
   assert.equal(existsSync(path.join(root, 'apps/remote-control-mcp-worker/agent/install.ps1')), true);
   assert.equal(existsSync(path.join(root, '.github/release-pins')), false);
+});
+
+test('manual candidate requires current successful same-run core and package receipts', () => {
+  for (const mutate of [
+    x => delete x.candidateJobs,
+    x => {x.candidateJobs.jobs = x.candidateJobs.jobs.filter(j=>!j.name.includes('Rust core')); x.candidateJobs.total_count=x.candidateJobs.jobs.length;},
+    x => {x.candidateJobs.jobs[0].conclusion='skipped';},
+    x => {x.candidateJobs.jobs[0].run_attempt=2;},
+    x => {x.candidateJobs.jobs[0].run_id=456;},
+    x => {x.candidateJobs.total_count++;},
+    x => {x.candidateJobs.jobs.push(x.candidateJobs.jobs[0]); x.candidateJobs.total_count++;},
+  ]) {
+    const x=reviewed(); mutate(x);
+    assert.throws(()=>reviewAgentPublication(x), /incomplete candidate validation receipt/);
+  }
 });

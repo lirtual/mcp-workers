@@ -23,6 +23,15 @@ env:
   RCA_CANDIDATE_TAG: ${{ inputs.candidate_tag }}
 
 jobs:
+  manual-core-checks:
+    name: Manual candidate Rust core
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/agent-core-checks.yml
+    with:
+      full: false
+    permissions:
+      contents: read
+
   refuse-unreviewed-ref:
     name: Manual Legacy candidates are built from main only
     if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'

@@ -1,0 +1,93 @@
+name: Agent Rust core checks
+on:
+  workflow_call:
+    inputs:
+      full:
+        description: All Standard platforms instead of Linux x64
+        required: true
+        type: boolean
+permissions:
+  contents: read
+jobs:
+  rust-core-checks:
+    # Native source checks; packaged CLI and lifecycle checks belong to the
+    # native candidate workflow. Neither path authorizes a Release.
+    name: RCA Rust core checks / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # Cover the five supported native Standard targets.
+        os: ${{ fromJSON(inputs.full && '["ubuntu-24.04","ubuntu-24.04-arm","macos-15","macos-15-intel","windows-2025"]' || '["ubuntu-24.04"]') }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.21.0'
+      - name: Check Rust formatting
+        if: matrix.os == 'ubuntu-24.04'
+        working-directory: apps/remote-control-mcp-worker/agent/native-rust
+        run: cargo fmt --all -- --check
+      - name: Compile and lint Rust core for host OS (no Agent package)
+        working-directory: apps/remote-control-mcp-worker/agent/native-rust
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Run Unix Rust core tests on host OS (no Owner identity)
+        if: runner.os != 'Windows'
+        timeout-minutes: 8
+        working-directory: apps/remote-control-mcp-worker/agent/native-rust
+        # A hung platform-specific test must leave a bounded CI failure with
+        # enough progress output to identify the last running test binary.
+        run: cargo test --locked --all-targets -- --nocapture
+      - name: Run Windows-supported Rust core and owner-private SQLite ACL checks
+        if: runner.os == 'Windows'
+        timeout-minutes: 8
+        working-directory: apps/remote-control-mcp-worker/agent/native-rust
+        # Exercise real NTFS ACLs, signed localhost WSS with receipt-protected
+        # Windows Job sessions, and verified Owner cleanup on disposable runners.
+        # Installed lifecycle checks run in the separate package workflow.
+        run: >-
+          cargo test --locked --lib
+          --test golden_digest --test golden_identity --test heartbeat_session
+          --test loopback_session --test native_browse --test native_read
+          --test native_read_wss --test reconnect_transport --test windows_private_state
+          --test windows_job --test windows_output --test windows_managed
+          --test windows_managed_wss --test windows_cli --test mcp_client
+          --test session_enrollment --test session_transport_env
+          -- --nocapture
+      - name: Verify receipt isolation and ownership on Windows
+        if: runner.os == 'Windows'
+        timeout-minutes: 3
+        working-directory: apps/remote-control-mcp-worker/agent/native-rust
+        run: cargo test --locked --test native_file_wss receipt_runtime_ -- --nocapture
+      - name: Verify Linux owned-group and Standard CLI cleanup on disposable host
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          node apps/remote-control-mcp-worker/agent/scripts/build-session-supervisor.mjs
+          RCA_NATIVE_SUPERVISOR_BIN="$GITHUB_WORKSPACE/apps/remote-control-mcp-worker/agent/.build/session-supervisor" \
+            cargo test --manifest-path apps/remote-control-mcp-worker/agent/native-rust/Cargo.toml \
+            --locked --test linux_supervisor --test native_process_wss --test native_file_wss --test standard_linux_wss -- --ignored --nocapture
+          RCA_NATIVE_SUPERVISOR_BIN="$GITHUB_WORKSPACE/apps/remote-control-mcp-worker/agent/.build/session-supervisor" \
+            cargo test --manifest-path apps/remote-control-mcp-worker/agent/native-rust/Cargo.toml \
+            --locked --test linux_managed secure_stdin_suppresses_echo_and_preserves_unrelated_output -- --ignored
+          RCA_NATIVE_SUPERVISOR_BIN="$GITHUB_WORKSPACE/apps/remote-control-mcp-worker/agent/.build/session-supervisor" \
+            cargo test --manifest-path apps/remote-control-mcp-worker/agent/native-rust/Cargo.toml \
+            --locked --test native_process protocol_ -- --ignored --nocapture
+      - name: Verify Darwin owned-group and signed managed WSS on disposable host
+        if: runner.os == 'macOS'
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          cc -std=c11 -O2 -Wall -Wextra -Werror -fstack-protector-strong \
+            apps/remote-control-mcp-worker/agent/scripts/darwin-session-supervisor.c \
+            -o "$RUNNER_TEMP/rca-darwin-supervisor"
+          chmod 700 "$RUNNER_TEMP/rca-darwin-supervisor"
+          RCA_DARWIN_SUPERVISOR_BIN="$RUNNER_TEMP/rca-darwin-supervisor" \
+            cargo test --manifest-path apps/remote-control-mcp-worker/agent/native-rust/Cargo.toml \
+            --locked --test darwin_supervisor --test native_process --test native_process_wss --test native_file_wss --test cli_managed -- --ignored --nocapture
