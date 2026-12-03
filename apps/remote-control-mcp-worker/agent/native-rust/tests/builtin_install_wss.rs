@@ -188,6 +188,19 @@ fn installed_mcp_fixture(ubuntu_session: bool) {
             .mode(0o700)
             .create(&profile)
             .unwrap();
+        // A restored, nonempty Profile must carry its actual Chrome version.
+        // Use the disposable runner's installed browser, not a made-up marker.
+        let output = std::process::Command::new("/usr/bin/google-chrome")
+            .arg("--version")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let version = std::str::from_utf8(&output.stdout)
+            .unwrap()
+            .strip_prefix("Google Chrome ")
+            .unwrap()
+            .trim();
+        std::fs::write(profile.join("Last Version"), version).unwrap();
         std::fs::write(profile.join("restored-fixture"), b"from-prior-run").unwrap();
     }
     let server_identity = identity.clone();
