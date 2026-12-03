@@ -5,12 +5,12 @@ import worker from '../src/handler.ts';
 import { getHost, getSshHostCredentials, listHosts } from '../src/hosts.ts';
 import type { D1Database, D1Statement, Env } from '../src/types.ts';
 
-const fixture = JSON.parse(await readFile(new URL('./fixtures/edge-ssh-host-v1.json', import.meta.url), 'utf8')) as {
+const fixture = JSON.parse(await readFile(new URL('./fixtures/edge-ssh-host.json', import.meta.url), 'utf8')) as {
   key: string; accountId: string; hostId: string; encryptedPayload: string;
   secondHostId: string; secondEncryptedPayload: string; changedEncryptedPayload: string;
   host: Record<string, unknown>; source: string;
 };
-const longCatalog = JSON.parse(await readFile(new URL('./fixtures/long-catalog-v1.json', import.meta.url), 'utf8')) as {
+const longCatalog = JSON.parse(await readFile(new URL('./fixtures/long-catalog.json', import.meta.url), 'utf8')) as {
   source: string; key: string; accountId: string;
   rows: Array<{ id: string; account_id: string; encrypted_payload: string; updated_at: number }>;
 };

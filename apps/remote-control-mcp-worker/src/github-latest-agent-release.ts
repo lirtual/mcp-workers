@@ -201,7 +201,7 @@ export function selectLatestAgentRelease(lookup: ReleaseLookup): LatestReleaseDe
 }
 
 /** Cache only a fully validated five-asset snapshot, never GitHub error responses. */
-const RELEASE_CACHE_KEY = new Request("https://rca.lirtual.dpdns.org/__internal/latest-agent-release-v1");
+const RELEASE_CACHE_KEY = new Request("https://rca.lirtual.dpdns.org/__internal/latest-agent-release");
 const RELEASE_CACHE_MAX_AGE_MS = 5 * 60_000;
 type ReleaseCache = Pick<Cache, "match" | "put">;
 
