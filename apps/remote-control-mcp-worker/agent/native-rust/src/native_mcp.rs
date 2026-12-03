@@ -464,8 +464,13 @@ impl McpInstance {
                 }
             }
         }
-        if access.uncertain {
+        // Unknown without a known process identity cannot be safely settled.
+        // A known service can still produce confirmed cleanup later.
+        if access.uncertain && access.service.is_none() {
             return;
+        }
+        if access.uncertain {
+            access.closing = true;
         }
         if !access.closing
             && Instant::now() >= access.deadline
@@ -1642,7 +1647,7 @@ mod tests {
 set -eu
 [[ -n "$OWNER_EMAIL" ]] || exit 1
 umask 077
-printf '%s\n' 'https://synthetic-gate.trycloudflare.com' > "$RUNNER_TEMP/session-tunnel-url"
+printf 'https://%s.trycloudflare.com\n' "${RUNNER_TEMP##*/}" > "$RUNNER_TEMP/session-tunnel-url"
 exec sleep 600
 "#,
             )
@@ -1722,7 +1727,7 @@ exec sleep 600
         assert_eq!(mcp.browser_access(BrowserOpen).0, "busy\n");
         wait(&mut mcp, &mut receipts, "page");
         assert_eq!(mcp.browser_access(BrowserOpen), ("starting\n".into(), true));
-        assert_eq!(mcp.browser_access(BrowserOpen).1, false);
+        assert!(!mcp.browser_access(BrowserOpen).1);
         let list = call("list_pages", json!({}));
         assert_eq!(
             mcp.execute(&mut receipts, "blocked", CALL, &list, &lease, deadline())
@@ -1823,6 +1828,70 @@ exec sleep 600
         }
         assert!(NativeProcessEngine::new(Arc::clone(&sessions)).is_quiescent_for_upgrade());
         println!("Invalid recipient cleanup and restored normal idle close: PASS");
+        if local {
+            std::fs::write(&owner, "ci@example.com").unwrap();
+            mcp.execute(&mut receipts, "restart", START, &start, &lease, deadline())
+                .unwrap();
+            wait(&mut mcp, &mut receipts, "restart");
+            let next_id = mcp.instances[0].active.as_ref().unwrap().instance.clone();
+            assert_ne!(id, next_id);
+            let next_page = json!({"mcp_id":CHROME_DEVTOOLS.id,"instance_id":next_id,
+                "name":"new_page","arguments":{"url":"data:text/html,<title>RCA1119-revoke</title>"}});
+            mcp.execute(
+                &mut receipts,
+                "next-page",
+                CALL,
+                &next_page,
+                &lease,
+                deadline(),
+            )
+            .unwrap();
+            wait(&mut mcp, &mut receipts, "next-page");
+            assert_eq!(mcp.browser_access(BrowserOpen).0, "starting\n");
+            let end = deadline();
+            let next_url = loop {
+                mcp.reconcile(&mut receipts).unwrap();
+                let status = mcp.browser_access(BrowserStatus).0;
+                if let Some(value) = status.strip_prefix("ready ") {
+                    break value.trim().to_owned();
+                }
+                assert!(Instant::now() < end, "second ingress readiness");
+                std::thread::sleep(Duration::from_millis(25));
+            };
+            assert_ne!(url, next_url);
+            let access = mcp.instances[0].browser_access.as_mut().unwrap();
+            let old_dir = access.directory.clone();
+            let old_service = access.service.clone().unwrap();
+            access.uncertain = true; // inject a lost/unknown cleanup observation.
+            assert_eq!(mcp.browser_access(BrowserStatus).0, "unknown\n");
+            assert_eq!(
+                mcp.execute(
+                    &mut receipts,
+                    "unknown-blocked",
+                    START,
+                    &start,
+                    &lease,
+                    deadline()
+                )
+                .unwrap()["status"],
+                "unavailable"
+            );
+            builtin_install::disable(&root, device, CHROME_DEVTOOLS.id).unwrap();
+            let end = deadline();
+            while !mcp.is_quiescent() {
+                mcp.reconcile(&mut receipts).unwrap();
+                assert!(Instant::now() < end, "revoke cleanup");
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            assert!(!old_dir.exists());
+            assert!(sessions.get(&old_service).is_some_and(
+                |s| s.cleanup == Some(crate::linux_supervisor::CleanupState::Confirmed)
+            ));
+            assert_eq!(mcp.browser_access(BrowserStatus).0, "closed\n");
+            println!(
+                "New locator, Unknown admission fence, consent revoke and confirmed cleanup: PASS"
+            );
+        }
     }
 
     #[test]

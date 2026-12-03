@@ -607,7 +607,7 @@ fn execute_native_file(
                                     .as_ref()
                                     .is_some_and(|p| p.is_quiescent_excluding(&ids))
                             });
-                    #[cfg(not(target_os = "linux"))]
+                    #[cfg(all(unix, not(target_os = "linux")))]
                     let session_idle = quiescent;
                     let previously_frozen = upgrade_frozen;
                     let answer: String = match request.command {
