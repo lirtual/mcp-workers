@@ -77,6 +77,9 @@ jobs:
             --locked --test linux_managed secure_stdin_suppresses_echo_and_preserves_unrelated_output -- --ignored
           RCA_NATIVE_SUPERVISOR_BIN="$GITHUB_WORKSPACE/apps/remote-control-mcp-worker/agent/.build/session-supervisor" \
             cargo test --manifest-path apps/remote-control-mcp-worker/agent/native-rust/Cargo.toml \
+            --locked --lib manual_ingress_stop_waits_for_normal_drain -- --ignored
+          RCA_NATIVE_SUPERVISOR_BIN="$GITHUB_WORKSPACE/apps/remote-control-mcp-worker/agent/.build/session-supervisor" \
+            cargo test --manifest-path apps/remote-control-mcp-worker/agent/native-rust/Cargo.toml \
             --locked --test native_process protocol_ -- --ignored --nocapture
       - name: Verify Darwin owned-group and signed managed WSS on disposable host
         if: runner.os == 'macOS'

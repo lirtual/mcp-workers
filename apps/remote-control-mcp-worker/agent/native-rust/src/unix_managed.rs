@@ -61,6 +61,10 @@ const MAX_LIFETIME: Duration = Duration::from_secs(60 * 60);
 const SESSION_SERVICE_LIFETIME: Duration = Duration::from_secs(300 * 60);
 const POLL: Duration = Duration::from_millis(50);
 const STOP_GRACE: Duration = Duration::from_millis(500);
+// Fixed Ubuntu manual ingress uses cloudflared with a two-second request
+// drain. Allow normal reaping after that drain; never confirm a killed helper.
+#[cfg(target_os = "linux")]
+const SESSION_SERVICE_STOP_GRACE: Duration = Duration::from_secs(5);
 const DEADLINE_GRACE: Duration = Duration::from_secs(5);
 const INPUT_WRITE_LIMIT: Duration = Duration::from_secs(1);
 
@@ -211,7 +215,12 @@ fn snapshot(id: &str, entry: &Entry) -> SessionSnapshot {
     }
 }
 
-fn supervise(mut supervisor: SupervisorSession, entry: Arc<Entry>, deadline: Instant) {
+fn supervise(
+    mut supervisor: SupervisorSession,
+    entry: Arc<Entry>,
+    deadline: Instant,
+    stop_grace: Duration,
+) {
     let (stopped, expired, outcome): (bool, bool, io::Result<SupervisorExit>) = loop {
         // Reconcile an already-reaped command before applying a later stop or
         // deadline; output-pipe EOF alone is never this evidence.
@@ -221,7 +230,7 @@ fn supervise(mut supervisor: SupervisorSession, entry: Arc<Entry>, deadline: Ins
             Ok(None) => (),
         }
         if entry.stop.load(Ordering::Acquire) {
-            break (true, false, supervisor.terminate_and_wait(STOP_GRACE));
+            break (true, false, supervisor.terminate_and_wait(stop_grace));
         }
         if Instant::now() >= deadline {
             break (false, true, supervisor.terminate_and_wait(DEADLINE_GRACE));
@@ -347,7 +356,7 @@ impl UnixManagedSessions {
     }
 
     pub(crate) fn start_owned(&self, command: &str) -> Result<SessionSnapshot, LaunchError> {
-        self.start_inner(command, None, self.lifetime)
+        self.start_inner(command, None, self.lifetime, STOP_GRACE)
             .map(|(snapshot, _)| snapshot)
     }
 
@@ -358,7 +367,8 @@ impl UnixManagedSessions {
         command: &str,
         deadline: Instant,
     ) -> Result<(SessionSnapshot, ProtocolIo), LaunchError> {
-        let (snapshot, protocol) = self.start_inner(command, Some(deadline), self.lifetime)?;
+        let (snapshot, protocol) =
+            self.start_inner(command, Some(deadline), self.lifetime, STOP_GRACE)?;
         Ok((
             snapshot,
             protocol.expect("protocol start returns its exclusive pipes"),
@@ -371,8 +381,12 @@ impl UnixManagedSessions {
         command: &str,
         deadline: Instant,
     ) -> Result<(SessionSnapshot, ProtocolIo), LaunchError> {
-        let (snapshot, protocol) =
-            self.start_inner(command, Some(deadline), SESSION_SERVICE_LIFETIME)?;
+        let (snapshot, protocol) = self.start_inner(
+            command,
+            Some(deadline),
+            SESSION_SERVICE_LIFETIME,
+            STOP_GRACE,
+        )?;
         Ok((snapshot, protocol.expect("exclusive browser protocol")))
     }
 
@@ -383,8 +397,13 @@ impl UnixManagedSessions {
         &self,
         command: &str,
     ) -> Result<SessionSnapshot, LaunchError> {
-        self.start_inner(command, None, SESSION_SERVICE_LIFETIME)
-            .map(|(snapshot, _)| snapshot)
+        self.start_inner(
+            command,
+            None,
+            SESSION_SERVICE_LIFETIME,
+            SESSION_SERVICE_STOP_GRACE,
+        )
+        .map(|(snapshot, _)| snapshot)
     }
 
     fn start_inner(
@@ -392,6 +411,7 @@ impl UnixManagedSessions {
         command: &str,
         protocol_deadline: Option<Instant>,
         lifetime: Duration,
+        stop_grace: Duration,
     ) -> Result<(SessionSnapshot, Option<ProtocolIo>), LaunchError> {
         if !valid_command_text(command) {
             return Err(io::Error::new(ErrorKind::InvalidInput, "invalid command text").into());
@@ -514,7 +534,7 @@ impl UnixManagedSessions {
         let deadline = spawned_at + lifetime;
         if let Err(error) = thread::Builder::new()
             .name("rca-owned-unix-session".to_owned())
-            .spawn(move || supervise(supervisor, worker, deadline))
+            .spawn(move || supervise(supervisor, worker, deadline, stop_grace))
         {
             // The closure has dropped the supervisor; its cleanup cannot be
             // independently verified, so preserve an Unknown owned entry.
@@ -760,5 +780,51 @@ impl Drop for UnixManagedSessions {
         for entry in registry.entries.values() {
             entry.stop.store(true, Ordering::Release);
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod session_service_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires disposable Linux Runner and native C helper"]
+    fn manual_ingress_stop_waits_for_normal_drain() {
+        let helper = std::env::var("RCA_NATIVE_SUPERVISOR_BIN")
+            .expect("independently built native supervisor required");
+        let sessions = UnixManagedSessions::new(
+            Path::new(&helper),
+            Path::new("/bin/sh"),
+            Duration::from_secs(30),
+        )
+        .unwrap();
+        // Simulate an ingress with an accepted request that settles after TERM.
+        // Signal handler is installed before the readiness line is observable.
+        let command = r#"exec /usr/bin/python3 -u -c 'import signal,sys,time; signal.signal(signal.SIGTERM,lambda *_:(time.sleep(1.5),sys.exit(0))); print("ready",flush=True); time.sleep(60)'"#;
+        let service = sessions.start_session_service(command).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let output = sessions
+                .read_output(&service.session_id, 0, 256)
+                .unwrap()
+                .unwrap();
+            if output.page.output.contains("ready") {
+                break;
+            }
+            assert!(Instant::now() < deadline, "service never became ready");
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(sessions.request_stop(&service.session_id));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let ended = loop {
+            let state = sessions.get(&service.session_id).unwrap();
+            if state.state != SessionState::Running {
+                break state;
+            }
+            assert!(Instant::now() < deadline, "service stop did not settle");
+            thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(ended.cleanup, Some(CleanupState::Confirmed));
+        assert_eq!(ended.state, SessionState::Completed);
     }
 }
