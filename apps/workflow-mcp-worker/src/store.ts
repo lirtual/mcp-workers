@@ -8,7 +8,7 @@ import {cancelAwaitedChild} from './child-cancel.ts';
 import {ACTIVE_CAPACITY_UNITS_SQL,capacityAdmissionPredicate} from './child-capacity.ts';
 import { PRODUCTION_PORTAL_ENDPOINT } from './mcp-public-fetch.ts';
 import {reconcilePersistedGitHubActionAttempt} from './github-action-attempt-reconcile.ts';
-import {releaseVerifiedSessionSlot,releaseNeverDispatchedSessionSlot} from './github-action-session.ts';
+import {releaseVerifiedSessionSlot,releaseNeverDispatchedSessionSlot,sessionSingletonScope} from './github-action-session.ts';
 import { discoverGitHubActions } from './github-action-discovery.ts';
 import { verifyActionDispatchRef } from './github-action-dispatch-ref.ts';
 import {containsDynamicForeachTaskInputs,validateForeachTaskInputTemplate,isSessionDurationInputRef,isChromeProfileInputRef,isChromeProfileMode,CHROME_ACTION_PATH} from './github-action-inputs.ts';
@@ -183,6 +183,7 @@ export class WorkflowService {
     return {workflows:out.results.map(r=>({workflow_id:r.id,name:r.name,draft_revision:r.draft_revision,published_version_id:r.active_version_id,state:r.state})),
       active_sessions:held.results.map(x=>({slot:x.slot,run_id:x.run_id,
         step_id:x.step_id,session_mode:x.fixed_key?'fixed':'temporary',
+        singleton_scope:sessionSingletonScope(x.fixed_key),
         recorded_state:x.state,recorded_at:x.updated_at,
         attempt_state:x.attempt_state,physical_health:'unverified' as const}))};
   }
@@ -1325,6 +1326,7 @@ throw new StateError('reserved_idempotency_key');
       WHERE s.run_id=? ORDER BY s.step_id`).bind(run_id)
       .all<{step_id:string;state:string;session_url:string|null;fixed_key:string|null;updated_at:number;candidate_run_id:number|null;candidate_run_attempt:number|null;attempt_state:string|null}>()).results
       .map(record=>({step_id:record.step_id,session_mode:record.fixed_key?'fixed':'temporary',
+        singleton_scope:sessionSingletonScope(record.fixed_key),
         recorded_state:record.state,
         recorded_at:record.updated_at,
         session_url:record.state==='ready'?record.session_url:null,
