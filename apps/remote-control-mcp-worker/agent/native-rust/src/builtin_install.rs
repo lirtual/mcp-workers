@@ -674,6 +674,8 @@ enum ChildHome {
     // Windows Chrome must resolve its genuine OS known folders to prove
     // the explicit browser data directory is not the default profile.
     BrowserPrivate,
+    #[cfg(target_os = "linux")]
+    BrowserDisplay,
 }
 fn command(
     executable: &Path,
@@ -690,9 +692,17 @@ fn command(
         // Do not pass inherited Agent credentials, NODE_OPTIONS or npm config.
         let home = text(home)?;
         let work = text(work)?;
+        #[cfg(target_os = "linux")]
+        let display = if matches!(home_policy, ChildHome::BrowserDisplay) {
+            " DISPLAY=:71"
+        } else {
+            ""
+        };
+        #[cfg(not(target_os = "linux"))]
+        let display = "";
         let _ = home_policy;
         Ok(format!(
-            "cd {} && exec /usr/bin/env -i PATH={} HOME={} TMPDIR=/tmp CI=1 LANG=C.UTF-8 {} {}",
+            "cd {} && exec /usr/bin/env -i PATH={} HOME={} TMPDIR=/tmp CI=1 LANG=C.UTF-8{display} {} {}",
             quote(work),
             quote(&path),
             quote(home),
@@ -755,6 +765,15 @@ fn run(
     check: &impl Fn() -> bool,
     kind: InstallError,
 ) -> Result<String> {
+    run_with_limit(sessions, cmd, check, kind, INSTALL_LIMIT)
+}
+fn run_with_limit(
+    sessions: &ManagedSessions,
+    cmd: &str,
+    check: &impl Fn() -> bool,
+    kind: InstallError,
+    limit: Duration,
+) -> Result<String> {
     active(check)?;
     let phase = match &kind {
         InstallError::Package => "npm installation",
@@ -766,7 +785,7 @@ fn run(
         .start_owned(cmd)
         .map_err(|e| launch_error(e, kind))?;
     let id = &start.session_id;
-    let deadline = Instant::now() + INSTALL_LIMIT;
+    let deadline = Instant::now() + limit;
     loop {
         if !check() || Instant::now() >= deadline {
             sessions.request_stop(id);
@@ -1494,14 +1513,47 @@ fn launch(dir: &Path, config: Config, slot: &Slot, probe: bool) -> Result<String
     if !probe && !visible_window_station() {
         args.push("--headless".into());
     }
+    let home_policy = browser_home_policy(config, probe, &mut args);
     let home = browser_launch_args(dir, config, probe, probe_home, &mut args)?;
-    command(
-        &slot.runtime.node,
-        &args,
-        &home,
-        &base,
-        ChildHome::BrowserPrivate,
-    )
+    command(&slot.runtime.node, &args, &home, &base, home_policy)
+}
+fn browser_home_policy(config: Config, probe: bool, args: &mut Vec<String>) -> ChildHome {
+    #[cfg(target_os = "linux")]
+    if !probe && config.session_browser_root.is_some() {
+        args.retain(|arg| arg != "--headless");
+        return ChildHome::BrowserDisplay;
+    }
+    let _ = (config, probe, args);
+    ChildHome::BrowserPrivate
+}
+
+// The fixed Ubuntu workflow stages these two reviewed scripts locally before
+// registration. Ordinary devices and isolated package probes never invoke them.
+#[cfg(target_os = "linux")]
+fn prepare_session_display(
+    identity_parent: &Path,
+    sessions: &ManagedSessions,
+    check: &impl Fn() -> bool,
+) -> Result<()> {
+    let tools = identity_parent.join("browser-gui-tools");
+    private_path(&tools, true)?;
+    let script = tools.join("ubuntu_browser_gui.py");
+    private_path(&script, false)?;
+    private_path(&tools.join("start-chrome.sh"), false)?;
+    let temp = identity_parent.parent().ok_or(InstallError::State)?;
+    let cmd = format!(
+        "exec /usr/bin/env -i PATH=/usr/bin:/bin RUNNER_TEMP={} /usr/bin/python3 {} start",
+        quote(text(temp)?),
+        quote(text(&script)?)
+    );
+    run_with_limit(
+        sessions,
+        &cmd,
+        check,
+        InstallError::RuntimeStage("Ubuntu browser display preparation"),
+        Duration::from_secs(300),
+    )?;
+    active(check)
 }
 fn browser_launch_args(
     dir: &Path,
@@ -2054,6 +2106,10 @@ pub(crate) fn prepare_selected(
     let shared = identity_parent.join("builtin-mcp");
     let _lock = installation_lock(&shared)?;
     clean_node_stages(&shared, &check)?;
+    #[cfg(target_os = "linux")]
+    if config.session_browser_root.is_some() {
+        prepare_session_display(identity_parent, sessions, &check)?;
+    }
     let dir = package_dir(identity_parent, config.builtin);
     if let Some((_, rejected_slot)) = rollback {
         let record = read_installed(&dir)?.ok_or(InstallError::State)?;
@@ -2329,6 +2385,27 @@ mod tests {
         assert_eq!(fs::read_to_string(&sentinel).unwrap(), "preserve");
         fs::remove_file(executable).unwrap();
         assert!(browser_launch_args(&root, config, false, probe_home, &mut vec![]).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_fixed_session_live_launch_uses_display() {
+        let root = Path::new("/tmp/session-browser");
+        let mut config = CHROME;
+        for (fixed, probe, expected) in [
+            (false, false, false),
+            (true, true, false),
+            (true, false, true),
+        ] {
+            config.session_browser_root = fixed.then_some(root);
+            let mut args = vec!["--headless".into(), "--categoryPwa".into()];
+            let policy = browser_home_policy(config, probe, &mut args);
+            let cmd = command(Path::new("/usr/bin/node"), &args, root, root, policy).unwrap();
+            assert_eq!(cmd.contains(" DISPLAY=:71"), expected);
+            assert_eq!(args.iter().any(|arg| arg == "--headless"), !expected);
+            assert!(args.iter().any(|arg| arg == "--categoryPwa"));
+            assert!(cmd.contains("/usr/bin/env -i"));
+        }
     }
 
     #[cfg(windows)]
@@ -2721,6 +2798,134 @@ mod tests {
             sessions.get(&session_id).unwrap().state,
             SessionState::Completed | SessionState::Failed
         ));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires disposable Linux runner, reviewed GUI helper, Docker, official npm and Chrome"]
+    fn real_fixed_ubuntu_display_launch() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Command;
+        ordinary_account().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = fs::canonicalize(temp.path()).unwrap();
+        let root = runtime.join("session-rca");
+        private_directory(&root).unwrap();
+        let tools = root.join("browser-gui-tools");
+        private_directory(&tools).unwrap();
+        let source = PathBuf::from(std::env::var("RCA_GUI_HELPER_DIR").unwrap());
+        for name in ["ubuntu_browser_gui.py", "start-chrome.sh"] {
+            let target = tools.join(name);
+            fs::copy(source.join(name), &target).unwrap();
+            fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let helper = tools.join("ubuntu_browser_gui.py");
+        // Only this fixture's owned display is stopped, even after a test panic.
+        struct Cleanup(PathBuf, PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let result = Command::new("/usr/bin/python3")
+                    .arg(&self.0)
+                    .arg("stop")
+                    .env_clear()
+                    .env("PATH", "/usr/bin:/bin")
+                    .env("RUNNER_TEMP", &self.1)
+                    .status();
+                assert!(result.is_ok_and(|status| status.success()));
+            }
+        }
+        let _cleanup = Cleanup(helper, runtime);
+        let sessions = sessions();
+        enable(&root, DEVICE, CHROME_DEVTOOLS.id).unwrap();
+        let selection = LaunchSelection::for_session(CHROME_DEVTOOLS.id, &root).unwrap();
+        let prepared = prepare_selected(
+            &root,
+            DEVICE,
+            CHROME_DEVTOOLS.id,
+            &selection,
+            None,
+            &sessions,
+            || true,
+        )
+        .unwrap();
+        let dir = package_dir(&root, CHROME_DEVTOOLS);
+        let record = read_installed(&dir).unwrap().unwrap();
+        let mut config = selection.config(CHROME_DEVTOOLS.id).unwrap();
+        config.session_browser_root = None;
+        let headless = launch(&dir, config, &record.current, false).unwrap();
+        let (started, io) = sessions
+            .start_protocol(&headless, Instant::now() + PROBE_LIMIT)
+            .unwrap();
+        let mut client =
+            Client::connect(CHROME_DEVTOOLS, BufReader::new(io.reader), io.writer).unwrap();
+        let mut baseline = client.list_tools().unwrap();
+        baseline.sort_by_key(|tool| tool["name"].as_str().unwrap().to_owned());
+        drop(client);
+        sessions.request_stop(&started.session_id);
+        settled(
+            &sessions,
+            &started.session_id,
+            Instant::now() + Duration::from_secs(7),
+        )
+        .unwrap();
+        let (started, io) = sessions
+            .start_protocol(&prepared.command, Instant::now() + PROBE_LIMIT)
+            .unwrap();
+        let mut client =
+            Client::connect(CHROME_DEVTOOLS, BufReader::new(io.reader), io.writer).unwrap();
+        let mut actual = client.list_tools().unwrap();
+        actual.sort_by_key(|tool| tool["name"].as_str().unwrap().to_owned());
+        assert_eq!(actual, baseline, "GUI launch changes upstream tool catalog");
+        let reply = client
+            .call_tool(
+                "new_page",
+                json!({"url":"data:text/html,<title>RCA1119-official-MCP</title>"}),
+            )
+            .unwrap();
+        assert_ne!(reply["isError"], true);
+        let page = client.call_tool("list_pages", json!({})).unwrap();
+        assert_ne!(page["isError"], true);
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let result = Command::new("docker")
+                .args([
+                    "exec",
+                    "session-ubuntu-browser-gui",
+                    "xwininfo",
+                    "-root",
+                    "-tree",
+                ])
+                .output()
+                .unwrap();
+            if result.status.success()
+                && String::from_utf8_lossy(&result.stdout).contains("RCA1119-official-MCP")
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "official MCP's host browser not visible"
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let profile = selection.session_profile().unwrap();
+        let browser = crate::session_browser::Browser::connect_target(
+            &profile,
+            sessions.protocol_supervisor(&started.session_id).unwrap(),
+        )
+        .unwrap();
+        assert!(browser.close(), "normal Chrome close");
+        drop(client);
+        sessions.request_stop(&started.session_id);
+        settled(
+            &sessions,
+            &started.session_id,
+            Instant::now() + Duration::from_secs(7),
+        )
+        .unwrap();
+        assert!(browser.closed(), "Chrome process and lock released");
+        crate::session_browser::mark_closed(&profile).unwrap();
+        println!("Official MCP {}: same full catalog ({} tools), visible host Chrome and verified clean close", prepared.version, actual.len());
     }
 
     #[cfg(target_os = "linux")]
