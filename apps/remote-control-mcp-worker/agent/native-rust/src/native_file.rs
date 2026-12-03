@@ -400,6 +400,10 @@ fn execute_native_file(
         ),
         _ => None,
     };
+    #[cfg(target_os = "linux")]
+    if let (Some(mcp), Some(control)) = (mcp.as_mut(), local_control.as_ref()) {
+        mcp.bind_session_connection(Arc::clone(&control.connected));
+    }
     #[cfg(any(unix, windows))]
     let mut upgrade_frozen = false;
     #[cfg(target_os = "linux")]

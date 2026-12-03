@@ -1512,6 +1512,56 @@ fn launch(dir: &Path, config: Config, slot: &Slot, probe: bool) -> Result<String
         ChildHome::BrowserPrivate,
     )
 }
+/// A previous manual service may outlive the MCP instance or the RCA
+/// process. Its private resource paths are a recovery fence, not a receipt.
+#[cfg(target_os = "linux")]
+pub(crate) fn session_access_pending(identity_parent: &Path) -> bool {
+    match fs::symlink_metadata(identity_parent.join("browser-gui")) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        _ => return true,
+    }
+    fs::read_dir(identity_parent).map_or(true, |entries| {
+        entries.into_iter().any(|entry| {
+            entry.map_or(true, |entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("browser-access-")
+            })
+        })
+    })
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn session_close_access(
+    identity_parent: &Path,
+    sessions: &ManagedSessions,
+    recover: bool,
+) -> Result<()> {
+    let tools = identity_parent.join("browser-gui-tools");
+    private_path(&tools, true)?;
+    let script = tools.join("ubuntu_browser_gui.py");
+    private_path(&script, false)?;
+    let temp = identity_parent.parent().ok_or(InstallError::State)?;
+    let cmd = format!(
+        "exec /usr/bin/env -i PATH=/usr/bin:/bin RUNNER_TEMP={} /usr/bin/python3 {} {}",
+        quote(text(temp)?),
+        quote(text(&script)?),
+        if recover { "recover" } else { "close" }
+    );
+    let result = run_with_limit(
+        sessions,
+        &cmd,
+        &|| true,
+        InstallError::RuntimeStage("Ubuntu manual browser normal close"),
+        Duration::from_secs(35),
+    )?;
+    if serde_json::from_str::<Value>(result.trim()).ok() != Some(json!({"state":"absent"})) {
+        return Err(InstallError::State);
+    }
+    Ok(())
+}
+
 /// Unique private working directory per ingress. No previous URL can be
 /// returned by a new access attempt, including after a failed launch.
 #[cfg(target_os = "linux")]
@@ -1600,6 +1650,15 @@ fn browser_launch_args(
         private_directory(&profile)?;
         #[cfg(target_os = "linux")]
         if config.session_browser_root.is_some() {
+            let identity = dir.parent().ok_or(InstallError::State)?;
+            if session_access_pending(identity)
+                || !matches!(fs::symlink_metadata(profile.join("SingletonLock")),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound)
+            {
+                return Err(InstallError::ManagedBrowser(
+                    "manual browser ownership unresolved",
+                ));
+            }
             if !config.browser.is_some_and(|browser| {
                 crate::session_browser::compatible_profile(&profile, &browser.executable)
             }) {
