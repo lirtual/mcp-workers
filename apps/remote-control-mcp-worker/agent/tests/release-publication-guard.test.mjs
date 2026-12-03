@@ -83,7 +83,26 @@ function candidateJobs(manual = true) {
       'Native Windows package and lifecycle / x64'].map(n => pkg+n),
     ...(manual ? [] : ['Required checks gate']),
   ];
-  return {total_count:names.length,jobs:names.map(name=>({name,run_id:123,run_attempt:1,status:'completed',conclusion:'success'}))};
+  return {total_count:names.length,jobs:names.map(name=>{
+    const requiredSteps = name.includes('Real systemd Linux upgrade / ') ? [
+      'Verify actual Node-free Linux archive without development tools',
+      'Kill installer after candidate activation and verify real systemd recovery',
+      'Verify and retain lifecycle-tested Linux archive',
+      'Save reviewed native candidate for manual Release promotion',
+    ] : name.includes('Native macOS package / ') ? [
+      'Build, inspect and verify macOS package lifecycle',
+      'Save unpublished macOS candidate for owner-native E2E',
+    ] : name.includes('Native Windows package and lifecycle / ') ? [
+      'Build native Windows Rust archive (never publish)',
+      'Register and remove user-logon task with synthetic identity (no cloud calls)',
+      'Uninstall inactive native version without deleting identity or logs',
+      'Public Windows install.ps1 offline first-install and repeat fail closed without TTY',
+      'Verify and retain lifecycle-tested Windows archive',
+      'Save unpublished Windows candidate for independent review',
+    ] : [];
+    return {name,run_id:123,run_attempt:1,status:'completed',conclusion:'success',
+      steps:requiredSteps.map(name=>({name,status:'completed',conclusion:'success'}))};
+  })};
 }
 
 function reviewed() {
@@ -399,5 +418,32 @@ test('manual candidate requires current successful same-run core and package rec
   ]) {
     const x=reviewed(); mutate(x);
     assert.throws(()=>reviewAgentPublication(x), /incomplete candidate validation receipt/);
+  }
+});
+
+
+test('successful package jobs with missing or skipped lifecycle steps cannot promote', () => {
+  for (const manual of [true,false]) {
+    for (const job of candidateJobs(manual).jobs.filter(j=>j.steps.length)) {
+      for (const step of job.steps) {
+        for (const bad of ['missing','skipped','failure','cancelled','in_progress','duplicate']) {
+          const x=reviewed();
+          if (!manual) {
+            x.candidateRun.event='push'; x.candidateRun.path='.github/workflows/ci.yml';
+            x.candidateJobs=candidateJobs(false);
+            x.currentLatest={tag_name:'v0.2.0',draft:false,prerelease:false,immutable:true};
+            x.releaseTag=nextCandidateTag(x.currentLatest);
+            x.candidates=x.candidates.map(c=>({...c,artifact:c.artifact.replace(TAG,x.releaseTag),name:c.name.replace(TAG,x.releaseTag),bundle:{...c.bundle,version:x.releaseTag}}));
+          }
+          const target=x.candidateJobs.jobs.find(j=>j.name===job.name);
+          const entry=target.steps.find(s=>s.name===step.name);
+          if (bad==='missing') target.steps=target.steps.filter(s=>s!==entry);
+          else if (bad==='duplicate') target.steps.push({...entry});
+          else if (bad==='in_progress') entry.status=bad;
+          else entry.conclusion=bad;
+          assert.throws(()=>reviewAgentPublication(x), /incomplete candidate validation receipt/, job.name+' / '+step.name+' / '+bad);
+        }
+      }
+    }
   }
 });
