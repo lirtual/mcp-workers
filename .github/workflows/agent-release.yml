@@ -76,7 +76,7 @@ jobs:
             immutable='{"enabled":false,"pendingProbe":true}'
           fi
           run="$(gh api "repos/$GH_REPO/actions/runs/$CANDIDATE_RUN_ID")"
-          jobs="$(gh api "repos/$GH_REPO/actions/runs/$CANDIDATE_RUN_ID/jobs?filter=latest&per_page=100" --jq '{total_count,jobs:[.jobs[]|{name,run_id,run_attempt,status,conclusion}]}')"
+          jobs="$(gh api "repos/$GH_REPO/actions/runs/$CANDIDATE_RUN_ID/jobs?filter=latest&per_page=100" --jq '{total_count,jobs:[.jobs[]|{name,run_id,run_attempt,status,conclusion,steps:[.steps[]|{name,status,conclusion}]}]}')"
           current_latest=null
           if [[ "$(jq -r .event <<<"$run")" == push ]]; then
             current_latest="$(gh api "repos/$GH_REPO/releases/latest")"

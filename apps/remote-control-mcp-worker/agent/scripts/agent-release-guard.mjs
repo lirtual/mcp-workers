@@ -105,6 +105,30 @@ function requireCandidateChecks(run, receipt, manual) {
     if (matches.length !== 1 || matches[0].run_id !== run.id
         || matches[0].run_attempt !== run.run_attempt || matches[0].status !== 'completed'
         || matches[0].conclusion !== 'success') fail('incomplete candidate validation receipt: ' + name);
+    // Job success alone cannot establish that a conditional lifecycle step ran.
+    const steps = name.startsWith(packagePrefix + 'Real systemd Linux upgrade / ') ? [
+      'Verify actual Node-free Linux archive without development tools',
+      'Kill installer after candidate activation and verify real systemd recovery',
+      'Verify and retain lifecycle-tested Linux archive',
+      'Save reviewed native candidate for manual Release promotion',
+    ] : name.startsWith(packagePrefix + 'Native macOS package / ') ? [
+      'Build, inspect and verify macOS package lifecycle',
+      'Save unpublished macOS candidate for owner-native E2E',
+    ] : name === packagePrefix + 'Native Windows package and lifecycle / x64' ? [
+      'Build native Windows Rust archive (never publish)',
+      'Register and remove user-logon task with synthetic identity (no cloud calls)',
+      'Uninstall inactive native version without deleting identity or logs',
+      'Public Windows install.ps1 offline first-install and repeat fail closed without TTY',
+      'Verify and retain lifecycle-tested Windows archive',
+      'Save unpublished Windows candidate for independent review',
+    ] : [];
+    for (const step of steps) {
+      const observed = Array.isArray(matches[0].steps)
+        ? matches[0].steps.filter(item => item.name === step) : [];
+      if (observed.length !== 1 || observed[0].status !== 'completed'
+          || observed[0].conclusion !== 'success')
+        fail('incomplete candidate validation receipt: ' + name + ' / ' + step);
+    }
   }
 }
 

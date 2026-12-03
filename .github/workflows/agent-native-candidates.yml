@@ -1,7 +1,7 @@
 name: Native Agent candidates
 
 # Unpublished five-platform packages only. Publication is agent-release.yml.
-# PR CI validates without uploading; main CI and manual main retain reviewed candidates.
+# Main CI and manual main retain the exact lifecycle-tested candidates.
 on:
   workflow_call:
     inputs:
@@ -22,8 +22,8 @@ permissions:
 env:
   RCA_CANDIDATE_TAG: ${{ inputs.candidate_tag }}
   RCA_SAVE_CANDIDATE: ${{ github.ref == 'refs/heads/main' && ((github.event_name == 'push' && github.workflow_ref == 'lirtual/mcp-workers/.github/workflows/ci.yml@refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.workflow_ref == 'lirtual/mcp-workers/.github/workflows/agent-native-candidates.yml@refs/heads/main')) }}
-  # Preserve the manual fallback's historical lifecycle fixture. Main validates the actual planned tag.
-  RCA_TEST_TARGET_VERSION: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.candidate_tag || 'v0.1.61' }}
+  # Both entry points exercise the intended candidate version.
+  RCA_TEST_TARGET_VERSION: ${{ inputs.candidate_tag }}
 
 jobs:
   manual-core-checks:
@@ -180,6 +180,7 @@ jobs:
             exit 1
           fi
           chmod 0644 "$pure" "$RCA_TEST_TEMP/remote-control-agent-${RCA_TEST_BASELINE_VERSION}-$RCA_TEST_TARGET.tar.gz"
+          sha256sum "$pure" > "$RCA_TEST_TEMP/lifecycle-archive.sha256"
       - name: Verify actual Node-free Linux archive without development tools
         shell: bash
         run: |
@@ -267,7 +268,7 @@ jobs:
             RCA_TEST_BASELINE_VERSION="$RCA_TEST_BASELINE_VERSION" RCA_TEST_TARGET_VERSION="$RCA_TEST_TARGET_VERSION" \
             "$(node -p 'process.execPath')" --experimental-strip-types \
             "$source_dir/tests/linux-systemd-upgrade-recovery.integration.mjs"
-      - name: Assemble unpublished Linux Node-free artifact
+      - name: Verify and retain lifecycle-tested Linux archive
         if: env.RCA_SAVE_CANDIDATE == 'true'
         shell: bash
         run: |
@@ -277,22 +278,9 @@ jobs:
           output="$RUNNER_TEMP/native-review"
           asset="remote-control-agent-$version-$RCA_TEST_TARGET.tar.gz"
           mkdir -p "$output"
-          if [[ "$version" == "$RCA_TEST_TARGET_VERSION" ]]; then
-            cp -- "$RCA_TEST_TEMP/package/$asset" "$output/$asset"
-          else
-            supervisor="$RCA_TEST_TEMP/build/session-supervisor"
-            rust_agent="$RCA_TEST_TEMP/build/rca-standard-linux-candidate"
-            session_args=()
-            if [[ "$RCA_TEST_TARGET" == linux-x64-glibc ]]; then
-              session_bin="$RCA_TEST_TEMP/build/rca-session-linux-candidate"
-              session_args=(--rust-session-bin "$session_bin" --rust-session-sha256 "$(sha256sum "$session_bin" | cut -d' ' -f1)")
-            fi
-            node apps/remote-control-mcp-worker/agent/scripts/build-agent-release.mjs \
-              --version "$version" --target "$RCA_TEST_TARGET" \
-              --native "$supervisor" --native-sha256 "$(sha256sum "$supervisor" | cut -d' ' -f1)" \
-              --rust-agent-bin "$rust_agent" --rust-agent-sha256 "$(sha256sum "$rust_agent" | cut -d' ' -f1)" \
-              --artifact-profile rust-native-only-v1 "${session_args[@]}" --out "$output"
-          fi
+          sha256sum -c "$RCA_TEST_TEMP/lifecycle-archive.sha256"
+          cp -- "$RCA_TEST_TEMP/package/$asset" "$output/$asset"
+          test "$(sha256sum "$output/$asset" | cut -d' ' -f1)" = "$(cut -d' ' -f1 "$RCA_TEST_TEMP/lifecycle-archive.sha256")"
           python3 -B -c 'import importlib.util,sys; s=importlib.util.spec_from_file_location("b",sys.argv[1]); b=importlib.util.module_from_spec(s); s.loader.exec_module(b); b.inspect_archive(sys.argv[2],sys.argv[3],sys.argv[4])' \
             apps/remote-control-mcp-worker/agent/scripts/bootstrap-v2.py "$output/$asset" "$version" "$RCA_TEST_TARGET"
           node --input-type=module -e 'import {readFileSync} from "node:fs"; import {inspectTarGzip} from "./apps/remote-control-mcp-worker/agent/scripts/verify-agent-release.mjs"; inspectTarGzip(readFileSync(process.argv[1]),{tag:process.argv[2],target:process.argv[3]});' \
@@ -357,7 +345,7 @@ jobs:
           test "$(sw_vers -productVersion | cut -d. -f1)" -ge 15
           pnpm --filter remote-control-agent typecheck
 
-      - name: Build, inspect and exercise macOS package
+      - name: Build, inspect and verify macOS package lifecycle
         shell: bash
         run: |
           set -euo pipefail
@@ -456,28 +444,27 @@ jobs:
                   os.close(slave)
           PYMENU
           test -z "$(ls -A "$cli_home")"
-          # The regular CI tag is newer than the synthetic v0.1.59 baseline.
-          # Manual candidate tags remain governed by their existing release contract.
-          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then
-            # Native-only local upgrade/recovery, disposable stopped state.
-            native_old_out="$temp_dir/baseline"
-            node "$source_root/scripts/build-agent-release.mjs" \
-              --version v0.1.59 --target "$target" \
-              --artifact-profile rust-native-only-v1 \
-              --native "$supervisor" --native-sha256 "$(shasum -a 256 "$supervisor" | cut -d' ' -f1)" \
-              --rust-agent-bin "$rust_agent" \
-              --rust-agent-sha256 "$(shasum -a 256 "$rust_agent" | cut -d' ' -f1)" \
-              --out "$native_old_out"
-            RCA_MACOS_NATIVE_BASELINE_ARCHIVE="$native_old_out/remote-control-agent-v0.1.59-$target.tar.gz" \
-              RCA_MACOS_NATIVE_CANDIDATE_ROOT="$unpacked" \
-              RCA_MACOS_NATIVE_CANDIDATE_ARCHIVE="$archive" \
-              node --test "$source_root/tests/macos-native-local-lifecycle.integration.mjs"
-          fi
+          lifecycle_digest="$(shasum -a 256 "$archive" | cut -d' ' -f1)"
+          # Native-only local upgrade/recovery, disposable stopped state.
+          native_old_out="$temp_dir/baseline"
+          node "$source_root/scripts/build-agent-release.mjs" \
+            --version v0.1.59 --target "$target" \
+            --artifact-profile rust-native-only-v1 \
+            --native "$supervisor" --native-sha256 "$(shasum -a 256 "$supervisor" | cut -d' ' -f1)" \
+            --rust-agent-bin "$rust_agent" \
+            --rust-agent-sha256 "$(shasum -a 256 "$rust_agent" | cut -d' ' -f1)" \
+            --out "$native_old_out"
+          RCA_MACOS_NATIVE_BASELINE_ARCHIVE="$native_old_out/remote-control-agent-v0.1.59-$target.tar.gz" \
+            RCA_MACOS_NATIVE_CANDIDATE_ROOT="$unpacked" \
+            RCA_MACOS_NATIVE_CANDIDATE_ARCHIVE="$archive" \
+            node --test "$source_root/tests/macos-native-local-lifecycle.integration.mjs"
+          test "$(shasum -a 256 "$archive" | cut -d' ' -f1)" = "$lifecycle_digest"
           echo "Verified unpublished package from $(git rev-parse HEAD), unpublished SHA:"
           shasum -a 256 "$archive"
           if [[ "$RCA_SAVE_CANDIDATE" == true ]]; then
             mkdir -p "release-candidate/$target"
             cp -- "$archive" "release-candidate/$target/"
+            test "$(shasum -a 256 "release-candidate/$target/$asset" | cut -d' ' -f1)" = "$lifecycle_digest"
             (
               cd "release-candidate/$target"
               shasum -a 256 "$asset" > SHA256SUMS.txt
@@ -656,7 +643,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           # Build a real, unpublished Windows Rust executable on the native
           # Runner and package it through the same strict Windows candidate
-          # builder. Main uses the intended candidate version.
+          # builder. Both entry points use the intended candidate version.
           rustup toolchain install 1.100.0 --profile minimal
           if ($LASTEXITCODE -ne 0) { throw 'Pinned Rust toolchain install failed' }
           $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'windows-rust-cargo-target'
@@ -675,7 +662,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Installer archive preflight contract failed' }
           $nativeVerifier = 'apps/remote-control-mcp-worker/agent/scripts/verify-windows-native.ps1'
           & $nativeVerifier -Root $nativeStage -Version $nativeTag
-          # Run the stable Owner CLI integration in every PR/main candidate
+          # Run the stable Owner CLI integration in every Standard candidate
           # build, reusing the package already assembled above.
           & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File apps/remote-control-mcp-worker/agent/tests/windows-owner-cli.integration.ps1 -PackageRoot $nativeStage
           if ($LASTEXITCODE -ne 0) { throw 'Windows owner CLI integration acceptance failed' }
@@ -691,6 +678,7 @@ jobs:
           }
           $nativeArchive = Join-Path $env:RUNNER_TEMP 'upgrade-package.zip'
           Compress-Archive -Path (Join-Path $nativeStage '*') -DestinationPath $nativeArchive -CompressionLevel Optimal
+          [IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP 'lifecycle-archive.sha256'),(Get-FileHash -LiteralPath $nativeArchive -Algorithm SHA256).Hash.ToLowerInvariant())
           $nativeReopened = Join-Path $env:RUNNER_TEMP 'windows-upgrade-reopened'
           Expand-Archive -LiteralPath $nativeArchive -DestinationPath $nativeReopened -ErrorAction Stop
           & $nativeVerifier -Root $nativeReopened -Version $nativeTag
@@ -1132,7 +1120,7 @@ jobs:
               }
             }
           }
-      - name: Assemble verifiable Windows release candidate (never publish)
+      - name: Verify and retain lifecycle-tested Windows archive
         if: env.RCA_SAVE_CANDIDATE == 'true'
         shell: pwsh
         run: |
@@ -1148,26 +1136,14 @@ jobs:
           function Confirm-ReviewedArchive([string]$directory) {
             & 'apps/remote-control-mcp-worker/agent/scripts/verify-windows-native.ps1' -Root $directory -Version $tag
           }
-          if ($tag -ceq $env:RCA_TEST_TARGET_VERSION) {
-            Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'upgrade-package.zip') -Destination $zip
-          } else {
-            $output = Join-Path $env:RUNNER_TEMP 'reviewed-windows-package'
-            $rustBin = Join-Path $env:RUNNER_TEMP 'windows-rust-cargo-target/release/rca-standard-windows-candidate.exe'
-            $sessionBin = Join-Path $env:RUNNER_TEMP 'windows-rust-cargo-target/release/rca-session-windows-candidate.exe'
-            $rustArgs = @('--rust-agent-bin',$rustBin,'--rust-agent-sha256',(Get-FileHash -LiteralPath $rustBin -Algorithm SHA256).Hash.ToLowerInvariant(),'--artifact-profile','rust-native-only-v1','--rust-session-bin',$sessionBin,'--rust-session-sha256',(Get-FileHash -LiteralPath $sessionBin -Algorithm SHA256).Hash.ToLowerInvariant())
-            node apps/remote-control-mcp-worker/agent/scripts/build-windows-release.mjs --version $tag `
-              --background-bin (Join-Path $env:RUNNER_TEMP 'rca-background.exe') `
-              --out $output @rustArgs
-            if ($LASTEXITCODE -ne 0) { throw 'Windows candidate build refused' }
-            $stage = Join-Path $output "remote-control-agent-$tag-windows-x64"
-            Confirm-ReviewedArchive $stage
-            & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File apps/remote-control-mcp-worker/agent/tests/windows-owner-cli.integration.ps1 -PackageRoot $stage
-            if ($LASTEXITCODE -ne 0) { throw 'Windows owner CLI integration acceptance failed' }
-            $status = & (Join-Path $stage 'rca.cmd') status | ConvertFrom-Json
-            if ($LASTEXITCODE -ne 0 -or $status.identity_present -ne $false -or
-                $status.mode -cne 'native-user-agent' -or $status.shell -ne $true -or
-                $status.write_file -ne $true) { throw 'Windows candidate CLI contract refused' }
-            Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal
+          $testedArchive = Join-Path $env:RUNNER_TEMP 'upgrade-package.zip'
+          $testedDigest = Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'lifecycle-archive.sha256') -Raw
+          if ((Get-FileHash -LiteralPath $testedArchive -Algorithm SHA256).Hash.ToLowerInvariant() -cne $testedDigest) {
+            throw 'Lifecycle-tested Windows archive changed'
+          }
+          Copy-Item -LiteralPath $testedArchive -Destination $zip
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -cne $testedDigest) {
+            throw 'Retained Windows archive differs from lifecycle-tested bytes'
           }
           $reopened = Join-Path $env:RUNNER_TEMP 'review-windows-reopened'
           Expand-Archive -LiteralPath $zip -DestinationPath $reopened -ErrorAction Stop
