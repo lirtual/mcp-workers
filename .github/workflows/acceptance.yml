@@ -37,6 +37,9 @@ jobs:
     name: Pre-acceptance checks
     if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && contains(fromJSON('["production-native","production-child","production-mcp","production-http","production-github","production-action-task","production-webhook","production-retired-tools","portal-register"]'), inputs.test_type) }}
     uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+      actions: read
     with:
       worker: workflow-mcp-worker
 

@@ -33,12 +33,14 @@ function requiresAllApps(file) {
 
 const AGENT_NATIVE_WORKFLOW = '.github/workflows/agent-native-candidates.yml';
 const AGENT_LEGACY_WORKFLOW = '.github/workflows/agent-legacy-candidate.yml';
+const AGENT_CORE_WORKFLOW = '.github/workflows/agent-core-checks.yml';
 const AGENT_RELEASE_WORKFLOW = '.github/workflows/agent-release.yml';
 
 function selectsRemoteControl(file) {
   return file.startsWith('apps/remote-control-mcp-worker/')
     || file.startsWith('packages/ui/')
     || file === AGENT_NATIVE_WORKFLOW
+    || file === AGENT_CORE_WORKFLOW
     || file === AGENT_LEGACY_WORKFLOW
     || file === AGENT_RELEASE_WORKFLOW;
 }
@@ -54,24 +56,22 @@ export function selectionDetails(changedFiles) {
   const apps = selectAffectedApps(changedFiles);
   const checkAll = changedFiles.some(requiresAllApps);
   const remoteControlChanged = checkAll || changedFiles.some(selectsRemoteControl);
-  // Rust is now the packaged runtime on every Standard target.
-  // Shared workspace and dependency inputs can change nested Agent builds.
-  // Unrelated Worker-only edits still must not schedule five native platforms.
-  const rustDir = 'apps/remote-control-mcp-worker/agent/native-rust/';
-  // A change to the Rust CI contract must exercise the Rust job itself.
-  const rustCoreChanged = changedFiles.some(file =>
-    file.startsWith(rustDir) || file === '.github/workflows/ci.yml');
-  const agentNativeChanged = changedFiles.some(file =>
+  const validationChanged = changedFiles.some(file =>
+    file === '.github/workflows/ci.yml' || file === AGENT_CORE_WORKFLOW
+    || file === AGENT_RELEASE_WORKFLOW || file.startsWith('scripts/select-affected-apps'));
+  const agentNativeChanged = validationChanged || changedFiles.some(file =>
     file.startsWith('apps/remote-control-mcp-worker/agent/')
     || file === AGENT_NATIVE_WORKFLOW
     || ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc'].includes(file));
+  const agentLegacyChanged = agentNativeChanged || changedFiles.includes(AGENT_LEGACY_WORKFLOW);
+  const rustCoreChanged = agentLegacyChanged;
   return {
     apps,
     databaseChanged: apps.includes('database-mcp-worker'),
     portalAuthChanged: changedFiles.some(file => file.startsWith('packages/portal-auth/')),
     remoteControlChanged,
     agentNativeChanged,
-    agentLegacyChanged: agentNativeChanged || changedFiles.includes(AGENT_LEGACY_WORKFLOW),
+    agentLegacyChanged,
     rustCoreChanged,
   };
 }
@@ -80,14 +80,43 @@ function changedFilesForCurrentEvent(env) {
   if (env.EVENT_NAME === 'workflow_dispatch') return [];
   const base = env.EVENT_NAME === 'pull_request' ? env.PR_BASE_SHA : env.BEFORE_SHA;
   if (!base || /^0+$/.test(base)) {
-    return execFileSync('git', ['ls-tree', '-r', '--name-only', env.GITHUB_SHA], { encoding: 'utf8' }).trim().split('\n').filter(Boolean);
+    return execFileSync('git', ['ls-tree', '-r', '--name-only', '-z', env.GITHUB_SHA], { encoding: 'utf8' }).split('\0').filter(Boolean);
   }
-  return execFileSync('git', ['diff', '--name-only', base, env.GITHUB_SHA], { encoding: 'utf8' }).trim().split('\n').filter(Boolean);
+  return execFileSync('git', ['diff', '--no-renames', '--name-only', '-z', base, env.GITHUB_SHA], { encoding: 'utf8' }).split('\0').filter(Boolean);
 }
 
-export function selectionForEvent(env) {
+// A single, unambiguous completed run for the exact preceding main push.
+export function successfulPrecedingRun(response, sha, repository) {
+  if (response?.total_count !== 1 || response.workflow_runs?.length !== 1) return false;
+  const run = response.workflow_runs[0];
+  return run.head_sha === sha && run.head_branch === 'main' && run.event === 'push'
+    && run.path === '.github/workflows/ci.yml'
+    && run.repository?.full_name === repository
+    && run.status === 'completed' && run.conclusion === 'success'
+    && Number.isSafeInteger(run.run_attempt) && run.run_attempt > 0;
+}
+
+function trustedPrecedingMain(env) {
+  const sha = env.BEFORE_SHA;
+  if (!/^[0-9a-f]{40}$/.test(sha ?? '') || !/^[0-9a-f]{40}$/.test(env.GITHUB_SHA ?? '')
+      || !env.GITHUB_REPOSITORY) return false;
+  try {
+    execFileSync('git', ['merge-base', '--is-ancestor', sha, env.GITHUB_SHA], {stdio: 'ignore'});
+    // No pagination ambiguity: multiple matches or a partial response => full validation.
+    const response = JSON.parse(execFileSync('gh', ['api', '--method', 'GET',
+      'repos/' + env.GITHUB_REPOSITORY + '/actions/workflows/ci.yml/runs',
+      '-f', 'branch=main', '-f', 'event=push', '-f', 'head_sha=' + sha, '-f', 'per_page=100'],
+      {encoding: 'utf8', env, timeout: 15000, stdio: ['ignore', 'pipe', 'pipe']}));
+    return successfulPrecedingRun(response, sha, env.GITHUB_REPOSITORY);
+  } catch {
+    return false;
+  }
+}
+
+export function selectionForEvent(env, trustedBefore = trustedPrecedingMain) {
   let selected;
   let changedFiles;
+  let fullNative = false;
   if (env.REUSABLE_WORKER) {
     if (!RELEASE_WORKERS.includes(env.REUSABLE_WORKER)) {
       throw new Error(`Unsupported reusable Worker selection: ${env.REUSABLE_WORKER}`);
@@ -103,24 +132,24 @@ export function selectionForEvent(env) {
     selected = [env.MANUAL_WORKER];
     changedFiles = [];
   } else if (env.EVENT_NAME === 'push' && env.MANUAL_REF === 'refs/heads/main') {
-    // Main always validates the full active application set. Native builds still
-    // follow the diff when the previous commit is a real SHA. A placeholder such
-    // as "unavailable" must not call git and must not throw.
     selected = [...APPLICATIONS];
-    changedFiles = /^[0-9a-f]{40}$/.test(env.BEFORE_SHA ?? '')
-      ? changedFilesForCurrentEvent(env)
-      : [];
+    try {
+      if (!trustedBefore(env)) throw new Error('untrusted predecessor');
+      changedFiles = changedFilesForCurrentEvent(env);
+    } catch {
+      changedFiles = [];
+      fullNative = true;
+    }
   } else {
     changedFiles = changedFilesForCurrentEvent(env);
     selected = selectAffectedApps(changedFiles);
   }
 
-  return {selected, changedFiles};
+  return {selected, changedFiles, fullNative};
 }
 
-function main(env = process.env) {
-  const {selected, changedFiles} = selectionForEvent(env);
-  process.stdout.write(`Changed files:\n${changedFiles.map(file => `  ${file}\n`).join('')}`);
+export function stageSelection(env, trustedBefore) {
+  const {selected, changedFiles, fullNative} = selectionForEvent(env, trustedBefore);
   const details = selectionDetails(changedFiles);
   details.apps = selected;
   if (env.EVENT_NAME === 'push' && env.MANUAL_REF === 'refs/heads/main') {
@@ -132,15 +161,32 @@ function main(env = process.env) {
     details.remoteControlChanged = true;
   }
   details.databaseChanged = selected.includes('database-mcp-worker');
+  const mainPush = env.EVENT_NAME === 'push' && env.MANUAL_REF === 'refs/heads/main' && !env.REUSABLE_WORKER;
+  if (fullNative) {
+    details.agentNativeChanged = details.agentLegacyChanged = details.rustCoreChanged = true;
+  }
+  return {...details, changedFiles, fullNative,
+    nativeCandidateRequired: mainPush && details.agentNativeChanged,
+    legacyCandidateRequired: mainPush && details.agentLegacyChanged,
+    rustCoreFull: mainPush && details.agentNativeChanged};
+}
+
+function main(env = process.env) {
+  const details = stageSelection(env);
+  const selected = details.apps;
+  process.stdout.write('Changed files:\n' + details.changedFiles.map(file => '  ' + file + '\n').join(''));
+  if (details.fullNative) process.stdout.write('Untrusted preceding main validation: select full native checks.\n');
+  else if (env.EVENT_NAME === 'push' && env.MANUAL_REF === 'refs/heads/main' && !env.REUSABLE_WORKER) process.stdout.write('Trusted preceding main validation: select affected native checks.\n');
   if (env.GITHUB_OUTPUT) {
     appendFileSync(env.GITHUB_OUTPUT, [
       `apps=${selected.join(' ')}`,
       `portal_auth_changed=${details.portalAuthChanged}`,
       `database_changed=${details.databaseChanged}`,
       `remote_control_changed=${details.remoteControlChanged}`,
-      `agent_native_changed=${details.agentNativeChanged}`,
-      `agent_legacy_changed=${details.agentLegacyChanged}`,
       `rust_core_changed=${details.rustCoreChanged}`,
+      `native_candidate_required=${details.nativeCandidateRequired}`,
+      `legacy_candidate_required=${details.legacyCandidateRequired}`,
+      `rust_core_full=${details.rustCoreFull}`,
     ].join('\n') + '\n');
   }
   process.stdout.write(selected.length ? `Selected applications: ${selected.join(' ')}\n` : 'No application checks are required for this change set.\n');

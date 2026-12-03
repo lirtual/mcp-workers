@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { selectAffectedApps, selectionDetails, APPLICATIONS, RELEASE_WORKERS, selectionForEvent } from './select-affected-apps.mjs';
+import { selectAffectedApps, selectionDetails, APPLICATIONS, RELEASE_WORKERS, selectionForEvent, stageSelection, successfulPrecedingRun } from './select-affected-apps.mjs';
 
 test('an ssh-mcp-worker-only change selects and schedules its app check', () => {
   const selection = selectionDetails(['apps/ssh-mcp-worker/src/hosts.ts']);
@@ -55,14 +55,15 @@ test('Rust source changes run core CI and verify affected native packages', () =
   assert.equal(selectionDetails(['apps/remote-control-mcp-worker/src/worker.ts']).rustCoreChanged, false);
   const ci = selectionDetails(['.github/workflows/ci.yml']);
   assert.equal(ci.rustCoreChanged, true);
-  assert.equal(ci.agentNativeChanged, false);
+  assert.equal(ci.agentNativeChanged, true);
 });
 
 test('Rust core CI checks each existing Standard native runner without claiming a package release', async () => {
   const workflow = await readFile(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
-  const rustJob = workflow.split('  rust-core-checks:')[1]?.split('  database-integration:')[0];
+  const rustJob = await readFile(new URL('../.github/workflows/agent-core-checks.yml', import.meta.url), 'utf8');
+  assert.match(workflow, /uses: .\/\.github\/workflows\/agent-core-checks.yml/);
   assert.ok(rustJob);
-  assert.match(rustJob, /os: \[ubuntu-24\.04, ubuntu-24\.04-arm, macos-15, macos-15-intel, windows-2025\]/);
+  assert.match(rustJob, /\["ubuntu-24\.04","ubuntu-24\.04-arm","macos-15","macos-15-intel","windows-2025"\]/);
   assert.match(rustJob, /cargo clippy --locked --all-targets -- -D warnings/);
   assert.match(rustJob, /cargo test --locked --all-targets/);
   assert.doesNotMatch(rustJob, /upload-artifact|agent-release\.yml/);
@@ -73,6 +74,7 @@ test('shared dependency inputs schedule native Agent CI, unlike unrelated Worker
     const selection = selectionDetails([file]);
     assert.ok(selection.apps.includes('remote-control-mcp-worker'), file);
     assert.equal(selection.agentNativeChanged, true, file);
+    assert.equal(selection.rustCoreChanged, true, file);
   }
   for (const file of ['apps/ssh-mcp-worker/src/hosts.ts',
     'apps/remote-control-mcp-worker/src/worker.ts',
@@ -164,6 +166,7 @@ test('main push validates every active Worker regardless of diff history', () =>
     BEFORE_SHA: 'unavailable'});
   assert.deepEqual(result.selected, APPLICATIONS);
   assert.deepEqual(result.changedFiles, []);
+  assert.equal(result.fullNative, true);
 });
 
 test('CI cancels only obsolete PR runs and isolates release callers', async () => {
@@ -196,9 +199,9 @@ test('independent validation jobs run from the selected scope, not from applicat
   assert.ok(checks.includes('needs: scope'));
   assert.ok(checks.includes('needs.scope.outputs.apps'));
   assert.ok(native.includes('needs: scope'));
-  assert.ok(native.includes('needs.scope.outputs.agent_native_changed'));
+  assert.ok(native.includes('needs.scope.outputs.native_candidate_required'));
   assert.ok(legacy.includes('needs: scope'));
-  assert.ok(legacy.includes('needs.scope.outputs.agent_legacy_changed'));
+  assert.ok(legacy.includes('needs.scope.outputs.legacy_candidate_required'));
   assert.ok(rust.includes('needs: scope'));
   assert.ok(rust.includes('needs.scope.outputs.rust_core_changed'));
   assert.ok(database.includes('needs: scope'));
@@ -222,8 +225,8 @@ test('the actual aggregate gate script admits only successful applicable checks'
   const conditional = [
     ['DATABASE', 'database_changed', 'database-integration'],
     ['RUST', 'rust_core_changed', 'rust-core-checks'],
-    ['NATIVE', 'agent_native_changed', 'agent-native-candidates'],
-    ['LEGACY', 'agent_legacy_changed', 'agent-legacy-candidate'],
+    ['NATIVE', 'native_candidate_required', 'agent-native-candidates'],
+    ['LEGACY', 'legacy_candidate_required', 'agent-legacy-candidate'],
   ];
   for (const [prefix, scope, job] of conditional) {
     assert.ok(gate.includes(prefix + '_CHANGED: ${{ needs.scope.outputs.' + scope + ' }}'));
@@ -284,4 +287,37 @@ test('UI-only changes select the real Worker consumer, not native Agent builds',
   const manifest = JSON.parse(await readFile(new URL('../apps/remote-control-mcp-worker/package.json', import.meta.url), 'utf8'));
   assert.equal(manifest.dependencies['@mcp-workers/ui'], 'workspace:*');
   assert.match(manifest.scripts.check, /pnpm --filter @mcp-workers\/ui check/);
+});
+
+
+test('the preceding main receipt must be unique, exact, and currently successful', () => {
+  const sha = 'a'.repeat(40), repository = 'lirtual/mcp-workers';
+  const run = {head_sha:sha, head_branch:'main', event:'push', path:'.github/workflows/ci.yml',
+    repository:{full_name:repository}, status:'completed', conclusion:'success', run_attempt:1};
+  const response = {total_count:1, workflow_runs:[run]};
+  assert.equal(successfulPrecedingRun(response, sha, repository), true);
+  for (const patch of [{status:'in_progress'}, {status:'queued'}, {conclusion:'cancelled'},
+    {conclusion:'failure'}, {head_sha:'b'.repeat(40)}, {head_branch:'topic'}, {event:'pull_request'},
+    {path:'.github/workflows/release.yml'}, {repository:{full_name:'other/repo'}}, {run_attempt:null}]) {
+    assert.equal(successfulPrecedingRun({...response,workflow_runs:[{...run,...patch}]},sha,repository),false);
+  }
+  for (const value of [null,{}, {total_count:2,workflow_runs:[run]}, {total_count:0,workflow_runs:[]},
+    {total_count:2,workflow_runs:[run,{...run,conclusion:'failure'}]}]) {
+    assert.equal(successfulPrecedingRun(value,sha,repository),false);
+  }
+  assert.equal(successfulPrecedingRun({...response,workflow_runs:[{...run,run_attempt:2}]},sha,repository),true);
+});
+
+test('unknown main predecessor validates all native paths; selected Worker release does not', () => {
+  const main = {EVENT_NAME:'push',MANUAL_REF:'refs/heads/main',BEFORE_SHA:'unavailable'};
+  for (const trusted of [()=>false,()=>{throw Error('API unavailable')}]) {
+    const selection = stageSelection(main,trusted);
+    assert.deepEqual(selection.apps,APPLICATIONS);
+    assert.equal(selection.portalAuthChanged,true);
+    assert.equal(selection.databaseChanged,true);
+    for(const key of ['rustCoreChanged','rustCoreFull','nativeCandidateRequired','legacyCandidateRequired']) assert.equal(selection[key],true,key);
+  }
+  const manual = stageSelection({EVENT_NAME:'workflow_dispatch',MANUAL_REF:'refs/heads/main',REUSABLE_WORKER:'remote-control-mcp-worker'},()=>{throw Error('must not query')});
+  assert.deepEqual(manual.apps,['remote-control-mcp-worker']);
+  for(const key of ['rustCoreChanged','rustCoreFull','nativeCandidateRequired','legacyCandidateRequired']) assert.equal(manual[key],false,key);
 });

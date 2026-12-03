@@ -26,6 +26,15 @@ env:
   RCA_TEST_TARGET_VERSION: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.candidate_tag || 'v0.1.61' }}
 
 jobs:
+  manual-core-checks:
+    name: Manual candidate Rust core
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/agent-core-checks.yml
+    with:
+      full: true
+    permissions:
+      contents: read
+
   refuse-unreviewed-ref:
     name: Manual native candidates are built from main only
     if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
