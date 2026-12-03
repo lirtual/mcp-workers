@@ -169,3 +169,39 @@ fn escalation_is_unknown_when_supervisor_itself_is_killed() {
     assert_eq!(outcome.cleanup, CleanupState::Unknown);
     assert_no_live_child(sleep_pid);
 }
+
+#[test]
+#[ignore = "requires C helper compiled from the existing repository source on isolated Linux"]
+fn stop_reconciles_a_naturally_exited_supervisor() {
+    let source = helper();
+    for code in [0, 17, 125] {
+        let mut session = SupervisorSession::start(
+            Path::new(&source),
+            Path::new("/bin/sh"),
+            &format!("exit {code}"),
+        )
+        .expect("Rust launched supervised shell");
+        // Observe EOF from the real supervisor, without consuming its wait
+        // status. No sleep-based guess about the child process's lifetime.
+        let stdout = session.take_stdout().unwrap();
+        let mut fd = libc::pollfd {
+            fd: stdout.as_raw_fd(),
+            events: libc::POLLIN | libc::POLLHUP,
+            revents: 0,
+        };
+        assert_eq!(unsafe { libc::poll(&mut fd, 1, 3000) }, 1);
+        assert_ne!(fd.revents & libc::POLLHUP, 0);
+        let result = session
+            .terminate_and_wait(Duration::from_millis(500))
+            .expect("observe actual exit even when stop loses the exit race");
+        assert_eq!(result.status.code(), Some(code));
+        assert_eq!(
+            result.cleanup,
+            if code == 125 {
+                CleanupState::Unknown
+            } else {
+                CleanupState::Confirmed
+            }
+        );
+    }
+}
