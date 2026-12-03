@@ -29,14 +29,12 @@ const SINGLETON_PATHS=new Set([...WEB_PATHS,
 const SHARED_SESSION_KEY='session:shared';
 const legacySharedSessionKey=(repositoryId:number|string)=>String(repositoryId)+':'+CHROME_ACTION_PATH+':shared';
 
-// Describe the persisted admission identity, not the requested Profile or
-// Tailnet hostname. A historical combined Ubuntu key held a type singleton;
-// the later per-Chrome shared key occupied the shared identity.
-export function sessionSingletonScope(fixedKey:string|null):'type'|'shared'|null{
- if(fixedKey===null)return null;
- if(fixedKey===SHARED_SESSION_KEY||
-   fixedKey===legacySharedSessionKey(fixedKey.split(':',1)[0]))return 'shared';
- return 'type';
+// Report the logical slot category of the recorded allocation, independent of
+// singleton enforcement or browser Profile ownership. Historical allocations
+// using the former combined Ubuntu key occupied a normal slot.
+export function sessionSlotType(fixedKey:string|null):'normal'|'shared'{
+ return fixedKey!==null&&(fixedKey===SHARED_SESSION_KEY||
+   fixedKey===legacySharedSessionKey(fixedKey.split(':',1)[0]))?'shared':'normal';
 }
 function sessionKeys(repositoryId:number|string,path:string,inputs:Record<string,string>):
  [string|null,string|null,string|null,string|null]{
@@ -49,7 +47,7 @@ function sessionKeys(repositoryId:number|string,path:string,inputs:Record<string
   if(!isChromeProfileMode(mode))throw Error('github_session_profile_mode_invalid');
   return mode==='shared'?[SHARED_SESSION_KEY,ubuntu,legacyShared,null]:[chrome,null,null,ubuntu];
  }
- // The only currently reviewed shared consumer owns the Ubuntu Profile.
+ // Ubuntu and shared Chrome are the current exclusive users of the Shared Browser Profile.
  if(path==='.github/workflows/ubuntu.yml')return [ubuntu,SHARED_SESSION_KEY,legacyShared,null];
  return [inputs.session_mode==='fixed'||SINGLETON_PATHS.has(path)?prefix+path:null,null,null,null];
 }

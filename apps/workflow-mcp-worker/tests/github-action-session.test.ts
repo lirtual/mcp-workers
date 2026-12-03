@@ -1667,7 +1667,7 @@ test('former per-Chrome shared identity fences resource and shared admission, no
  }
 });
 
-test('list and status report recorded singleton scope without changing admission or exposing internal keys',async()=>{
+test('list and status report normal/shared slot type without changing admission or exposing internal keys',async()=>{
  const f=fixture();
  try{
   selectSession(f,1,'chrome','independent');
@@ -1685,23 +1685,23 @@ test('list and status report recorded singleton scope without changing admission
   f.db.prepare("INSERT INTO session_executions(run_id,step_id,slot,fixed_key,state,created_at,updated_at) VALUES(?,'launch',4,'123:.github/workflows/ubuntu.yml','terminated',1,1)").run(run(5));
   const service=new WorkflowService({DB:f.adapter,WORKFLOW:{},WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity} as Env);
   const listed=await service.list('not-present');
-  assert.deepEqual(listed.active_sessions.map(s=>s.singleton_scope),['type','shared',null]);
+  assert.deepEqual(listed.active_sessions.map(s=>s.slot_type),['normal','shared','normal']);
   assert.deepEqual(listed.active_sessions.map(s=>s.session_mode),['fixed','fixed','temporary']);
   assert.ok(listed.active_sessions.every(s=>!('fixed_key' in s)));
-  for(const [i,scope] of [[1,'type'],[2,'shared'],[3,null],[4,'shared'],[5,'type']] as const){
+  for(const [i,slotType,sessionMode] of [[1,'normal','fixed'],[2,'shared','fixed'],[3,'normal','temporary'],[4,'shared','fixed'],[5,'normal','fixed']] as const){
    const status=await service.status(run(i));
-   assert.equal(status.sessions?.[0]?.singleton_scope,scope);
-   assert.equal(status.sessions?.[0]?.session_mode,scope===null?'temporary':'fixed');
+   assert.equal(status.sessions?.[0]?.slot_type,slotType);
+   assert.equal(status.sessions?.[0]?.session_mode,sessionMode);
    assert.ok(!('fixed_key' in status.sessions![0]));
   }
   // Parent success and uncertain physical state do not change identity.
   f.db.prepare("UPDATE runs SET outcome='succeeded' WHERE id=?").run(run(2));
   f.db.prepare("UPDATE session_executions SET state='uncertain' WHERE run_id=?").run(run(2));
-  assert.equal((await service.status(run(2))).sessions?.[0]?.singleton_scope,'shared');
-  assert.equal((await service.list()).active_sessions[1]?.singleton_scope,'shared');
+  assert.equal((await service.status(run(2))).sessions?.[0]?.slot_type,'shared');
+  assert.equal((await service.list()).active_sessions[1]?.slot_type,'shared');
   f.db.prepare("UPDATE step_attempts SET state='succeeded' WHERE run_id=?").run(run(2));
   assert.equal(await releaseVerifiedSessionSlot(f.adapter,run(2),'launch'),'released');
-  assert.equal((await service.status(run(2))).sessions?.[0]?.singleton_scope,'shared');
+  assert.equal((await service.status(run(2))).sessions?.[0]?.slot_type,'shared');
   assert.ok((await service.list()).active_sessions.every(s=>s.run_id!==run(2)));
  }finally{f.db.close();}
 });
