@@ -59,7 +59,7 @@ export function selectionDetails(changedFiles) {
   // Unrelated Worker-only edits still must not schedule five native platforms.
   const rustDir = 'apps/remote-control-mcp-worker/agent/native-rust/';
   // A change to the Rust CI contract must exercise the Rust job itself.
-  const rustCandidateChanged = changedFiles.some(file =>
+  const rustCoreChanged = changedFiles.some(file =>
     file.startsWith(rustDir) || file === '.github/workflows/ci.yml');
   const agentNativeChanged = changedFiles.some(file =>
     file.startsWith('apps/remote-control-mcp-worker/agent/')
@@ -72,7 +72,7 @@ export function selectionDetails(changedFiles) {
     remoteControlChanged,
     agentNativeChanged,
     agentLegacyChanged: agentNativeChanged || changedFiles.includes(AGENT_LEGACY_WORKFLOW),
-    rustCandidateChanged,
+    rustCoreChanged,
   };
 }
 
@@ -140,7 +140,7 @@ function main(env = process.env) {
       `remote_control_changed=${details.remoteControlChanged}`,
       `agent_native_changed=${details.agentNativeChanged}`,
       `agent_legacy_changed=${details.agentLegacyChanged}`,
-      `rust_candidate_changed=${details.rustCandidateChanged}`,
+      `rust_core_changed=${details.rustCoreChanged}`,
     ].join('\n') + '\n');
   }
   process.stdout.write(selected.length ? `Selected applications: ${selected.join(' ')}\n` : 'No application checks are required for this change set.\n');

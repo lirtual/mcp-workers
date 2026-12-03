@@ -128,7 +128,7 @@ mod unix {
     pub fn run() -> Result<(), &'static str> {
         // Root is forbidden in this disposable CLI; Linux #912 is a separate gate.
         if unsafe { libc::geteuid() } == 0 {
-            return Err("root is disabled for this nonproduction candidate");
+            return Err("root is disabled for this disposable test process");
         }
         let args: Vec<String> = std::env::args().skip(1).collect();
         let [mode, device_id, root] = args.as_slice() else {

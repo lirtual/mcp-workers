@@ -1,4 +1,4 @@
-//! Bounded, continuously drained stdout/stderr for nonproduction Unix
+//! Bounded, continuously drained stdout/stderr for Unix
 //! managed commands. EOF is verified independently from OS process cleanup.
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 

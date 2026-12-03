@@ -1,6 +1,5 @@
-//! Disposable Gate 1 composition proof: signed WSS transport + persisted Gate 0
-//! receipt-protected write, with one private, hard-coded test file only.
-//! Not a general file executor, installable Agent or advertised write capability.
+//! Native file and managed-session execution with shared durable receipts.
+//! The disposable restricted file probe is a separate test-only entry point.
 use crate::gate0_probe::{Gate0Probe, ProbeError};
 use crate::session::{self, ExecutionRequest, ExecutionResponse, HeartbeatTiming, SessionError};
 use std::path::Path;
@@ -48,7 +47,7 @@ fn execute(
             Ok(result) => result,
             Err(error) => {
                 // This test-only general pump cannot emit a 1008 policy close.
-                // Fail the complete candidate session closed; never redial.
+                // Fail the complete disposable session closed; never redial.
                 stop.store(true, Ordering::Release);
                 return Err(error.into());
             }
@@ -100,8 +99,8 @@ pub fn run_disposable_file_session(
     Ok(())
 }
 
-// This is the Gate 1 native file-session candidate. The older disposable
-// Gate 0 probe above remains an isolated regression fixture until migration.
+// Native file and managed execution used by installed Agents and Session entries.
+// The restricted disposable probe above remains an isolated regression fixture.
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 use crate::builtin_mcp::BuiltinMcpLaunch;
 #[cfg(target_os = "macos")]
@@ -258,7 +257,7 @@ pub(crate) fn parse_native_file_frame(
 }
 
 /// The extended policy admits process frames only in an explicit platform
-/// nonproduction managed runtime. The existing file-only policy is unchanged.
+/// managed runtime. The file-only policy does not admit these frames.
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(crate) fn parse_native_managed_frame(
     frame: &str,
@@ -1060,9 +1059,9 @@ pub fn run_native_file_session(
     Ok(())
 }
 
-/// Non-installable Linux/macOS/Windows candidate: one SQLite receipt owner serves
+/// Managed session on Linux/macOS/Windows: one SQLite receipt owner serves
 /// both file and process mutations, using platform-owned process isolation.
-/// No installed identity, production URL or advertised capability.
+/// The caller supplies the authorized identity and endpoint.
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub fn run_native_managed_session(
     endpoint: &str,

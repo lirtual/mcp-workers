@@ -1,4 +1,4 @@
-//! Nonproduction Windows managed sessions backed by one private Job per command.
+//! Windows managed sessions backed by one private Job per command.
 //! The signed transport and SQLite receipt owner remain outside this registry.
 //! No PID from a remote request can select a process to terminate.
 #![cfg(windows)]

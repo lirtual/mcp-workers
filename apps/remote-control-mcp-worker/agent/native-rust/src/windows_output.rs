@@ -1,4 +1,4 @@
-//! Nonproduction Windows bounded output for a privately owned Job process.
+//! Windows bounded output for a privately owned Job process.
 //! Reader threads continuously drain pipes while commands run. After the Job
 //! owner has confirmed cleanup, finish() verifies both pipe EOFs within a
 //! bounded interval. A blocking or externally inherited pipe is Unknown.

@@ -1,4 +1,4 @@
-//! Nonproduction Windows process ownership proof for #914.
+//! Windows process ownership through private Job Objects.
 //! Only a SystemRoot PowerShell launched suspended can enter this private job;
 //! no PID from the network is ever used for termination. Job handle closure
 //! kills the owned CreateProcess tree; externally brokered processes (e.g. WMI)

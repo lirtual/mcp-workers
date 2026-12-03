@@ -478,7 +478,7 @@ impl AuthenticatedSocket {
         self.pump_with_cleanup(stop, incoming, outgoing, || CleanupStatus::Uncertain)
     }
 
-    /// A strict read-only candidate pump. No operation frame or unrecognized
+    /// A strict read-only pump. No operation frame or unrecognized
     /// payload may enter the executor queue; violations close with policy 1008.
     pub fn pump_native_read(
         &mut self,
@@ -499,7 +499,7 @@ impl AuthenticatedSocket {
         result
     }
 
-    /// Strict file candidate: admit only native reads, bounded file mutations
+    /// Strict file policy: admit only native reads, bounded file mutations
     /// and receipt queries. Unexpected frames close 1008 before queueing.
     pub fn pump_native_file(
         &mut self,
@@ -520,7 +520,7 @@ impl AuthenticatedSocket {
         result
     }
 
-    /// Managed process+file candidate. Owner cleanup closes native process
+    /// Managed process and file policy. Owner cleanup closes native process
     /// admission and reports Confirmed only after each owned OS process has
     /// independently reached a confirmed state inside the Worker's ACK budget.
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -768,7 +768,7 @@ fn wait_or_stop(duration: Duration, stop: &AtomicBool) {
     }
 }
 
-/// A nonproduction transport lifetime. Every reconnect starts a NEW HTTP
+/// Authenticated transport and execution lease lifetime. Every reconnect starts a NEW HTTP
 /// challenge and signed WSS proof, and pump creates a fresh execution lease.
 /// This function intentionally does not create an operation executor or reuse
 /// previous execution work. A stop or superseding socket ends gracefully;

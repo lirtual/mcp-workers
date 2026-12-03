@@ -1,4 +1,4 @@
-//! Nonproduction managed process execution behind the existing signed WSS lease.
+//! Managed process execution behind the existing signed WSS lease.
 //! Every possible side effect must be admitted in the *same* SQLite v1 store
 //! as file mutations. An Unknown receipt is never dispatched a second time.
 #![cfg(any(target_os = "linux", target_os = "macos", windows))]
