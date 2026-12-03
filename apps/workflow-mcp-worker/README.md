@@ -16,8 +16,9 @@ The compiler and immutable Published Plan determine valid steps, inputs, grants 
 
 For current accepted values and input schemas, use the live Workflow MCP tools, compiler and Action manifests rather than copying example payloads from README.
 
-Spec #1119: fixed Ubuntu alone owns the persistent browser Profile and starts
-its GUI on demand in the same Runner. Independent Chrome always uses a
+Spec #1119: fixed Ubuntu alone owns the persistent browser Profile. Headless
+host Chrome runs on demand; manual access temporarily hands the Profile to a
+same-version Chrome container in the same Runner after verified normal close. Independent Chrome always uses a
 disposable Profile and can coexist with Ubuntu. All Sessions retain their
 ordinary singleton identities and share four physical slots. The old
 shared Profile allocation and runtime mode are retired. An old physical

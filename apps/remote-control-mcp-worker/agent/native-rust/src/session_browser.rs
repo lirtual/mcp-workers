@@ -237,6 +237,19 @@ pub(crate) fn invalidate(profile: &Path) -> io::Result<()> {
 }
 
 pub(crate) fn mark_closed(profile: &Path) -> io::Result<()> {
+    // A process disappearing after Browser.close is not sufficient: Chrome
+    // must also have committed its normal exit state before this writer's
+    // evidence may authorize the next writer or a snapshot.
+    let preferences: serde_json::Value =
+        serde_json::from_slice(&fs::read(profile.join("Default/Preferences"))?)
+            .map_err(io::Error::other)?;
+    if preferences
+        .pointer("/profile/exit_type")
+        .and_then(|value| value.as_str())
+        != Some("Normal")
+    {
+        return Err(io::Error::other("Chrome normal exit not confirmed"));
+    }
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let mut file = fs::OpenOptions::new()
@@ -335,5 +348,32 @@ mod version_tests {
         assert!(compatible_profile(&profile, &executable));
         fs::write(profile.join("Last Version"), "158.0.10.0").unwrap();
         assert!(compatible_profile(&profile, &executable));
+    }
+}
+
+#[cfg(test)]
+mod close_evidence_tests {
+    use super::*;
+
+    #[test]
+    fn missing_or_crashed_preferences_cannot_authorize_handoff() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = root.path().join("browser-profile");
+        fs::create_dir_all(profile.join("Default")).unwrap();
+        assert!(mark_closed(&profile).is_err());
+        fs::write(
+            profile.join("Default/Preferences"),
+            br#"{"profile":{"exit_type":"Crashed"}}"#,
+        )
+        .unwrap();
+        assert!(mark_closed(&profile).is_err());
+        assert!(!marker(&profile).exists());
+        fs::write(
+            profile.join("Default/Preferences"),
+            br#"{"profile":{"exit_type":"Normal"}}"#,
+        )
+        .unwrap();
+        mark_closed(&profile).unwrap();
+        assert_eq!(fs::read(marker(&profile)).unwrap(), b"closed\n");
     }
 }

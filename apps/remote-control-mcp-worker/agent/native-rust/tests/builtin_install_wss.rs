@@ -878,3 +878,176 @@ rl.on('line', line => {
     let receipts = ReceiptStore::open(&receipt_dir).unwrap();
     assert_eq!(receipts.get("call").unwrap().unwrap().state, "completed");
 }
+
+#[test]
+#[ignore = "requires disposable Linux Runner, Docker, Chrome and native supervisor"]
+fn signed_ubuntu_manual_access_recovers_after_abrupt_disconnect() {
+    use rca_native_agent::native_file::run_native_session_with_idle;
+    use rca_native_agent::session_enrollment::SessionPhysicalAttempt;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use std::os::unix::net::UnixStream;
+    let root = tempfile::tempdir().unwrap();
+    let runtime = root.path().canonicalize().unwrap();
+    let identity = runtime.join("session-rca");
+    let tools = identity.join("browser-gui-tools");
+    for dir in [&identity, &tools] {
+        std::fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
+    }
+    let source = std::path::PathBuf::from(std::env::var("RCA_GUI_HELPER_DIR").unwrap());
+    for name in [
+        "ubuntu_browser_gui.py",
+        "start-chrome.sh",
+        "start-tunnel.sh",
+        "tunnel-diagnostics.py",
+    ] {
+        std::fs::copy(source.join(name), tools.join(name)).unwrap();
+        std::fs::set_permissions(tools.join(name), std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    // The real signed Agent transport and actual container are under test.
+    // Only the external protected Tunnel provider is replaced by a local fixture.
+    std::fs::write(
+        tools.join("start-tunnel.sh"),
+        r#"#!/bin/bash
+set -eu
+umask 077
+printf 'https://%s.trycloudflare.com\n' "${RUNNER_TEMP##*/}" > "$RUNNER_TEMP/session-tunnel-url"
+exec sleep 600
+"#,
+    )
+    .unwrap();
+    std::fs::write(tools.join("owner-email"), "ci@example.com").unwrap();
+    std::fs::set_permissions(
+        tools.join("owner-email"),
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+    rca_native_agent::builtin_install::enable(&identity, DEVICE_ID, CHROME_DEVTOOLS.id).unwrap();
+    struct Cleanup(std::path::PathBuf, std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let status = std::process::Command::new("/usr/bin/python3")
+                .arg(&self.0)
+                .arg("stop")
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("RUNNER_TEMP", &self.1)
+                .status();
+            assert!(status.is_ok_and(|s| s.success()));
+        }
+    }
+    let _cleanup = Cleanup(tools.join("ubuntu_browser_gui.py"), runtime);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}/", listener.local_addr().unwrap());
+    let stop = Arc::new(AtomicBool::new(false));
+    let server_stop = Arc::clone(&stop);
+    let server_identity = identity.clone();
+    let sessions = managed();
+    let observed = Arc::clone(&sessions);
+    let server = thread::spawn(move || {
+        let _guard = StopOnPanic(Arc::clone(&server_stop));
+        let control = |command: &str| {
+            let mut stream = UnixStream::connect(server_identity.join("upgrade.sock")).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            writeln!(stream, "{command}").unwrap();
+            let mut result = String::new();
+            stream.read_to_string(&mut result).unwrap();
+            result
+        };
+        let mut first = signed_socket(listener.try_clone().unwrap(), true);
+        common::receive_device_info(&mut first, true);
+        first.send(Message::Text("rc-v2:wire-ok".into())).unwrap();
+        assert_eq!(control("browser-open"), "starting\n");
+        let end = Instant::now() + Duration::from_secs(120);
+        loop {
+            let status = control("browser-status");
+            if status.starts_with("ready ") {
+                break;
+            }
+            assert!(Instant::now() < end && status == "starting\n", "{status}");
+            thread::sleep(Duration::from_millis(100));
+        }
+        assert!(observed
+            .list()
+            .iter()
+            .any(|s| s.state == rca_native_agent::linux_managed::SessionState::Running));
+        // Drop actual signed WebSocket without a close handshake. Do not
+        // accept the next challenge until the old manual writer is closed.
+        drop(first);
+        let end = Instant::now() + Duration::from_secs(45);
+        loop {
+            let status = control("browser-status");
+            if status == "closed\n" {
+                break;
+            }
+            assert!(Instant::now() < end, "disconnect recovery: {status}");
+            thread::sleep(Duration::from_millis(100));
+        }
+        assert!(server_identity
+            .join("browser-data/browser-profile.clean-close")
+            .exists());
+        assert!(!server_identity.join("browser-gui").exists());
+        assert_eq!(control("browser-open"), "unavailable\n");
+        let mut second = signed_socket(listener, true);
+        common::receive_device_info(&mut second, true);
+        second.send(Message::Text("rc-v2:wire-ok".into())).unwrap();
+        assert_eq!(
+            read(&mut second, "list_sessions", json!({}))["status"],
+            "completed"
+        );
+        assert_eq!(control("browser-open"), "starting\n");
+        let end = Instant::now() + Duration::from_secs(120);
+        loop {
+            let status = control("browser-status");
+            if status.starts_with("ready ") {
+                break;
+            }
+            assert!(Instant::now() < end && status == "starting\n", "{status}");
+            thread::sleep(Duration::from_millis(100));
+        }
+        // Permanent device revocation terminates the owned ingress group.
+        // It must not claim all processes stopped while the detached
+        // container's physical cleanup is still outstanding.
+        let ack = reply(
+            &mut second,
+            json!({"kind":"revoke_cleanup",
+            "request_id":"cccccccc-cccc-cccc-cccc-cccccccccccc"})
+            .to_string(),
+        );
+        assert_eq!(
+            ack["status"], "uncertain",
+            "manual container is still fenced"
+        );
+        assert!(server_identity.join("browser-gui").exists());
+        assert!(!server_identity
+            .join("browser-data/browser-profile.clean-close")
+            .exists());
+        println!(
+            "Actual signed WSS disconnect/reconnect and truthful permanent revoke cleanup: PASS"
+        );
+    });
+    let result = run_native_session_with_idle(
+        &endpoint,
+        &common::test_pem(),
+        DEVICE_ID,
+        &identity.join("receipts"),
+        sessions,
+        &stop,
+        (
+            &identity.join("identity.json"),
+            SessionPhysicalAttempt {
+                attempt_id: "11111111-1111-4111-8111-111111111111".into(),
+                github_run_id: 123,
+                github_run_attempt: 1,
+                workflow_name: "ubuntu".into(),
+            },
+            true,
+        ),
+    );
+    server.join().unwrap();
+    assert!(
+        matches!(result, Err(NativeFileError::Session(SessionError::Policy))),
+        "{result:?}"
+    );
+}
