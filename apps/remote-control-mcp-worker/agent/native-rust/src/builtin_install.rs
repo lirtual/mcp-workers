@@ -674,8 +674,6 @@ enum ChildHome {
     // Windows Chrome must resolve its genuine OS known folders to prove
     // the explicit browser data directory is not the default profile.
     BrowserPrivate,
-    #[cfg(target_os = "linux")]
-    BrowserDisplay,
 }
 fn command(
     executable: &Path,
@@ -692,17 +690,9 @@ fn command(
         // Do not pass inherited Agent credentials, NODE_OPTIONS or npm config.
         let home = text(home)?;
         let work = text(work)?;
-        #[cfg(target_os = "linux")]
-        let display = if matches!(home_policy, ChildHome::BrowserDisplay) {
-            " DISPLAY=:71"
-        } else {
-            ""
-        };
-        #[cfg(not(target_os = "linux"))]
-        let display = "";
         let _ = home_policy;
         Ok(format!(
-            "cd {} && exec /usr/bin/env -i PATH={} HOME={} TMPDIR=/tmp CI=1 LANG=C.UTF-8{display} {} {}",
+            "cd {} && exec /usr/bin/env -i PATH={} HOME={} TMPDIR=/tmp CI=1 LANG=C.UTF-8 {} {}",
             quote(work),
             quote(&path),
             quote(home),
@@ -1513,47 +1503,14 @@ fn launch(dir: &Path, config: Config, slot: &Slot, probe: bool) -> Result<String
     if !probe && !visible_window_station() {
         args.push("--headless".into());
     }
-    let home_policy = browser_home_policy(config, probe, &mut args);
     let home = browser_launch_args(dir, config, probe, probe_home, &mut args)?;
-    command(&slot.runtime.node, &args, &home, &base, home_policy)
-}
-fn browser_home_policy(config: Config, probe: bool, args: &mut Vec<String>) -> ChildHome {
-    #[cfg(target_os = "linux")]
-    if !probe && config.session_browser_root.is_some() {
-        args.retain(|arg| arg != "--headless");
-        return ChildHome::BrowserDisplay;
-    }
-    let _ = (config, probe, args);
-    ChildHome::BrowserPrivate
-}
-
-// The fixed Ubuntu workflow stages these two reviewed scripts locally before
-// registration. Ordinary devices and isolated package probes never invoke them.
-#[cfg(target_os = "linux")]
-fn prepare_session_display(
-    identity_parent: &Path,
-    sessions: &ManagedSessions,
-    check: &impl Fn() -> bool,
-) -> Result<()> {
-    let tools = identity_parent.join("browser-gui-tools");
-    private_path(&tools, true)?;
-    let script = tools.join("ubuntu_browser_gui.py");
-    private_path(&script, false)?;
-    private_path(&tools.join("start-chrome.sh"), false)?;
-    let temp = identity_parent.parent().ok_or(InstallError::State)?;
-    let cmd = format!(
-        "exec /usr/bin/env -i PATH=/usr/bin:/bin RUNNER_TEMP={} /usr/bin/python3 {} start",
-        quote(text(temp)?),
-        quote(text(&script)?)
-    );
-    run_with_limit(
-        sessions,
-        &cmd,
-        check,
-        InstallError::RuntimeStage("Ubuntu browser display preparation"),
-        Duration::from_secs(300),
-    )?;
-    active(check)
+    command(
+        &slot.runtime.node,
+        &args,
+        &home,
+        &base,
+        ChildHome::BrowserPrivate,
+    )
 }
 /// Unique private working directory per ingress. No previous URL can be
 /// returned by a new access attempt, including after a failed launch.
@@ -2163,10 +2120,6 @@ pub(crate) fn prepare_selected(
     let shared = identity_parent.join("builtin-mcp");
     let _lock = installation_lock(&shared)?;
     clean_node_stages(&shared, &check)?;
-    #[cfg(target_os = "linux")]
-    if config.session_browser_root.is_some() {
-        prepare_session_display(identity_parent, sessions, &check)?;
-    }
     let dir = package_dir(identity_parent, config.builtin);
     if let Some((_, rejected_slot)) = rollback {
         let record = read_installed(&dir)?.ok_or(InstallError::State)?;
@@ -2446,21 +2399,38 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn only_fixed_session_live_launch_uses_display() {
+    fn all_managed_browser_launches_remain_headless() {
         let root = Path::new("/tmp/session-browser");
         let mut config = CHROME;
-        for (fixed, probe, expected) in [
-            (false, false, false),
-            (true, true, false),
-            (true, false, true),
-        ] {
+        for (fixed, probe) in [(false, false), (true, true), (true, false)] {
             config.session_browser_root = fixed.then_some(root);
-            let mut args = vec!["--headless".into(), "--categoryPwa".into()];
-            let policy = browser_home_policy(config, probe, &mut args);
-            let cmd = command(Path::new("/usr/bin/node"), &args, root, root, policy).unwrap();
-            assert_eq!(cmd.contains(" DISPLAY=:71"), expected);
-            assert_eq!(args.iter().any(|arg| arg == "--headless"), !expected);
-            assert!(args.iter().any(|arg| arg == "--categoryPwa"));
+            let args: Vec<String> = (if probe {
+                config.probe_args
+            } else {
+                config.launch_args
+            })
+            .iter()
+            .map(|arg| arg.to_string())
+            .collect();
+            let cmd = command(
+                Path::new("/usr/bin/node"),
+                &args,
+                root,
+                root,
+                ChildHome::BrowserPrivate,
+            )
+            .unwrap();
+            assert!(!cmd.contains(" DISPLAY="));
+            assert!(args.iter().any(|arg| arg == "--headless"));
+            if !probe {
+                for required in [
+                    "--categoryPwa",
+                    "--categoryExtensions",
+                    "--categoryWebauthn",
+                ] {
+                    assert!(args.iter().any(|arg| arg == required));
+                }
+            }
             assert!(cmd.contains("/usr/bin/env -i"));
         }
     }
@@ -2859,39 +2829,13 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    #[ignore = "requires disposable Linux runner, reviewed GUI helper, Docker, official npm and Chrome"]
-    fn real_fixed_ubuntu_display_launch() {
-        use std::os::unix::fs::PermissionsExt;
-        use std::process::Command;
+    #[ignore = "requires disposable Linux runner, official npm and Chrome"]
+    fn real_fixed_ubuntu_headless_launch() {
         ordinary_account().unwrap();
         let temp = tempfile::tempdir().unwrap();
         let runtime = fs::canonicalize(temp.path()).unwrap();
         let root = runtime.join("session-rca");
         private_directory(&root).unwrap();
-        let tools = root.join("browser-gui-tools");
-        private_directory(&tools).unwrap();
-        let source = PathBuf::from(std::env::var("RCA_GUI_HELPER_DIR").unwrap());
-        for name in ["ubuntu_browser_gui.py", "start-chrome.sh"] {
-            let target = tools.join(name);
-            fs::copy(source.join(name), &target).unwrap();
-            fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
-        }
-        let helper = tools.join("ubuntu_browser_gui.py");
-        // Only this fixture's owned display is stopped, even after a test panic.
-        struct Cleanup(PathBuf, PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let result = Command::new("/usr/bin/python3")
-                    .arg(&self.0)
-                    .arg("stop")
-                    .env_clear()
-                    .env("PATH", "/usr/bin:/bin")
-                    .env("RUNNER_TEMP", &self.1)
-                    .status();
-                assert!(result.is_ok_and(|status| status.success()));
-            }
-        }
-        let _cleanup = Cleanup(helper, runtime);
         let sessions = sessions();
         enable(&root, DEVICE, CHROME_DEVTOOLS.id).unwrap();
         let selection = LaunchSelection::for_session(CHROME_DEVTOOLS.id, &root).unwrap();
@@ -2932,7 +2876,10 @@ mod tests {
             Client::connect(CHROME_DEVTOOLS, BufReader::new(io.reader), io.writer).unwrap();
         let mut actual = client.list_tools().unwrap();
         actual.sort_by_key(|tool| tool["name"].as_str().unwrap().to_owned());
-        assert_eq!(actual, baseline, "GUI launch changes upstream tool catalog");
+        assert_eq!(
+            actual, baseline,
+            "Fixed Ubuntu launch changes upstream tool catalog"
+        );
         let reply = client
             .call_tool(
                 "new_page",
@@ -2942,29 +2889,107 @@ mod tests {
         assert_ne!(reply["isError"], true);
         let page = client.call_tool("list_pages", json!({})).unwrap();
         assert_ne!(page["isError"], true);
-        let deadline = Instant::now() + Duration::from_secs(15);
-        loop {
-            let result = Command::new("docker")
-                .args([
-                    "exec",
-                    "session-ubuntu-browser-gui",
-                    "xwininfo",
-                    "-root",
-                    "-tree",
-                ])
-                .output()
-                .unwrap();
-            if result.status.success()
-                && String::from_utf8_lossy(&result.stdout).contains("RCA1119-official-MCP")
-            {
-                break;
+        assert!(!root.join("browser-gui").exists());
+        assert!(!prepared.command.contains(" DISPLAY="));
+        assert!(prepared.command.contains("--headless"));
+        let page_id = |result: &serde_json::Value, needle: &str| {
+            result["structuredContent"]["pages"]
+                .as_array()
+                .and_then(|pages| {
+                    pages
+                        .iter()
+                        .find(|p| p["url"].as_str().is_some_and(|u| u.contains(needle)))
+                })
+                .and_then(|p| p["id"].as_u64())
+                .or_else(|| {
+                    result["content"]
+                        .as_array()?
+                        .iter()
+                        .filter_map(|item| item["text"].as_str())
+                        .flat_map(str::lines)
+                        .find_map(|line| {
+                            let (id, description) = line.split_once(": ")?;
+                            description
+                                .contains(needle)
+                                .then(|| id.parse::<u64>().ok())
+                                .flatten()
+                        })
+                })
+                .unwrap_or_else(|| panic!("page ID missing: {result}"))
+        };
+        let screenshot = client
+            .call_tool(
+                "take_screenshot",
+                json!({"pageId":page_id(&page,"RCA1119-official-MCP")}),
+            )
+            .unwrap();
+        assert_ne!(
+            screenshot["isError"], true,
+            "screenshot error: {:?}",
+            screenshot["content"]
+        );
+        assert!(screenshot["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["type"] == "image"
+                && item["data"].as_str().is_some_and(|s| !s.is_empty())));
+        let local_file = root.join("fixture.html");
+        fs::write(&local_file, "<title>RCA1119-local-file</title>").unwrap();
+        let file_url = url::Url::from_file_path(&local_file).unwrap();
+        let file = client
+            .call_tool("new_page", json!({"url":file_url.as_str()}))
+            .unwrap();
+        assert_ne!(file["isError"], true);
+        let pages = client.call_tool("list_pages", json!({})).unwrap();
+        let file_snapshot = client
+            .call_tool(
+                "evaluate_script",
+                json!({"pageId":page_id(&pages,"fixture.html"),"function":"() => document.title"}),
+            )
+            .unwrap();
+        assert_ne!(file_snapshot["isError"], true, "{file_snapshot}");
+        assert!(file_snapshot.to_string().contains("RCA1119-local-file"));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let server = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut connection, _)) => {
+                        connection
+                            .set_read_timeout(Some(Duration::from_secs(2)))
+                            .unwrap();
+                        let mut request = [0; 4096];
+                        if connection.read(&mut request).is_ok() {
+                            let body = "<title>RCA1119-local-http</title><p>local fixture</p>";
+                            write!(connection, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+                            return;
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    Err(e) => panic!("fixture listener: {e}"),
+                }
             }
-            assert!(
-                Instant::now() < deadline,
-                "official MCP's host browser not visible"
-            );
-            std::thread::sleep(Duration::from_millis(200));
-        }
+            panic!("browser did not reach host localhost");
+        });
+        let reply = client
+            .call_tool("new_page", json!({"url":format!("http://{address}/")}))
+            .unwrap();
+        assert_ne!(reply["isError"], true);
+        server.join().unwrap();
+        let snapshot = client
+            .call_tool(
+                "take_snapshot",
+                json!({"pageId":page_id(&reply,&address.to_string())}),
+            )
+            .unwrap();
+        assert_ne!(snapshot["isError"], true, "{snapshot}");
+        assert!(snapshot.to_string().contains("local fixture"));
         let profile = selection.session_profile().unwrap();
         let browser = crate::session_browser::Browser::connect_target(
             &profile,
@@ -2982,7 +3007,7 @@ mod tests {
         .unwrap();
         assert!(browser.closed(), "Chrome process and lock released");
         crate::session_browser::mark_closed(&profile).unwrap();
-        println!("Official MCP {}: same full catalog ({} tools), visible host Chrome and verified clean close", prepared.version, actual.len());
+        println!("Official MCP {}: same full catalog ({} tools), screenshot, host file/localhost, no GUI and verified clean close", prepared.version, actual.len());
     }
 
     #[cfg(target_os = "linux")]
