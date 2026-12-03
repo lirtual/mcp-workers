@@ -114,7 +114,7 @@ test("#73 release package build rejects unverified architectures and unpinned ta
   assert.throws(()=>inspectTarGzip(fixture([], {agent_runtime:"node-v2"}),{tag,target}),/runtime profile/);
   assert.throws(()=>inspectTarGzip(fixture([], {artifact_profile:undefined}),{tag,target}),/runtime profile/);
   const mismatchedArch = process.arch === "arm64" ? "linux-x64-glibc" : "linux-arm64-glibc";
-  assert.throws(()=>ensureNativeTarget({target:mismatchedArch,nodeBin:"/missing",native:"/missing"}),/verified Rust-only inputs/);
+  assert.throws(()=>ensureNativeTarget({target:mismatchedArch,nodeBin:"/missing",native:"/missing"}),/verified native inputs/);
 });
 
 test("#73 rejects malicious archive entries, wrong CPU, version, duplicates and corruption before writing",()=>{
@@ -152,7 +152,7 @@ test("GUI runtime manifest is rejected by the release verifier", () => {
     /Retired GUI runtime/);
 });
 
-test("#914 native-only Rust archive excludes bundled Node and every JS runtime file",async()=>{
+test("Native archive excludes bundled Node and every JS runtime file",async()=>{
   const candidateTag="v0.1.57-rust-candidate.1";
   const nativeManifest={name:"remote-control-agent",artifact_schema:1,
     version:candidateTag,target,agent_runtime:"rust-standard-linux-v1",
@@ -214,7 +214,7 @@ test("#914 native-only Rust archive excludes bundled Node and every JS runtime f
     {name:"bin/node",data:elf(62)}]),{tag:stableTag,target}),/unreviewed runtime file/);
 });
 
-test("#914 native-only packaging is explicit and rejects Node inputs",()=>{
+test("Native packaging is explicit and rejects Node inputs",()=>{
   const args=["--version","v0.1.57","--target",target,
     "--native","/opt/supervisor","--out","/tmp/release",
     "--native-sha256","b".repeat(64),
@@ -245,7 +245,7 @@ test("#914 native-only packaging is explicit and rejects Node inputs",()=>{
 test("#914 Windows packaging accepts only reviewed native Rust inputs",()=>{
   const args=["--version","v0.1.58","--out","/tmp/release","--background-bin","/opt/rca-background.exe",
     "--rust-agent-bin","/opt/rca-standard.exe","--rust-agent-sha256","c".repeat(64)];
-  assert.throws(()=>parseWindowsReleaseBuildArgs(args), /native-only/);
+  assert.throws(()=>parseWindowsReleaseBuildArgs(args), /supported artifact profile/);
   const native=[...args,"--artifact-profile","rust-native-only-v1"];
   assert.equal(parseWindowsReleaseBuildArgs(native).version,"v0.1.58");
   const session=[...native,"--rust-session-bin","/opt/rca-session.exe","--rust-session-sha256","d".repeat(64)];
@@ -257,7 +257,7 @@ test("#914 Windows packaging accepts only reviewed native Rust inputs",()=>{
   assert.throws(()=>parseWindowsReleaseBuildArgs(native.map(x=>x==="c".repeat(64)?"wrong":x)));
 });
 
-test("#914 native-only Darwin archive contains only the native binaries, manifest and Rust updater",()=>{
+test("Darwin archive contains only the native binaries, manifest and Rust updater",()=>{
   const version="v0.1.60";
   const app="apps/remote-control-agent/.build/";
   for(const [target,cpu] of [["darwin-arm64",0x0100000c],["darwin-x64",0x01000007]]) {

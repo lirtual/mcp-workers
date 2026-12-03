@@ -43,7 +43,7 @@ jobs:
       remote_control_changed: ${{ steps.scope.outputs.remote_control_changed }}
       agent_native_changed: ${{ steps.scope.outputs.agent_native_changed }}
       agent_legacy_changed: ${{ steps.scope.outputs.agent_legacy_changed }}
-      rust_candidate_changed: ${{ steps.scope.outputs.rust_candidate_changed }}
+      rust_core_changed: ${{ steps.scope.outputs.rust_core_changed }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -134,7 +134,7 @@ jobs:
 
       - name: Check manual release safeguards offline
         if: needs.scope.outputs.apps != ''
-        run: node --test scripts/database-catalog-stage.test.mjs scripts/database-runtime.test.mjs scripts/reviewed-actions-provider-pin.test.mjs scripts/actions-consumer-cutover-gate.test.mjs scripts/actions-cutover-prepare.test.mjs scripts/manual-worker-release.test.mjs scripts/workflow-release-schema-selection.test.mjs scripts/spec733-migration-gates.test.mjs scripts/bootstrap-worker-secrets.test.mjs scripts/worker-release-variables.test.mjs scripts/verify-database-hyperdrive.test.mjs
+        run: node --test scripts/database-catalog-stage.test.mjs scripts/database-runtime.test.mjs scripts/reviewed-actions-provider-pin.test.mjs scripts/actions-consumer-cutover-gate.test.mjs scripts/actions-cutover-prepare.test.mjs scripts/manual-worker-release.test.mjs scripts/workflow-release-schema-selection.test.mjs scripts/worker-release-binding-contract.test.mjs scripts/bootstrap-worker-secrets.test.mjs scripts/worker-release-variables.test.mjs scripts/verify-database-hyperdrive.test.mjs
 
       - name: Check shared portal-auth package
         if: needs.scope.outputs.portal_auth_changed == 'true'
@@ -155,7 +155,7 @@ jobs:
 
   agent-native-candidates:
     name: Five-platform native candidates
-    # Rust-only packaging uses a stable product-version shape; PR artifacts remain unuploaded.
+    # Agent packaging uses a stable product-version shape; PR artifacts remain unuploaded.
     needs: scope
     if: needs.scope.outputs.agent_native_changed == 'true'
     uses: ./.github/workflows/agent-native-candidates.yml
@@ -174,12 +174,12 @@ jobs:
     permissions:
       contents: read
 
-  rust-agent-candidate:
+  rust-core-checks:
     # Native source checks; packaged CLI and lifecycle checks belong to the
     # native candidate workflow. Neither path authorizes a Release.
-    name: RCA Rust core (nonproduction) / ${{ matrix.os }}
+    name: RCA Rust core checks / ${{ matrix.os }}
     needs: scope
-    if: needs.scope.outputs.rust_candidate_changed == 'true'
+    if: needs.scope.outputs.rust_core_changed == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -214,7 +214,7 @@ jobs:
         working-directory: apps/remote-control-mcp-worker/agent/native-rust
         # Exercise real NTFS ACLs, signed localhost WSS with receipt-protected
         # Windows Job sessions, and verified Owner cleanup on disposable runners.
-        # Installed-state migration remains Gate 1.
+        # Installed lifecycle checks run in the separate package workflow.
         run: >-
           cargo test --locked --lib
           --test golden_digest --test golden_identity --test heartbeat_session
@@ -334,7 +334,7 @@ jobs:
 
   release-gate:
     name: Required checks gate
-    needs: [scope, checks, database-integration, rust-agent-candidate, agent-native-candidates, agent-legacy-candidate]
+    needs: [scope, checks, database-integration, rust-core-checks, agent-native-candidates, agent-legacy-candidate]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -353,8 +353,8 @@ jobs:
           APP_RESULT: ${{ needs.checks.result }}
           DATABASE_CHANGED: ${{ needs.scope.outputs.database_changed }}
           DATABASE_RESULT: ${{ needs.database-integration.result }}
-          RUST_CHANGED: ${{ needs.scope.outputs.rust_candidate_changed }}
-          RUST_RESULT: ${{ needs.rust-agent-candidate.result }}
+          RUST_CHANGED: ${{ needs.scope.outputs.rust_core_changed }}
+          RUST_RESULT: ${{ needs.rust-core-checks.result }}
           NATIVE_CHANGED: ${{ needs.scope.outputs.agent_native_changed }}
           NATIVE_RESULT: ${{ needs.agent-native-candidates.result }}
           LEGACY_CHANGED: ${{ needs.scope.outputs.agent_legacy_changed }}

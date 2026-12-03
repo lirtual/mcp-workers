@@ -179,7 +179,7 @@ print("GLIBC_ABI_FAILS_BEFORE_UNPACK_OR_EXECUTE")
   assert.match(r.stdout,/GLIBC_ABI_FAILS_BEFORE_UNPACK_OR_EXECUTE/);
 });
 
-test("#914 native-only Rust archive stages, runs read-only CLI without Node and never pairs",()=>{
+test("Native archive stages, runs read-only CLI without Node and never pairs",()=>{
   if(process.platform!=="linux") return;
   const body=String.raw`import importlib.util,sys,pathlib,tempfile,tarfile,io,os,platform,struct,json,subprocess,stat
 bootstrap=pathlib.Path(sys.argv[1])
@@ -209,7 +209,7 @@ def archive(where,entries):
                                "rca-standard-linux-candidate"))) else 0o600
             member.size=len(body)
             tar.addfile(member,io.BytesIO(body))
-with tempfile.TemporaryDirectory(prefix="rca-native-only-") as t:
+with tempfile.TemporaryDirectory(prefix="rca-package-") as t:
     os.umask(0o077)
     home=pathlib.Path(t)/"home";home.mkdir(mode=0o700)
     programs=home/".local/share/mcp-workers/remote-control/programs"

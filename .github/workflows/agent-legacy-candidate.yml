@@ -159,7 +159,7 @@ jobs:
             RCA_TEST_AGENT_SOURCE="$agent" RCA_TEST_OLD_ARCHIVE="$RCA_TEST_OLD_ARCHIVE" \
             RCA_TEST_NATIVE_ARCHIVE="$RCA_TEST_NATIVE_ARCHIVE" \
             RCA_TEST_BASELINE_VERSION="$RCA_TEST_BASELINE_VERSION" RCA_TEST_TARGET_VERSION="$RCA_TEST_TARGET_VERSION" \
-            "$(node -p 'process.execPath')" --experimental-strip-types "$agent/tests/linux-native-only-systemd.integration.mjs"
+            "$(node -p 'process.execPath')" --experimental-strip-types "$agent/tests/linux-systemd-upgrade-recovery.integration.mjs"
           test "$(sudo stat -c %a /root)" = 550
       - name: Save independent unpublished Legacy candidate
         if: github.event_name == 'workflow_dispatch'

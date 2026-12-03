@@ -27,29 +27,27 @@ test('five native candidate jobs are scheduled only by a nested Agent change and
     }
   }
 
-  assert.match(candidates, /rust_agent="\$RCA_TEST_TEMP\/build\/rca-standard-linux-candidate"/);
-  assert.match(candidates, /--out "\$RCA_TEST_TEMP\/native-only"/);
-  assert.doesNotMatch(candidates, /RCA_TEST_TEMP\/package|linux-systemd-upgrade-recovery\.integration\.mjs/);
-  assert.match(candidates, /linux-native-only-systemd\.integration\.mjs/);
+  assert.match(candidates, /node .*build-agent-release[.]mjs/);
+  assert.match(candidates, /linux-systemd-upgrade-recovery[.]integration[.]mjs/);
   assert.doesNotMatch(candidates, /\bgh release (?:create|edit|upload|delete)\b|wrangler deploy|uses: \.\/\.github\/workflows\/release\.yml|release-pins/);
   assert.match(candidates, /^  workflow_dispatch:$/m);
-  assert.match(candidates, /Manual native candidates are built from main only/);
+  assert.match(candidates, /if: github.event_name == 'workflow_dispatch' && github.ref != 'refs\/heads\/main'/);
   // New manual candidates use the intended stable tag only; old releases remain historical.
-  assert.doesNotMatch(candidates, /rust-candidate|Save unpublished Linux Node-free review artifact/);
+  assert.doesNotMatch(candidates, /rust-candidate/);
   assert.ok(candidates.includes('name: ${{ inputs.candidate_tag }}-windows-x64'));
   assert.ok(candidates.includes('name: ${{ inputs.candidate_tag }}-${{ matrix.runner }}'));
   assert.ok(candidates.includes('cp -- "$output/$asset" "$output/SHA256SUMS.txt" "release-candidate/$RCA_TEST_TARGET/"'));
   assert.ok(!candidates.includes('name: ${{ inputs.candidate_tag }}-${{ matrix.os }}'));
-  const linuxReview=candidates.slice(candidates.indexOf('      - name: Assemble unpublished Linux Node-free artifact'),candidates.indexOf('  macos-native-candidate:'));
+  const linuxReview=candidates.slice(candidates.indexOf('  linux-systemd-upgrade-recovery:'),candidates.indexOf('  macos-native-candidate:'));
   assert.match(linuxReview,/--artifact-profile rust-native-only-v1/);
-  const macosReview=candidates.slice(candidates.indexOf('  macos-native-candidate:'));
-  assert.match(macosReview,/name: Rust-only native macOS 15/);
+  const macosReview=candidates.slice(candidates.indexOf('  macos-native-candidate:'),candidates.indexOf('  windows-native-package:'));
   assert.match(macosReview,/--artifact-profile rust-native-only-v1/);
   assert.match(macosReview,/--rust-agent-bin/);
-  const core=ci.slice(ci.indexOf('  rust-agent-candidate:'),ci.indexOf('  database-integration:'));
+  assert.ok(macosReview.includes('name: ${{ inputs.candidate_tag }}-${{ matrix.target }}'));
+  const core=ci.slice(ci.indexOf('  rust-core-checks:'),ci.indexOf('  database-integration:'));
   assert.doesNotMatch(core,/cargo build --locked --release|build-agent-release[.]mjs|macos-native-local-lifecycle[.]integration[.]mjs/);
-  assert.match(core,/Verify Darwin owned-group and signed managed WSS/);
-  const macJob=macosReview.split('  windows-native-preview:')[0];
+  assert.match(core,/--test darwin_supervisor --test native_process --test native_process_wss --test native_file_wss --test cli_managed -- --ignored/);
+  const macJob=macosReview;
   assert.equal((macJob.match(/cargo build --locked --release/g)||[]).length,1);
   assert.equal((macJob.match(/cc -std=c11/g)||[]).length,1);
   for (const marker of ['Interactive menu requires a local terminal','pty.openpty()', 'doctor.findings', 'macos-native-local-lifecycle.integration.mjs','cmp "$temp_dir/first/$asset" "$temp_dir/second/$asset"']) {
@@ -60,13 +58,14 @@ test('five native candidate jobs are scheduled only by a nested Agent change and
   assert.doesNotMatch(macosReview,/--node-bin|node_archive_sha256|node-v24[.]21[.]0/);
   assert.doesNotMatch(macosReview,/macos-packaged-runtime-smoke|macos-local[.]test[.]mjs|macos-remote-upgrade[.]test[.]mjs/);
   assert.doesNotMatch(macosReview,/macos-local[.]sh install/);
-  const windowsReview=candidates.slice(candidates.indexOf('      - name: Assemble verifiable Windows release candidate'));
+  const windowsReview=candidates.slice(candidates.indexOf('  windows-native-package:'));
   assert.match(windowsReview,/'--artifact-profile','rust-native-only-v1'/);
   assert.doesNotMatch(windowsReview,/\$nativeOnly = \$tag/);
   assert.doesNotMatch(candidates,/candidate-rust-version\.zip|windows-rust-candidate-reopened/);
   assert.match(candidates, /WINDOWS_RUNNING_WITHOUT_SIGNED_WSS_REJECTED/);
-  for (const name of ['Save reviewed native candidate for manual Release promotion','Save unpublished macOS candidate for owner-native E2E']) {
-    assert.ok(candidates.includes(name + "\n        if: github.event_name == 'workflow_dispatch'"));
+  for (const job of [linuxReview, macosReview, windowsReview]) {
+    assert.equal((job.match(/uses: actions\/upload-artifact@/g)||[]).length, 1);
+    assert.match(job, /if: github.event_name == 'workflow_dispatch'\n\s+uses: actions\/upload-artifact@/);
   }
 
 
@@ -150,9 +149,9 @@ test('Legacy candidate is isolated from the Standard release gate and built on s
   const release = read('.github/workflows/agent-release.yml');
   assert.doesNotMatch(standard, /linux-legacy-candidate|linux-x64-legacy-glibc/);
   assert.doesNotMatch(release, /agent-legacy-candidate|linux-x64-legacy-glibc/);
-  assert.match(ci, /agent-legacy-candidate:\n    name: Independent Legacy candidate\n    needs: scope\n    if: needs\.scope\.outputs\.agent_legacy_changed == 'true'\n    uses: \.\/\.github\/workflows\/agent-legacy-candidate\.yml/);
-  assert.match(legacy, /Manual Legacy candidates are built from main only/);
-  assert.match(legacy, /Save independent unpublished Legacy candidate\n        if: github.event_name == 'workflow_dispatch'/);
+  assert.match(ci, /agent-legacy-candidate:\n[^\n]*\n    needs: scope\n    if: needs\.scope\.outputs\.agent_legacy_changed == 'true'\n    uses: \.\/\.github\/workflows\/agent-legacy-candidate\.yml/);
+  assert.match(legacy, /if: github.event_name == 'workflow_dispatch' && github.ref != 'refs\/heads\/main'/);
+  assert.match(legacy, /if: github.event_name == 'workflow_dispatch'\n\s+uses: actions\/upload-artifact@/);
   assert.match(legacy, /name: \$\{\{ inputs\.candidate_tag \}\}-linux-x64-legacy-glibc/);
   assert.match(legacy, /source-commit\.txt/);
   assert.doesNotMatch(legacy, /gh release (?:create|edit|upload|delete)|contents: write|wrangler deploy/);

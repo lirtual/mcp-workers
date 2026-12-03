@@ -1,4 +1,4 @@
-//! The Rust-only extracted package has one exact private file inventory.
+//! The extracted macOS Agent package has one exact private file inventory.
 //! The caller verifies the pinned release archive before running its binary.
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};

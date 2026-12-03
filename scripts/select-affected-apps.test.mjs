@@ -41,26 +41,26 @@ test('a nested Agent edit selects Remote Control compatibility checks, and a Wor
   assert.equal(ssh.apps.includes('remote-control-mcp-worker'), false);
 });
 
-test('Rust-only source changes run Rust CI and verify all affected native-only packages', () => {
+test('Rust source changes run core CI and verify affected native packages', () => {
   const rust = selectionDetails(['apps/remote-control-mcp-worker/agent/native-rust/src/lib.rs']);
-  assert.equal(rust.rustCandidateChanged, true);
+  assert.equal(rust.rustCoreChanged, true);
   assert.equal(rust.agentNativeChanged, true);
   assert.equal(rust.remoteControlChanged, true);
   const mixed = selectionDetails([
     'apps/remote-control-mcp-worker/agent/native-rust/src/lib.rs',
     'apps/remote-control-mcp-worker/agent/scripts/build-session-supervisor.mjs',
   ]);
-  assert.equal(mixed.rustCandidateChanged, true);
+  assert.equal(mixed.rustCoreChanged, true);
   assert.equal(mixed.agentNativeChanged, true);
-  assert.equal(selectionDetails(['apps/remote-control-mcp-worker/src/worker.ts']).rustCandidateChanged, false);
+  assert.equal(selectionDetails(['apps/remote-control-mcp-worker/src/worker.ts']).rustCoreChanged, false);
   const ci = selectionDetails(['.github/workflows/ci.yml']);
-  assert.equal(ci.rustCandidateChanged, true);
+  assert.equal(ci.rustCoreChanged, true);
   assert.equal(ci.agentNativeChanged, false);
 });
 
 test('Rust core CI checks each existing Standard native runner without claiming a package release', async () => {
   const workflow = await readFile(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
-  const rustJob = workflow.split('  rust-agent-candidate:')[1]?.split('  database-integration:')[0];
+  const rustJob = workflow.split('  rust-core-checks:')[1]?.split('  database-integration:')[0];
   assert.ok(rustJob);
   assert.match(rustJob, /os: \[ubuntu-24\.04, ubuntu-24\.04-arm, macos-15, macos-15-intel, windows-2025\]/);
   assert.match(rustJob, /cargo clippy --locked --all-targets -- -D warnings/);
@@ -188,8 +188,8 @@ test('independent validation jobs run from the selected scope, not from applicat
   const scope = block('scope', 'checks');
   const checks = block('checks', 'agent-native-candidates');
   const native = block('agent-native-candidates', 'agent-legacy-candidate');
-  const legacy = block('agent-legacy-candidate', 'rust-agent-candidate');
-  const rust = block('rust-agent-candidate', 'database-integration');
+  const legacy = block('agent-legacy-candidate', 'rust-core-checks');
+  const rust = block('rust-core-checks', 'database-integration');
   const database = block('database-integration', 'release-gate');
   const gate = workflow.split('  release-gate:\n')[1] ?? '';
   assert.ok(scope.includes('node scripts/select-affected-apps.mjs'));
@@ -200,10 +200,10 @@ test('independent validation jobs run from the selected scope, not from applicat
   assert.ok(legacy.includes('needs: scope'));
   assert.ok(legacy.includes('needs.scope.outputs.agent_legacy_changed'));
   assert.ok(rust.includes('needs: scope'));
-  assert.ok(rust.includes('needs.scope.outputs.rust_candidate_changed'));
+  assert.ok(rust.includes('needs.scope.outputs.rust_core_changed'));
   assert.ok(database.includes('needs: scope'));
   assert.ok(database.includes('needs.scope.outputs.database_changed'));
-  assert.ok(gate.includes('needs: [scope, checks, database-integration, rust-agent-candidate, agent-native-candidates, agent-legacy-candidate]'));
+  assert.ok(gate.includes('needs: [scope, checks, database-integration, rust-core-checks, agent-native-candidates, agent-legacy-candidate]'));
   assert.ok(gate.includes('APP_RESULT: ${{ needs.checks.result }}'));
   assert.ok(gate.includes('DATABASE_CHANGED: ${{ needs.scope.outputs.database_changed }}'));
   assert.ok(gate.includes('[[ "$APP_RESULT" == \'success\' ]]'));
@@ -221,7 +221,7 @@ test('the actual aggregate gate script admits only successful applicable checks'
   assert.ok(gate.includes('SCOPE_RESULT: ${{ needs.scope.result }}'));
   const conditional = [
     ['DATABASE', 'database_changed', 'database-integration'],
-    ['RUST', 'rust_candidate_changed', 'rust-agent-candidate'],
+    ['RUST', 'rust_core_changed', 'rust-core-checks'],
     ['NATIVE', 'agent_native_changed', 'agent-native-candidates'],
     ['LEGACY', 'agent_legacy_changed', 'agent-legacy-candidate'],
   ];
@@ -279,7 +279,7 @@ test('UI-only changes select the real Worker consumer, not native Agent builds',
     assert.equal(selected.remoteControlChanged, true);
     assert.equal(selected.agentNativeChanged, false);
     assert.equal(selected.agentLegacyChanged, false);
-    assert.equal(selected.rustCandidateChanged, false);
+    assert.equal(selected.rustCoreChanged, false);
   }
   const manifest = JSON.parse(await readFile(new URL('../apps/remote-control-mcp-worker/package.json', import.meta.url), 'utf8'));
   assert.equal(manifest.dependencies['@mcp-workers/ui'], 'workspace:*');

@@ -1,6 +1,6 @@
 import { renderPackagedMacUpdateShell } from "../../src/install-macos-latest.ts";
 /**
- * Offline reviewed native-host packaging for Rust-only Linux and Darwin releases.
+ * Offline reviewed native-host packaging for Linux and Darwin releases.
  * Produces deterministic unpublished archives; it never downloads or publishes.
  */
 import { spawnSync } from "node:child_process";
@@ -42,7 +42,7 @@ export function parseArgs(argv) {
       !absolute(params.rustAgentBin) || !/^[a-f0-9]{64}$/.test(params.rustAgentSha256) ||
       (hasSession && (!["linux-x64-glibc", "linux-x64-legacy-glibc"].includes(params.target) ||
         !absolute(params.rustSessionBin) || !/^[a-f0-9]{64}$/.test(params.rustSessionSha256)))) {
-    throw new Error("Rust-only packaging requires a stable tag, supported target, native binaries and SHA-256 digests.");
+    throw new Error("Agent packaging requires a stable tag, supported target, native binaries and SHA-256 digests.");
   }
   return params;
 }
@@ -119,7 +119,7 @@ export function requiredGlibcVersion(binary, invoke = spawnSync) {
 export function ensureNativeTarget({ target, native, nativeSha256, artifactProfile }) {
   if (artifactProfile!=="rust-native-only-v1" ||
       !/^[a-f0-9]{64}$/.test(nativeSha256 ?? "")) {
-    throw new Error("All supported Agent packages must use verified Rust-only inputs.");
+    throw new Error("All supported Agent packages must use verified native inputs.");
   }
   if (target==="darwin-arm64" || target==="darwin-x64") {
     const arch=target.slice("darwin-".length);

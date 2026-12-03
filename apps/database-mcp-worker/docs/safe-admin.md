@@ -1,4 +1,4 @@
-# Safe Admin / DDL v0.3
+# Safe Admin / DDL
 
 `database-mcp-worker` exposes structured schema-management tools using the selected logical connection's single database principal. Database-native grants and object ownership determine whether operations succeed.
 

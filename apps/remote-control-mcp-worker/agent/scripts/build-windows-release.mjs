@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const digestPattern = /^[a-f0-9]{64}$/;
-function rustBuildVersion(version) {
+function stableBuildVersion(version) {
   return /^v0\.[1-9][0-9]*\.[0-9]+$/.test(version);
 }
 
@@ -18,7 +18,7 @@ export function parseWindowsReleaseBuildArgs(argv) {
     ["--rust-session-bin", "rustSessionBin"], ["--rust-session-sha256", "rustSessionSha256"],
   ]);
   const args = {};
-  if (![12, 16].includes(argv.length)) throw Error("Windows packaging requires the Rust native-only profile.");
+  if (![12, 16].includes(argv.length)) throw Error("Windows packaging requires the supported artifact profile.");
   for (let i = 0; i < argv.length; i += 2) {
     const key = keys.get(argv[i]);
     if (!key || args[key] !== undefined || !argv[i + 1]) throw Error("Unsafe packaging arguments.");
@@ -29,12 +29,12 @@ export function parseWindowsReleaseBuildArgs(argv) {
 }
 
 function validateNativeInputs(args) {
-  if (args.artifactProfile !== "rust-native-only-v1" || !rustBuildVersion(args.version) ||
+  if (args.artifactProfile !== "rust-native-only-v1" || !stableBuildVersion(args.version) ||
       ![args.out, args.backgroundBin, args.rustAgentBin].every(value => typeof value === "string" && path.isAbsolute(value)) ||
       !digestPattern.test(args.rustAgentSha256) || args.nodeBin !== undefined || args.nodeSha256 !== undefined ||
       ((args.rustSessionBin === undefined) !== (args.rustSessionSha256 === undefined)) ||
       (args.rustSessionBin !== undefined && (!path.isAbsolute(args.rustSessionBin) || !digestPattern.test(args.rustSessionSha256)))) {
-    throw Error("Windows packaging requires reviewed Rust native-only inputs.");
+    throw Error("Windows packaging requires reviewed native inputs.");
   }
 }
 

@@ -3,7 +3,7 @@ name = "rca-native-agent"
 version = "0.0.0"
 edition = "2021"
 publish = false
-description = "Nonproduction Rust migration candidate for the RCA native Agent"
+description = "RCA native Agent core and platform executors"
 
 [dependencies]
 base64 = "0.22"

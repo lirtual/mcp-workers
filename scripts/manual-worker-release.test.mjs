@@ -241,7 +241,7 @@ test("Remote production requires its local DeviceCoordinator and rejects legacy 
 });
 
 test("Wrangler Prepare failure diagnostic reports only stage and error code", () => {
-  const dir = mkdtempSync(join(tmpdir(), "spec733-safe-diagnostic-"));
+  const dir = mkdtempSync(join(tmpdir(), "worker-release-safe-diagnostic-"));
   const log = join(dir, "wrangler.log");
   try {
     writeFileSync(log, "Secret=confidential-sample\nCloudflare error code: 10000\n");

@@ -1,4 +1,4 @@
-//! Nonproduction read-only file execution against the existing rc-v2 read_result wire format.
+//! Read-only file execution against the existing rc-v2 read_result wire format.
 //! Only an already authenticated, leased WSS session may call this module.
 //! Search, process inspection and every mutation remain deliberately unavailable.
 use crate::receipt_boundary::ReceiptBoundary;

@@ -1,5 +1,5 @@
 //! Linux-only Rust control for the existing, audited C session-supervisor.
-//! Nonproduction candidate: no WSS dispatch, receipt admission, or installer.
+//! Owns the local process boundary; WSS dispatch, receipt admission and installation are handled elsewhere.
 //! The caller must continuously drain inherited output pipes before promotion.
 #![cfg(target_os = "linux")]
 

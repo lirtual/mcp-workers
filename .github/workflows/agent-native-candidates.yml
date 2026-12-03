@@ -113,7 +113,7 @@ jobs:
           echo "$RCA_TEST_BASELINE_SHA256  $archive" | sha256sum --check
           mkdir "$temp_dir/old"
           tar -xzf "$archive" -C "$temp_dir/old"
-      - name: Build unpublished Rust candidate and package it beside the baseline
+      - name: Build unpublished upgrade package beside the baseline
         shell: bash
         run: |
           set -euo pipefail
@@ -159,8 +159,8 @@ jobs:
             --version "$version" --target "$RCA_TEST_TARGET" \
             --native "$supervisor" --native-sha256 "$(sha256sum "$supervisor" | cut -d' ' -f1)" \
             --rust-agent-bin "$rust_agent" --rust-agent-sha256 "$(sha256sum "$rust_agent" | cut -d' ' -f1)" \
-            --artifact-profile rust-native-only-v1 "${session_args[@]}" --out "$RCA_TEST_TEMP/native-only"
-          pure="$RCA_TEST_TEMP/native-only/remote-control-agent-$version-$RCA_TEST_TARGET.tar.gz"
+            --artifact-profile rust-native-only-v1 "${session_args[@]}" --out "$RCA_TEST_TEMP/package"
+          pure="$RCA_TEST_TEMP/package/remote-control-agent-$version-$RCA_TEST_TARGET.tar.gz"
           python3 -B -c 'import importlib.util,sys; s=importlib.util.spec_from_file_location("b",sys.argv[1]); b=importlib.util.module_from_spec(s); s.loader.exec_module(b); b.inspect_archive(sys.argv[2],sys.argv[3],sys.argv[4])' \
             apps/remote-control-mcp-worker/agent/scripts/bootstrap-v2.py "$pure" "$version" "$RCA_TEST_TARGET"
           node --input-type=module -e 'import {readFileSync} from "node:fs"; import {inspectTarGzip} from "./apps/remote-control-mcp-worker/agent/scripts/verify-agent-release.mjs"; inspectTarGzip(readFileSync(process.argv[1]),{tag:process.argv[2],target:process.argv[3]});' \
@@ -175,7 +175,7 @@ jobs:
         run: |
           set -euo pipefail
           version="$RCA_TEST_TARGET_VERSION"
-          archive="$RCA_TEST_TEMP/native-only/remote-control-agent-$version-$RCA_TEST_TARGET.tar.gz"
+          archive="$RCA_TEST_TEMP/package/remote-control-agent-$version-$RCA_TEST_TARGET.tar.gz"
           agent=apps/remote-control-mcp-worker/agent
           python3 -B "$agent/scripts/validate-local-archive.py" "$archive" "$version" "$RCA_TEST_TARGET"
           docker pull --quiet python:3.12-slim-bookworm >/dev/null
@@ -208,7 +208,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test_user=rca914test
+          test_user=rcaupgradetest
           test_uid=29091
           if getent passwd "$test_user" >/dev/null || getent passwd "$test_uid" >/dev/null; then
             echo "Disposable systemd test account or UID already exists" >&2
@@ -240,7 +240,7 @@ jobs:
           chmod 0755 "$source_dir"
           sudo cp -a apps/remote-control-mcp-worker/agent/. "$source_dir/"
           sudo chown -R "$test_user:$test_user" "$source_dir"
-          sudo -u "$test_user" test -r "$source_dir/tests/linux-native-only-systemd.integration.mjs"
+          sudo -u "$test_user" test -r "$source_dir/tests/linux-systemd-upgrade-recovery.integration.mjs"
           fixture_dir="$(mktemp -d /tmp/rca-upgrade-fixtures.XXXXXX)"
           chmod 0755 "$fixture_dir"
           old_archive="$fixture_dir/remote-control-agent-${RCA_TEST_BASELINE_VERSION}-$RCA_TEST_TARGET.tar.gz"
@@ -249,14 +249,14 @@ jobs:
           # Real published Rust systemd service -> new Rust attempt with NO signed
           # Worker WSS. The real old service must be restored without replaying
           # existing Unknown receipts; no production endpoint or grant involved.
-          native_archive="$fixture_dir/native-only-${RCA_TEST_TARGET_VERSION}-$RCA_TEST_TARGET.tar.gz"
-          install -m 0644 "$RCA_TEST_TEMP/native-only/remote-control-agent-${RCA_TEST_TARGET_VERSION}-$RCA_TEST_TARGET.tar.gz" "$native_archive"
+          native_archive="$fixture_dir/upgrade-${RCA_TEST_TARGET_VERSION}-$RCA_TEST_TARGET.tar.gz"
+          install -m 0644 "$RCA_TEST_TEMP/package/remote-control-agent-${RCA_TEST_TARGET_VERSION}-$RCA_TEST_TARGET.tar.gz" "$native_archive"
           sudo -u "$test_user" test -r "$native_archive"
           sudo -u "$test_user" "${user_env[@]}" \
             RCA_TEST_AGENT_SOURCE="$source_dir" RCA_TEST_OLD_ARCHIVE="$old_archive" RCA_TEST_NATIVE_ARCHIVE="$native_archive" \
             RCA_TEST_BASELINE_VERSION="$RCA_TEST_BASELINE_VERSION" RCA_TEST_TARGET_VERSION="$RCA_TEST_TARGET_VERSION" \
             "$(node -p 'process.execPath')" --experimental-strip-types \
-            "$source_dir/tests/linux-native-only-systemd.integration.mjs"
+            "$source_dir/tests/linux-systemd-upgrade-recovery.integration.mjs"
       - name: Assemble unpublished Linux Node-free artifact
         if: github.event_name == 'workflow_dispatch'
         shell: bash
@@ -295,7 +295,7 @@ jobs:
           if-no-files-found: error
           compression-level: 0
   macos-native-candidate:
-    name: Rust-only native macOS 15 / ${{ matrix.arch }} candidate
+    name: Native macOS package / ${{ matrix.arch }}
     if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
@@ -342,7 +342,7 @@ jobs:
           test "$(sw_vers -productVersion | cut -d. -f1)" -ge 15
           pnpm --filter remote-control-agent typecheck
 
-      - name: Build, inspect and exercise unpublished Rust-only macOS candidate
+      - name: Build, inspect and exercise macOS package
         shell: bash
         run: |
           set -euo pipefail
@@ -458,7 +458,7 @@ jobs:
               RCA_MACOS_NATIVE_CANDIDATE_ARCHIVE="$archive" \
               node --test "$source_root/tests/macos-native-local-lifecycle.integration.mjs"
           fi
-          echo "Verified Rust-only candidate from $(git rev-parse HEAD), unpublished SHA:"
+          echo "Verified unpublished package from $(git rev-parse HEAD), unpublished SHA:"
           shasum -a 256 "$archive"
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             mkdir -p "release-candidate/$target"
@@ -479,8 +479,8 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
-  windows-native-preview:
-    name: Native Windows full tools preview / x64
+  windows-native-package:
+    name: Native Windows package and lifecycle / x64
     if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: windows-2025
     timeout-minutes: 15
@@ -651,7 +651,7 @@ jobs:
           if (-not (Test-Path -LiteralPath $rustBin -PathType Leaf)) { throw 'Windows Rust candidate binary missing' }
           # Build the released native-only profile; no mixed Node+Rust fixture.
           $nativeTag = 'v0.1.61'
-          $nativeOut = Join-Path $env:RUNNER_TEMP 'windows-native-only'
+          $nativeOut = Join-Path $env:RUNNER_TEMP 'windows-upgrade-package'
           $sessionBin = Join-Path $env:CARGO_TARGET_DIR 'release/rca-session-windows-candidate.exe'
           node apps/remote-control-mcp-worker/agent/scripts/build-windows-release.mjs --version $nativeTag --background-bin (Join-Path $env:RUNNER_TEMP 'rca-background.exe') --rust-agent-bin $rustBin --rust-agent-sha256 (Get-FileHash -LiteralPath $rustBin -Algorithm SHA256).Hash.ToLowerInvariant() --artifact-profile rust-native-only-v1 --rust-session-bin $sessionBin --rust-session-sha256 (Get-FileHash -LiteralPath $sessionBin -Algorithm SHA256).Hash.ToLowerInvariant() --out $nativeOut
           if ($LASTEXITCODE -ne 0) { throw 'Native-only Windows candidate build failed' }
@@ -672,9 +672,9 @@ jobs:
               $nativeStatus.remote_connection -cne 'unconfirmed') {
             throw 'Unpaired native status did not preserve the offline CLI contract'
           }
-          $nativeArchive = Join-Path $env:RUNNER_TEMP 'candidate-native-only.zip'
+          $nativeArchive = Join-Path $env:RUNNER_TEMP 'upgrade-package.zip'
           Compress-Archive -Path (Join-Path $nativeStage '*') -DestinationPath $nativeArchive -CompressionLevel Optimal
-          $nativeReopened = Join-Path $env:RUNNER_TEMP 'windows-native-only-reopened'
+          $nativeReopened = Join-Path $env:RUNNER_TEMP 'windows-upgrade-reopened'
           Expand-Archive -LiteralPath $nativeArchive -DestinationPath $nativeReopened -ErrorAction Stop
           & $nativeVerifier -Root $nativeReopened -Version $nativeTag
           # The packaged Session entry is separately required and hashed.
@@ -816,7 +816,7 @@ jobs:
             # Verify/stage the real Node-free archive using the existing
             # installer while the published Rust service is still active.
             $nativeVersion = 'v0.1.61'
-            $nativeArchive = Join-Path $env:RUNNER_TEMP 'candidate-native-only.zip'
+            $nativeArchive = Join-Path $env:RUNNER_TEMP 'upgrade-package.zip'
             $nativeDigest = (Get-FileHash -LiteralPath $nativeArchive -Algorithm SHA256).Hash.ToLowerInvariant()
             $nativeDir = Join-Path $basePrograms ($nativeVersion + '-windows-x64')
             & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File 'apps/remote-control-mcp-worker/agent/install.ps1' -StageOnly -Version $nativeVersion -OfflineArchive $nativeArchive -ExpectedSha256 $nativeDigest
@@ -863,7 +863,7 @@ jobs:
                 [string]$unchanged.Actions[0].Arguments -cne $originalArguments) {
               throw 'StageOnly changed the published Rust task'
             }
-            # Exercise the actual native-only handoff, not a synthetic proof.
+            # Exercise the actual upgrade handoff, not a synthetic proof.
             # This endpoint cannot authenticate, so a successful exit would
             # be a safety failure. The second attempt kills only the exact
             # disposable updater after the new Task and its process are live.
@@ -899,7 +899,7 @@ jobs:
                 }
                 $oldLive = @(Get-CimInstance Win32_Process -Filter "Name = 'rca-standard-windows-candidate.exe'" |
                   Where-Object { $_.ExecutablePath -and [string]::Equals($_.ExecutablePath,$publishedExe,[StringComparison]::OrdinalIgnoreCase) })
-                if ($oldLive.Count -ne 0) { throw 'Original Rust process survived native-only activation' }
+                if ($oldLive.Count -ne 0) { throw 'Original Agent process survived upgrade activation' }
                 if ((Invoke-CimMethod -InputObject $candidateProcess[0] -MethodName GetOwnerSid).Sid -ne
                     ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)) {
                   throw 'Native candidate process escaped the registered user identity'
@@ -1051,12 +1051,12 @@ jobs:
           $ErrorActionPreference = 'Stop'
           if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Offline installer acceptance requires GitHub CI' }
           $originalProfile = $env:LOCALAPPDATA
-          $profile = Join-Path $env:RUNNER_TEMP 'spec24-public-onboarding-profile'
-          $archive = Join-Path $env:RUNNER_TEMP 'candidate-native-only.zip'
+          $profile = Join-Path $env:RUNNER_TEMP 'public-onboarding-profile'
+          $archive = Join-Path $env:RUNNER_TEMP 'upgrade-package.zip'
           if (Test-Path -LiteralPath $profile) { throw 'CI public installer fixture profile already exists' }
           if (-not (Test-Path -LiteralPath $archive)) { throw 'Isolated reviewed Windows candidate is missing' }
           $null = New-Item -ItemType Directory -Path $profile
-          $stdinFile = Join-Path $env:RUNNER_TEMP 'spec24-empty-input.txt'
+          $stdinFile = Join-Path $env:RUNNER_TEMP 'onboarding-empty-input.txt'
           [IO.File]::WriteAllText($stdinFile, '')
           $sha = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
           $root = Join-Path $profile 'mcp-workers\remote-control'
@@ -1067,8 +1067,8 @@ jobs:
           $env:LOCALAPPDATA = $profile
           try {
             foreach ($attempt in @(1,2)) {
-              $stderrFile = Join-Path $env:RUNNER_TEMP "spec24-onboard-$attempt.err"
-              $stdoutFile = Join-Path $env:RUNNER_TEMP "spec24-onboard-$attempt.out"
+              $stderrFile = Join-Path $env:RUNNER_TEMP "onboard-$attempt.err"
+              $stdoutFile = Join-Path $env:RUNNER_TEMP "onboard-$attempt.out"
               $process = Start-Process -FilePath powershell.exe -ArgumentList $args `
                 -RedirectStandardInput $stdinFile -RedirectStandardOutput $stdoutFile `
                 -RedirectStandardError $stderrFile -NoNewWindow -PassThru -Wait
@@ -1124,7 +1124,7 @@ jobs:
           if ($tag -cnotmatch '^v0\.[1-9][0-9]*\.[0-9]+$') {
             throw 'Invalid candidate-only version label'
           }
-          $output = Join-Path $env:RUNNER_TEMP 'spec24-reviewed-windows-candidate'
+          $output = Join-Path $env:RUNNER_TEMP 'reviewed-windows-package'
           $rustBin = Join-Path $env:RUNNER_TEMP 'windows-rust-cargo-target/release/rca-standard-windows-candidate.exe'
           $sessionBin = Join-Path $env:RUNNER_TEMP 'windows-rust-cargo-target/release/rca-session-windows-candidate.exe'
           $rustArgs = @('--rust-agent-bin',$rustBin,'--rust-agent-sha256',(Get-FileHash -LiteralPath $rustBin -Algorithm SHA256).Hash.ToLowerInvariant(),'--artifact-profile','rust-native-only-v1','--rust-session-bin',$sessionBin,'--rust-session-sha256',(Get-FileHash -LiteralPath $sessionBin -Algorithm SHA256).Hash.ToLowerInvariant())
@@ -1143,12 +1143,12 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $status.identity_present -ne $false -or
               $status.mode -cne 'native-user-agent' -or $status.shell -ne $true -or
               $status.write_file -ne $true) { throw 'Windows candidate CLI contract refused' }
-          $dist = Join-Path $env:RUNNER_TEMP 'spec24-windows-review-artifacts'
+          $dist = Join-Path $env:RUNNER_TEMP 'windows-review-artifacts'
           New-Item -ItemType Directory -Force -Path $dist | Out-Null
           $name = "remote-control-agent-$tag-windows-x64.zip"
           $zip = Join-Path $dist $name
           Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal
-          $reopened = Join-Path $env:RUNNER_TEMP 'spec24-review-windows-reopened'
+          $reopened = Join-Path $env:RUNNER_TEMP 'review-windows-reopened'
           Expand-Archive -LiteralPath $zip -DestinationPath $reopened -ErrorAction Stop
           Confirm-ReviewedArchive $reopened
           $digest = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -1162,7 +1162,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.candidate_tag }}-windows-x64
-          path: ${{ runner.temp }}/spec24-windows-review-artifacts/
+          path: ${{ runner.temp }}/windows-review-artifacts/
           retention-days: 2
           if-no-files-found: error
           compression-level: 0

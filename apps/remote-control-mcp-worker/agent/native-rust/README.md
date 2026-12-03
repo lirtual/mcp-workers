@@ -1,20 +1,20 @@
 # RCA Rust Native Agent
 
-This branch retires the Node Agent runtime, macOS manager and Node-specific packaging paths in favor of the shared Rust RCA core and OS adapters across Linux x64/arm64, Windows x64 and macOS x64/arm64, as specified by [Spec #914](https://github.com/lirtual/mcp-workers/issues/914). Keep acceptance status separate from implementation: the macOS updater's independent process execution and LaunchAgent cutover lifecycle remain blocked and Unknown; this branch does not claim that gate passed. Rust identity, approval, signed recovery, STOP and durable receipt contracts remain required. Root and Legacy remain independently tracked by #912 and #911.
+RCA uses a shared Rust core and platform-owned adapters across Linux x64/arm64, Windows x64 and macOS x64/arm64. The Node Agent retirement is complete ([#914](https://github.com/lirtual/mcp-workers/issues/914)); direct Node/mixed upgrade or rollback is not supported. Preserve identity, approval, signed recovery, STOP and durable receipt contracts. macOS automatic update remains deferred under [#1061](https://github.com/lirtual/mcp-workers/issues/1061); physical macOS lifecycle acceptance was waived under #1035 and remains unverified. Legacy Linux and Root have separate eligibility and acceptance requirements (#911/#912).
 
 ## Runtime and release contract
 
 - One Rust core, platform-owned process and filesystem adapters, signed rc-v2 WebSocket, connection-scoped leases, bounded response channel, and exclusive SQLite receipt owner. The single-thread Tokio reactor wakes on socket input, execution completion and liveness deadlines. Unknown effects are never blindly replayed.
-- Linux uses the existing C process supervisor and Python stdlib for owner-local management. Windows uses the native process executor, owner-local Task controller and existing PowerShell installer. Rust packages for all five platform profiles contain no Node runtime or JavaScript Agent modules; Node Agent install, update and rollback paths are retired by this change.
-- Owner-local initial enrollment, re-pair and upgrade retain existing identity and approval boundaries, signed recovery, PID-bound activation proof and durable recovery state. Detached stable upgrades reuse the same cutover and recovery, never treat launch or a running service as proof. macOS automatic update is unavailable pending #1035 lifecycle acceptance; stored consent is not effective, and explicit enablement is refused. Node/mixed installations are retired on all five targets; reinstall the native Rust Agent instead of migrating.
+- Linux uses the existing C process supervisor and Python stdlib for owner-local management. Windows uses the native process executor, owner-local Task controller and existing PowerShell installer. Rust packages for all five platform profiles contain no Node runtime or JavaScript Agent modules; Node Agent install, update and rollback paths are retired.
+- Owner-local initial enrollment, re-pair and upgrade retain existing identity and approval boundaries, signed recovery, PID-bound activation proof and durable recovery state. Detached stable upgrades reuse the same cutover and recovery, never treat launch or a running service as proof. macOS automatic update is unavailable under #1061; stored consent is not effective, and explicit enablement is refused. Node/mixed installations are retired on all five targets; reinstall the native Rust Agent instead of migrating.
 - Linux x64 and Windows x64 packages include the Rust Session entry. Linux arm64 does not declare a Session entry. Production Session workflows consume the immutable Latest release; existing sessions are not upgraded in place.
 - Manual Native Agent candidates on main produces unpublished reviewed artifacts. Stable labels produce the five exact platform profiles; prerelease review artifacts are not promotable Stable assets. The separate owner-only agent-release workflow verifies exact source, immutable release settings, complete asset inventory, digests and Latest readback. Public installers resolve Latest dynamically. Compatible Agent updates do not require Worker redeployment.
 
 ## Verification
 
-Use the existing CI and its published immutable Rust baseline for native Linux recovery. The Linux systemd native-only integration verifies real activation, signed-proof refusal, interrupted recovery and identity/receipt preservation, including native-to-native rollback. Historical migration experiments are recorded in Git and #914, not current maintenance requirements. The macOS LaunchAgent updater lifecycle is still Unknown under the platform execution restriction and must not be reported as accepted.
+Use the existing CI and its published immutable Rust baseline for native Linux recovery. The Linux systemd upgrade/recovery integration verifies real activation, signed-proof refusal, interrupted recovery and identity/receipt preservation, including native-to-native rollback. Historical migration experiments are recorded in Git and #914, not current maintenance requirements. The macOS automatic-update lifecycle remains deferred under #1061 and must not be reported as accepted.
 
-For routine Rust changes, use the crate's existing formatting, Clippy and test checks. Linux real process tests use the existing C supervisor built with `node agent/scripts/build-session-supervisor.mjs`; set `RCA_NATIVE_SUPERVISOR_BIN` to its absolute path. For macOS prototype process tests use `RCA_DARWIN_SUPERVISOR_BIN` with the existing Darwin helper; Windows uses the native Job Object executor. The following opt-in runbooks are disposable nonproduction test tools only, not supported installation commands or additional production release gates.
+For routine Rust changes, use the crate's existing formatting, Clippy and test checks. Linux real process tests use the existing C supervisor built with `node agent/scripts/build-session-supervisor.mjs`; set `RCA_NATIVE_SUPERVISOR_BIN` to its absolute path. For macOS process tests use `RCA_DARWIN_SUPERVISOR_BIN` with the existing Darwin helper; Windows uses the native Job Object executor. The following opt-in runbooks are disposable nonproduction test tools only, not supported installation commands or additional production release gates.
 
 ### Disposable CLI process-boundary tracer (nonproduction only)
 
@@ -86,9 +86,9 @@ cargo run --locked --example gate0_nonprod -- \
 
 This example exercises a restricted test path, not the production managed executor. Never point it at a real paired device, current identity, or live receipt directory while another Agent can run.
 
-### Curated MCP candidate (#1079)
+### Curated MCP
 
-The Standard native candidate reuses the existing Owner/Device Grant for first
+The Standard Agent reuses the existing Owner/Device Grant for first
 use without a local confirmation or preinstallation. Local
 `rca mcp-disable chrome_devtools` persists an opt-out and requests asynchronous
 cleanup of its owned instance; a successful CLI return does not prove process
@@ -127,7 +127,7 @@ errors and authorization failures are not treated as package incompatibility.
 No live instance is replaced mid-call or unknown tool effect replayed.
 
 The existing Worker/DO routes internal `mcp_start`, `mcp_call` and
-`mcp_result` over the authorized device's signed WSS. The public candidate uses
+`mcp_result` over the authorized device's signed WSS. The public interface uses
 `builtin_mcp_discover`, `builtin_mcp_call` and `builtin_mcp_result` at the
 existing authenticated endpoint. Recover pending operations through the
 existing receipt lookup, then read the original result without redispatch.

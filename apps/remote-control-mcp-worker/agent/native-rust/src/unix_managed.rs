@@ -1,4 +1,4 @@
-//! Nonproduction Unix managed-session registry shared by Linux and Darwin.
+//! Unix managed-session registry shared by Linux and Darwin.
 //! Durable receipt admission and Owner authorization precede all dispatch.
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
