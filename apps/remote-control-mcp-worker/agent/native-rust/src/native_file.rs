@@ -359,6 +359,7 @@ impl NativeFileError {
 struct LocalControl {
     requests: Receiver<UpgradeRequest>,
     idle_attempt: Option<crate::session_enrollment::SessionPhysicalAttempt>,
+    previous_scope_empty: bool,
     #[cfg(any(unix, windows))]
     connected: Arc<AtomicBool>,
 }
@@ -408,11 +409,11 @@ fn execute_native_file(
     let mut upgrade_frozen = false;
     #[cfg(target_os = "linux")]
     let mut drain_requested = false;
-    if local_control
-        .as_ref()
-        .is_some_and(|c| c.idle_attempt.is_some())
-    {
-        if let Err(error) = writes.receipt_store_mut().enable_session_activity() {
+    if let Some(control) = local_control.as_ref().filter(|c| c.idle_attempt.is_some()) {
+        if let Err(error) = writes
+            .receipt_store_mut()
+            .enable_session_activity(control.previous_scope_empty)
+        {
             writes.isolate(&error)?;
             writes.receipt_store_mut().session_activity =
                 Some(crate::session_idle::Activity::default());
@@ -1305,6 +1306,25 @@ fn run_native_managed_session_inner(
     };
     let writes =
         NativeWriteExecutor::open_runtime(receipt_directory, options.on_diagnostic.clone())?;
+    // The SQLite owner has been acquired; a second transport cannot rotate
+    // ownership concurrently. Reject unresolved previous Scopes before WSS.
+    #[cfg(target_os = "linux")]
+    let (writes, previous_scope_empty) = {
+        let mut writes = writes;
+        let recovered = match options.idle_attempt.as_ref() {
+            Some(attempt) => writes
+                .receipt_store_mut()
+                .reconcile_session_scope(attempt)
+                .map_err(|_| {
+                    crate::session::report_diagnostic("session_scope_recovery_unconfirmed");
+                    NativeFileError::CleanupUncertain
+                })?,
+            None => false,
+        };
+        (writes, recovered)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let previous_scope_empty = false;
     let health = writes.health();
     #[cfg(any(unix, windows))]
     let connected = Arc::new(AtomicBool::new(false));
@@ -1346,6 +1366,7 @@ fn run_native_managed_session_inner(
             Some(LocalControl {
                 requests,
                 idle_attempt: options.idle_attempt,
+                previous_scope_empty,
                 #[cfg(any(unix, windows))]
                 connected: Arc::clone(&connected),
             }),

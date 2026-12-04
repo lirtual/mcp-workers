@@ -55,6 +55,8 @@ pub mod session_recovery;
 pub mod session_registration;
 #[cfg(target_os = "linux")]
 pub mod session_runner;
+#[cfg(target_os = "linux")]
+mod session_scope;
 pub mod session_transport_env;
 #[cfg(unix)]
 pub mod upgrade_control;

@@ -81,6 +81,12 @@ jobs:
           RCA_NATIVE_SUPERVISOR_BIN="$GITHUB_WORKSPACE/apps/remote-control-mcp-worker/agent/.build/session-supervisor" \
             cargo test --manifest-path apps/remote-control-mcp-worker/agent/native-rust/Cargo.toml \
             --locked --lib unknown_install_command_preserves_safe_phase_and_owned_session -- --ignored
+          if [ -S "/run/user/$(id -u)/bus" ]; then
+            cargo test --manifest-path apps/remote-control-mcp-worker/agent/native-rust/Cargo.toml \
+              --locked --lib real_owner_scope_recovery_preserves_receipts_and_blocks_live_descendants -- --ignored --nocapture
+          else
+            echo "::notice::No existing user systemd bus; scoped recovery not applicable on this runner"
+          fi
           RCA_NATIVE_SUPERVISOR_BIN="$GITHUB_WORKSPACE/apps/remote-control-mcp-worker/agent/.build/session-supervisor" \
             cargo test --manifest-path apps/remote-control-mcp-worker/agent/native-rust/Cargo.toml \
             --locked --test native_process protocol_ -- --ignored --nocapture

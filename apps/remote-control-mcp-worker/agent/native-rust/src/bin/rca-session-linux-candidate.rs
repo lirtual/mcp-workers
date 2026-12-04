@@ -8,7 +8,8 @@ mod ubuntu {
         register_session_device, runner_oidc_token, RegisteredSessionDevice,
     };
     use rca_native_agent::session_runner::{
-        checked_runner_context, run_verified_linux_session_child, validate_transport_grant,
+        checked_runner_context, enter_fixed_session_scope, run_verified_linux_session_child,
+        validate_transport_grant,
     };
     use rca_native_agent::session_transport_env::session_transport_environment;
     use std::collections::BTreeMap;
@@ -68,7 +69,12 @@ mod ubuntu {
         Ok(())
     }
 
-    fn child(source: &BTreeMap<String, String>, device_id: &str, expiry: &str) -> Result<(), ()> {
+    fn child(
+        source: &BTreeMap<String, String>,
+        device_id: &str,
+        expiry: &str,
+        scoped: bool,
+    ) -> Result<(), ()> {
         // A directly invoked child cannot smuggle OIDC or arbitrary process
         // injection through its inherited environment.
         if source != &session_transport_environment(source) {
@@ -89,6 +95,7 @@ mod ubuntu {
         // The versioned candidate binary and existing C supervisor must be
         // bundled as siblings. No arbitrary environment path crosses child mode.
         let executable = std::env::current_exe().map_err(|_| ())?;
+        enter_fixed_session_scope(source, &executable, &grant, scoped).map_err(|_| ())?;
         let supervisor = executable.with_file_name("session-supervisor");
         install_stop_signals()?;
         let stop = Arc::new(AtomicBool::new(false));
@@ -120,7 +127,10 @@ mod ubuntu {
         match args.as_slice() {
             [] => parent(&source),
             [mode, device_id, expiry] if mode == "--session-transport" => {
-                child(&source, device_id, expiry)
+                child(&source, device_id, expiry, false)
+            }
+            [mode, device_id, expiry] if mode == "--session-scoped-transport" => {
+                child(&source, device_id, expiry, true)
             }
             _ => Err(()),
         }

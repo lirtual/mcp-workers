@@ -615,16 +615,37 @@ impl ReceiptStore {
         })
     }
 
-    /// Only ephemeral Sessions need idle evidence. A recovered interrupted
-    /// operation must not become proven idle just because the process restarted.
-    pub(crate) fn enable_session_activity(&mut self) -> Result<(), ReceiptError> {
+    /// Reconcile only while this runtime holds exclusive receipt ownership.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn reconcile_session_scope(
+        &self,
+        attempt: &crate::session_enrollment::SessionPhysicalAttempt,
+    ) -> std::io::Result<bool> {
+        crate::session_scope::reconcile(&self.directory, attempt, || {
+            if !self.available() {
+                return Err(std::io::Error::other("receipt storage unavailable"));
+            }
+            self.connection
+                .query_row("SELECT EXISTS(SELECT 1 FROM receipts)", [], |row| {
+                    row.get(0)
+                })
+                .map_err(std::io::Error::other)
+        })
+    }
+
+    /// A restart alone does not establish quiescence. Historical uncertainty
+    /// is separable only after the previous owned Scope is proven empty.
+    pub(crate) fn enable_session_activity(
+        &mut self,
+        previous_scope_empty: bool,
+    ) -> Result<(), ReceiptError> {
         let mut activity = crate::session_idle::Activity::default();
         if self.available() {
             let uncertain: bool = self.connection.query_row(
                 "SELECT EXISTS(SELECT 1 FROM receipts WHERE state IN ('admitted','running','unknown'))",
                 [], |row| row.get(0),
             )?;
-            if uncertain {
+            if uncertain && !previous_scope_empty {
                 activity.mark_unknown();
             }
         } else {
@@ -768,7 +789,7 @@ mod runtime_fault_tests {
     #[test]
     fn session_mcp_terminal_transition_is_activity_but_replay_is_not() {
         let (_root, mut store) = temporary_store();
-        store.enable_session_activity().unwrap();
+        store.enable_session_activity(false).unwrap();
         let attempt = crate::session_enrollment::SessionPhysicalAttempt {
             attempt_id: "11111111-1111-4111-8111-111111111111".into(),
             github_run_id: 1,
@@ -817,7 +838,7 @@ mod runtime_fault_tests {
         drop(store);
         let mut store = ReceiptStore::open(&root.path().join("receipts")).unwrap();
         assert_eq!(store.get("interrupted").unwrap().unwrap().state, "unknown");
-        store.enable_session_activity().unwrap();
+        store.enable_session_activity(false).unwrap();
         let attempt = crate::session_enrollment::SessionPhysicalAttempt {
             attempt_id: "11111111-1111-4111-8111-111111111111".into(),
             github_run_id: 1,
