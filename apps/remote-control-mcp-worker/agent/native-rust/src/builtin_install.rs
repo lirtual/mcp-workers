@@ -225,13 +225,23 @@ fn private_directory(path: &Path) -> Result<()> {
     }
     private_path(path, true)
 }
+// Release explicitly when this owner finishes: a concurrent fork can retain
+// the same open file description until exec, delaying close-only unlock.
+struct PrivateLock(fs::File);
+
+impl Drop for PrivateLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 // Shared runtime and package preparation must not overlap even if an old
 // WSS executor has cancelled its worker but a bounded network read is still
-// returning. A file lock also releases on process death; never unlink it.
-fn installation_lock(root: &Path) -> Result<fs::File> {
+// returning. Retain the OS-owned crash fallback; never unlink the lock.
+fn installation_lock(root: &Path) -> Result<PrivateLock> {
     private_lock(root, "installation.lock")
 }
-fn private_lock(root: &Path, name: &str) -> Result<fs::File> {
+fn private_lock(root: &Path, name: &str) -> Result<PrivateLock> {
     private_path(root, true)?;
     let path = root.join(name);
     let mut options = fs::OpenOptions::new();
@@ -268,7 +278,7 @@ fn private_lock(root: &Path, name: &str) -> Result<fs::File> {
         Err(_) => return Err(InstallError::State),
     };
     match file.try_lock() {
-        Ok(()) => Ok(file),
+        Ok(()) => Ok(PrivateLock(file)),
         Err(std::fs::TryLockError::WouldBlock) => Err(InstallError::Busy),
         Err(_) => Err(InstallError::State),
     }
@@ -2830,6 +2840,26 @@ mod tests {
         clean_node_stages(&root, &|| true).unwrap();
         assert!(!stage.exists());
         assert!(published.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn released_installation_lock_does_not_survive_inherited_descriptor() {
+        if ordinary_account().is_err() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        let first = installation_lock(&root).unwrap();
+        // A fork before exec can retain the same open file description.
+        let inherited = first.0.try_clone().unwrap();
+        assert!(matches!(installation_lock(&root), Err(InstallError::Busy)));
+        drop(first);
+        let next = installation_lock(&root);
+        drop(inherited);
+        assert!(next.is_ok(), "completed owner still holds the lock");
     }
 
     // The child harness performs a real official npm update and pauses at the
