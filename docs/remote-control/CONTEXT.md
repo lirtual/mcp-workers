@@ -67,6 +67,23 @@ The executable implementation, tests, [Agent skill](../../apps/remote-control-mc
   shared slot or cross-Runner Profile handoff. See the
   [Workflow contract](../../apps/workflow-mcp-worker/README.md) and Agent skill.
 
+- Fixed Ubuntu owner recovery (#1119, github-actions#155): the credential-free
+  signed transport enters a unique ordinary-user transient systemd Scope when
+  the existing Runner user bus is available. A host without that bus retains
+  conservative unscoped behavior; an ambiguous scoped launch is never retried
+  unscoped. The exclusive receipt owner records the physical Attempt, boot,
+  scope and SQLite file identity in the existing private receipt directory.
+  A replacement may disregard historical operation uncertainty for local
+  activity only after the previous recorded Scope is conclusively empty, the
+  same receipt file is healthy and owned, and the new Scope is verified.
+  Historical receipts and replay guards are unchanged; current uncertainty and
+  the independent manual-container/Profile fences still block unsafe shutdown.
+  This does not provide automatic restart, cross-Attempt recovery, in-place
+  mixing with unscoped older executables, or proof of external effects or
+  deliberately unmanaged processes. A legacy unscoped history cannot acquire
+  retroactive scope evidence. The existing physical Job lifetime remains the
+  hard bound.
+
 ## Standard Agent candidate promotion (#1149)
 
 When native validation is selected, protected main push CI resolves the next patch from the current immutable stable Latest once and retains all five verified, unpublished native candidates under that run ID. PR CI runs representative checks and does not assemble or upload promotable candidates. Manual main-only native candidates remain available for explicit tags or missing/expired artifacts. The separate Owner-authorized manual Agent Release accepts only a successful exact-source main CI or manual candidate run, rejects stale automatic tags and existing tags, verifies all five archives and the manifest, and reads back immutable Stable Latest. No merge, candidate upload or ordinary CI publishes a Release, deploys a Worker or upgrades devices. Legacy remains independent.

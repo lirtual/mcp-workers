@@ -230,6 +230,83 @@ pub fn run_verified_linux_session_child(
     }
 }
 
+/// Only the fixed Ubuntu transport enters an existing ordinary-user Scope.
+/// The private scoped entry is verified against actual cgroup membership,
+/// never an environment assertion. No additional grant or credential is used.
+pub fn enter_fixed_session_scope(
+    source: &BTreeMap<String, String>,
+    executable: &Path,
+    grant: &RegisteredSessionDevice,
+    scoped: bool,
+) -> Result<(), SessionRunnerError> {
+    let fixed = source.get("SESSION_TAILSCALE_HOSTNAME").map(String::as_str)
+        == Some("session-ubuntu")
+        && source.get("GITHUB_REPOSITORY").map(String::as_str)
+            == Some("autoactions/github-actions");
+    if !fixed {
+        return if scoped {
+            Err(SessionRunnerError::InvalidRunner)
+        } else {
+            Ok(())
+        };
+    }
+    let (attempt, _) = checked_runner_context(source)?;
+    if scoped {
+        return if crate::session_scope::in_scope(&attempt).map_err(|_| SessionRunnerError::Spawn)? {
+            Ok(())
+        } else {
+            Err(SessionRunnerError::InvalidRunner)
+        };
+    }
+    checked_executable(executable)?;
+    let uid = unsafe { libc::geteuid() };
+    let runtime = PathBuf::from(format!("/run/user/{uid}"));
+    let bus = runtime.join("bus");
+    use std::os::unix::fs::FileTypeExt;
+    match fs::symlink_metadata(&bus) {
+        // A host with no existing user manager retains the original transport
+        // and conservative idle semantics. Never retry unscoped after launch.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Ok(m) if m.file_type().is_socket() && m.uid() == uid => (),
+        _ => return Err(SessionRunnerError::Spawn),
+    }
+    let unit = crate::session_scope::new_unit(&attempt).map_err(|_| SessionRunnerError::Spawn)?;
+    let mut command = Command::new("/usr/bin/systemd-run");
+    command
+        .env_clear()
+        .env("XDG_RUNTIME_DIR", &runtime)
+        .env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            format!("unix:path={}", bus.display()),
+        )
+        .env(
+            "RUNNER_TRACKING_ID",
+            source
+                .get("RUNNER_TRACKING_ID")
+                .ok_or(SessionRunnerError::InvalidRunner)?,
+        )
+        .arg("--user")
+        .arg("--scope")
+        .arg("--quiet")
+        .arg("--slice=app.slice")
+        .arg(format!("--unit={unit}"))
+        .arg("--")
+        .arg("/usr/bin/env")
+        .arg("-i");
+    // systemd-run may add its own environment. Apply the same exact allowlist
+    // again at the real child boundary; the bus address is not a transport key.
+    for (key, value) in crate::session_transport_env::session_transport_environment(source) {
+        command.arg(format!("{key}={value}"));
+    }
+    command
+        .arg(executable)
+        .arg("--session-scoped-transport")
+        .arg(&grant.device_id)
+        .arg(grant.expires_at.to_string());
+    let _ = command.exec();
+    Err(SessionRunnerError::Spawn)
+}
+
 fn checked_executable(program: &Path) -> Result<(), SessionRunnerError> {
     let meta =
         fs::symlink_metadata(program).map_err(|_| SessionRunnerError::UntrustedExecutable)?;
