@@ -125,7 +125,15 @@ mod linux {
             .unwrap()
             .as_millis() as u64;
         let stop = Arc::new(AtomicBool::new(false));
-        let watcher = start_session_expiry_watch(now + 300, &stop).unwrap();
+        let (send, recv) = std::sync::mpsc::channel();
+        let watcher = start_session_expiry_watch(
+            now + 300,
+            &stop,
+            Some(Arc::new(move |event| {
+                send.send(event).unwrap();
+            })),
+        )
+        .unwrap();
         let deadline = Instant::now() + Duration::from_secs(2);
         while !stop.load(Ordering::Acquire) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
@@ -135,13 +143,23 @@ mod linux {
             "grant expiry must stop transport"
         );
         watcher.join().unwrap();
+        assert_eq!(recv.try_recv().unwrap(), "session_grant_expired");
 
         let canceled = Arc::new(AtomicBool::new(false));
-        let watcher = start_session_expiry_watch(now + 60_000, &canceled).unwrap();
+        let (send, recv) = std::sync::mpsc::channel();
+        let watcher = start_session_expiry_watch(
+            now + 60_000,
+            &canceled,
+            Some(Arc::new(move |event| {
+                send.send(event).unwrap();
+            })),
+        )
+        .unwrap();
         canceled.store(true, Ordering::Release);
         watcher.join().unwrap();
-        assert!(start_session_expiry_watch(now, &canceled).is_err());
-        assert!(start_session_expiry_watch(now + 301 * 60_000, &canceled).is_err());
+        assert!(recv.try_recv().is_err());
+        assert!(start_session_expiry_watch(now, &canceled, None).is_err());
+        assert!(start_session_expiry_watch(now + 301 * 60_000, &canceled, None).is_err());
     }
 
     #[test]

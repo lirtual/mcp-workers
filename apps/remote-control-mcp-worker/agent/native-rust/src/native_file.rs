@@ -1238,6 +1238,12 @@ pub fn run_native_session_with_idle(
         bool,
     ),
 ) -> Result<(), NativeFileError> {
+    let attempt = identity.1.clone();
+    let on_diagnostic: session::DiagnosticSink = Arc::new(move |event| {
+        crate::session_runner::record_session_diagnostic(&attempt, event);
+    });
+    let connected = Arc::clone(&on_diagnostic);
+    let disconnected = Arc::clone(&on_diagnostic);
     run_native_managed_session_inner(
         endpoint,
         private_pem,
@@ -1259,9 +1265,9 @@ pub fn run_native_session_with_idle(
             timing: HeartbeatTiming::default(),
             upgrade_key: Some(identity.0),
             idle_attempt: Some(identity.1),
-            on_connected: None,
-            on_disconnected: None,
-            on_diagnostic: None,
+            on_connected: Some(Arc::new(move || connected("connected"))),
+            on_disconnected: Some(Arc::new(move || disconnected("disconnected"))),
+            on_diagnostic: Some(on_diagnostic),
         },
     )
 }
@@ -1316,7 +1322,10 @@ fn run_native_managed_session_inner(
                 .receipt_store_mut()
                 .reconcile_session_scope(attempt)
                 .map_err(|_| {
-                    crate::session::report_diagnostic("session_scope_recovery_unconfirmed");
+                    crate::session::emit_diagnostic(
+                        options.on_diagnostic.as_ref(),
+                        "session_scope_recovery_unconfirmed",
+                    );
                     NativeFileError::CleanupUncertain
                 })?,
             None => false,
