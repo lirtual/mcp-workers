@@ -426,6 +426,10 @@ mod tests {
                             }
                         });
                     }
+                    // This fixture deliberately exits the owner while its child
+                    // remains alive. The bounded child exits on the release
+                    // file or its own timeout; the kernel adopts and reaps it.
+                    #[allow(clippy::zombie_processes)]
                     let _child = child.spawn().unwrap();
                 }
                 "blocked" => assert!(store.reconcile_session_scope(&attempt).is_err()),
