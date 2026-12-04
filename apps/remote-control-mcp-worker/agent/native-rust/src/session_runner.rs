@@ -21,6 +21,63 @@ use thiserror::Error;
 
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
+// Reuse the Runner local journal for the detached transport. Only fixed
+// classifications and Run/Attempt numbers are emitted; delivery is best effort.
+pub fn record_session_diagnostic(attempt: &SessionPhysicalAttempt, event: &'static str) {
+    let _ = send_session_diagnostic(Path::new("/dev/log"), attempt, event);
+}
+
+fn send_session_diagnostic(
+    socket: &Path,
+    attempt: &SessionPhysicalAttempt,
+    event: &'static str,
+) -> io::Result<()> {
+    use std::os::unix::net::UnixDatagram;
+    let message = format!(
+        "<14>rca-session[{}]: run_id={} run_attempt={} event={event}",
+        std::process::id(),
+        attempt.github_run_id,
+        attempt.github_run_attempt,
+    );
+    let sender = UnixDatagram::unbound()?;
+    sender.set_nonblocking(true)?;
+    sender.send_to(message.as_bytes(), socket)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod diagnostic_tests {
+    use super::*;
+    #[test]
+    fn session_diagnostic_is_scoped_and_local() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("journal.sock");
+        let receiver = std::os::unix::net::UnixDatagram::bind(&path).unwrap();
+        receiver
+            .set_read_timeout(Some(std::time::Duration::from_secs(1)))
+            .unwrap();
+        let attempt = SessionPhysicalAttempt {
+            attempt_id: "not-included".into(),
+            github_run_id: 123,
+            github_run_attempt: 2,
+            workflow_name: "ubuntu".into(),
+        };
+        send_session_diagnostic(&path, &attempt, "authorization_unavailable").unwrap();
+        let mut bytes = [0; 256];
+        let n = receiver.recv(&mut bytes).unwrap();
+        assert_eq!(
+            std::str::from_utf8(&bytes[..n]).unwrap(),
+            format!(
+                "<14>rca-session[{}]: run_id=123 run_attempt=2 event=authorization_unavailable",
+                std::process::id()
+            )
+        );
+        assert!(
+            send_session_diagnostic(&root.path().join("missing"), &attempt, "connected").is_err()
+        );
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum SessionRunnerError {
     #[error("unreviewed GitHub-hosted Session Runner context")]
@@ -123,6 +180,7 @@ pub fn checked_transport_child_identity(
 pub fn start_session_expiry_watch(
     expires_at_ms: u64,
     stop: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    on_expiry: Option<crate::session::DiagnosticSink>,
 ) -> Result<std::thread::JoinHandle<()>, SessionRunnerError> {
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
@@ -143,6 +201,9 @@ pub fn start_session_expiry_watch(
                     }
                     _ => {
                         stop.store(true, Ordering::Release);
+                        if let Some(report) = on_expiry.as_ref() {
+                            report("session_grant_expired");
+                        }
                         break;
                     }
                 }
@@ -201,7 +262,15 @@ pub fn run_verified_linux_session_child(
     if stop.load(Ordering::Acquire) {
         return Err(SessionChildError::Stopped);
     }
-    let watch = start_session_expiry_watch(grant.expires_at, stop)?;
+    let attempt = identity.attempt.clone();
+    let expiry_attempt = attempt.clone();
+    let watch = start_session_expiry_watch(
+        grant.expires_at,
+        stop,
+        Some(Arc::new(move |event| {
+            record_session_diagnostic(&expiry_attempt, event);
+        })),
+    )?;
     let receipts = file
         .parent()
         .ok_or(SessionRunnerError::UntrustedIdentity)?
@@ -222,11 +291,19 @@ pub fn run_verified_linux_session_child(
     stop.store(true, Ordering::Release);
     watch.join().map_err(|_| SessionChildError::Watch)?;
     match result {
-        Ok(())
-        | Err(crate::native_file::NativeFileError::Session(crate::session::SessionError::Policy)) => {
+        Ok(()) => {
+            record_session_diagnostic(&attempt, "session_transport_ended");
             Ok(())
         }
-        Err(_) => Err(SessionChildError::Transport),
+        Err(crate::native_file::NativeFileError::Session(crate::session::SessionError::Policy)) => {
+            record_session_diagnostic(&attempt, "session_policy_stopped");
+            Ok(())
+        }
+        Err(error) => {
+            record_session_diagnostic(&attempt, error.diagnostic_event());
+            record_session_diagnostic(&attempt, "session_transport_failed");
+            Err(SessionChildError::Transport)
+        }
     }
 }
 

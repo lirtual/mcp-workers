@@ -82,7 +82,12 @@ The executable implementation, tests, [Agent skill](../../apps/remote-control-mc
   mixing with unscoped older executables, or proof of external effects or
   deliberately unmanaged processes. A legacy unscoped history cannot acquire
   retroactive scope evidence. The existing physical Job lifetime remains the
-  hard bound.
+  hard bound. Ubuntu Session RCA emits fixed lifecycle/transport/receipt
+  classifications to the existing Runner journal (read with
+  `journalctl -t rca-session --no-pager`); events include only Run/Attempt numbers and fixed
+  classifications, never raw errors or credentials. Journal delivery is
+  best effort, local to the current Runner; missing terminal events do
+  not prove a clean exit or permit earlier shutdown.
 
 ## Standard Agent candidate promotion (#1149)
 

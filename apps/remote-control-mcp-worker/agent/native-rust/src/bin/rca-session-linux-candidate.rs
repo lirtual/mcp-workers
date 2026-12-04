@@ -8,8 +8,8 @@ mod ubuntu {
         register_session_device, runner_oidc_token, RegisteredSessionDevice,
     };
     use rca_native_agent::session_runner::{
-        checked_runner_context, enter_fixed_session_scope, run_verified_linux_session_child,
-        validate_transport_grant,
+        checked_runner_context, enter_fixed_session_scope, record_session_diagnostic,
+        run_verified_linux_session_child, validate_transport_grant,
     };
     use rca_native_agent::session_transport_env::session_transport_environment;
     use std::collections::BTreeMap;
@@ -90,20 +90,27 @@ mod ubuntu {
             .map_err(|_| ())?
             .as_millis() as u64;
         validate_transport_grant(&grant, now).map_err(|_| ())?;
-        checked_runner_context(source).map_err(|_| ())?;
+        let (attempt, _) = checked_runner_context(source).map_err(|_| ())?;
+        record_session_diagnostic(&attempt, "session_transport_starting");
 
         // The versioned candidate binary and existing C supervisor must be
         // bundled as siblings. No arbitrary environment path crosses child mode.
         let executable = std::env::current_exe().map_err(|_| ())?;
-        enter_fixed_session_scope(source, &executable, &grant, scoped).map_err(|_| ())?;
+        enter_fixed_session_scope(source, &executable, &grant, scoped).map_err(|_| {
+            record_session_diagnostic(&attempt, "session_scope_launch_failed");
+        })?;
         let supervisor = executable.with_file_name("session-supervisor");
-        install_stop_signals()?;
+        install_stop_signals().map_err(|_| {
+            record_session_diagnostic(&attempt, "session_signal_setup_failed");
+        })?;
         let stop = Arc::new(AtomicBool::new(false));
         let signal_stop = Arc::clone(&stop);
+        let signal_attempt = attempt.clone();
         let monitor = std::thread::spawn(move || {
             while !signal_stop.load(Ordering::Acquire) {
                 if SIGNAL_STOP.load(Ordering::Acquire) {
                     signal_stop.store(true, Ordering::Release);
+                    record_session_diagnostic(&signal_attempt, "session_stop_signal");
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(50));
@@ -112,7 +119,18 @@ mod ubuntu {
         let result = run_verified_linux_session_child(source, &grant, &supervisor, &stop);
         stop.store(true, Ordering::Release);
         monitor.join().map_err(|_| ())?;
-        result.map_err(|_| ())
+        result.map_err(|error| {
+            use rca_native_agent::session_runner::SessionChildError;
+            let event = match error {
+                SessionChildError::Stopped => "session_stopped_before_admission",
+                SessionChildError::Runner(_) => "session_runner_unavailable",
+                SessionChildError::Recovery => "session_identity_recovery_failed",
+                SessionChildError::Supervisor => "session_supervisor_unavailable",
+                SessionChildError::Watch => "session_expiry_watch_failed",
+                SessionChildError::Transport => return,
+            };
+            record_session_diagnostic(&attempt, event);
+        })
     }
 
     pub fn run() -> Result<(), ()> {
