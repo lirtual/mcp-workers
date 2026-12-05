@@ -125,6 +125,7 @@ fn pairing_store(
         macos.join("remote-upgrades/active.json"),
     ] {
         if present(&path)? {
+            eprintln!("Unresolved local lifecycle transaction; inspect the installed manager status and recover before retrying.");
             return Err(());
         }
     }
@@ -136,6 +137,7 @@ fn pairing_store(
     if !temporary
         && present(&home.join("Library/LaunchAgents/org.mcp-workers.remote-control-agent.plist"))?
     {
+        eprintln!("Existing LaunchAgent configuration at ~/Library/LaunchAgents/org.mcp-workers.remote-control-agent.plist. Use the existing installation manager for update, or the reviewed legacy replacement procedure; do not delete identity or receipts.");
         return Err(());
     }
     let directory = if temporary {
@@ -1060,10 +1062,21 @@ mod darwin {
         let cli = ensure_owner_directory(&home.join(".local"), "bin", false)?.join("rca");
         let journal = macos.join("switch.json");
         let stopped = owner_stopped(&key)?;
-        if exists_owned_path(&plist)? || exists_owned_path(&cli)? || exists_owned_path(&journal)? {
+        if exists_owned_path(&plist)? {
+            eprintln!("Existing LaunchAgent configuration; inspect the existing installation before retrying.");
             return Err(());
         }
-        service_absent()?;
+        if exists_owned_path(&cli)? {
+            eprintln!("Existing CLI at ~/.local/bin/rca. Inspect the existing installation; use its update command or the reviewed legacy replacement procedure. Do not overwrite an unverified file.");
+            return Err(());
+        }
+        if exists_owned_path(&journal)? {
+            eprintln!("Unresolved local lifecycle transaction; inspect the installed manager status and recover before retrying.");
+            return Err(());
+        }
+        service_absent().map_err(|_| {
+            eprintln!("LaunchAgent absence could not be confirmed; inspect its registration before retrying.");
+        })?;
         let endpoint_file = macos.join("endpoint");
         let stored = read_private(&endpoint_file, 2048)?;
         if stored.as_ref().is_some_and(|s| s.trim() != endpoint) {
@@ -1265,9 +1278,12 @@ mod darwin {
             }
             Ok(())
         };
-        if !gate(&key, Gate::Freeze)? {
+        if !gate(&key, Gate::Freeze).map_err(|_| {
+            eprintln!("Restart admission could not be confirmed; use recover to inspect the retained journal.");
+        })? {
             unchanged(&record, &raw)?;
             sync_remove(&journal)?;
+            eprintln!("Agent busy or cleanup unconfirmed; restart deferred. No service switch attempted. Finish active sessions and inspect unconfirmed cleanup before retrying.");
             return Err(());
         }
         unchanged(&record, &raw)?;
@@ -1589,6 +1605,7 @@ mod darwin {
                     );
                     return Ok(());
                 }
+                eprintln!("Agent busy or cleanup unconfirmed; update deferred. No service switch attempted. Finish active sessions and inspect unconfirmed cleanup before retrying.");
                 return Err(());
             }
             if unchanged().is_err() || !gate(&key, Gate::VerifyFrozen)? {
@@ -1760,6 +1777,7 @@ mod darwin {
             if !gate(&key, Gate::Freeze)? {
                 if read_private(&journal, 65536)?.as_deref() == Some(raw.as_str()) {
                     sync_remove(&journal)?;
+                    eprintln!("Agent busy or cleanup unconfirmed; uninstall deferred. No service switch attempted.");
                 }
                 return Err(());
             }
