@@ -650,7 +650,7 @@ fn protocol_write_timeout_stops_blocked_pipe_without_retry() {
 }
 
 #[test]
-fn protocol_launch_errors_distinguish_prelaunch_rejection_from_owned_uncertainty() {
+fn protocol_launch_errors_before_exec_leave_no_owned_session() {
     let root = tempfile::tempdir().unwrap();
     let registry = ManagedSessions::new(
         &root.path().join("absent-supervisor"),
@@ -665,15 +665,175 @@ fn protocol_launch_errors_distinguish_prelaunch_rejection_from_owned_uncertainty
         .expect("invalid command");
     assert!(rejected.session_id.is_none());
     assert!(registry.list().is_empty());
-    let uncertain = registry
+    let missing = registry
         .start_protocol("sleep 30", deadline)
         .err()
         .expect("missing supervisor");
-    let id = uncertain.session_id.expect("owned entry retained");
-    let session = registry.get(&id).unwrap();
-    assert_eq!(session.cleanup, Some(CleanupState::Unknown));
+    assert!(
+        missing.session_id.is_none(),
+        "no supervisor process was launched"
+    );
+    assert!(registry.list().is_empty());
     assert_eq!(
         registry.stop_all(Duration::from_millis(100)),
-        CleanupState::Unknown
+        CleanupState::Confirmed
     );
+}
+
+#[test]
+fn lost_supervisor_handshake_retains_owned_result_but_not_confirmed_cleanup_block() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    // The fixture stands in for the trusted supervisor's normal wait status.
+    // It emits no ready ACK; the process outcome must remain uncertain.
+    let helper = root.path().join("helper");
+    std::fs::write(&helper, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let registry = Arc::new(
+        ManagedSessions::new(&helper, Path::new("/bin/sh"), Duration::from_secs(5)).unwrap(),
+    );
+    let error = registry
+        .start_protocol("printf ignored", Instant::now() + Duration::from_secs(5))
+        .err()
+        .expect("no ready ACK");
+    let id = error.session_id.expect("owned entry retained");
+    let entry = registry.get(&id).unwrap();
+    assert_eq!(entry.state, SessionState::Unknown);
+    assert_eq!(entry.cleanup, Some(CleanupState::Confirmed));
+    assert!(NativeProcessEngine::new(Arc::clone(&registry)).is_quiescent_for_upgrade());
+    assert_eq!(registry.stop_all(Duration::ZERO), CleanupState::Confirmed);
+}
+
+#[test]
+fn shell_handshake_failure_preserves_unknown_receipt_and_releases_only_proven_cleanup() {
+    use std::os::unix::fs::PermissionsExt;
+    for (script, cleanup) in [
+        ("exit 0", CleanupState::Confirmed),
+        ("exit 125", CleanupState::Unknown),
+        ("kill -TERM $$", CleanupState::Unknown),
+    ] {
+        let fixture = tempfile::tempdir().unwrap();
+        let helper = fixture.path().join("helper");
+        let calls = fixture.path().join("helper.calls");
+        std::fs::write(
+            &helper,
+            format!("#!/bin/sh\nprintf x >> \"$0.calls\"\n{script}\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let registry = Arc::new(
+            ManagedSessions::new(&helper, Path::new("/bin/sh"), Duration::from_secs(5)).unwrap(),
+        );
+        let root = receipt_dir();
+        let mut receipts = ReceiptStore::open(root.path()).unwrap();
+        let mut engine = NativeProcessEngine::new(Arc::clone(&registry));
+        let args = json!({"command":"printf ignored"});
+        let outcome = engine
+            .execute(&mut receipts, "p-handshake", "start_process", &args, || {
+                true
+            })
+            .unwrap();
+        assert_eq!(outcome.state, "unknown");
+        let id = outcome.session_id.expect("owned launch retained");
+        let entry = registry.get(&id).unwrap();
+        assert_eq!(entry.state, SessionState::Unknown);
+        assert_eq!(entry.cleanup, Some(cleanup));
+        assert_eq!(
+            engine.is_quiescent_for_upgrade(),
+            cleanup == CleanupState::Confirmed
+        );
+        assert_eq!(registry.stop_all(Duration::ZERO), cleanup);
+        assert_eq!(
+            receipts
+                .get("p-handshake")
+                .unwrap()
+                .unwrap()
+                .session_id
+                .as_deref(),
+            Some(id.as_str())
+        );
+        if cleanup == CleanupState::Confirmed {
+            drop(engine);
+            drop(receipts);
+            let mut reopened = ReceiptStore::open(root.path()).unwrap();
+            let next_registry = Arc::new(
+                ManagedSessions::new(&helper, Path::new("/bin/sh"), Duration::from_secs(5))
+                    .unwrap(),
+            );
+            let mut next = NativeProcessEngine::new(Arc::clone(&next_registry));
+            let replay = next
+                .execute(&mut reopened, "p-handshake", "start_process", &args, || {
+                    true
+                })
+                .unwrap();
+            assert_eq!(replay.state, "unknown");
+            assert!(next_registry.list().is_empty());
+            assert_eq!(std::fs::read(&calls).unwrap(), b"x");
+        }
+    }
+}
+
+#[test]
+fn shell_prelaunch_failure_is_failed_without_owned_session() {
+    let fixture = tempfile::tempdir().unwrap();
+    let registry = Arc::new(
+        ManagedSessions::new(
+            &fixture.path().join("absent-supervisor"),
+            Path::new("/bin/sh"),
+            Duration::from_secs(5),
+        )
+        .unwrap(),
+    );
+    let root = receipt_dir();
+    let mut receipts = ReceiptStore::open(root.path()).unwrap();
+    let mut engine = NativeProcessEngine::new(Arc::clone(&registry));
+    let outcome = engine
+        .execute(
+            &mut receipts,
+            "p-prelaunch",
+            "start_process",
+            &json!({"command":"printf ignored"}),
+            || true,
+        )
+        .unwrap();
+    assert_eq!(outcome.state, "failed");
+    assert!(outcome.session_id.is_none());
+    assert!(registry.list().is_empty());
+    assert!(engine.is_quiescent_for_upgrade());
+}
+
+#[test]
+fn confirmed_unknown_history_does_not_consume_capacity_or_discard_receipts() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = tempfile::tempdir().unwrap();
+    let helper = fixture.path().join("helper");
+    let calls = fixture.path().join("helper.calls");
+    std::fs::write(&helper, "#!/bin/sh\nprintf x >> \"$0.calls\"\nexit 0\n").unwrap();
+    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let registry = Arc::new(
+        ManagedSessions::new(&helper, Path::new("/bin/sh"), Duration::from_secs(5)).unwrap(),
+    );
+    let root = receipt_dir();
+    let mut receipts = ReceiptStore::open(root.path()).unwrap();
+    let mut engine = NativeProcessEngine::new(Arc::clone(&registry));
+    let args = json!({"command":"printf ignored"});
+    for i in 0..12 {
+        let op = format!("p-cleaned-{i}");
+        let outcome = engine
+            .execute(&mut receipts, &op, "start_process", &args, || true)
+            .unwrap();
+        assert_eq!(outcome.state, "unknown");
+        let session = registry.get(&outcome.session_id.unwrap()).unwrap();
+        assert_eq!(session.cleanup, Some(CleanupState::Confirmed));
+    }
+    assert!(registry.list().len() <= 10);
+    assert!(engine.is_quiescent_for_upgrade());
+    for i in 0..12 {
+        let op = format!("p-cleaned-{i}");
+        let outcome = engine
+            .execute(&mut receipts, &op, "start_process", &args, || true)
+            .unwrap();
+        assert_eq!(outcome.state, "unknown");
+    }
+    assert_eq!(std::fs::read(&calls).unwrap(), b"xxxxxxxxxxxx");
 }

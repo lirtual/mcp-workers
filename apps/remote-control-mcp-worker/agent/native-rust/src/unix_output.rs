@@ -126,23 +126,24 @@ impl BoundedProcessOutput {
             interrupted: false,
         }));
         let stop = Arc::new(AtomicBool::new(false));
-        let workers = vec![
-            thread::spawn({
-                let capture = Arc::clone(&capture);
-                let stop = Arc::clone(&stop);
-                move || drain(stdout, capture, stop)
-            }),
-            thread::spawn({
-                let capture = Arc::clone(&capture);
-                let stop = Arc::clone(&stop);
-                move || drain(stderr, capture, stop)
-            }),
-        ];
-        Ok(Self {
+        // A partial attach owns any already-started reader. On thread
+        // creation error, Drop stops and joins it before returning.
+        let mut output = Self {
             capture,
             stop,
-            workers,
-        })
+            workers: Vec::new(),
+        };
+        output.workers.push(thread::Builder::new().spawn({
+            let capture = Arc::clone(&output.capture);
+            let stop = Arc::clone(&output.stop);
+            move || drain(stdout, capture, stop)
+        })?);
+        output.workers.push(thread::Builder::new().spawn({
+            let capture = Arc::clone(&output.capture);
+            let stop = Arc::clone(&output.stop);
+            move || drain(stderr, capture, stop)
+        })?);
+        Ok(output)
     }
 
     /// Irreversibly discard captured and future output before writing secure stdin.

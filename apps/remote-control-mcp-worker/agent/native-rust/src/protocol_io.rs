@@ -251,13 +251,23 @@ fn write_chunk(writer: &mut impl Write, mut bytes: &[u8], stop: &AtomicBool) -> 
     Ok(())
 }
 impl ProtocolWorkers {
+    pub(crate) fn new(stop: Arc<AtomicBool>) -> Self {
+        Self {
+            stop,
+            workers: Vec::new(),
+        }
+    }
+
+    // The caller retains partially attached workers on error, allowing
+    // independent cleanup confirmation before releasing process ownership.
     pub(crate) fn attach(
+        &mut self,
         mut stdin: impl Write + Send + 'static,
         mut stdout: impl Read + Send + 'static,
         mut stderr: impl Read + Send + 'static,
-        stop: Arc<AtomicBool>,
         deadline: Instant,
-    ) -> io::Result<(ProtocolIo, Self)> {
+    ) -> io::Result<ProtocolIo> {
+        let stop = Arc::clone(&self.stop);
         let control = ProtocolDeadline {
             stop: Arc::clone(&stop),
             deadline: Arc::new(Mutex::new(deadline)),
@@ -265,12 +275,8 @@ impl ProtocolWorkers {
         let (out_tx, out_rx) = sync_channel(4);
         let (in_tx, in_rx) = sync_channel::<Vec<u8>>(1);
         let (ack_tx, ack_rx) = sync_channel(1);
-        let mut workers = Self {
-            stop: Arc::clone(&stop),
-            workers: Vec::new(),
-        };
         let s = Arc::clone(&stop);
-        workers.workers.push(
+        self.workers.push(
             thread::Builder::new()
                 .name("rca-protocol-stdout".into())
                 .spawn(move || {
@@ -291,7 +297,7 @@ impl ProtocolWorkers {
                 })?,
         );
         let s = Arc::clone(&stop);
-        workers.workers.push(
+        self.workers.push(
             thread::Builder::new()
                 .name("rca-protocol-stdin".into())
                 .spawn(move || {
@@ -314,7 +320,7 @@ impl ProtocolWorkers {
         let s = Arc::clone(&stop);
         let diagnostics = Arc::new(Mutex::new(Vec::new()));
         let captured = Arc::clone(&diagnostics);
-        workers.workers.push(
+        self.workers.push(
             thread::Builder::new()
                 .name("rca-protocol-stderr".into())
                 .spawn(move || {
@@ -331,23 +337,20 @@ impl ProtocolWorkers {
                     }
                 })?,
         );
-        Ok((
-            ProtocolIo {
-                reader: ProtocolReader {
-                    control: control.clone(),
-                    rx: out_rx,
-                    buffer: std::io::Cursor::new(Vec::new()),
-                },
-                writer: ProtocolWriter {
-                    control: control.clone(),
-                    tx: in_tx,
-                    rx: ack_rx,
-                },
-                deadline: control,
-                diagnostics: ProtocolDiagnostics(diagnostics),
+        Ok(ProtocolIo {
+            reader: ProtocolReader {
+                control: control.clone(),
+                rx: out_rx,
+                buffer: std::io::Cursor::new(Vec::new()),
             },
-            workers,
-        ))
+            writer: ProtocolWriter {
+                control: control.clone(),
+                tx: in_tx,
+                rx: ack_rx,
+            },
+            deadline: control,
+            diagnostics: ProtocolDiagnostics(diagnostics),
+        })
     }
     pub(crate) fn finish(&mut self) -> bool {
         self.stop.store(true, Ordering::Release);

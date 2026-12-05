@@ -53,6 +53,35 @@ fn exit_cleanup(exit: &SupervisorExit) -> CleanupState {
     exit.cleanup
 }
 
+/// A supervisor failure before exec has no managed process. After exec,
+/// only the existing platform wait-status contract can establish cleanup.
+pub(crate) struct SupervisorLaunchFailure {
+    pub(crate) source: io::Error,
+    pub(crate) cleanup: Option<CleanupState>,
+}
+
+impl From<io::Error> for SupervisorLaunchFailure {
+    fn from(source: io::Error) -> Self {
+        Self {
+            source,
+            cleanup: None,
+        }
+    }
+}
+
+impl SupervisorLaunchFailure {
+    pub(crate) fn after_launch(source: io::Error, exit: io::Result<SupervisorExit>) -> Self {
+        let cleanup = exit
+            .as_ref()
+            .map(exit_cleanup)
+            .unwrap_or(CleanupState::Unknown);
+        Self {
+            source,
+            cleanup: Some(cleanup),
+        }
+    }
+}
+
 const MAX_SESSIONS: usize = 10;
 const MAX_HISTORY: usize = 10;
 const HISTORY_TTL: Duration = Duration::from_secs(30 * 60);
@@ -282,18 +311,35 @@ fn supervise(
     }
 }
 
-/// If a native command may have started but cannot be registered or
-/// monitored, never free its capacity or claim Owner cleanup was confirmed.
-fn mark_uncertain(entry: &Entry) {
+/// Launch outcome stays uncertain even when the owned processes and
+/// protocol workers are independently confirmed stopped.
+fn mark_uncertain(entry: &Entry, cleanup: CleanupState) {
     entry.stop.store(true, Ordering::Release);
     lock(&entry.stdin).take();
     if let Some(output) = lock(&entry.output).as_mut() {
         output.stop();
     }
+    let protocol_clean = lock(&entry.protocol_workers)
+        .as_mut()
+        .is_none_or(ProtocolWorkers::finish);
     let mut record = lock(&entry.record);
     record.state = SessionState::Unknown;
-    record.cleanup = Some(CleanupState::Unknown);
+    record.cleanup = Some(if protocol_clean {
+        cleanup
+    } else {
+        CleanupState::Unknown
+    });
     record.finished_at = Some(Instant::now());
+}
+
+fn cleanup_failed_launch(entry: &Entry, supervisor: &mut SupervisorSession) {
+    entry.stop.store(true, Ordering::Release);
+    let cleanup = supervisor
+        .close_control_and_wait(Duration::from_secs(5))
+        .as_ref()
+        .map(exit_cleanup)
+        .unwrap_or(CleanupState::Unknown);
+    mark_uncertain(entry, cleanup);
 }
 
 impl UnixManagedSessions {
@@ -324,7 +370,7 @@ impl UnixManagedSessions {
         registry.entries.retain(|_, entry| {
             let state = lock(&entry.record);
             state.state == SessionState::Running
-                || state.state == SessionState::Unknown
+                || state.cleanup != Some(CleanupState::Confirmed)
                 || state
                     .finished_at
                     .is_none_or(|ended| now.duration_since(ended) < HISTORY_TTL)
@@ -334,7 +380,9 @@ impl UnixManagedSessions {
             .iter()
             .filter_map(|(id, entry)| {
                 let state = lock(&entry.record);
-                if matches!(state.state, SessionState::Completed | SessionState::Failed) {
+                if state.state != SessionState::Running
+                    && state.cleanup == Some(CleanupState::Confirmed)
+                {
                     state.finished_at.map(|at| (id.clone(), at))
                 } else {
                     None
@@ -445,10 +493,9 @@ impl UnixManagedSessions {
                 .entries
                 .values()
                 .filter(|entry| {
-                    matches!(
-                        lock(&entry.record).state,
-                        SessionState::Running | SessionState::Unknown
-                    )
+                    let state = lock(&entry.record);
+                    state.state == SessionState::Running
+                        || state.cleanup != Some(CleanupState::Confirmed)
                 })
                 .count();
             if active >= MAX_SESSIONS {
@@ -468,15 +515,26 @@ impl UnixManagedSessions {
         }
 
         let spawned_at = Instant::now();
-        let mut supervisor = match SupervisorSession::start(&self.helper, &self.shell, command) {
-            Ok(supervisor) => supervisor,
-            Err(error) => {
-                // The supervisor handshake can fail after its OS process has
-                // already launched. Its Drop is best effort, not proof of reap.
-                mark_uncertain(&entry);
-                return Err(LaunchError::owned(error, &id));
-            }
-        };
+        let mut supervisor =
+            match SupervisorSession::start_with_cleanup(&self.helper, &self.shell, command) {
+                Ok(supervisor) => supervisor,
+                Err(error) => {
+                    if let Some(cleanup) = error.cleanup {
+                        mark_uncertain(&entry, cleanup);
+                        return Err(LaunchError::owned(error.source, &id));
+                    }
+                    // Publish confirmed non-launch to any concurrent stop_all
+                    // snapshot before removing the reservation.
+                    {
+                        let mut record = lock(&entry.record);
+                        record.state = SessionState::Failed;
+                        record.cleanup = Some(CleanupState::Confirmed);
+                        record.finished_at = Some(Instant::now());
+                    }
+                    lock(&self.inner).entries.remove(&id);
+                    return Err(error.source.into());
+                }
+            };
         #[cfg(target_os = "linux")]
         if entry.protocol {
             *lock(&entry.supervisor_process) =
@@ -485,8 +543,7 @@ impl UnixManagedSessions {
         let stdin = match supervisor.take_stdin() {
             Some(stdin) => stdin,
             None => {
-                let _ = supervisor.close_control_and_wait(Duration::from_secs(5));
-                mark_uncertain(&entry);
+                cleanup_failed_launch(&entry, &mut supervisor);
                 return Err(LaunchError::owned(
                     io::Error::other("native stdin missing after launch"),
                     &id,
@@ -494,6 +551,7 @@ impl UnixManagedSessions {
             }
         };
         let protocol = if let Some(deadline) = protocol_deadline {
+            let mut workers = ProtocolWorkers::new(Arc::clone(&entry.stop));
             let pipes = (|| {
                 let stdout = supervisor
                     .take_stdout()
@@ -504,16 +562,13 @@ impl UnixManagedSessions {
                 protocol_io::nonblocking(&stdin)?;
                 protocol_io::nonblocking(&stdout)?;
                 protocol_io::nonblocking(&stderr)?;
-                ProtocolWorkers::attach(stdin, stdout, stderr, Arc::clone(&entry.stop), deadline)
+                workers.attach(stdin, stdout, stderr, deadline)
             })();
+            *lock(&entry.protocol_workers) = Some(workers);
             match pipes {
-                Ok((io, workers)) => {
-                    *lock(&entry.protocol_workers) = Some(workers);
-                    Some(io)
-                }
+                Ok(io) => Some(io),
                 Err(error) => {
-                    let _ = supervisor.close_control_and_wait(Duration::from_secs(5));
-                    mark_uncertain(&entry);
+                    cleanup_failed_launch(&entry, &mut supervisor);
                     return Err(LaunchError::owned(error, &id));
                 }
             }
@@ -521,8 +576,7 @@ impl UnixManagedSessions {
             let output = match BoundedProcessOutput::attach(&mut supervisor) {
                 Ok(output) => output,
                 Err(error) => {
-                    let _ = supervisor.close_control_and_wait(Duration::from_secs(5));
-                    mark_uncertain(&entry);
+                    cleanup_failed_launch(&entry, &mut supervisor);
                     return Err(LaunchError::owned(error, &id));
                 }
             };
@@ -532,13 +586,22 @@ impl UnixManagedSessions {
         };
         let worker = Arc::clone(&entry);
         let deadline = spawned_at + lifetime;
+        // Retain ownership until the monitoring thread actually exists.
+        // Builder::spawn drops its closure on failure, so moving the only
+        // supervisor into that closure would discard the wait evidence.
+        let owned = Arc::new(Mutex::new(Some(supervisor)));
+        let thread_owned = Arc::clone(&owned);
         if let Err(error) = thread::Builder::new()
             .name("rca-owned-unix-session".to_owned())
-            .spawn(move || supervise(supervisor, worker, deadline, stop_grace))
+            .spawn(move || {
+                let supervisor = lock(&thread_owned).take().expect("owned supervisor");
+                supervise(supervisor, worker, deadline, stop_grace);
+            })
         {
-            // The closure has dropped the supervisor; its cleanup cannot be
-            // independently verified, so preserve an Unknown owned entry.
-            mark_uncertain(&entry);
+            let mut supervisor = lock(&owned)
+                .take()
+                .expect("unstarted monitor retains supervisor");
+            cleanup_failed_launch(&entry, &mut supervisor);
             return Err(LaunchError::owned(error, &id));
         }
         if entry.stop.load(Ordering::Acquire) {

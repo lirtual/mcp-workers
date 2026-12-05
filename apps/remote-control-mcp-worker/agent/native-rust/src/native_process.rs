@@ -346,10 +346,8 @@ impl NativeProcessEngine {
         self.starts.is_empty()
             && self.sessions.list().iter().all(|session| {
                 excluded.contains(&session.session_id.as_str())
-                    || (matches!(
-                        session.state,
-                        SessionState::Completed | SessionState::Failed
-                    ) && session.cleanup == Some(CleanupState::Confirmed))
+                    || (session.state != SessionState::Running
+                        && session.cleanup == Some(CleanupState::Confirmed))
             })
     }
 
@@ -530,7 +528,7 @@ impl NativeProcessEngine {
                 let deadline = (Instant::now()
                     + Duration::from_millis(timeout_ms).min(MAX_START_WAIT))
                 .min(reply_deadline);
-                match self.sessions.start(&command) {
+                match self.sessions.start_owned(&command) {
                     Ok(started) => {
                         let sid = started.session_id;
                         self.starts.insert(operation_id.to_owned(), sid.clone());
@@ -574,16 +572,27 @@ impl NativeProcessEngine {
                     }
                     // Handshake errors can occur *after* native launch. Even an
                     // Interrupted error may be a concurrent revoke.
-                    Err(error) if confirmed_prelaunch_capacity(&error) => (
+                    Err(error)
+                        if confirmed_prelaunch_capacity(&error.source)
+                            && error.session_id.is_none() =>
+                    {
+                        (
+                            "failed",
+                            "Development command start failed: session_capacity.",
+                            None,
+                            true,
+                        )
+                    }
+                    Err(error) if error.session_id.is_none() => (
                         "failed",
-                        "Development command start failed: session_capacity.",
+                        "Development command start failed before process creation.",
                         None,
                         true,
                     ),
-                    Err(_) => (
+                    Err(error) => (
                         "unknown",
                         "Development command start is uncertain.",
-                        None,
+                        error.session_id,
                         false,
                     ),
                 }
@@ -624,10 +633,8 @@ impl NativeProcessEngine {
                     let state = loop {
                         match self.sessions.get(&session_id) {
                             Some(snapshot)
-                                if matches!(
-                                    snapshot.state,
-                                    SessionState::Completed | SessionState::Failed
-                                ) && snapshot.cleanup == Some(CleanupState::Confirmed) =>
+                                if snapshot.state != SessionState::Running
+                                    && snapshot.cleanup == Some(CleanupState::Confirmed) =>
                             {
                                 break "completed"
                             }

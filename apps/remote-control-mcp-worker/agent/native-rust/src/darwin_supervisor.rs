@@ -107,11 +107,20 @@ impl DarwinSupervisorExit {
 
 impl DarwinSupervisorSession {
     pub fn start(helper: &Path, shell: &Path, command: &str) -> io::Result<Self> {
+        Self::start_with_cleanup(helper, shell, command).map_err(|failure| failure.source)
+    }
+
+    pub(crate) fn start_with_cleanup(
+        helper: &Path,
+        shell: &Path,
+        command: &str,
+    ) -> Result<Self, crate::darwin_managed::SupervisorLaunchFailure> {
         if !helper.is_absolute() || !matches!(shell.to_str(), Some("/bin/sh" | "/bin/zsh")) {
             return Err(io::Error::new(
                 ErrorKind::InvalidInput,
                 "trusted absolute Darwin helper and supported shell required",
-            ));
+            )
+            .into());
         }
         let (request_read, request_write) = pipe()?;
         let (response_read, response_write) = pipe()?;
@@ -153,9 +162,13 @@ impl DarwinSupervisorSession {
         match read_ack(&mut owner.responses, READY_LIMIT) {
             Ok(b'R') => Ok(owner),
             _ => {
-                owner.requests.take();
-                let _ = owner.wait_bounded(KILL_LIMIT);
-                Err(io::Error::other("Darwin owner-group helper refused launch"))
+                let exit = owner.close_control_and_wait(KILL_LIMIT);
+                Err(
+                    crate::darwin_managed::SupervisorLaunchFailure::after_launch(
+                        io::Error::other("Darwin owner-group helper refused launch"),
+                        exit,
+                    ),
+                )
             }
         }
     }

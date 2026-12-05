@@ -94,11 +94,18 @@ impl SupervisorExit {
 
 impl SupervisorSession {
     pub fn start(helper: &Path, shell: &Path, command: &str) -> io::Result<Self> {
+        Self::start_with_cleanup(helper, shell, command).map_err(|failure| failure.source)
+    }
+
+    pub(crate) fn start_with_cleanup(
+        helper: &Path,
+        shell: &Path,
+        command: &str,
+    ) -> Result<Self, crate::linux_managed::SupervisorLaunchFailure> {
         if !helper.is_absolute() || !shell.is_absolute() {
-            return Err(io::Error::new(
-                ErrorKind::InvalidInput,
-                "absolute native paths required",
-            ));
+            return Err(
+                io::Error::new(ErrorKind::InvalidInput, "absolute native paths required").into(),
+            );
         }
         // fd 3: Rust -> C, fd 4: C -> Rust. High duplicates prevent fd
         // collision while Command sets up its own stdin/stdout/stderr.
@@ -146,9 +153,11 @@ impl SupervisorSession {
             _ => {
                 // Lost handshake is not proof of child cleanup. Closing the
                 // control pipe asks the C subreaper to kill its own group.
-                owner.requests.take();
-                let _ = owner.wait_bounded(KILL_LIMIT);
-                Err(io::Error::other("native supervisor unavailable"))
+                let exit = owner.close_control_and_wait(KILL_LIMIT);
+                Err(crate::linux_managed::SupervisorLaunchFailure::after_launch(
+                    io::Error::other("native supervisor unavailable"),
+                    exit,
+                ))
             }
         }
     }
