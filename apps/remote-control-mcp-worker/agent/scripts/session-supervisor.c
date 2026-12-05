@@ -116,6 +116,17 @@ int main(int argc, char **argv) {
     return 125;
   }
 
+  /* A stop can arrive immediately after the fork ACK, before exec resets
+   * the inherited supervisor handler. Block TERM across fork; the child
+   * restores its default disposition before allowing delivery. */
+  sigset_t term_mask, previous_mask;
+  sigemptyset(&term_mask);
+  sigaddset(&term_mask, SIGTERM);
+  if (sigprocmask(SIG_BLOCK, &term_mask, &previous_mask) < 0) {
+    if (pidfd >= 0) close(pidfd);
+    write_byte(4, 'E');
+    return 125;
+  }
   pid_t shell_pid = fork();
   if (shell_pid < 0) {
     if (pidfd >= 0) close(pidfd);
@@ -123,6 +134,11 @@ int main(int argc, char **argv) {
     return 125;
   }
   if (shell_pid == 0) {
+    struct sigaction default_term = {0};
+    default_term.sa_handler = SIG_DFL;
+    sigemptyset(&default_term.sa_mask);
+    if (sigaction(SIGTERM, &default_term, NULL) < 0 ||
+        sigprocmask(SIG_SETMASK, &previous_mask, NULL) < 0) _exit(125);
     if (pidfd >= 0) close(pidfd);
     close(3);
     close(4);
@@ -131,6 +147,12 @@ int main(int argc, char **argv) {
     _exit(127);
   }
 
+  if (sigprocmask(SIG_SETMASK, &previous_mask, NULL) < 0) {
+    write_byte(4, 'E');
+    signal_group(pidfd, SIGKILL);
+    if (pidfd >= 0) close(pidfd);
+    return 125;
+  }
   if (write_byte(4, 'R') < 0) {
     signal_group(pidfd, SIGKILL);
   }
