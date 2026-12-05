@@ -205,3 +205,59 @@ fn stop_reconciles_a_naturally_exited_supervisor() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires C compiler and isolated Linux process-group signaling"]
+fn early_term_cannot_be_swallowed_before_shell_exec() {
+    // Delay the real helper's child exec without changing production code or
+    // relying on an unusually unlucky scheduler. The parent still sends R
+    // immediately after fork, so TERM must reach the pre-exec child too.
+    let fixture = tempfile::tempdir().unwrap();
+    let delayed_exec = fixture.path().join("delayed-exec.c");
+    std::fs::write(
+        &delayed_exec,
+        r#"
+#define _POSIX_C_SOURCE 200809L
+#include <time.h>
+#include <unistd.h>
+extern char **environ;
+int fixture_delayed_execv(const char *path, char *const argv[]) {
+    const struct timespec delay = { .tv_sec = 10, .tv_nsec = 0 };
+    nanosleep(&delay, NULL);
+    return execve(path, argv, environ);
+}
+"#,
+    )
+    .unwrap();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/session-supervisor.c");
+    for (name, legacy) in [("standard", false), ("legacy", true)] {
+        let helper = fixture.path().join(name);
+        let mut cc = std::process::Command::new("cc");
+        cc.args([
+            "-std=c11",
+            "-O2",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-Dexecv=fixture_delayed_execv",
+        ]);
+        if legacy {
+            cc.arg("-DRCA_LEGACY_LIVE_GROUP");
+        }
+        assert!(cc
+            .arg(&source)
+            .arg(&delayed_exec)
+            .arg("-o")
+            .arg(&helper)
+            .status()
+            .unwrap()
+            .success());
+        let mut session = SupervisorSession::start(&helper, Path::new("/bin/sh"), "sleep 30")
+            .expect("real C helper acknowledged fork");
+        let exit = session
+            .terminate_and_wait(Duration::from_secs(2))
+            .expect("early TERM must terminate and reap the owned child");
+        assert_eq!(exit.cleanup, CleanupState::Confirmed, "{name}");
+        assert_eq!(exit.status.code(), Some(128 + libc::SIGTERM), "{name}");
+    }
+}
