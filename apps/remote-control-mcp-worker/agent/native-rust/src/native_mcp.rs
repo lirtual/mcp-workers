@@ -6,13 +6,17 @@
 use crate::builtin_install::{self, InstallError, LaunchSelection, PreparedLaunch};
 use crate::builtin_mcp::{BuiltinMcp, BuiltinMcpLaunch};
 #[cfg(target_os = "macos")]
-use crate::darwin_managed::{DarwinManagedSessions as ManagedSessions, SessionState};
+use crate::darwin_managed::{CleanupState, DarwinManagedSessions as ManagedSessions, SessionState};
 #[cfg(target_os = "linux")]
 use crate::linux_managed::{LinuxManagedSessions as ManagedSessions, SessionState};
+#[cfg(target_os = "linux")]
+use crate::linux_supervisor::CleanupState;
 use crate::mcp_client::{call_intent, call_outcome, valid_tool_name, Client, Error};
 use crate::protocol_io::{ProtocolDeadline, ProtocolDiagnostics, ProtocolReader, ProtocolWriter};
 use crate::receipts::{Admission, Receipt, ReceiptError, ReceiptStore};
 use crate::session::ExecutionLease;
+#[cfg(windows)]
+use crate::windows_job::JobCleanup as CleanupState;
 #[cfg(windows)]
 use crate::windows_managed::{SessionState, WindowsManagedSessions as ManagedSessions};
 use base64::Engine as _;
@@ -447,7 +451,6 @@ impl McpInstance {
 
     #[cfg(target_os = "linux")]
     fn reconcile_access(&mut self, enabled: bool) {
-        use crate::linux_supervisor::CleanupState;
         if self.browser_access.is_none() {
             return;
         }
@@ -551,10 +554,8 @@ impl McpInstance {
             match self.sessions.get(id) {
                 Some(snapshot) if snapshot.state == SessionState::Running => return,
                 Some(snapshot)
-                    if matches!(
-                        snapshot.state,
-                        SessionState::Completed | SessionState::Failed
-                    ) && snapshot.cleanup == Some(CleanupState::Confirmed) =>
+                    if snapshot.state != SessionState::Running
+                        && snapshot.cleanup == Some(CleanupState::Confirmed) =>
                 {
                     if !access.closing {
                         access.failed = true;
@@ -728,7 +729,6 @@ impl McpInstance {
         }
         #[cfg(target_os = "linux")]
         if let Some((id, browser)) = &self.closed_browser {
-            use crate::linux_supervisor::CleanupState;
             let state = self.sessions.get(id);
             if state
                 .as_ref()
@@ -748,7 +748,7 @@ impl McpInstance {
             // another instance while old cleanup remains running or unknown.
             if self.owned_instance.as_ref().is_some_and(|id| {
                 self.sessions.get(id).is_none_or(|s| {
-                    matches!(s.state, SessionState::Completed | SessionState::Failed)
+                    s.state != SessionState::Running && s.cleanup == Some(CleanupState::Confirmed)
                 })
             }) {
                 self.owned_instance = None;
