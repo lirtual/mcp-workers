@@ -125,6 +125,29 @@ test("native-only STOP upgrade and interrupted-switch recovery", async t => {
     assert.deepEqual(await readFile(receipts),before);
   };
   const noJournal=()=>assert.rejects(readFile(journal),{code:"ENOENT"});
+  // An existing CLI or LaunchAgent must block fresh installation before
+  // pairing or registration; the actual owner-facing reason must be useful.
+  const installArgs=["--install-local",endpoint,"fixture",meta.version,meta.source_commit];
+  const blockedPlist=owner(exe,installArgs);
+  assert.equal(blockedPlist.status,1,blockedPlist.stdout+blockedPlist.stderr);
+  assert.match(blockedPlist.stdout,/Existing LaunchAgent configuration at ~\/Library\/LaunchAgents/);
+  await noJournal();
+  await preserved();
+  assert.equal(await readFile(config,"utf8"),previous);
+  assert.equal(await readFile(cli,"utf8"),oldCli);
+  await rm(config);
+  try {
+    const blockedCli=owner(exe,installArgs);
+    assert.equal(blockedCli.status,1,blockedCli.stdout+blockedCli.stderr);
+    assert.match(blockedCli.stdout,/Existing CLI at ~\/\.local\/bin\/rca/);
+    await noJournal();
+    await preserved();
+    assert.equal(await readFile(cli,"utf8"),oldCli);
+    await assert.rejects(readFile(config),{code:"ENOENT"});
+  } finally {
+    await writeFile(config,previous,{mode:0o600});
+  }
+
   // The phased delivery refuses enablement before any enrollment or update.
   // Stored prior consent must not make the new package report updates enabled.
   const policy = keyPath + ".automatic-update";
