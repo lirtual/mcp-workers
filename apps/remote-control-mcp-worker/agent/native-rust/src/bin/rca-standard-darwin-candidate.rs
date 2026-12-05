@@ -598,7 +598,8 @@ mod darwin {
         let raw = read_private(&plist, 65536)?.ok_or(())?;
         let current = resolve_installation(&programs, &plist, &raw, endpoint.trim())?;
         if current.executable != current_bundle()?.join(darwin_package::ENTRY)
-            || read_executable(&cli)?.as_deref() != Some(native_cli(&current.executable)?.as_str())
+            || read_executable(&cli)?.as_deref()
+                != Some(native_cli(&current.executable, &current.version)?.as_str())
         {
             return Err(());
         }
@@ -1111,7 +1112,7 @@ mod darwin {
         }
         let executable = destination.join(darwin_package::ENTRY);
         let raw = native_plist(&executable, endpoint, &generation)?;
-        let cli_text = native_cli(&executable)?;
+        let cli_text = native_cli(&executable, version)?;
         let record = serde_json::json!({"version":format!("{}-{}",package.version,package.target),
             "previous":null,"generation":generation,"stopped":stopped,"phase":"switch_pending"});
         // Endpoint is retained with the approved identity; persist it before
@@ -1445,7 +1446,7 @@ mod darwin {
         }
         let previous = read_private(&plist, 65536)?.ok_or(())?;
         let old = resolve_installation(&programs, &plist, &previous, endpoint)?;
-        let old_cli = native_cli(&old.executable)?;
+        let old_cli = native_cli(&old.executable, &old.version)?;
         if read_executable(&cli)?.as_deref() != Some(old_cli.as_str())
             || !darwin_package::forward_version(&old.version, version)
         {
@@ -1535,7 +1536,7 @@ mod darwin {
             plist: plist.clone(),
         };
         let next_raw = native_plist(&next.executable, endpoint, &next.generation)?;
-        let next_cli = native_cli(&next.executable)?;
+        let next_cli = native_cli(&next.executable, &next.version)?;
         let identity_unchanged = || -> Result<(), ()> {
             if read_private(&base.join("macos/endpoint"), 2048)?.as_deref() != Some(stored.as_str())
                 || owner_stopped(&key)? != stopped
@@ -1732,7 +1733,7 @@ mod darwin {
         }
         let (plist, cli) = startup_paths(&home)?;
         let previous = native_plist(&current.executable, &current.endpoint, &current.generation)?;
-        let launcher = native_cli(&current.executable)?;
+        let launcher = native_cli(&current.executable, &current.version)?;
         let stopped = owner_stopped(&key)?;
         let prior = observe_registration(&current.executable);
         if !matches!(
@@ -1852,7 +1853,13 @@ mod darwin {
         }
         let executable = programs.join(&record.version).join(darwin_package::ENTRY);
         let expected = native_plist(&executable, endpoint, &record.generation)?;
-        let launcher = native_cli(&executable)?;
+        let launcher = native_cli(
+            &executable,
+            record
+                .version
+                .strip_suffix(&format!("-{}", native_target()))
+                .ok_or(())?,
+        )?;
         let unchanged = || -> Result<(), ()> {
             if read_private(&journal, 65536)?.as_deref() != Some(raw)
                 || read_private(&key, 8192)?.as_deref() != Some(pem.as_str())
@@ -1932,7 +1939,13 @@ mod darwin {
         let endpoint_raw = read_private(&endpoint_file, 2048)?.ok_or(())?;
         let endpoint = endpoint_raw.trim();
         let expected = native_plist(&executable, endpoint, &record.generation)?;
-        let launcher = native_cli(&executable)?;
+        let launcher = native_cli(
+            &executable,
+            record
+                .version
+                .strip_suffix(&format!("-{}", native_target()))
+                .ok_or(())?,
+        )?;
         let pem = read_private(key, 8192)?.ok_or(())?;
         let id = read_private(&sidecar(key, ".device-id"), 128)?.ok_or(())?;
         signed_session_proof(&pem, id.trim(), "ABCDEFGHIJKLMNOPQRSTUVWX").map_err(|_| ())?;
@@ -2156,7 +2169,7 @@ mod darwin {
             plist: plist.clone(),
         };
         let next_raw = native_plist(&next.executable, endpoint, &next.generation)?;
-        let next_cli = native_cli(&next.executable)?;
+        let next_cli = native_cli(&next.executable, &next.version)?;
         let previous = record
             .previous
             .as_deref()
@@ -2170,7 +2183,7 @@ mod darwin {
         }
         let previous_cli = previous
             .as_ref()
-            .map(|old| native_cli(&old.executable))
+            .map(|old| native_cli(&old.executable, &old.version))
             .transpose()?;
         let current_cli = read_executable(&cli)?;
         if current_cli != previous_cli && current_cli.as_deref() != Some(next_cli.as_str()) {
@@ -2440,7 +2453,7 @@ mod darwin {
         let id = read_private(&sidecar(key, ".device-id"), 128)?.ok_or(())?;
         let endpoint = read_private(&base.join("macos/endpoint"), 2048)?.ok_or(())?;
         let previous = read_private(&plist, 65536)?.ok_or(())?;
-        let old_cli = native_cli(&current.executable)?;
+        let old_cli = native_cli(&current.executable, &current.version)?;
         let cli_value = read_executable(&cli)?.ok_or(())?;
         if cli_value != old_cli {
             return Err(());

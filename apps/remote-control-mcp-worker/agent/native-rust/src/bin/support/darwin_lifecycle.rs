@@ -508,13 +508,24 @@ pub(super) fn diagnostic_response(action: &str, state: &serde_json::Value) -> se
     }
 }
 
-pub(super) fn native_cli(executable: &Path) -> Result<String, ()> {
+pub(super) fn native_cli(executable: &Path, version: &str) -> Result<String, ()> {
+    if !super::darwin_package::valid_version(version) {
+        return Err(());
+    }
+    // The last immutable release with the old dispatcher is v0.1.85.
+    // Reconstruct its exact bytes for upgrade and rollback, not arbitrary
+    // compatible scripts or a new persisted launcher format.
+    let mcp_commands = if super::darwin_package::forward_version("v0.1.85", version) {
+        "mcp-enable|mcp-disable) [ \"$#\" -eq 2 ] || exit 2 ;;\n"
+    } else {
+        ""
+    };
     let path = executable.to_str().ok_or(())?;
     if !executable.is_absolute() || path.chars().any(|c| c.is_control()) {
         return Err(());
     }
     let quoted = format!("'{}'", path.replace('\'', "'\"'\"'"));
-    Ok(format!("#!/bin/sh\nset -eu\ncase \"${{1:-}}\" in\nstatus|doctor) [ \"$#\" -eq 1 ] || {{ [ \"$#\" -eq 2 ] && [ \"$2\" = --json ]; }} || exit 2 ;;\n\"\") [ \"$#\" -eq 0 ] || exit 2 ;;\nlogs|stop|start|restart|pair|recover|uninstall|--help|--version|version) [ \"$#\" -eq 1 ] || exit 2 ;;\nupdate|upgrade) [ \"$#\" -eq 1 ] || {{ [ \"$#\" -eq 2 ] && {{ [ \"$2\" = --auto ] || [ \"$2\" = --check ]; }}; }} || {{ [ \"$#\" -eq 3 ] && [ \"$2\" = --auto ] && {{ [ \"$3\" = on ] || [ \"$3\" = off ]; }}; }} || exit 2 ;;\nsecure-input) [ \"$#\" -eq 2 ] || exit 2; case \"$2\" in ????????-????-????-????-????????????) ;; *) exit 2 ;; esac; case \"$2\" in *[!0-9a-f-]*) exit 2 ;; esac ;;\n*) echo 'Use the reviewed installer for installation or upgrade.' >&2; exit 2 ;;\nesac\nexec {quoted} \"$@\"\n"))
+    Ok(format!("#!/bin/sh\nset -eu\ncase \"${{1:-}}\" in\nstatus|doctor) [ \"$#\" -eq 1 ] || {{ [ \"$#\" -eq 2 ] && [ \"$2\" = --json ]; }} || exit 2 ;;\n\"\") [ \"$#\" -eq 0 ] || exit 2 ;;\nlogs|stop|start|restart|pair|recover|uninstall|--help|--version|version) [ \"$#\" -eq 1 ] || exit 2 ;;\nupdate|upgrade) [ \"$#\" -eq 1 ] || {{ [ \"$#\" -eq 2 ] && {{ [ \"$2\" = --auto ] || [ \"$2\" = --check ]; }}; }} || {{ [ \"$#\" -eq 3 ] && [ \"$2\" = --auto ] && {{ [ \"$3\" = on ] || [ \"$3\" = off ]; }}; }} || exit 2 ;;\n{mcp_commands}secure-input) [ \"$#\" -eq 2 ] || exit 2; case \"$2\" in ????????-????-????-????-????????????) ;; *) exit 2 ;; esac; case \"$2\" in *[!0-9a-f-]*) exit 2 ;; esac ;;\n*) echo 'Use the reviewed installer for installation or upgrade.' >&2; exit 2 ;;\nesac\nexec {quoted} \"$@\"\n"))
 }
 
 pub(super) fn new_generation() -> Result<String, ()> {
@@ -1486,7 +1497,7 @@ mod tests {
         std::fs::write(&executable, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
         let launcher = temp.path().join("rca");
-        std::fs::write(&launcher, native_cli(&executable).unwrap()).unwrap();
+        std::fs::write(&launcher, native_cli(&executable, "v0.1.86").unwrap()).unwrap();
         let invoke = |args: &[&str]| {
             std::process::Command::new("/bin/sh")
                 .arg(&launcher)
@@ -1525,6 +1536,8 @@ mod tests {
             &["version"],
             &["recover"],
             &["uninstall"],
+            &["mcp-enable", "chrome_devtools"],
+            &["mcp-disable", "chrome_devtools"],
             &[],
         ] {
             let output = invoke(args);
@@ -1546,6 +1559,10 @@ mod tests {
             &["secure-input"],
             &["secure-input", "bad"],
             &["secure-input", ID, "extra"],
+            &["mcp-enable"],
+            &["mcp-disable"],
+            &["mcp-enable", "chrome_devtools", "extra"],
+            &["mcp-disable", "chrome_devtools", "extra"],
             &["stop", "extra"],
             &["pair", "extra"],
             &["--service", ID],
@@ -1558,10 +1575,28 @@ mod tests {
     }
 
     #[test]
+    fn native_cli_preserves_historical_exact_dispatcher() {
+        let executable = Path::new("/Users/owner/rca");
+        let old = native_cli(executable, "v0.1.85").unwrap();
+        let new = native_cli(executable, "v0.1.86").unwrap();
+        assert_eq!(
+            old,
+            new.replace(
+                "mcp-enable|mcp-disable) [ \"$#\" -eq 2 ] || exit 2 ;;\n",
+                ""
+            )
+        );
+        assert_eq!(old, native_cli(executable, "v0.1.59").unwrap());
+        assert!(native_cli(executable, "invalid").is_err());
+        assert!(!old.contains("mcp-disable"));
+        assert!(new.contains("mcp-disable"));
+    }
+
+    #[test]
     fn native_cli_quotes_owner_path_and_generation_is_unique() {
-        let command = native_cli(Path::new("/Users/o'wner/rca")).unwrap();
+        let command = native_cli(Path::new("/Users/o'wner/rca"), "v0.1.86").unwrap();
         assert!(command.ends_with("exec '/Users/o'\"'\"'wner/rca' \"$@\"\n"));
-        assert!(native_cli(Path::new("/tmp/bad\npath")).is_err());
+        assert!(native_cli(Path::new("/tmp/bad\npath"), "v0.1.86").is_err());
         let generation = new_generation().unwrap();
         assert!(valid_device_id(&generation));
         assert_ne!(generation, new_generation().unwrap());

@@ -39,13 +39,14 @@ function plist(exe, gen) {
     [exe, "--service", "--endpoint", endpoint, "--generation", gen].map(x=>"<string>"+x+"</string>").join("") +
     '</array>\n<key>RunAtLoad</key><true/><key>KeepAlive</key><true/>\n</dict></plist>\n';
 }
-function launcher(exe) {
+function launcher(exe, supportsMcp = false) {
   assert.doesNotMatch(exe, /['\n]/);
   return '#!/bin/sh\nset -eu\ncase "' + '$' + '{1:-}" in\n' +
     'status|doctor) [ "$#" -eq 1 ] || { [ "$#" -eq 2 ] && [ "$2" = --json ]; } || exit 2 ;;\n' +
     '"") [ "$#" -eq 0 ] || exit 2 ;;\n' +
     'logs|stop|start|restart|pair|recover|uninstall|--help|--version|version) [ "$#" -eq 1 ] || exit 2 ;;\n' +
     'update|upgrade) [ "$#" -eq 1 ] || { [ "$#" -eq 2 ] && { [ "$2" = --auto ] || [ "$2" = --check ]; }; } || { [ "$#" -eq 3 ] && [ "$2" = --auto ] && { [ "$3" = on ] || [ "$3" = off ]; }; } || exit 2 ;;\n' +
+    (supportsMcp ? 'mcp-enable|mcp-disable) [ "'+ '$' + '#" -eq 2 ] || exit 2 ;;\n' : '') +
     'secure-input) [ "$#" -eq 2 ] || exit 2; case "$2" in ????????-????-????-????-????????????) ;; *) exit 2 ;; esac; case "$2" in *[!0-9a-f-]*) exit 2 ;; esac ;;\n' +
     "*) echo 'Use the reviewed installer for installation or upgrade.' >&2; exit 2 ;;\n" +
     "esac\nexec '" + exe + "' \"$@\"\n";
@@ -202,7 +203,7 @@ test("native-only STOP upgrade and interrupted-switch recovery", async t => {
   assert.ok(generation);
   assert.equal(installed,plist(nextExe,generation));
   assert.notEqual(installed,previous);
-  assert.equal(await readFile(cli,"utf8"),launcher(nextExe));
+  assert.equal(await readFile(cli,"utf8"),launcher(nextExe, true));
   assert.equal(ok(local(cli,["--version"])).trim(),meta.version);
   await noJournal();
   await preserved();
@@ -244,7 +245,7 @@ test("native-only STOP upgrade and interrupted-switch recovery", async t => {
   assert.doesNotMatch(recovered,/Confirm \[y\/N\]/);
   assert.match(recovered,/Switch reconciled/);
   assert.equal(ok(local(cli,["--version"])).trim(),meta.version);
-  assert.equal(await readFile(cli,"utf8"),launcher(nextExe));
+  assert.equal(await readFile(cli,"utf8"),launcher(nextExe, true));
   assert.equal(await readFile(config,"utf8"),installed);
   await noJournal();
   await preserved();
