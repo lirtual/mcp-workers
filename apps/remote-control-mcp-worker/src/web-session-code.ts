@@ -9,7 +9,7 @@ type Store=Pick<DurableObjectStorage,"get"|"put"|"delete"|"transaction">;
 export type Target={attempt_id:string;session_url:string};
 export type Start=Target & {state:string;challenge:string};
 type Redeem=Target & {state:string;code:string;verifier:string};
-type Admission=Target & {allowed:true;github_run_id:number;github_run_attempt:number;expires_at:number;workflow_name:"code-server"};
+type Admission=Target & {allowed:true;github_run_id:number;github_run_attempt:number;expires_at:number;workflow_name:"code-server"|"chrome"};
 export type AuthorizeWebSession=(target:Target)=>Promise<unknown>;
 type RecordEntry=Start & {github_run_id:number;github_run_attempt:number;deadline:number;expires_at:number};
 type Records=Record<string,RecordEntry>;
@@ -33,9 +33,9 @@ export function parseWebSessionRedeem(x:unknown):Redeem|null{
  return {attempt_id:x.attempt_id,session_url:x.session_url,state:x.state,code:x.code,verifier:x.verifier};
 }
 function admission(x:unknown,t:Target):Admission|null{
- if(!object(x)||x.allowed!==true||x.attempt_id!==t.attempt_id||x.session_url!==t.session_url||x.workflow_name!=="code-server"||
+ if(!object(x)||x.allowed!==true||x.attempt_id!==t.attempt_id||x.session_url!==t.session_url||(x.workflow_name!=="code-server"&&x.workflow_name!=="chrome")||
     !positive(x.github_run_id)||!positive(x.github_run_attempt)||!positive(x.expires_at)||x.expires_at<=Date.now())return null;
- return {allowed:true,attempt_id:t.attempt_id,session_url:t.session_url,workflow_name:"code-server",github_run_id:x.github_run_id,github_run_attempt:x.github_run_attempt,expires_at:x.expires_at};
+ return {allowed:true,attempt_id:t.attempt_id,session_url:t.session_url,workflow_name:x.workflow_name,github_run_id:x.github_run_id,github_run_attempt:x.github_run_attempt,expires_at:x.expires_at};
 }
 function prune(records:Records,now:number):Records{
  return Object.fromEntries(Object.entries(records).filter(([,r])=>r.expires_at>now));

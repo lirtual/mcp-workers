@@ -191,9 +191,9 @@ test('dynamic main rejects an unreviewed branch ref', async () => {
 });
 
 const origin='https://session-fixture.trycloudflare.com';
-function webFixture(){
+function webFixture(name:'code-server'|'chrome'='code-server'){
  const f=fixture();
- const web={...action,workflowPath:'.github/workflows/code-server.yml'};
+ const web={...action,workflowPath:'.github/workflows/'+name+'.yml'};
  const webPlan={...plan,github_action_approvals:[web],steps:[{id:'launch',uses:'github.run',
   with:{capability:'github.action',action:{...web,ref,inputs:{duration_mode:'explicit',duration_minutes:20}}}}]};
  f.db.prepare("UPDATE workflow_versions SET plan=? WHERE id='v'").run(JSON.stringify(webPlan));
@@ -229,4 +229,19 @@ test('web admission rejects device-only Session and physical cancellation/locato
  const cancelled=webFixture();
  try{assert.deepEqual(await cancelled.webAdmit(origin,{jobStart:async()=>{cancelled.cancel();return Date.now()-60_000;}}),{allowed:false});}
  finally{cancelled.db.close();}
+});
+
+test('Chrome uses exact reviewed physical web admission and is never a device grant',async()=>{
+ const f=webFixture('chrome');
+ try{
+  const a=await f.webAdmit();
+  assert.deepEqual(a,{allowed:true,attempt_id:attemptId,github_run_id:123,
+   github_run_attempt:2,expires_at:(a as {expires_at:number}).expires_at,
+   session_url:origin,workflow_name:'chrome'});
+  assert.deepEqual(await f.admit(),{allowed:false});
+  assert.deepEqual(await f.webAdmit(origin+'/'),{allowed:false});
+  assert.deepEqual(await f.webAdmit('https://different.trycloudflare.com'),{allowed:false});
+  f.cancel();
+  assert.deepEqual(await f.webAdmit(),{allowed:false});
+ }finally{f.db.close();}
 });

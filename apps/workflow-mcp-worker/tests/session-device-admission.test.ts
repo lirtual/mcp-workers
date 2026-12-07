@@ -145,9 +145,11 @@ test('unknown repository runtime duration never grants rca',async()=>{
   assert.deepEqual(decision,{allowed:false});
 });
 
-test('code-server job start requires its exact workflow identity',async()=>{
- const web={...action,workflowPath:'.github/workflows/code-server.yml'};
+test('web Session job start requires the exact code-server or Chrome workflow identity',async()=>{
  const now=Date.parse('2026-10-30T00:30:00Z');
- assert.equal(await inspectSessionJobStart(web,123,2,'server-token',http([{...job,workflow_name:'code-server'}]),now),Date.parse(job.started_at));
- assert.equal(await inspectSessionJobStart(web,123,2,'server-token',http([job]),now),null);
+ for(const name of ['code-server','chrome']){
+  const web={...action,workflowPath:'.github/workflows/'+name+'.yml'};
+  assert.equal(await inspectSessionJobStart(web,123,2,'server-token',http([{...job,workflow_name:name}]),now),Date.parse(job.started_at));
+  assert.equal(await inspectSessionJobStart(web,123,2,'server-token',http([job]),now),null);
+ }
 });

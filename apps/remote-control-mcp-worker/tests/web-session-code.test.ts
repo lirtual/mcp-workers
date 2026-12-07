@@ -100,3 +100,21 @@ test("redeem records dependency failure separately without disclosing request va
  assert.ok(!JSON.stringify(logs).includes("untrusted sensitive details"));
  assert.ok(!JSON.stringify(logs).includes(code));
 });
+
+test("Chrome uses the existing one-time PKCE exchange without admitting other workflow names",async()=>{
+ const chrome=fixture();
+ chrome.current.workflow_name="chrome";
+ const issued=await chrome.issue();
+ assert.equal(issued.status,200);
+ const code=(issued.body as {code:string}).code;
+ const request={...target,state:start.state,code,verifier};
+ assert.equal((await chrome.redeem(request)).status,200);
+ const other=fixture();
+ other.current.workflow_name="ubuntu";
+ assert.equal((await other.issue()).status,403);
+ other.current.workflow_name="chrome";
+ const pending=await other.issue();
+ assert.equal(pending.status,200);
+ other.current.workflow_name="openlist";
+ assert.equal((await other.redeem({...request,code:(pending.body as {code:string}).code})).status,403);
+});

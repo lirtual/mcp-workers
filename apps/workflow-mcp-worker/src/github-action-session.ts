@@ -220,7 +220,8 @@ export async function recordSignedSessionReady(
  if(sessionDurationMinutes!==undefined &&
     (!Number.isSafeInteger(sessionDurationMinutes)||sessionDurationMinutes<1||
      sessionDurationMinutes>300||!isWellFormedWorkflowGitHubRepository(verified.action.repository)||
-     !['.github/workflows/windows.yml','.github/workflows/ubuntu.yml','.github/workflows/code-server.yml'].includes(verified.action.workflowPath)))return 'denied';
+     !['.github/workflows/windows.yml','.github/workflows/ubuntu.yml','.github/workflows/code-server.yml',
+       '.github/workflows/chrome.yml'].includes(verified.action.workflowPath)))return 'denied';
  if(sessionUrl!==undefined &&
     (!isWellFormedWorkflowGitHubRepository(verified.action.repository)||
      !WEB_PATHS.has(verified.action.workflowPath)||
