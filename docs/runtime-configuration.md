@@ -81,7 +81,7 @@ As of 2026-11-06, the Database first production cutover passed in [Release Worke
 
 Never rotate or expose existing Secret values during a rename. The SSH MCP `SSH_ENCRYPTION_KEY` must use the existing EdgeSSH `ENCRYPTION_KEY` bytes; the Workflow session and Portal Secrets must retain their existing values, published Plans, D1 ciphertext and target identity. Only newly approved GitHub Settings migration and Worker publication may change deployed bindings.
 
-Wrangler can preserve omitted old `secret_text` names after the initial SSH/Workflow publication. Pending legacy bindings are not deletion evidence: first verify the new version and bindings, separately authorize old binding cleanup, then require independent negative Secret/binding inventory. `workflow_code_only` cannot perform the first rename migration. Unknown receipts are never replayed. See [ADR](./adr/0001-global-config-owner-names.md).
+Wrangler can preserve omitted old `secret_text` names after the initial SSH/Workflow publication. Pending legacy bindings are not deletion evidence: first verify the new version and bindings, separately authorize old binding cleanup, then require independent negative Secret/binding inventory. The historical code-only release could not perform the first rename migration; #1175 retires that parameter. Workflow ordinary releases preserve runtime configuration, with separately authorized configuration changes. Unknown receipts are never replayed. See [ADR](./adr/0001-global-config-owner-names.md).
 
 ### Spec #733: migration-original-value gates and cleanup readback
 

@@ -14,6 +14,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import {checkNativeWorkflowRelease,requireIngressQuiescence} from "./actions-consumer-cutover-gate.mjs";
 import {readOnlyPrepare} from "./actions-cutover-prepare.mjs";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
 import { remoteControlClerkIdentity, gatewayOriginFromConfig } from "./worker-release-variables.mjs";
 import { verifyWorkflowGitHubExecutor,parseVerifiedExecutorIdentity } from "./workflow-github-executor.mjs";
 
@@ -769,23 +770,16 @@ export async function readWorkflowTerminalEvidence(query,id,{observe,observeRela
  return {run,native,evidence};
 }
 
-// Discover only executions requiring proof beyond the existing settled D1
-// lifecycle. The Ready exception is an exact per-Session/Attempt relation,
-// never an aggregate count that could mask an unrelated claimed Attempt.
-function workflowReleaseInventorySql(mode){
- // A terminal business Unknown is not a physical execution state. Compatible
- // release checks the current lifecycle inventory and the native active list;
- // strict maintenance retains the separate historical terminal-evidence gate.
- const compatible=mode==='compatible';
- const runTerminal=compatible?"'succeeded','failed','cancelled','indeterminate'":"'succeeded','failed','cancelled'";
- const stepTerminal=compatible?"'succeeded','failed','skipped','cancelled','indeterminate'":"'succeeded','failed','skipped','cancelled'";
- const invocationReceipt=compatible
-   ?"st.status IN ('succeeded','failed','indeterminate')"
-   :"(st.status='succeeded' OR (st.status='failed' AND st.error_code IN ('bark_rejected','dub_rejected','envshare_rejected','litterbox_rejected','weixin_rejected','cloudflare_provider_rejected','selected_file_provider_rejected')))";
- const externalReceipt=compatible?"st.status IN ('succeeded','failed','indeterminate')":"st.status='succeeded'";
- const ready=mode==='compatible'?`
-  SELECT s.run_id,s.step_id,a.attempt_id FROM session_executions s
+// The ordinary release inventory is deliberately not a historical business
+// proof. Native active instances are checked separately; a Ready Session can
+// outlive its successful parent. Unsettled external GitHub Attempts and
+// undelivered callbacks still need their exact durable physical proof.
+export function currentWorkflowExecutionSql(){
+ return `WITH ready AS (
+  SELECT a.*,r.instance_id,v.plan AS immutable_plan
+  FROM session_executions s
   JOIN runs r ON r.id=s.run_id
+  JOIN workflow_versions v ON v.id=r.version_id AND v.workflow_id=r.workflow_id
   JOIN run_steps st ON st.run_id=s.run_id AND st.step_id=s.step_id
   JOIN step_attempts a ON a.run_id=s.run_id AND a.step_id=s.step_id
   WHERE r.start_state='started' AND r.outcome='succeeded' AND st.status='succeeded'
@@ -794,8 +788,44 @@ function workflowReleaseInventorySql(mode){
     AND a.owner_run_id=a.candidate_run_id AND a.owner_run_attempt=a.candidate_run_attempt
     AND NOT EXISTS(SELECT 1 FROM github_action_cancellations c WHERE c.attempt_id=a.attempt_id)
     AND NOT EXISTS(SELECT 1 FROM step_attempts x WHERE x.run_id=a.run_id
-      AND x.step_id=a.step_id AND x.attempt_id<>a.attempt_id)`:
-  'SELECT run_id,step_id,attempt_id FROM step_attempts WHERE 0';
+      AND x.step_id=a.step_id AND x.attempt_id<>a.attempt_id)
+ ), pending AS (
+  SELECT id AS run_id FROM runs
+   WHERE outcome IS NULL OR outcome NOT IN ('succeeded','failed','cancelled','indeterminate')
+      OR start_state IS NULL OR start_state NOT IN ('started','cancelled_before_start','cancelled')
+  UNION
+  SELECT a.run_id FROM step_attempts a
+   WHERE (a.state IS NULL OR a.state NOT IN ('rejected','succeeded','failed','cancelled'))
+     AND NOT EXISTS(SELECT 1 FROM ready q WHERE q.attempt_id=a.attempt_id)
+  UNION
+  SELECT s.run_id FROM session_executions s
+   WHERE (s.state IS NULL OR s.state<>'terminated')
+     AND NOT EXISTS(SELECT 1 FROM ready q WHERE q.run_id=s.run_id AND q.step_id=s.step_id)
+  UNION
+  SELECT a.run_id FROM callback_receipts c LEFT JOIN step_attempts a ON a.attempt_id=c.attempt_id
+   WHERE c.notification_delivered IS NOT 1
+ ), candidates AS (
+  SELECT DISTINCT coalesce(r.parent_run_id,r.id) AS id
+  FROM pending p JOIN runs r ON r.id=p.run_id
+ )
+ SELECT (SELECT count(*) FROM runs) AS run_count,
+   (SELECT count(*) FROM ready) AS ready_sessions,
+   (SELECT json_group_array(instance_id) FROM (SELECT DISTINCT instance_id FROM ready ORDER BY instance_id)) AS ready_instances,
+   (SELECT json_group_array(json_object('attempt_id',attempt_id,'run_id',run_id,
+     'step_id',step_id,'state',state,'capability_id',capability_id,
+     'repository',repository,'repository_id',repository_id,'workflow_ref',workflow_ref,
+     'ref',ref,'resolved_sha',resolved_sha,'candidate_run_id',candidate_run_id,
+     'candidate_run_attempt',candidate_run_attempt,'owner_run_id',owner_run_id,
+     'owner_run_attempt',owner_run_attempt,'immutable_plan',immutable_plan)) FROM ready) AS ready_rows,
+   (SELECT count(*) FROM pending p LEFT JOIN runs r ON r.id=p.run_id
+     WHERE r.id IS NULL OR (r.parent_run_id IS NOT NULL AND NOT EXISTS(
+       SELECT 1 FROM runs parent WHERE parent.id=r.parent_run_id AND parent.parent_run_id IS NULL))) AS orphan_count,
+   (SELECT count(*) FROM candidates) AS candidate_count,
+   (SELECT json_group_array(id) FROM (SELECT id FROM candidates ORDER BY id)) AS candidate_ids`;
+}
+
+function strictWorkflowReleaseInventorySql(){
+ const ready='SELECT run_id,step_id,attempt_id FROM step_attempts WHERE 0';
  const tables=Object.values(terminalProjectionTables).map(([table])=>table);
  const orphans=tables.map(t=>"SELECT count(*) AS n FROM "+t+" x WHERE NOT EXISTS(SELECT 1 FROM runs r WHERE r.id=x.run_id)")
   .concat([
@@ -806,10 +836,10 @@ function workflowReleaseInventorySql(mode){
   ]).map(sql=>'('+sql+')').join(' + ');
  return `WITH ready AS (${ready}), candidates AS (
   SELECT DISTINCT coalesce(r.parent_run_id,r.id) AS id FROM runs r
-  WHERE r.outcome IS NULL OR r.outcome NOT IN (${runTerminal})
+  WHERE r.outcome IS NULL OR r.outcome NOT IN ('succeeded','failed','cancelled')
     OR r.start_state IS NULL OR r.start_state NOT IN ('started','cancelled_before_start','cancelled')
     OR EXISTS(SELECT 1 FROM run_steps s WHERE s.run_id=r.id AND
-      (s.status IS NULL OR s.status NOT IN (${stepTerminal}) OR
+      (s.status IS NULL OR s.status NOT IN ('succeeded','failed','skipped','cancelled') OR
        (s.status='cancelled' AND (r.outcome IS NOT 'cancelled' OR r.error_code IS NOT s.error_code
         OR r.error_code IS NULL OR r.error_code NOT IN ('approval_cancel_requested','event_wait_cancel_requested')))))
     OR EXISTS(SELECT 1 FROM step_attempts a WHERE a.run_id=r.id AND
@@ -833,12 +863,14 @@ function workflowReleaseInventorySql(mode){
       WHERE a.run_id=r.id AND (c.notification_delivered IS NOT 1 OR a.state='rejected'))
     OR EXISTS(SELECT 1 FROM cloudflare_action_invocations i WHERE i.run_id=r.id AND
       (NOT EXISTS(SELECT 1 FROM run_steps st WHERE st.run_id=i.run_id AND st.step_id=i.step_id
-        AND (${invocationReceipt})) OR
+        AND (st.status='succeeded' OR (st.status='failed' AND st.error_code IN
+          ('bark_rejected','dub_rejected','envshare_rejected','litterbox_rejected','weixin_rejected',
+           'cloudflare_provider_rejected','selected_file_provider_rejected')))) OR
        (i.source_attempt_id<>i.invocation_id AND
         NOT EXISTS(SELECT 1 FROM step_attempts a WHERE a.run_id=i.run_id AND a.attempt_id=i.source_attempt_id) AND
         NOT EXISTS(SELECT 1 FROM cloudflare_action_invocations a WHERE a.run_id=i.run_id AND a.invocation_id=i.source_attempt_id))))
     OR EXISTS(SELECT 1 FROM mcp_dispatch_fences f WHERE f.run_id=r.id AND
-      NOT EXISTS(SELECT 1 FROM run_steps st WHERE st.run_id=f.run_id AND st.step_id=f.step_id AND (${externalReceipt})))
+      NOT EXISTS(SELECT 1 FROM run_steps st WHERE st.run_id=f.run_id AND st.step_id=f.step_id AND st.status='succeeded'))
     OR EXISTS(SELECT 1 FROM runtime_approval_gates g WHERE g.run_id=r.id AND
       (g.version_id<>r.version_id OR NOT EXISTS(SELECT 1 FROM run_steps st
         WHERE st.run_id=g.run_id AND st.step_id=g.step_id AND st.status IN ('succeeded','failed','cancelled'))))
@@ -846,10 +878,6 @@ function workflowReleaseInventorySql(mode){
       NOT EXISTS(SELECT 1 FROM runtime_approval_gates g WHERE g.run_id=a.run_id AND g.step_id=a.step_id AND g.version_id=a.version_id))
     OR EXISTS(SELECT 1 FROM wait_event_receipts w WHERE w.run_id=r.id AND
       NOT EXISTS(SELECT 1 FROM run_steps st WHERE st.run_id=w.run_id AND st.step_id=w.step_id AND st.status='succeeded'))
-    ${compatible?`OR EXISTS(SELECT 1 FROM cloudflare_action_cancellations c WHERE c.run_id=r.id AND
-      EXISTS(SELECT 1 FROM cloudflare_action_invocations i WHERE i.run_id=c.run_id AND i.step_id=c.step_id)
-      AND NOT EXISTS(SELECT 1 FROM run_steps st WHERE st.run_id=c.run_id AND st.step_id=c.step_id
-        AND st.status IN ('succeeded','failed')))`:''}
     OR EXISTS(SELECT 1 FROM cloudflare_action_cancellations c WHERE c.run_id=r.id AND
       NOT EXISTS(SELECT 1 FROM cloudflare_action_invocations i WHERE i.run_id=c.run_id AND i.step_id=c.step_id)
       AND NOT (r.outcome='cancelled' AND r.error_code='cloudflare_action_cancel_requested'))
@@ -895,7 +923,7 @@ export async function verifyWorkflowReleaseInventory(query,{mode,sourceFiles,obs
    'Workflow release requires exact v23 schema and complete migration inventory');
  const schema=23;
  await verifyTerminalReleaseSchema(query);
- const rows=await query(workflowReleaseInventorySql(mode),[]);
+ const rows=await query(mode==='strict'?strictWorkflowReleaseInventorySql():currentWorkflowExecutionSql(),[]);
  const row=rows?.[0];
  invariant(Array.isArray(rows)&&rows.length===1&&
    ['run_count','ready_sessions','orphan_count','candidate_count'].every(k=>Number.isSafeInteger(row?.[k])&&row[k]>=0)&&
@@ -910,6 +938,17 @@ export async function verifyWorkflowReleaseInventory(query,{mode,sourceFiles,obs
  invariant(Array.isArray(readyInstances)&&readyInstances.length<=row.ready_sessions&&
   (row.ready_sessions===0||readyInstances.length>0)&&readyInstances.every(id=>typeof id==='string'&&id.length>0)&&
   new Set(readyInstances).size===readyInstances.length,'Workflow Ready instance inventory incomplete');
+ if(mode==='compatible'){
+   let rows;
+   try{rows=JSON.parse(row.ready_rows);}catch{throw Error('Workflow Ready identity inventory malformed');}
+   invariant(Array.isArray(rows)&&rows.length===row.ready_sessions,'Workflow Ready identity inventory incomplete');
+   for(const ready of rows){
+     let plan;
+     try{plan=JSON.parse(ready.immutable_plan);}catch{throw Error('Workflow Ready immutable Plan invalid');}
+     invariant(resolvePersistedGitHubAction(plan,ready)?.type==='session',
+       'Workflow Ready Session immutable Attempt identity mismatch');
+   }
+ }
  const proofs=[];
  const collect=(projected,fact)=>{
    if(projected.run.start_state==='started'){
@@ -1105,6 +1144,41 @@ export function verifyWorkflowActiveExecutorBaseline(settingsBindings,activeVers
   return active;
 }
 
+// Compare the immutable Version's business settings and resource identities,
+ // not secret bytes (which the platform deliberately never returns).
+export function configurationDigest(version) {
+  const bindings=version?.resources?.bindings;
+  const runtime=version?.resources?.script_runtime;
+  invariant(Array.isArray(bindings)&&typeof runtime?.compatibility_date==="string",
+    "Workflow Version configuration unavailable");
+  const names=bindings.map(b=>b.name);
+  invariant(names.every(n=>typeof n==="string")&&new Set(names).size===names.length,
+    "Workflow binding names missing or ambiguous");
+  const normalized=bindings.map(b=>{
+    const {name,type}=b;
+    if(type==="plain_text"){
+      invariant(typeof b.text==="string","Workflow Variable unavailable");
+      return [name,type,b.text];
+    }
+    if(type==="secret_text")return [name,type];
+    if(type==="d1")return [name,type,b.database_id??b.id];
+    if(type==="workflow")return [name,type,b.workflow_name,b.class_name];
+    if(type==="service")return [name,type,b.service,b.entrypoint,b.environment??null];
+    throw Error("Workflow resource binding requires independent maintenance");
+  }).sort((a,b)=>a[0].localeCompare(b[0]));
+  return createHash("sha256").update(JSON.stringify({
+    bindings:normalized,compatibility_date:runtime.compatibility_date,
+    compatibility_flags:[...(runtime.compatibility_flags??[])].sort()
+  })).digest("hex");
+}
+export function verifyWorkflowCandidate(previous,version,expectedId,sourceSha){
+  invariant(version?.id===expectedId&&version.annotations?.["workers/tag"]===sourceSha,
+    "Workflow candidate version or source SHA mismatch");
+  invariant(configurationDigest(version)===previous.workflowConfigDigest,
+    "Workflow candidate changes live configuration; independent maintenance required");
+  return true;
+}
+
 async function current(account, worker, token, options) {
   const [settings, secrets, deployments, scriptSettings] = await Promise.all([
     cfGet(account, worker, token, "/settings"),
@@ -1112,8 +1186,10 @@ async function current(account, worker, token, options) {
     cfGet(account, worker, token, "/deployments?per_page=1"),
     cfGet(account, worker, token, "/script-settings"),
   ]);
-  verifyBindings(worker, settings, secrets, options);
-  let workflowExecutorBaseline;
+  // An ordinary Workflow release cannot repair missing or changed configuration.
+  verifyBindings(worker, settings, secrets, worker==="workflow-mcp-worker"
+    ? {...options,mode:"readback"} : options);
+  let workflowExecutorBaseline,workflowConfigDigest,workflowSourceTag;
   if(worker==="workflow-mcp-worker") {
     const active=activeVersion(deployments);
     const version=await cfGet(account,worker,token,"/versions/"+active.version_id);
@@ -1122,6 +1198,13 @@ async function current(account, worker, token, options) {
       "Workflow active Version resources unavailable");
     workflowExecutorBaseline=verifyWorkflowActiveExecutorBaseline(
       settings.bindings,version.resources.bindings);
+    workflowConfigDigest=configurationDigest(version);
+    invariant(workflowConfigDigest===configurationDigest({resources:{bindings:settings.bindings,
+      script_runtime:settings}}),"Workflow active Version and Settings configuration differ");
+    workflowSourceTag=version.annotations?.["workers/tag"];
+    invariant(JSON.stringify(secrets.map(s=>s.name).sort())===JSON.stringify(
+      version.resources.bindings.filter(b=>b.type==="secret_text").map(b=>b.name).sort()),
+      "Workflow active Secret inventory differs");
   }
   if (options.sourceConfig) {
     invariant(settings.compatibility_date === options.sourceConfig.compatibility_date,
@@ -1141,8 +1224,8 @@ async function current(account, worker, token, options) {
   }
   return {
     ...activeVersion(deployments),
-    ...(worker==="workflow-mcp-worker" && options.mode==="preflight" ? {
-      workflowExecutorBaseline
+    ...(worker==="workflow-mcp-worker" ? {
+      workflowExecutorBaseline,workflowConfigDigest,workflowSourceTag
     } : {}),
   };
 }
@@ -1236,8 +1319,8 @@ export function workflowReleaseIO(env=process.env,request=fetch){
 }
 export async function workflowReleaseProof(mode,io,env=process.env){
  const freezing=mode==='workflow-freeze-check';
- const strict=freezing||env.ACTIONS_INGRESS_QUIESCED==='true';
- invariant(['workflow-freeze-check','workflow-check'].includes(mode),'Unknown Workflow proof operation');
+ const strict=freezing||mode==='workflow-maintenance-check';
+ invariant(['workflow-freeze-check','workflow-maintenance-check','workflow-check'].includes(mode),'Unknown Workflow proof operation');
  if(strict){
    requireIngressQuiescence(env.ACTIONS_INGRESS_QUIESCED);
    await io.maintenance(freezing?'maintenance':'frozen');
@@ -1262,11 +1345,11 @@ async function workflowProofCLI(mode,env){
 
 async function main() {
   const [mode, worker] = process.argv.slice(2);
-  if(["workflow-check","workflow-freeze-check"].includes(mode)){
+  if(["workflow-check","workflow-freeze-check","workflow-maintenance-check"].includes(mode)){
     invariant(worker==="workflow-mcp-worker","Workflow proof restricted to Workflow");
     return workflowProofCLI(mode,process.env);
   }
-  invariant(["preflight", "readback", "identity-recheck", "version", "diagnostic"].includes(mode), "Unknown release validation mode");
+  invariant(["preflight", "readback", "identity-recheck", "candidate-check", "version", "diagnostic"].includes(mode), "Unknown release validation mode");
   if (mode === "diagnostic") {
     invariant(worker, "Wrangler log path missing");
     const log = await readFile(worker, "utf8");
@@ -1299,10 +1382,22 @@ async function main() {
       process.env.GITHUB_REF==="refs/heads/main" &&
       process.env.GITHUB_ACTOR==="lirtual",
       "Protected prepublication recheck requires main context");
-  const previous = ["readback","identity-recheck"].includes(mode)
+  const previous = ["readback","identity-recheck","candidate-check"].includes(mode)
     ? JSON.parse(await readFile(statePath, "utf8")) : null;
   if (previous) invariant(previous.worker === worker && previous.sourceSha === sourceSha,
     "Release source changed");
+  if(mode==="candidate-check"){
+    invariant(worker==="workflow-mcp-worker","Candidate check restricted to Workflow");
+    const id=process.env.EXPECTED_VERSION_ID;
+    invariant(/^[a-f0-9-]{36}$/i.test(id??"")&&id!==previous.version_id,"Invalid Workflow candidate version");
+    const active=activeVersion(await cfGet(account,worker,token,"/deployments?per_page=1"));
+    invariant(active.version_id===previous.version_id&&active.deployment_id===previous.deployment_id,
+      "Workflow active production baseline changed before activation");
+    const version=await cfGet(account,worker,token,"/versions/"+id);
+    verifyWorkflowCandidate(previous,version,id,sourceSha);
+    console.log("Workflow candidate preserves configuration and exact source: PASS");
+    return;
+  }
   const exists = mode === "preflight" ? await scriptExists(account, worker, token) : true;
   if(worker==="workflow-mcp-worker" && mode==="preflight") invariant(
     process.env.CANONICAL_WORKFLOW_EXECUTOR_REPOSITORY &&
@@ -1323,15 +1418,13 @@ async function main() {
       JSON.stringify(identity)===JSON.stringify(previous.workflowExecutorIdentity),
       "Workflow executor identity changed after preflight");
   }
-  if (mode === "preflight" && process.env.WORKFLOW_CODE_ONLY === "true")
-    invariant(worker === "workflow-mcp-worker" && exists,
-      "Code-only release requires an existing Workflow Worker");
+  if (mode === "preflight" && worker==="workflow-mcp-worker")
+    invariant(exists,"Ordinary release requires an existing configured Workflow Worker");
   const read = async () => {
     const observed = await current(account, worker, token, {
       mode: mode==="identity-recheck" ? "preflight" : mode,
       sourceConfig,
-      requireExistingSecrets: mode === "preflight" &&
-        process.env.WORKFLOW_CODE_ONLY === "true",
+      requireExistingSecrets: worker==="workflow-mcp-worker",
       databaseConnections: worker === "database-mcp-worker" ? process.env.DATABASE_CONNECTIONS : undefined,
       databaseVariables: {DB_HOST:process.env.DB_HOST},
       expectedDatabaseLimits: worker === "database-mcp-worker"
@@ -1345,8 +1438,11 @@ async function main() {
     });
     // Compare active deployments inside the existing bounded retry loop.
     // Keep identity and binding drift failures fatal.
-    if (mode === 'readback' && worker === 'workflow-mcp-worker')
+    if (mode === 'readback' && worker === 'workflow-mcp-worker') {
       verifyPublishedVersion(previous, observed, process.env.EXPECTED_VERSION_ID);
+      invariant(observed.workflowSourceTag===sourceSha&&observed.workflowConfigDigest===previous.workflowConfigDigest,
+        "Workflow published source or configuration changed");
+    }
     return observed;
   };
   const observed = !exists ? { mode: "bootstrap" }
@@ -1355,6 +1451,7 @@ async function main() {
   if (mode === "identity-recheck") {
       invariant(previous.version_id===observed.version_id &&
         previous.deployment_id===observed.deployment_id &&
+        previous.workflowConfigDigest===observed.workflowConfigDigest &&
         JSON.stringify(previous.workflowExecutorBaseline)===
           JSON.stringify(observed.workflowExecutorBaseline),
         "Workflow active production baseline changed before cutover");

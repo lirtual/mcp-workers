@@ -137,14 +137,10 @@ export async function verifyWorkflowRecoveryHealth(fetchImpl=fetch){
   return true;
 }
 
-export async function stagePin({pin,variablesFile,pinFile,runnerTemp}){
+export async function stagePin({pin,pinFile,runnerTemp}){
   if(!UUID.test(pin??"")||
-     resolve(variablesFile)!==join(resolve(runnerTemp),"mcp-worker-variables.txt")||
      resolve(pinFile)!==join(resolve(runnerTemp),"actions-provider-version.txt"))
     fail("staged output path or version invalid");
-  const vars=await readFile(variablesFile,"utf8");
-  if(vars.split("\n").some(line=>line.startsWith(PIN_NAME+":")))
-    fail("manual Provider override is forbidden in guarded release");
   // The reviewed version is a short-lived release consistency check only.
   // Never stage it as a persistent Consumer environment variable.
   await writeFile(pinFile,pin+"\n",{flag:"wx",mode:0o600});
@@ -166,8 +162,7 @@ async function main(){
   const pinFile=join(temp,"actions-provider-version.txt");
   const active=await inspectProvider(account,token);
   if(mode==="stage"){
-    await stagePin({pin:active,variablesFile:join(temp,"mcp-worker-variables.txt"),
-      pinFile,runnerTemp:temp});
+    await stagePin({pin:active,pinFile,runnerTemp:temp});
     console.log("Reviewed active Actions version staged for existing Workflow release: "+active);
     return;
   }

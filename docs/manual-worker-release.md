@@ -11,8 +11,8 @@
 - 统一使用 Repository Variables / Secrets。Release 仅向选中 Worker 的暂存步骤提供实际需要的配置；不绑定、创建或恢复旧 GitHub Environment。
 - Repository 提供 `CLOUDFLARE_API_TOKEN`、共享 `MCP_ACCESS_TOKEN` 以及 `CLOUDFLARE_ACCOUNT_ID`；各 Worker 的现行额外输入见 [配置指南](./MANUAL-WORKER-BOOTSTRAP.md)。秘密值不得出现在代码、日志或 PR 中。
 - 发布前检查当前 `main` SHA，校验 Cloudflare 状态及 Worker 是否存在；首次发布还须满足对应 Worker 的专项前置检查；不能将不存在的 Worker 当作部署许可。
-- 首次部署及后续每次手动发布，均通过 `wrangler deploy --secrets-file` 同步被选 Worker 的全部必需 GitHub Secrets；缺失或空值则拒绝发布，不再静默沿用现网旧值。其他 Worker、`edgessh` 不受该次发布影响。
-- 受管 Worker 使用 `keep_vars: false`；运行时普通 Variables 仅来自 Wrangler 配置默认值及选中 Worker 的 Repository Variable 白名单覆盖，不再保留 Dashboard 临时配置。凭据必须使用 Secret，不以 Variable 传递；IMA 的 `IMA_CLIENT_ID` 和 Workflow 的 `WORKFLOW_MCP_PORTAL_CLIENT_ID` 是明确允许的非秘密标识符 Variable。
+- 除 Workflow 普通发布外，现有 Worker 首次部署及后续手动发布仍通过 `wrangler deploy --secrets-file` 同步被选 Worker 的全部必需 GitHub Secrets；缺失或空值则拒绝发布，不再静默沿用现网旧值。其他 Worker、`edgessh` 不受该次发布影响。
+- 除 Workflow 普通发布的显式保留配置路径外，受管 Worker 使用 `keep_vars: false`；运行时普通 Variables 仅来自 Wrangler 配置默认值及选中 Worker 的 Repository Variable 白名单覆盖，不再保留 Dashboard 临时配置。凭据必须使用 Secret，不以 Variable 传递；IMA 的 `IMA_CLIENT_ID` 和 Workflow 的 `WORKFLOW_MCP_PORTAL_CLIENT_ID` 是明确允许的非秘密标识符 Variable。
 
 ## 手动入口
 
@@ -23,12 +23,13 @@
 
 正式 Worker 绑定 `DB` → `workflow-mcp-db`、`WORKFLOW` → `workflow-mcp-orchestrator` / `WorkflowOrchestrator`，以及 `ACTIONS` → `cloudflare-actions` / `ActionsEntrypoint` Service Binding。旧 Cloudflare Workflow 实例及资源已在所有者授权后退役，不再保留 `WORKFLOW_LEGACY`、`WorkflowRunner` 等兼容入口。已应用的 D1 Migration 文件名属于数据库历史标识，保持不变。
 
-后续 Workflow 日常发布继续使用现有 GitHub Actions Release Worker，保留严格的 D1 schema、真实 GitHub Executor/OIDC 和生产绑定读回校验。不为本次历史清理增加功能开关、迁移系统或第二套发布链路。
+**Spec #1175：Workflow 普通发布**使用既有 Release Worker，不再提供 `workflow_code_only` 参数。只允许已部署 Worker；保持现有 Secret、Variable、资源绑定和配置，不执行配置同步、迁移、回填、暂停、冻结或业务重放。Repository 仍是配置权威，首次配置、轮换和配置变更需要独立授权及验证，不属于普通代码发布。
 
-**Spec #1046：** 生产已完成一次性 v23 切换（[Release 45739200216](https://github.com/lirtual/mcp-workers/actions/runs/45739200216)）。所有 Workflow 发布只接受精确 v23 Schema，复用统一终态事实及现有 Ready Session 兼容例外；普通发布只读核对终态证据，不查询已持久证明的历史外部记录，也不执行迁移或回填。旧历史适配器和迁移执行入口已退役；已应用的 SQL 与历史 Git/Issue 回执保留。需要未来 Schema 变更时另行审查迁移及恢复边界。严格维护发布仍须 Owner/main、独立停止入流、严格排空和冻结 gate；验证版本、绑定、健康及未认证拒绝后才可重新开放 gate，再恢复原 Active Workflows。失败时保持入流关闭，按实际状态前向恢复。
+发布前保留 Owner/main/SHA/CI、现行 v23 Schema 与当前执行安全检查。普通路径只选择仍存在物理执行或回调风险的 Run/Attempt/Session，使用既有不可变 Plan 身份校验，并核对原生执行状态；已结束历史业务 Unknown 不再单独阻断。保留 #1046 历史证据及严格维护校验，不重新定义历史结果。
 
-**Actions 维护入口：** `actions_gate_freeze=true` 与 `actions_gate_reopen=true` 为互斥独立操作，要求 `deploy_to_production=false`、`actions_ingress_quiesced=true`、Owner/main。冻结只修改现有 gate，严格排空后执行。单独解冻还要求精确审核当前 Provider / Consumer 版本及 v23 终态证明；单独解冻还检查现有 /health 返回的 v23 终态证明支持标识及未认证 MCP 拒绝，避免仅因数据库已迁移而恢复旧 Worker；若新版本未验证，不得用单独解冻替代前向修复。普通兼容发布不自动改变 gate。旧双 Provider 拓扑与历史逐 Run 发布例外不再支持。
+使用 Wrangler `versions upload --keep-vars` 上传未激活候选，核对确切源码 SHA 标识、候选 Version、现行配置摘要及当前执行风险，再激活指定版本至 100%。配置读回包含普通变量值、Secret 名称与类型及资源身份；Secret 原值不可回读，不得将名称一致当作密钥值验证。发现配置漂移或升级不兼容时停止，不自动修复生产配置。
 
+**独立维护入口：** Workflow Maintenance 的 `operation=freeze/reopen` 互斥，必须独立授权、Owner/main、`actions_ingress_quiesced=true`，沿用同一发布锁、现有严格排空与 gate 读回检查。解冻需要审核准确 Provider / Consumer 版本、健康与未认证拒绝。维护入口不上传或激活 Worker。普通发布不改变 gate。已应用 SQL 和历史回执保留；不恢复旧专用迁移入口。
 
 ## 发布后核对
 
@@ -39,7 +40,7 @@
 - SSH 使用既有 EdgeSSH D1 的只读应用访问和自己的 `SSH_OPERATIONS` Durable Object，并以相同的 `SSH_ENCRYPTION_KEY` 解密选定主机记录；它不是数据库级只读权限。现行方案不使用已退役的 `EDGE_SSH_BROKER` Service Binding，不重建数据库，也不擅自轮换已有密钥。
 - Remote Control 严格维持独立 SQLite `DeviceCoordinator`（不能复用 Preview DO、不能使用 VPC 和 v1/v2 运行模式开关）；不将既有的配对、身份或回执验收默认为新环境测试。
 
-正常版本回退需重新审核代码并人工发布，不要在不确定性操作发生后盲目重试或擦除状态。`MCP_ACCESS_TOKEN` 来自 Repository Secret（无 Environment 覆盖），并在被选 Worker 每次手动发布时同步。修改 Repository Secret 不会自动部署全部 Worker；需要协调逐个手动发布与 Portal 客户端凭据切换，尤其共享的 `MCP_ACCESS_TOKEN` 和 SSH 的 `SSH_ENCRYPTION_KEY`（EdgeSSH 与 SSH MCP 需与既有加密记录对应并分别验收），以及 GitHub Actions MCP 的 `ACTIONS_GITHUB_DISPATCH_TOKENS`。发布前确认 GitHub 中的 IMA 等凭据已与现网有效值一致，否则会覆盖现有生效 Secret。IMA 的 `IMA_CLIENT_ID` 改由必填 Repository Variable 提供，`IMA_API_KEY` 仍保密。当前 IMA 生产绑定已是 `IMA_CLIENT_ID` 的 `plain_text`，正常发布仍须通过绑定读回，不能把失败当成迁移完成。
+正常版本回退需重新审核代码并人工发布，不要在不确定性操作发生后盲目重试或擦除状态。`MCP_ACCESS_TOKEN` 来自 Repository Secret（无 Environment 覆盖），除 Workflow 普通发布外，仍在被选 Worker 手动发布时同步。Workflow 轮换必须独立授权，普通发布不会改变 Secret。修改 Repository Secret 不会自动部署全部 Worker；需要协调逐个手动发布与 Portal 客户端凭据切换，尤其共享的 `MCP_ACCESS_TOKEN` 和 SSH 的 `SSH_ENCRYPTION_KEY`（EdgeSSH 与 SSH MCP 需与既有加密记录对应并分别验收），以及 GitHub Actions MCP 的 `ACTIONS_GITHUB_DISPATCH_TOKENS`。发布前确认 GitHub 中的 IMA 等凭据已与现网有效值一致，否则会覆盖现有生效 Secret。IMA 的 `IMA_CLIENT_ID` 改由必填 Repository Variable 提供，`IMA_API_KEY` 仍保密。当前 IMA 生产绑定已是 `IMA_CLIENT_ID` 的 `plain_text`，正常发布仍须通过绑定读回，不能把失败当成迁移完成。
 
 独立 Browser MCP 已按 [#1096](https://github.com/lirtual/mcp-workers/issues/1096) 退役，不再提供独立发布入口。
 

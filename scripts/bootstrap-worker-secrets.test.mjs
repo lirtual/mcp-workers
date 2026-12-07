@@ -99,8 +99,7 @@ test("Workflow Drop PEM inputs are optional as a pair and scoped to Workflow onl
   const release=readFileSync(new URL("../.github/workflows/release.yml",import.meta.url),"utf8");
   // GitHub stores the public encryption key as a Variable, while the
   // receipt decryption private key remains a Secret.
-  for(const [name,source] of [[publicName,"vars"],[privateName,"secrets"]])
-    assert.ok(release.includes(name+": ${{ inputs.worker == 'workflow-mcp-worker' && "+source+"."+name+" || '' }}"));
+  for(const name of [publicName,privateName])assert.ok(!release.includes(name+":"),"ordinary Workflow release must not stage Drop PEM values");
   assert.ok(!release.includes("secrets."+publicName));
 });
 
