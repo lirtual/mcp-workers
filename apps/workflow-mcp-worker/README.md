@@ -25,7 +25,10 @@ ordinary singleton identities and share four physical slots. The old
 shared Profile allocation and runtime mode are retired. An old physical
 holder remains fenced until verified termination; historical Run records
 remain readable. Parent Ready/success is not physical release.
-Slot numbers are read-only diagnostics, assigned by the Worker.
+Slot numbers are read-only diagnostics, assigned by the Worker. `active_sessions` lists held slots, not live devices.
+Use `recorded_state` for the Session lifecycle (including verified termination);
+Ready is not a live connectivity check. Inspect the authorized device through
+Remote Control when its current connection or capability matters.
 
 ### Retired Litterbox Action
 
