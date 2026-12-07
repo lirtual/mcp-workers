@@ -773,6 +773,16 @@ export async function readWorkflowTerminalEvidence(query,id,{observe,observeRela
 // lifecycle. The Ready exception is an exact per-Session/Attempt relation,
 // never an aggregate count that could mask an unrelated claimed Attempt.
 function workflowReleaseInventorySql(mode){
+ // A terminal business Unknown is not a physical execution state. Compatible
+ // release checks the current lifecycle inventory and the native active list;
+ // strict maintenance retains the separate historical terminal-evidence gate.
+ const compatible=mode==='compatible';
+ const runTerminal=compatible?"'succeeded','failed','cancelled','indeterminate'":"'succeeded','failed','cancelled'";
+ const stepTerminal=compatible?"'succeeded','failed','skipped','cancelled','indeterminate'":"'succeeded','failed','skipped','cancelled'";
+ const invocationReceipt=compatible
+   ?"st.status IN ('succeeded','failed','indeterminate')"
+   :"(st.status='succeeded' OR (st.status='failed' AND st.error_code IN ('bark_rejected','dub_rejected','envshare_rejected','litterbox_rejected','weixin_rejected','cloudflare_provider_rejected','selected_file_provider_rejected')))";
+ const externalReceipt=compatible?"st.status IN ('succeeded','failed','indeterminate')":"st.status='succeeded'";
  const ready=mode==='compatible'?`
   SELECT s.run_id,s.step_id,a.attempt_id FROM session_executions s
   JOIN runs r ON r.id=s.run_id
@@ -796,10 +806,10 @@ function workflowReleaseInventorySql(mode){
   ]).map(sql=>'('+sql+')').join(' + ');
  return `WITH ready AS (${ready}), candidates AS (
   SELECT DISTINCT coalesce(r.parent_run_id,r.id) AS id FROM runs r
-  WHERE r.outcome IS NULL OR r.outcome NOT IN ('succeeded','failed','cancelled')
+  WHERE r.outcome IS NULL OR r.outcome NOT IN (${runTerminal})
     OR r.start_state IS NULL OR r.start_state NOT IN ('started','cancelled_before_start','cancelled')
     OR EXISTS(SELECT 1 FROM run_steps s WHERE s.run_id=r.id AND
-      (s.status IS NULL OR s.status NOT IN ('succeeded','failed','skipped','cancelled') OR
+      (s.status IS NULL OR s.status NOT IN (${stepTerminal}) OR
        (s.status='cancelled' AND (r.outcome IS NOT 'cancelled' OR r.error_code IS NOT s.error_code
         OR r.error_code IS NULL OR r.error_code NOT IN ('approval_cancel_requested','event_wait_cancel_requested')))))
     OR EXISTS(SELECT 1 FROM step_attempts a WHERE a.run_id=r.id AND
@@ -823,14 +833,12 @@ function workflowReleaseInventorySql(mode){
       WHERE a.run_id=r.id AND (c.notification_delivered IS NOT 1 OR a.state='rejected'))
     OR EXISTS(SELECT 1 FROM cloudflare_action_invocations i WHERE i.run_id=r.id AND
       (NOT EXISTS(SELECT 1 FROM run_steps st WHERE st.run_id=i.run_id AND st.step_id=i.step_id
-        AND (st.status='succeeded' OR (st.status='failed' AND st.error_code IN
-          ('bark_rejected','dub_rejected','envshare_rejected','litterbox_rejected','weixin_rejected',
-           'cloudflare_provider_rejected','selected_file_provider_rejected')))) OR
+        AND (${invocationReceipt})) OR
        (i.source_attempt_id<>i.invocation_id AND
         NOT EXISTS(SELECT 1 FROM step_attempts a WHERE a.run_id=i.run_id AND a.attempt_id=i.source_attempt_id) AND
         NOT EXISTS(SELECT 1 FROM cloudflare_action_invocations a WHERE a.run_id=i.run_id AND a.invocation_id=i.source_attempt_id))))
     OR EXISTS(SELECT 1 FROM mcp_dispatch_fences f WHERE f.run_id=r.id AND
-      NOT EXISTS(SELECT 1 FROM run_steps st WHERE st.run_id=f.run_id AND st.step_id=f.step_id AND st.status='succeeded'))
+      NOT EXISTS(SELECT 1 FROM run_steps st WHERE st.run_id=f.run_id AND st.step_id=f.step_id AND (${externalReceipt})))
     OR EXISTS(SELECT 1 FROM runtime_approval_gates g WHERE g.run_id=r.id AND
       (g.version_id<>r.version_id OR NOT EXISTS(SELECT 1 FROM run_steps st
         WHERE st.run_id=g.run_id AND st.step_id=g.step_id AND st.status IN ('succeeded','failed','cancelled'))))
@@ -838,6 +846,10 @@ function workflowReleaseInventorySql(mode){
       NOT EXISTS(SELECT 1 FROM runtime_approval_gates g WHERE g.run_id=a.run_id AND g.step_id=a.step_id AND g.version_id=a.version_id))
     OR EXISTS(SELECT 1 FROM wait_event_receipts w WHERE w.run_id=r.id AND
       NOT EXISTS(SELECT 1 FROM run_steps st WHERE st.run_id=w.run_id AND st.step_id=w.step_id AND st.status='succeeded'))
+    ${compatible?`OR EXISTS(SELECT 1 FROM cloudflare_action_cancellations c WHERE c.run_id=r.id AND
+      EXISTS(SELECT 1 FROM cloudflare_action_invocations i WHERE i.run_id=c.run_id AND i.step_id=c.step_id)
+      AND NOT EXISTS(SELECT 1 FROM run_steps st WHERE st.run_id=c.run_id AND st.step_id=c.step_id
+        AND st.status IN ('succeeded','failed')))`:''}
     OR EXISTS(SELECT 1 FROM cloudflare_action_cancellations c WHERE c.run_id=r.id AND
       NOT EXISTS(SELECT 1 FROM cloudflare_action_invocations i WHERE i.run_id=c.run_id AND i.step_id=c.step_id)
       AND NOT (r.outcome='cancelled' AND r.error_code='cloudflare_action_cancel_requested'))

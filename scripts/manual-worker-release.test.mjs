@@ -1396,7 +1396,7 @@ test('#1046 real D1 projection binds immutable Plan and callback to their owning
  }finally{db.close();}
 });
 
-test('#1046 release inventory selects actual unresolved evidence, not historical IDs or every settled Run',async()=>{
+test('#1175 compatible inventory selects execution risk, not ended business Unknown; strict proof remains independent',async()=>{
  const {verifyWorkflowReleaseInventory}=await import('./manual-worker-release.mjs');
  const db=new DatabaseSync(':memory:');
  try{
@@ -1426,9 +1426,9 @@ test('#1046 release inventory selects actual unresolved evidence, not historical
   const result=await verifyWorkflowReleaseInventory(query,{mode:'compatible',sourceFiles:files,
    observe:async()=>{throw Error('unexpected external observation');}});
   assert.equal(result.schema,23);assert.equal(result.run_count,402);assert.equal(result.ready_sessions,1);
-  assert.deepEqual(Object.keys(result.proofs),[fact.instance_id]);
-  assert.deepEqual(result.proofs[fact.instance_id],fact);
-  assert.equal(seen.filter(q=>q.params.includes(fact.instance_id)).length,1);
+  assert.deepEqual(Object.keys(result.proofs),[]);
+  assert.equal(seen.filter(q=>q.params.includes(fact.instance_id)).length,0,
+    'historical business Unknown alone does not trigger a physical proof read');
   assert(!seen.some(q=>q.params.some(p=>String(p).startsWith('settled-'))));
   await assert.rejects(()=>verifyWorkflowReleaseInventory(query,{mode:'strict',sourceFiles:files}),/terminal evidence/);
   // Model a corrupt/imported physical identity in this isolated fixture.
@@ -1440,13 +1440,44 @@ test('#1046 release inventory selects actual unresolved evidence, not historical
   await assert.rejects(()=>verifyWorkflowReleaseInventory(query,{mode:'compatible',sourceFiles:files}),/cancelled Step/);
   db.exec("UPDATE run_steps SET status='indeterminate',error_code=NULL WHERE run_id='arbitrary-new-unknown'");
   db.exec("UPDATE runs SET execution_terminal_proof=NULL WHERE id='arbitrary-new-unknown'");
-  await assert.rejects(()=>verifyWorkflowReleaseInventory(query,{mode:'compatible',sourceFiles:files}),/terminal evidence/);
-  assert.deepEqual((await verifyWorkflowReleaseInventory(query,{mode:'compatible',sourceFiles:files,observe:async()=>fact})).proofs[fact.instance_id],fact);
+  const {workflowReleaseProof}=await import('./manual-worker-release.mjs');
+  const io={query,sourceFiles:files,observe:async()=>{throw Error('unexpected historical native read');},
+    nativeDrain:async ids=>assert.deepEqual(ids,[]),maintenance:async()=>{}};
+  assert.deepEqual((await workflowReleaseProof('workflow-check',io,{})).proofs,{});
+  await assert.rejects(()=>workflowReleaseProof('workflow-check',{
+    ...io,nativeDrain:async()=>{throw Error('native execution active outside Ready inventory');}
+  },{}),/native execution active/);
+  await assert.rejects(()=>workflowReleaseProof('workflow-check',io,{ACTIONS_INGRESS_QUIESCED:'true'}),/unexpected historical native read/);
   // A settled business result cannot hide an invalid physical identity.
   db.exec("PRAGMA ignore_check_constraints=ON; UPDATE step_attempts SET owner_run_id=2 WHERE attempt_id='a'; PRAGMA ignore_check_constraints=OFF");
   await assert.rejects(()=>verifyWorkflowReleaseInventory(query,{mode:'compatible',sourceFiles:files,
     observe:async r=>({instance_id:r.id,status:'complete',observed_at:1000})}),/Attempt a physical termination or identity unresolved/);
   db.exec("UPDATE step_attempts SET owner_run_id=1 WHERE attempt_id='a'");
+  // Observed production shapes: Bark has a distinct source Attempt and a
+  // successful parent Run; Litterbox is self-sourced with an Unknown parent.
+  // Include a previously unseen provider outcome: no name/digest exception.
+  const invoke=db.prepare("INSERT INTO cloudflare_action_invocations(run_id,step_id,invocation_id,source_attempt_id,input_digest,binding_generation,contract_digest,deployment_id,created_at) VALUES(?,'session',?,?,?,0,?,'deployment',1)");
+  const attempt=db.prepare("INSERT INTO step_attempts(attempt_id,run_id,step_id,capability_id,dispatch_id,state,repository,repository_id,workflow_ref,ref,candidate_run_id,candidate_run_attempt,owner_run_id,owner_run_attempt,created_at,updated_at) VALUES(?,?,'session','github.action',?,'succeeded','owner/repo','1','owner/repo/.github/workflows/test.yml@refs/heads/main','refs/heads/main',3,1,3,1,1,2)");
+  for(const [id,outcome,code,distinct] of [
+    ['bark-shape','succeeded','bark_outcome_unknown',true],
+    ['litterbox-shape','indeterminate','litterbox_outcome_unknown',false],
+    ['new-provider-shape','indeterminate','some_future_provider_unknown',false],
+  ]){
+    add(id,outcome,{instance_id:id,status:'complete',observed_at:1000});
+    db.prepare("UPDATE run_steps SET status='indeterminate',error_code=? WHERE run_id=?").run(code,id);
+    if(distinct)attempt.run('source-'+id,id,'dispatch-'+id);
+    invoke.run(id,'invoke-'+id,distinct?'source-'+id:'invoke-'+id,'a'.repeat(64),'b'.repeat(64));
+  }
+  const receiptsBefore=db.prepare('SELECT * FROM cloudflare_action_invocations ORDER BY run_id').all();
+  const stepsBefore=db.prepare('SELECT * FROM run_steps ORDER BY run_id').all();
+  assert.deepEqual((await workflowReleaseProof('workflow-check',io,{})).proofs,{});
+  assert.deepEqual(db.prepare('SELECT * FROM cloudflare_action_invocations ORDER BY run_id').all(),receiptsBefore);
+  assert.deepEqual(db.prepare('SELECT * FROM run_steps ORDER BY run_id').all(),stepsBefore);
+  db.exec("INSERT INTO cloudflare_action_cancellations(run_id,step_id,created_at) VALUES('litterbox-shape','session',20)");
+  await assert.rejects(()=>workflowReleaseProof('workflow-check',io,{}),/terminal evidence/);
+  db.exec("DELETE FROM cloudflare_action_cancellations; UPDATE cloudflare_action_invocations SET source_attempt_id='missing' WHERE run_id='bark-shape'");
+  await assert.rejects(()=>workflowReleaseProof('workflow-check',io,{}),/terminal evidence/);
+  db.exec("UPDATE cloudflare_action_invocations SET source_attempt_id='source-bark-shape' WHERE run_id='bark-shape'");
   db.exec("DELETE FROM d1_migrations WHERE name='0023_execution_terminal_proof.sql'");
   for(const mode of ['strict','compatible'])
    await assert.rejects(()=>verifyWorkflowReleaseInventory(query,{mode,sourceFiles:files}),/exact v23/);
