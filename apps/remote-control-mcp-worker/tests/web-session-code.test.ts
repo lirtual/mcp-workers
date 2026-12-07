@@ -61,3 +61,42 @@ test("code issue is bounded and invalid input/authority fail closed",async()=>{
  const g=fixture();g.current.allowed=false;assert.equal((await g.issue()).status,403);
  assert.equal((await issueWebSessionCode(g.store,async()=>{throw Error("unavailable")},start)).status,503);
 });
+
+
+test("redeem failures have bounded internal reason without secrets or changed public response",async t=>{
+ const logs:unknown[][]=[];
+ t.mock.method(console,"info",(...args:unknown[])=>{logs.push(args);});
+ const f=fixture();
+ const r=await f.issue(),code=(r.body as {code:string}).code;
+ const request={...target,state:start.state,code,verifier};
+ assert.equal((await f.redeem({...request,verifier:start.state})).status,403);
+ assert.equal((await f.redeem({...request,state:verifier})).status,403);
+ assert.equal((await f.redeem({...request,code:verifier})).status,403);
+ f.current.allowed=false;
+ assert.equal((await f.redeem(request)).status,403);
+ f.current.allowed=true;
+ f.current.github_run_attempt=2;
+ assert.equal((await f.redeem(request)).status,403);
+ f.current.github_run_attempt=1;
+ assert.equal((await f.redeem(request)).status,200);
+ assert.deepEqual(logs.map(l=>(l[1] as {reason:string}).reason),[
+  "pkce_mismatch","context_mismatch","unknown_code",
+  "current_authority_denied","authority_changed"]);
+ assert.ok(logs.every(l=>l[0]==="web_session.redeem_denied"));
+ for(const value of [code,verifier,start.state,start.challenge,target.attempt_id,target.session_url])
+  assert.ok(!JSON.stringify(logs).includes(value),"diagnostics must not contain request or identity values");
+});
+
+
+test("redeem records dependency failure separately without disclosing request values",async t=>{
+ const logs:unknown[][]=[];
+ t.mock.method(console,"info",(...args:unknown[])=>{logs.push(args);});
+ const f=fixture(),issued=await f.issue();
+ const code=(issued.body as {code:string}).code;
+ const failure=await redeemWebSessionCode(f.store,async()=>{throw Error("untrusted sensitive details");},
+  {...target,state:start.state,code,verifier});
+ assert.deepEqual(failure,{status:503,body:{error:"authorization_unavailable"}});
+ assert.deepEqual(logs,[["web_session.redeem_denied",{reason:"dependency_unavailable"}]]);
+ assert.ok(!JSON.stringify(logs).includes("untrusted sensitive details"));
+ assert.ok(!JSON.stringify(logs).includes(code));
+});

@@ -62,22 +62,43 @@ export async function issueWebSessionCode(store:Store,authorize:AuthorizeWebSess
   });
  }catch{return unavailable();}
 }
+// Keep denial details inside existing Worker logs, not public response bodies.
+type RedeemFailure="invalid_input"|"unknown_code"|"expired_code"|"context_mismatch"|
+ "pkce_mismatch"|"current_authority_denied"|"authority_changed"|
+ "consumption_race";
+const rejectRedeem=(reason:RedeemFailure)=>{
+ console.info("web_session.redeem_denied",{reason});
+ return denied();
+};
+const unavailableRedeem=()=>{
+ console.info("web_session.redeem_denied",{reason:"dependency_unavailable"});
+ return unavailable();
+};
+
 export async function redeemWebSessionCode(store:Store,authorize:AuthorizeWebSession,input:unknown){
- const req=parseWebSessionRedeem(input);if(!req)return denied();
+ const req=parseWebSessionRedeem(input);if(!req)return rejectRedeem("invalid_input");
  try{
   const [digest,ch]=await Promise.all([hash(req.code),hash(req.verifier)]);
   // Reject unknown codes/verifiers before any GitHub/Workflow I/O.
   const record=(await store.get<Records>(RECORD_KEY))?.[digest];
-  if(!matches(record,req,ch,Date.now()))return denied();
+  if(!record)return rejectRedeem("unknown_code");
+  const now=Date.now();
+  if(record.expires_at<=now||record.deadline<=now)return rejectRedeem("expired_code");
+  if(record.attempt_id!==req.attempt_id||record.session_url!==req.session_url||
+     record.state!==req.state)return rejectRedeem("context_mismatch");
+  if(record.challenge!==ch)return rejectRedeem("pkce_mismatch");
   const a=admission(await authorize({attempt_id:req.attempt_id,session_url:req.session_url}),req);
-  if(!a||!sameAuthority(record,a))return denied();
+  if(!a)return rejectRedeem("current_authority_denied");
+  if(!sameAuthority(record,a))return rejectRedeem("authority_changed");
   return await store.transaction(async tx=>{
    const now=Date.now(),records=prune(await tx.get<Records>(RECORD_KEY)??{},now);
    const current=records[digest];
-   if(!matches(current,req,ch,now)||!sameAuthority(current,a)||current.expires_at!==record.expires_at||a.expires_at<=now)return denied();
+   if(!matches(current,req,ch,now)||!sameAuthority(current,a)||
+      current.expires_at!==record.expires_at||a.expires_at<=now)
+     return rejectRedeem("consumption_race");
    delete records[digest];
    if(Object.keys(records).length)await tx.put(RECORD_KEY,records);else await tx.delete(RECORD_KEY);
    return {status:200,body:{allowed:true,attempt_id:a.attempt_id,session_url:a.session_url,github_run_id:a.github_run_id,github_run_attempt:a.github_run_attempt,expires_at:a.expires_at}};
   });
- }catch{return unavailable();}
+ }catch{return unavailableRedeem();}
 }
