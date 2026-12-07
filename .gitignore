@@ -3,3 +3,4 @@ apps/remote-control-mcp-worker/agent/.build/
 apps/remote-control-mcp-worker/.wrangler-release.jsonc
 
 apps/ssh-mcp-worker/g0/.wrangler/
+apps/candybox-mcp-worker/.wrangler/

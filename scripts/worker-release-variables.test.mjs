@@ -44,6 +44,8 @@ test("Remote Control installer origin comes only from its configured Custom Doma
 });
 
 test("each Worker owns an explicit non-secret variable allowlist", () => {
+  assert.deepEqual(WORKER_VARIABLES["candybox-mcp-worker"], []);
+  assert.deepEqual(collectWorkerVars("candybox-mcp-worker", { DATABASE_MAX_ROWS: "999" }), []);
   assert.deepEqual(WORKER_VARIABLES["ssh-mcp-worker"], []);
   assert.deepEqual(WORKER_VARIABLES["workflow-mcp-worker"], ["WORKFLOW_MCP_PORTAL_CLIENT_ID"]);
   assert.deepEqual(collectWorkerVars("workflow-mcp-worker",{ACTIONS_GITHUB_DISPATCH_TOKENS:"ignored", WORKFLOW_MCP_PORTAL_CLIENT_ID:"test-id"}).length,4);

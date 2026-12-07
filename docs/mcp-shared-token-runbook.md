@@ -1,9 +1,10 @@
 # MCP entry token rotation: operator runbook
 
-The seven maintained business MCP Workers use runtime Secret **name** `MCP_ACCESS_TOKEN` for MCP/Portal calls. The GitHub Repository Secret is the sole release-time source under #849; GitHub Environments are retired. Names and deployed Secret bindings do **not** prove token values are equal or that Portal clients are synchronized. Shared Bearer values can broaden credential compromise. Preserve independently scoped Remote Control credentials and business credentials.
+The maintained business MCP Workers use runtime Secret **name** `MCP_ACCESS_TOKEN` for MCP/Portal calls. The GitHub Repository Secret is the sole release-time source under #849; GitHub Environments are retired. Names and deployed Secret bindings do **not** prove token values are equal or that Portal clients are synchronized. Shared Bearer values can broaden credential compromise. Preserve independently scoped Remote Control credentials and business credentials.
 
 | Worker | MCP entry Secret | Additional Repository Secrets |
 | --- | --- | --- |
+| `candybox-mcp-worker` | `MCP_ACCESS_TOKEN` | `TEMPORARY_EMAIL_PROVIDER_CREDENTIAL` (source-only; not yet deployed or registered) |
 | `database-mcp-worker` | `MCP_ACCESS_TOKEN` | Independent Secrets referenced by `DATABASE_CONNECTIONS` (see Database README) |
 | `ima-mcp-worker` | `MCP_ACCESS_TOKEN` | `IMA_API_KEY` |
 | `raindrop-mcp-worker` | `MCP_ACCESS_TOKEN` | `RAINDROP_ACCESS_TOKEN` |

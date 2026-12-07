@@ -4,7 +4,7 @@
 
 **Spec #392 and subsequent Bark-only retirement:** The legacy Weixin MCP Worker and release entry are no longer maintained in this repository. [cloudflare-actions](https://github.com/lirtual/cloudflare-actions) owns the unified Action Provider; its current executable catalog contains no Weixin send operation. Historical data and recovery evidence are governed separately and are not deleted by GitHub configuration cleanup.
 
-The seven maintained business MCP Workers share an MCP-entry Secret **name**, not a uniform hostname, credential or logging policy. Authoritative release contracts: `.github/workflows/release.yml`, `scripts/bootstrap-worker-secrets.mjs`, `scripts/worker-release-variables.mjs`, `scripts/manual-worker-release.mjs` and each app's `wrangler.jsonc`.
+The maintained business MCP Workers share an MCP-entry Secret **name**, not a uniform hostname, credential or logging policy. Authoritative release contracts: `.github/workflows/release.yml`, `scripts/bootstrap-worker-secrets.mjs`, `scripts/worker-release-variables.mjs`, `scripts/manual-worker-release.mjs` and each app's `wrangler.jsonc`.
 
 Spec #392 生产 Workflow 发布的单记录历史例外：仅对 2026-10-26 的 OpenList Run `47739981-0534-4966-8034-1e79c1d17481`，在 D1 原始结果、Cloudflare 原生实例已完成，以及 GitHub Session 实际终止全部只读核对成功后，允许其不阻断发布门禁；业务状态仍是 `indeterminate`，不得重试发送或删除历史。所有其他未解决的 Run、Session 和 Attempt 保持原来的拒绝规则。该例外不构成通用忽略开关，部署不自动停止现有 Session。
 
@@ -13,12 +13,15 @@ Spec #392 生产 Workflow 发布的单记录历史例外：仅对 2026-10-26 的
 - Wrangler defines non-secret settings, Cloudflare bindings and required Secret names; never commit secret values.
 - The GitHub Repository provides Secret CLOUDFLARE_API_TOKEN, the default MCP_ACCESS_TOKEN and Variable CLOUDFLARE_ACCOUNT_ID. No GitHub Environment overrides remain. Binding names do not establish whether deployed token values match.
 - The post-#849 release contract uses a single GitHub **Repository** source for all selected Workers, without job Environments. Only an independently authorized, `main`-only, manual **Release Worker** run publishes production. Editing a GitHub Secret alone does not rotate live credentials.
-- The seven maintained business MCP Workers require `MCP_ACCESS_TOKEN`; the independent `mcp-gateway-worker` instead uses Clerk OAuth and a dedicated Cloudflare Access service identity. `IMA_CLIENT_ID` and `WORKFLOW_MCP_PORTAL_CLIENT_ID` are required **plain-text Variables**, not Secrets.
+- The maintained business MCP Workers require `MCP_ACCESS_TOKEN`; the independent `mcp-gateway-worker` instead uses Clerk OAuth and a dedicated Cloudflare Access service identity. `IMA_CLIENT_ID` and `WORKFLOW_MCP_PORTAL_CLIENT_ID` are required **plain-text Variables**, not Secrets.
 
 ## Worker-scoped configuration
 
 | Worker | Additional Repository Secrets | Repository Variables |
 | --- | --- | --- |
+| `candybox-mcp-worker` | `TEMPORARY_EMAIL_PROVIDER_CREDENTIAL` | 无 |
+
+CandyBox is source-only at this stage: its release contract is present, but no production Worker, Secret binding or Portal registration is asserted. These require separate authorization.
 | `database-mcp-worker` | Referenced independent `DATABASE_B2B_PASSWORD` / `DATABASE_SCRAPE_RELAY_PASSWORD` Secrets | `DATABASE_CONNECTIONS`, referenced `DB_HOST`, optional `DATABASE_*` SQL limits |
 | `ima-mcp-worker` | `IMA_API_KEY` | `IMA_CLIENT_ID`、`IMA_BASE_URL` |
 | `raindrop-mcp-worker` | `RAINDROP_ACCESS_TOKEN` | `RAINDROP_RATE_LIMIT_MAX_RETRIES` |

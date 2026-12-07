@@ -8,6 +8,7 @@ on:
         required: true
         type: choice
         options:
+          - candybox-mcp-worker
           - mcp-gateway-worker
           - database-mcp-worker
           - ima-mcp-worker
@@ -235,6 +236,7 @@ jobs:
           needs.checks.result == 'success' &&
           needs.checks.outputs.release_ready == 'true' && inputs.actions_gate_freeze != true && inputs.actions_gate_reopen != true && (inputs.worker == 'raindrop-mcp-worker' ||
            inputs.worker == 'mcp-gateway-worker' ||
+           inputs.worker == 'candybox-mcp-worker' ||
            inputs.worker == 'ima-mcp-worker' ||
            inputs.worker == 'database-mcp-worker' ||
            inputs.worker == 'ssh-mcp-worker' ||
@@ -330,6 +332,7 @@ jobs:
         env:
           # Repository Secrets and Variables are staged only for the selected Worker.
           MCP_ACCESS_TOKEN: ${{ secrets.MCP_ACCESS_TOKEN }}
+          TEMPORARY_EMAIL_PROVIDER_CREDENTIAL: ${{ inputs.worker == 'candybox-mcp-worker' && secrets.TEMPORARY_EMAIL_PROVIDER_CREDENTIAL || '' }}
           RAINDROP_ACCESS_TOKEN: ${{ inputs.worker == 'raindrop-mcp-worker' && secrets.RAINDROP_ACCESS_TOKEN || '' }}
           CLERK_SECRET_KEY: ${{ inputs.worker == 'mcp-gateway-worker' && secrets.CLERK_SECRET_KEY || '' }}
           MCP_GATEWAY_PORTAL_CLIENT_SECRET: ${{ inputs.worker == 'mcp-gateway-worker' && secrets.MCP_GATEWAY_PORTAL_CLIENT_SECRET || '' }}
@@ -461,7 +464,7 @@ jobs:
             [[ "$GITHUB_SHA" == "$DATABASE_EXPECTED_RELEASE_SHA" ]]
           fi
           case "$SELECTED_WORKER" in
-            mcp-gateway-worker|raindrop-mcp-worker|ima-mcp-worker|database-mcp-worker|ssh-mcp-worker|remote-control-mcp-worker|github-actions-mcp-worker|workflow-mcp-worker) ;;
+            candybox-mcp-worker|mcp-gateway-worker|raindrop-mcp-worker|ima-mcp-worker|database-mcp-worker|ssh-mcp-worker|remote-control-mcp-worker|github-actions-mcp-worker|workflow-mcp-worker) ;;
             *) echo "Invalid Worker target" >&2; exit 1 ;;
           esac
           log="$(mktemp)"
@@ -547,7 +550,7 @@ jobs:
         run: node scripts/verify-database-hyperdrive.mjs
 
       - name: Check existing public health endpoint
-        if: inputs.worker == 'ima-mcp-worker' || inputs.worker == 'raindrop-mcp-worker' || inputs.worker == 'workflow-mcp-worker'
+        if: inputs.worker == 'candybox-mcp-worker' || inputs.worker == 'ima-mcp-worker' || inputs.worker == 'raindrop-mcp-worker' || inputs.worker == 'workflow-mcp-worker'
         shell: bash
         env:
           FIRST_DEPLOY: ${{ steps.preflight.outputs.bootstrap }}
@@ -561,6 +564,9 @@ jobs:
           fi
           max_attempts=1
           if [[ "$SELECTED_WORKER" == "workflow-mcp-worker" && "$FIRST_DEPLOY" == "true" ]]; then
+            max_attempts=12
+          fi
+          if [[ "$SELECTED_WORKER" == "candybox-mcp-worker" && "$FIRST_DEPLOY" == "true" ]]; then
             max_attempts=12
           fi
           for ((attempt=1; attempt<=max_attempts; attempt++)); do
@@ -600,6 +606,9 @@ jobs:
           if [[ "$SELECTED_WORKER" == "mcp-gateway-worker" && "$FIRST_DEPLOY" == "true" ]]; then
             max_attempts=12
           fi
+          if [[ "$SELECTED_WORKER" == "candybox-mcp-worker" && "$FIRST_DEPLOY" == "true" ]]; then
+            max_attempts=12
+          fi
           mcp_endpoint="https://${SELECTED_WORKER}.aiyaya.workers.dev/mcp"
           if [[ "$SELECTED_WORKER" == "workflow-mcp-worker" ]]; then
             mcp_endpoint="https://workflow.lirtual.dpdns.org/mcp"
@@ -633,6 +642,17 @@ jobs:
             echo "Unexpected unauthenticated MCP status: $status" >&2
             exit 1
           done
+
+      - name: Verify CandyBox exact read-only MCP surface
+        if: inputs.worker == 'candybox-mcp-worker'
+        env:
+          MCP_ACCESS_TOKEN: ${{ secrets.MCP_ACCESS_TOKEN }}
+        run: >-
+          node scripts/mcp-smoke.mjs
+          --url https://candybox-mcp-worker.aiyaya.workers.dev/mcp
+          --token-env MCP_ACCESS_TOKEN
+          --tool candybox_capabilities
+          --exact-tools candybox_capabilities
 
       # Frozen maintenance only. Do not reopen admission until the active
       # Consumer version, single Actions Service Binding and Provider pin

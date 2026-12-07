@@ -17,8 +17,9 @@ import { join } from "node:path";
 import { remoteControlClerkIdentity, gatewayOriginFromConfig } from "./worker-release-variables.mjs";
 import { verifyWorkflowGitHubExecutor,parseVerifiedExecutorIdentity } from "./workflow-github-executor.mjs";
 
-const WORKERS = new Set(["mcp-gateway-worker", "raindrop-mcp-worker", "ima-mcp-worker", "database-mcp-worker", "ssh-mcp-worker", "remote-control-mcp-worker", "github-actions-mcp-worker", "workflow-mcp-worker"]);
+const WORKERS = new Set(["candybox-mcp-worker", "mcp-gateway-worker", "raindrop-mcp-worker", "ima-mcp-worker", "database-mcp-worker", "ssh-mcp-worker", "remote-control-mcp-worker", "github-actions-mcp-worker", "workflow-mcp-worker"]);
 export const REQUIRED_SECRETS = {
+  "candybox-mcp-worker": ["MCP_ACCESS_TOKEN", "TEMPORARY_EMAIL_PROVIDER_CREDENTIAL"],
   "mcp-gateway-worker": ["CLERK_SECRET_KEY", "CF_ACCESS_CLIENT_SECRET"],
   "raindrop-mcp-worker": ["MCP_ACCESS_TOKEN", "RAINDROP_ACCESS_TOKEN"],
   "ima-mcp-worker": ["MCP_ACCESS_TOKEN", "IMA_API_KEY"],
@@ -54,6 +55,7 @@ export function expectedDatabaseLimits(sourceConfig, env) {
 }
 
 const WORKER_ENTRIES = {
+  "candybox-mcp-worker": "src/index.ts",
   "mcp-gateway-worker": "src/worker.ts",
   "raindrop-mcp-worker": "src/worker.ts",
   "ima-mcp-worker": "src/index.ts",
@@ -124,6 +126,13 @@ export function verifyBindings(worker, settings, secrets, options = {}) {
       invariant(!!find(name, "secret_text"), "Required Secret binding missing: " + name);
     }
   }
+  if (worker === "candybox-mcp-worker" && options.mode !== "preflight") {
+    const expected = new Set(REQUIRED_SECRETS[worker]);
+    invariant(bindings.length === expected.size &&
+      bindings.every(b => expected.has(b.name) && b.type === "secret_text") &&
+      secrets.length === expected.size && secrets.every(b => expected.has(b.name)),
+      "CandyBox runtime must contain only the two reviewed Secrets");
+  }
   if (worker === "mcp-gateway-worker" && options.mode !== "preflight") {
     const expected = new Set([
       "CLERK_SECRET_KEY", "CF_ACCESS_CLIENT_SECRET", "CLERK_PUBLISHABLE_KEY",
@@ -150,7 +159,7 @@ export function verifyBindings(worker, settings, secrets, options = {}) {
         "SSH legacy broker binding or token remains");
     }
   } else {
-    const logs = worker === "remote-control-mcp-worker" ? false : true;
+    const logs = ["remote-control-mcp-worker", "candybox-mcp-worker"].includes(worker) ? false : true;
     invariant(settings.observability?.enabled === true &&
       settings.observability?.logs?.invocation_logs === logs,
       "Unexpected Invocation Logs configuration");
@@ -396,7 +405,7 @@ export function verifyBindings(worker, settings, secrets, options = {}) {
         invariant(allowed.has(item.name), "Unexpected production resource binding: " + item.name);
     }
   }
-  if (options.mode === "readback" && ["database-mcp-worker", "ssh-mcp-worker", "workflow-mcp-worker"].includes(worker)) {
+  if (options.mode === "readback" && ["candybox-mcp-worker", "database-mcp-worker", "ssh-mcp-worker", "workflow-mcp-worker"].includes(worker)) {
     const workflowDropSecrets = worker === "workflow-mcp-worker"
       ? ["WORKFLOW_GITHUB_DROP_PUBLIC_KEY", "WORKFLOW_GITHUB_DROP_RECEIPT_PRIVATE_KEY"] : [];
     const allowedSecrets = new Set([...REQUIRED_SECRETS[worker],
@@ -957,6 +966,13 @@ export function readConfiguration(worker, content, reviewedManifest) {
     "Worker script name or entry differs from selected target");
   invariant(conf.keep_vars === false,
     "GitHub/Wrangler must own all runtime Variables; keep_vars must be false");
+  if (worker === "candybox-mcp-worker") {
+    invariant(conf.workers_dev === true && conf.preview_urls === false &&
+      JSON.stringify(conf.secrets?.required) === JSON.stringify(["MCP_ACCESS_TOKEN", "TEMPORARY_EMAIL_PROVIDER_CREDENTIAL"]) &&
+      !conf.vars && !conf.services?.length && !conf.durable_objects && !conf.d1_databases &&
+      !conf.r2_buckets?.length && !conf.routes?.length,
+      "CandyBox route, Secret or resource boundaries drifted");
+  }
   if (worker === "mcp-gateway-worker") {
     invariant(conf.workers_dev === false && conf.preview_urls === false &&
       gatewayOriginFromConfig(conf).startsWith("https://") &&
@@ -969,7 +985,7 @@ export function readConfiguration(worker, content, reviewedManifest) {
       conf.observability?.logs?.invocation_logs === true,
       "SSH observability and invocation logs must stay enabled");
   } else {
-    const logs = worker === "remote-control-mcp-worker" ? false : true;
+    const logs = ["remote-control-mcp-worker", "candybox-mcp-worker"].includes(worker) ? false : true;
     invariant(conf.observability?.logs?.invocation_logs === logs,
       "Source Invocation Logs setting differs from production");
   }

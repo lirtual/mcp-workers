@@ -1,0 +1,16 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "candybox-mcp-worker",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-12",
+  "workers_dev": true,
+  "preview_urls": false,
+  "keep_vars": false,
+  "observability": {
+    "enabled": true,
+    "logs": { "invocation_logs": false, "head_sampling_rate": 0 }
+  },
+  "secrets": {
+    "required": ["MCP_ACCESS_TOKEN", "TEMPORARY_EMAIL_PROVIDER_CREDENTIAL"]
+  }
+}

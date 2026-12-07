@@ -14,6 +14,33 @@ const required = [
 const secretList = [{ name: "MCP_ACCESS_TOKEN" }, { name: "RAINDROP_ACCESS_TOKEN" }];
 const goodSettings = { bindings: required, observability: { enabled: true, logs: { invocation_logs: true } } };
 
+test("CandyBox source and runtime bindings contain only the two reviewed Secrets", () => {
+  const worker = "candybox-mcp-worker";
+  const config = readFileSync(new URL("../apps/candybox-mcp-worker/wrangler.jsonc", import.meta.url), "utf8");
+  const parsed = readConfiguration(worker, config);
+  assert.equal(parsed.name, worker);
+  assert.equal(parsed.workers_dev, true);
+  assert.equal(parsed.preview_urls, false);
+  assert.deepEqual(parsed.secrets.required, ["MCP_ACCESS_TOKEN", "TEMPORARY_EMAIL_PROVIDER_CREDENTIAL"]);
+  const secrets = [
+    { name: "MCP_ACCESS_TOKEN" },
+    { name: "TEMPORARY_EMAIL_PROVIDER_CREDENTIAL" },
+  ];
+  const settings = {
+    bindings: secrets.map(({ name }) => ({ name, type: "secret_text" })),
+    observability: { enabled: true, logs: { invocation_logs: false } },
+  };
+  assert.equal(verifyBindings(worker, settings, secrets, { mode: "readback" }), true);
+  assert.throws(() => verifyBindings(worker, { ...settings, bindings: [...settings.bindings,
+    { name: "EXTRA_SECRET", type: "secret_text" }] }, [...secrets, { name: "EXTRA_SECRET" }], { mode: "readback" }), /only the two reviewed Secrets/);
+  assert.throws(() => verifyBindings(worker, { ...settings, bindings: [...settings.bindings,
+    { name: "EXTRA_VAR", type: "plain_text" }] }, secrets, { mode: "readback" }), /only the two reviewed Secrets/);
+  assert.throws(() => verifyBindings(worker, { ...settings, observability: { enabled: true, logs: { invocation_logs: true } } }, secrets, { mode: "readback" }), /Invocation Logs/);
+  const drifted = JSON.parse(config);
+  drifted.vars = { TEMPORARY_EMAIL_PROVIDER_CREDENTIAL: "must-not-be-a-variable" };
+  assert.throws(() => readConfiguration(worker, JSON.stringify(drifted)), /resource boundaries drifted/);
+});
+
 test("Raindrop required Secret names and bindings are preserved", () => {
   assert.equal(verifyBindings("raindrop-mcp-worker", goodSettings, secretList), true);
   assert.throws(() => verifyBindings("raindrop-mcp-worker", goodSettings, []), /Secret missing/);

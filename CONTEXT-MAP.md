@@ -2,6 +2,7 @@
 
 Independent application contexts:
 
+- [CandyBox MCP](apps/candybox-mcp-worker/CONTEXT.md): provider-neutral temporary email.
 - [GitHub Actions MCP](apps/github-actions-mcp-worker/CONTEXT.md): reviewed GitHub Actions administration.
 - [Database MCP](apps/database-mcp-worker/README.md): database connections and SQL boundaries.
 - [IMA MCP](apps/ima-mcp-worker/CONTEXT.md): notes and knowledge.

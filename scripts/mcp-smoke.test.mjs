@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { parseArgs, verifyExactToolInventory } from "./mcp-smoke.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const cli = path.join(here, "mcp-smoke.mjs");
@@ -19,8 +20,31 @@ test("help documents explicit safe tool selection and environment-only token", (
   const result = run(["--help"]);
   assert.equal(result.status, 0);
   assert.match(result.stdout, /--tool <name>/);
+  assert.match(result.stdout, /--exact-tools <names>/);
+  assert.match(result.stdout, /--list-only/);
   assert.match(result.stdout, /--token-env <name>/);
   assert.match(result.stdout, /never chooses tools from readOnlyHint/);
+});
+
+test("exact tool inventory parsing rejects duplicates and malformed names", () => {
+  const parsed = parseArgs(["--url", "https://example.test/mcp", "--tool", "candybox_capabilities", "--exact-tools", "candybox_capabilities"]);
+  assert.deepEqual(parsed.exactTools, ["candybox_capabilities"]);
+  assert.throws(() => parseArgs(["--url", "https://example.test/mcp", "--tool", "safe_tool", "--exact-tools", "safe_tool,safe_tool"]), /unique tool names/);
+  assert.throws(() => parseArgs(["--url", "https://example.test/mcp", "--tool", "safe_tool", "--exact-tools", "safe-tool"]), /unique tool names/);
+});
+
+test("list-only mode requires an exact inventory and does not require a tool call", () => {
+  const parsed = parseArgs(["--url", "http://127.0.0.1:8788/mcp", "--exact-tools", "candybox_capabilities", "--list-only"]);
+  assert.equal(parsed.listOnly, true);
+  assert.equal(parsed.tool, undefined);
+  assert.deepEqual(parsed.exactTools, ["candybox_capabilities"]);
+  assert.throws(() => parseArgs(["--url", "https://example.test/mcp", "--list-only"]), /requires --exact-tools/);
+});
+
+test("exact tool inventory comparison fails on both missing and extra tools", () => {
+  assert.equal(verifyExactToolInventory(["candybox_capabilities"], ["candybox_capabilities"]), true);
+  assert.throws(() => verifyExactToolInventory(["candybox_capabilities", "candybox_create_temporary_email"], ["candybox_capabilities"]), /inventory mismatch/);
+  assert.throws(() => verifyExactToolInventory([], ["candybox_capabilities"]), /inventory mismatch/);
 });
 
 test("pnpm-style argument separator is accepted", () => {

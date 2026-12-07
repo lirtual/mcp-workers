@@ -9,6 +9,7 @@ import { resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
 export const BOOTSTRAP_SECRETS = Object.freeze({
+  "candybox-mcp-worker": ["MCP_ACCESS_TOKEN", "TEMPORARY_EMAIL_PROVIDER_CREDENTIAL"],
   "raindrop-mcp-worker": ["MCP_ACCESS_TOKEN", "RAINDROP_ACCESS_TOKEN"],
   "mcp-gateway-worker": ["CLERK_SECRET_KEY", "MCP_GATEWAY_PORTAL_CLIENT_SECRET"],
   "ima-mcp-worker": ["MCP_ACCESS_TOKEN", "IMA_API_KEY"],

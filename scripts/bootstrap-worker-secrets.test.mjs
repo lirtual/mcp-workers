@@ -5,6 +5,7 @@ import {readFileSync} from "node:fs";
 import { BOOTSTRAP_SECRETS, collectBootstrapSecrets } from "./bootstrap-worker-secrets.mjs";
 
 const fixtures = {
+  "candybox-mcp-worker": { MCP_ACCESS_TOKEN: "portal", TEMPORARY_EMAIL_PROVIDER_CREDENTIAL: "provider-credential" },
   "raindrop-mcp-worker": { MCP_ACCESS_TOKEN: "portal", RAINDROP_ACCESS_TOKEN: "raindrop" },
   "mcp-gateway-worker": { CLERK_SECRET_KEY: "clerk-test", MCP_GATEWAY_PORTAL_CLIENT_SECRET: "gateway-test" },
   "ima-mcp-worker": { MCP_ACCESS_TOKEN: "portal", IMA_API_KEY: "ima-key" },

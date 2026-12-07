@@ -7,6 +7,17 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { selectAffectedApps, selectionDetails, APPLICATIONS, RELEASE_WORKERS, selectionForEvent, stageSelection, successfulPrecedingRun } from './select-affected-apps.mjs';
 
+test('CandyBox-only edit selects only its Worker and is manually releasable', () => {
+  assert.deepEqual(selectAffectedApps(['apps/candybox-mcp-worker/src/index.ts']), ['candybox-mcp-worker']);
+  assert.equal(RELEASE_WORKERS.includes('candybox-mcp-worker'), true);
+  const manual = selectionForEvent({
+    EVENT_NAME: 'workflow_dispatch',
+    MANUAL_REF: 'refs/heads/main',
+    MANUAL_WORKER: 'candybox-mcp-worker',
+  });
+  assert.deepEqual(manual.selected, ['candybox-mcp-worker']);
+});
+
 test('an ssh-mcp-worker-only change selects and schedules its app check', () => {
   const selection = selectionDetails(['apps/ssh-mcp-worker/src/hosts.ts']);
   assert.deepEqual(selection.apps, ['ssh-mcp-worker']);
