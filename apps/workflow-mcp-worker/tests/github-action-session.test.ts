@@ -1469,14 +1469,14 @@ for(const web of ['chrome','code-server'])test('signed '+web+' Ready persists ex
    WORKFLOW_GITHUB_DISPATCH_TOKEN:'token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,WORKFLOW:{}} as Env;
   const request=(sessionUrl:string)=>new Request('https://worker.example/github/action/ready',{
    method:'POST',headers:{authorization:'Bearer '+jwt},
-   body:JSON.stringify({attemptId:run(11),sessionUrl,...(web==='code-server'?{durationMinutes:5}:{})}),
+   body:JSON.stringify({attemptId:run(11),sessionUrl,durationMinutes:5}),
   });
   const first=await handleGithubActionClaimRequest(request(url),env,publicKey,inspect);
   assert.equal(first.status,200);
   assert.deepEqual(await first.json(),{result:'ready'});
   assert.equal(f.db.prepare('SELECT session_url FROM session_executions').get()?.session_url,url);
-  assert.equal(f.db.prepare('SELECT rca_duration_minutes FROM session_executions').get()?.rca_duration_minutes,web==='code-server'?5:null);
-  if(web==='code-server'){
+  assert.equal(f.db.prepare('SELECT rca_duration_minutes FROM session_executions').get()?.rca_duration_minutes,5);
+  {
    const changed=new Request('https://worker.example/github/action/ready',{method:'POST',headers:{authorization:'Bearer '+jwt},body:JSON.stringify({attemptId:run(11),sessionUrl:url,durationMinutes:6})});
    assert.deepEqual(await (await handleGithubActionClaimRequest(changed,env,publicKey,inspect)).json(),{result:'ready_denied'});
   }

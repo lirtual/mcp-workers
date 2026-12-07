@@ -20,10 +20,10 @@ export type SessionAdmission=typeof DENY | {
 };
 export type WebSessionAdmission=typeof DENY | {
   allowed:true;attempt_id:string;github_run_id:number;github_run_attempt:number;
-  expires_at:number;session_url:string;workflow_name:'code-server';
+  expires_at:number;session_url:string;workflow_name:'code-server'|'chrome';
 };
 const DEVICE_PATHS=['.github/workflows/windows.yml','.github/workflows/ubuntu.yml'];
-const WEB_PATHS=['.github/workflows/code-server.yml'];
+const WEB_PATHS=['.github/workflows/code-server.yml','.github/workflows/chrome.yml'];
 const WEB_ORIGIN=/^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.trycloudflare\.com$/;
 type Row={
  attempt_id:string;run_id:string;step_id:string;state:string;session_state:string;
@@ -168,8 +168,8 @@ export async function decideSessionAdmission(
    expires_at:deadline,workflow_name:workflowPath.endsWith('/windows.yml')?'windows':'ubuntu'};
 }
 
-/** Private browser admission: only the exact signed code-server Ready origin.
- * Does not grant device rights; Chrome and on-demand GUI are later adapters.
+/** Private browser admission: exact signed Chrome/code-server Ready origin.
+ * Does not grant device rights or admit Ubuntu's on-demand GUI.
  */
 export async function decideWebSessionAdmission(
  env:Env,input:{attempt_id:unknown;session_url:unknown},overrides:Partial<AdmissionServices>={},
@@ -180,5 +180,6 @@ export async function decideWebSessionAdmission(
  const {row,deadline}=result;
  return {allowed:true,attempt_id:row.attempt_id,
    github_run_id:row.candidate_run_id!,github_run_attempt:row.candidate_run_attempt!,
-   expires_at:deadline,session_url:input.session_url,workflow_name:'code-server'};
+   expires_at:deadline,session_url:input.session_url,
+   workflow_name:result.workflowPath.endsWith('/chrome.yml')?'chrome':'code-server'};
 }
