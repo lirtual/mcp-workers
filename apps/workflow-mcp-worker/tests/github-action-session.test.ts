@@ -275,7 +275,7 @@ test('workflow_list reports four durable quota holders even after parent success
   assert.deepEqual(listed.active_sessions.map(s=>s.slot),[1,2,3,4]);
   assert.equal(listed.active_sessions[0]?.run_id,run(1));
   assert.equal(listed.active_sessions[0]?.recorded_state,'ready');
-  assert.equal(listed.active_sessions[0]?.physical_health,'unverified');
+  assert.ok(listed.active_sessions.every(s=>!Object.hasOwn(s,'physical_health')));
   assert.equal(listed.active_sessions[1]?.recorded_state,'uncertain');
   assert.equal(listed.active_sessions[2]?.recorded_state,'stopping');
   assert.equal(await reservePublishedSessionSlot(f.adapter,run(5),'launch'),'full');
@@ -285,7 +285,6 @@ test('workflow_list reports four durable quota holders even after parent success
   const updated=await service.list();
   assert.equal(updated.active_sessions.length,3);
   assert.ok(updated.active_sessions.every(s=>s.run_id!==run(1)));
-  assert.ok(updated.active_sessions.every(s=>s.physical_health==='unverified'));
  }finally{f.db.close();}
 });
 test('uncertain and stopping Sessions keep capacity until a verified physical terminal',async()=>{
@@ -329,11 +328,11 @@ test('existing Workflow status and result preserve Session record after parent s
   assert.equal(status.status,'succeeded');
   assert.equal(status.steps[0]?.status,'succeeded');
   assert.equal(status.sessions?.[0]?.recorded_state,'ready');
-  assert.equal(status.sessions?.[0]?.physical_health,'unverified');
+  assert.ok(!Object.hasOwn(status.sessions![0]!, 'physical_health'));
   assert.equal(status.sessions?.[0]?.private_hostname,null);
   const result=await service.result(run(1));
   assert.equal(result.sessions?.[0]?.recorded_state,'ready');
-  assert.equal(result.sessions?.[0]?.physical_health,'unverified');
+  assert.ok(!Object.hasOwn(result.sessions![0]!, 'physical_health'));
   assert.equal(result.sessions?.[0]?.private_hostname,null);
  }finally{f.db.close();}
 });
@@ -347,7 +346,6 @@ test('status provides stable private Tailnet name only for signed Ready, never a
   const service=new WorkflowService({DB:f.adapter,WORKFLOW:{},WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity} as Env);
   const status=await service.status(run(1));
   assert.equal(status.sessions?.[0]?.private_hostname,'sa-42-a1');
-  assert.equal(status.sessions?.[0]?.physical_health,'unverified');
   // The same GitHub run ID is not a Tailnet host for Quick Tunnel sessions.
   const webPlan={...plan,steps:[{...plan.steps[0],with:{...plan.steps[0].with,
     action:{...plan.steps[0].with.action,workflowPath:'.github/workflows/chrome.yml'}}}]};
@@ -866,7 +864,6 @@ test('workflow_status reconciles a Ready Session after parent success and releas
   assert.equal(inspected,1);
   assert.equal(result.status,'succeeded');
   assert.equal(result.sessions?.[0]?.recorded_state,'terminated');
-  assert.equal(result.sessions?.[0]?.physical_health,'terminated');
   assert.equal(result.sessions?.[0]?.attempt_state,'failed');
   assert.equal(f.db.prepare('SELECT state FROM session_executions').get()?.state,'terminated');
  }finally{globalThis.fetch=originalFetch;f.db.close();}
@@ -883,7 +880,6 @@ test('GitHub status outage cannot release Session quota even if parent succeeded
    WORKFLOW_GITHUB_DISPATCH_TOKEN:'token'} as unknown as Env);
   const result=await service.status(run(1));
   assert.equal(result.sessions?.[0]?.recorded_state,'ready');
-  assert.equal(result.sessions?.[0]?.physical_health,'unverified');
   assert.equal(await releaseVerifiedSessionSlot(f.adapter,run(1),'launch'),'held');
  }finally{globalThis.fetch=originalFetch;f.db.close();}
 });

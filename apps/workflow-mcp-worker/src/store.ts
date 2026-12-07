@@ -184,7 +184,7 @@ export class WorkflowService {
       active_sessions:held.results.map(x=>({slot:x.slot,run_id:x.run_id,
         step_id:x.step_id,session_mode:x.fixed_key?'fixed':'temporary',
         recorded_state:x.state,recorded_at:x.updated_at,
-        attempt_state:x.attempt_state,physical_health:'unverified' as const}))};
+        attempt_state:x.attempt_state}))};
   }
   async get(workflow_id:string,recent_runs_limit?:number):Promise<WorkflowGetResponse>{
     assertId(workflow_id);
@@ -1319,8 +1319,7 @@ throw new StateError('reserved_idempotency_key');
           ?(tailnetSteps.get(record.step_id)?.fixedHostname
             ?tailnetSteps.get(record.step_id)?.name??null
             :'sa-'+record.candidate_run_id+'-a'+record.candidate_run_attempt):null,
-        attempt_state:record.attempt_state,
-        physical_health:record.state==='terminated'?'terminated':'unverified'})):[];
+        attempt_state:record.attempt_state})):[];
     // The Session terminal state is written only after physical GitHub
     // confirmation. Repair the request-only Saga receipt after that proof,
     // without inferring physical cleanup from a native rollback ACK.
