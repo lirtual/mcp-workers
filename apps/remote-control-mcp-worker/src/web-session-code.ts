@@ -9,9 +9,9 @@ type Store=Pick<DurableObjectStorage,"get"|"put"|"delete"|"transaction">;
 export type Target={attempt_id:string;session_url:string};
 export type Start=Target & {state:string;challenge:string};
 type Redeem=Target & {state:string;code:string;verifier:string};
-type Admission=Target & {allowed:true;github_run_id:number;github_run_attempt:number;expires_at:number;workflow_name:"code-server"|"chrome"};
+type Admission=Target & {allowed:true;github_run_id:number;github_run_attempt:number;expires_at:number;workflow_name:"code-server"|"chrome"|"ubuntu";gui_generation?:string};
 export type AuthorizeWebSession=(target:Target)=>Promise<unknown>;
-type RecordEntry=Start & {github_run_id:number;github_run_attempt:number;deadline:number;expires_at:number};
+type RecordEntry=Start & {github_run_id:number;github_run_attempt:number;deadline:number;expires_at:number;gui_generation?:string};
 type Records=Record<string,RecordEntry>;
 const denied=()=>({status:403,body:{error:"authorization_denied"}});
 const unavailable=()=>({status:503,body:{error:"authorization_unavailable"}});
@@ -33,9 +33,10 @@ export function parseWebSessionRedeem(x:unknown):Redeem|null{
  return {attempt_id:x.attempt_id,session_url:x.session_url,state:x.state,code:x.code,verifier:x.verifier};
 }
 function admission(x:unknown,t:Target):Admission|null{
- if(!object(x)||x.allowed!==true||x.attempt_id!==t.attempt_id||x.session_url!==t.session_url||(x.workflow_name!=="code-server"&&x.workflow_name!=="chrome")||
+ if(!object(x)||x.allowed!==true||x.attempt_id!==t.attempt_id||x.session_url!==t.session_url||(x.workflow_name!=="code-server"&&x.workflow_name!=="chrome"&&x.workflow_name!=="ubuntu")||
+    (x.workflow_name==="ubuntu"?(typeof x.gui_generation!=="string"||!/^[a-f0-9]{32}$/.test(x.gui_generation)):x.gui_generation!==undefined)||
     !positive(x.github_run_id)||!positive(x.github_run_attempt)||!positive(x.expires_at)||x.expires_at<=Date.now())return null;
- return {allowed:true,attempt_id:t.attempt_id,session_url:t.session_url,workflow_name:x.workflow_name,github_run_id:x.github_run_id,github_run_attempt:x.github_run_attempt,expires_at:x.expires_at};
+ return {allowed:true,attempt_id:t.attempt_id,session_url:t.session_url,workflow_name:x.workflow_name,github_run_id:x.github_run_id,github_run_attempt:x.github_run_attempt,expires_at:x.expires_at,...(x.workflow_name==="ubuntu"?{gui_generation:x.gui_generation as string}:{})};
 }
 function prune(records:Records,now:number):Records{
  return Object.fromEntries(Object.entries(records).filter(([,r])=>r.expires_at>now));
@@ -44,7 +45,7 @@ function matches(r:RecordEntry|undefined,input:Redeem,ch:string,now:number):r is
  return !!r&&r.expires_at>now&&r.deadline>now&&r.attempt_id===input.attempt_id&&r.session_url===input.session_url&&r.state===input.state&&r.challenge===ch;
 }
 function sameAuthority(r:RecordEntry,a:Admission){
- return r.github_run_id===a.github_run_id&&r.github_run_attempt===a.github_run_attempt&&r.deadline===a.expires_at;
+ return r.github_run_id===a.github_run_id&&r.github_run_attempt===a.github_run_attempt&&r.deadline===a.expires_at&&r.gui_generation===a.gui_generation;
 }
 export async function issueWebSessionCode(store:Store,authorize:AuthorizeWebSession,input:unknown){
  const start=parseWebSessionStart(input);if(!start)return denied();
@@ -56,7 +57,7 @@ export async function issueWebSessionCode(store:Store,authorize:AuthorizeWebSess
    const now=Date.now(),records=prune(await tx.get<Records>(RECORD_KEY)??{},now);
    if(a.expires_at<=now)return denied();
    if(Object.keys(records).length>=MAX_PENDING||Object.hasOwn(records,digest))return {status:429,body:{error:"authorization_busy"}};
-   records[digest]={...start,github_run_id:a.github_run_id,github_run_attempt:a.github_run_attempt,deadline:a.expires_at,expires_at:Math.min(now+CODE_TTL,a.expires_at)};
+   records[digest]={...start,github_run_id:a.github_run_id,github_run_attempt:a.github_run_attempt,deadline:a.expires_at,...(a.gui_generation?{gui_generation:a.gui_generation}:{}),expires_at:Math.min(now+CODE_TTL,a.expires_at)};
    await tx.put(RECORD_KEY,records);
    return {status:200,body:{code,state:start.state,session_url:start.session_url}};
   });

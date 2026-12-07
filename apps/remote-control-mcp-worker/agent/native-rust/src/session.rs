@@ -272,6 +272,8 @@ pub struct AuthenticatedSocket {
     pub device_id: String,
     builtin_mcp_protocol: Option<&'static str>,
     wire_offered: bool,
+    #[cfg(target_os = "linux")]
+    web_session_gui_offered: bool,
     wire_reported: bool,
     wire_enabled: bool,
     runtime: Arc<Runtime>,
@@ -985,6 +987,25 @@ fn maintain_transport_mode(
                             },
                             socket.wire_reported,
                         );
+                        #[cfg(target_os = "linux")]
+                        let frame = if socket.web_session_gui_offered
+                            && healthy
+                            && socket.wire_reported
+                            && socket.builtin_mcp_protocol == Some("curated-managed")
+                            && matches!(
+                                &mode.policy,
+                                FramePolicy::NativeManaged {
+                                    manual_browser_root: Some(_),
+                                    ..
+                                }
+                            ) {
+                            let mut info: Value =
+                                serde_json::from_str(&frame).map_err(|_| SessionError::Protocol)?;
+                            info["web_session_gui"] = json!(true);
+                            info.to_string()
+                        } else {
+                            frame
+                        };
                         socket.send_text(&frame)?;
                     }
                     if let Some(on_connected) = mode.on_connected.as_ref() {
@@ -1204,6 +1225,12 @@ pub fn connect_authenticated(
     }
     let authenticated = AuthenticatedSocket {
         builtin_mcp_protocol: negotiated_builtin_protocol(response.headers()),
+        #[cfg(target_os = "linux")]
+        web_session_gui_offered: response
+            .headers()
+            .get("x-rca-web-session-gui")
+            .and_then(|v| v.to_str().ok())
+            == Some("1"),
         wire_offered: response
             .headers()
             .get("x-rca-wire")

@@ -1607,9 +1607,16 @@ pub(crate) fn session_access_command(identity_parent: &Path) -> Result<(PathBuf,
         &script,
         &tools.join("start-tunnel.sh"),
         &tools.join("tunnel-diagnostics.py"),
-        &tools.join("owner-email"),
     ] {
         private_path(path, false)?;
+    }
+    if tools.join("session-identity.json").exists() {
+        private_path(&tools.join("session-identity.json"), false)?;
+        private_path(&tools.join("web_session_gate.py"), false)?;
+    } else {
+        // Existing staged Runner helpers keep their original OTP contract.
+        // New helpers never fall back to it.
+        private_path(&tools.join("owner-email"), false)?;
     }
     let temp = identity_parent.parent().ok_or(InstallError::State)?;
     let access = identity_parent.join(random_name("browser-access-")?);
@@ -1651,6 +1658,21 @@ pub(crate) fn session_access_url(directory: &Path) -> Option<String> {
         return None;
     }
     Some(value.to_owned())
+}
+
+/// Only the new local Clerk gate can supply this private readiness marker.
+#[cfg(target_os = "linux")]
+pub(crate) fn session_access_clerk_url(directory: &Path) -> Option<String> {
+    let url = session_access_url(directory)?;
+    let root = directory.join("web-session-gate");
+    private_path(&root, true).ok()?;
+    private_path(&root.join("ready"), false).ok()?;
+    let origin = root.join("origin");
+    private_path(&origin, false).ok()?;
+    if fs::metadata(&origin).ok()?.len() > 256 || fs::read_to_string(origin).ok()?.trim() != url {
+        return None;
+    }
+    Some(url)
 }
 
 #[cfg(target_os = "linux")]

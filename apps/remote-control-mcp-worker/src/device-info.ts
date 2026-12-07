@@ -11,6 +11,7 @@ export type DeviceInfo = {
   /** Future native updater readiness, never inferred from a version or pairing. */
   upgrade_protocol?: "owner-one-shot-v1";
   wire_protocol?: "bounded";
+  web_session_gui?: true;
   builtin_mcp_protocol?: "curated" | "curated-unattended" | "curated-managed";
 };
 
@@ -32,7 +33,7 @@ export function parseDeviceInfo(raw: string): DeviceInfo | null {
   const v = value as Record<string, unknown>;
   // Accept the retired capability from existing signed Agents without advertising it.
   const allowed = new Set(["kind", "hostname", "os", "os_version", "arch",
-    "environment", "agent_version", "capabilities", "upgrade_protocol", "builtin_mcp_protocol", "wire_protocol", "browser_handoff_protocol"]);
+    "environment", "agent_version", "capabilities", "upgrade_protocol", "builtin_mcp_protocol", "wire_protocol", "browser_handoff_protocol", "web_session_gui"]);
   if (v.kind !== "device_info" || Object.keys(v).some(k => !allowed.has(k))) return null;
   const label = (x: unknown, max: number) =>
     typeof x === "string" && x.length > 0 && x.length <= max &&
@@ -41,6 +42,8 @@ export function parseDeviceInfo(raw: string): DeviceInfo | null {
       !label(v.arch, 16) ||
       (v.agent_version !== undefined && !label(v.agent_version, 48)) ||
       (v.wire_protocol !== undefined && v.wire_protocol !== "bounded") ||
+      (v.web_session_gui !== undefined && (v.web_session_gui !== true || v.os !== "linux" ||
+        v.environment !== "native" || v.wire_protocol !== "bounded" || v.builtin_mcp_protocol !== "curated-managed")) ||
       (v.browser_handoff_protocol !== undefined && (v.browser_handoff_protocol !== "v1" ||
         v.os !== "linux" || v.environment !== "native" || v.wire_protocol !== "bounded" ||
         v.builtin_mcp_protocol !== "curated-managed")) ||
@@ -67,6 +70,7 @@ export function parseDeviceInfo(raw: string): DeviceInfo | null {
     ...(v.agent_version !== undefined ? { agent_version: v.agent_version as string } : {}),
     ...(v.capabilities !== undefined && supportsRuntimeHints(v.agent_version)
       ? { capabilities: v.capabilities as DeviceInfo["capabilities"] } : {}),
+    ...(v.web_session_gui === true ? { web_session_gui: true as const } : {}),
     ...(v.wire_protocol === "bounded" ? { wire_protocol: v.wire_protocol } : {}),
     ...(v.upgrade_protocol === "owner-one-shot-v1" ? { upgrade_protocol: v.upgrade_protocol } : {}),
     ...((v.builtin_mcp_protocol === "curated" || v.builtin_mcp_protocol === "curated-unattended" || v.builtin_mcp_protocol === "curated-managed") ? { builtin_mcp_protocol: v.builtin_mcp_protocol } : {}),

@@ -118,3 +118,24 @@ test("Chrome uses the existing one-time PKCE exchange without admitting other wo
  other.current.workflow_name="openlist";
  assert.equal((await other.redeem({...request,code:(pending.body as {code:string}).code})).status,403);
 });
+
+
+test("Ubuntu code is bound to the RCA-authorized GUI generation even when the URL is reused",async()=>{
+ const f=fixture();
+ const generation="3".repeat(32);
+ Object.assign(f.current,{workflow_name:"ubuntu",gui_generation:generation});
+ const issued=await f.issue();
+ assert.equal(issued.status,200);
+ const request={...target,state:start.state,code:(issued.body as {code:string}).code,verifier};
+ Object.assign(f.current,{gui_generation:"4".repeat(32)});
+ assert.equal((await f.redeem(request)).status,403);
+ Object.assign(f.current,{gui_generation:generation,allowed:false});
+ assert.equal((await f.redeem(request)).status,403);
+ Object.assign(f.current,{allowed:true});
+ assert.equal((await f.redeem(request)).status,200);
+ const g=fixture();
+ Object.assign(g.current,{workflow_name:"ubuntu",gui_generation:"invalid"});
+ assert.equal((await g.issue()).status,403);
+ Object.assign(g.current,{workflow_name:"chrome",gui_generation:generation});
+ assert.equal((await g.issue()).status,403);
+});
