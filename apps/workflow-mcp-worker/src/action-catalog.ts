@@ -8,8 +8,6 @@ const ACTION=/^[a-z][a-z0-9_-]{0,31}\.[a-z][a-z0-9_-]{0,63}$/;
 const DEPLOYMENT=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const AUDITED_EFFECTS:Record<string,string>={
  'bark.send_notification':'send_to_configured_owner_only',
- 'dub.shorten_url':'create_public_short_link_at_dub',
- 'envshare.share_text':'store_encrypted_text_at_envshare',
 };
 const EFFECT=/^[a-z][a-z0-9_]{0,80}$/;
 const RESERVED_EFFECTS=new Set(Object.values(AUDITED_EFFECTS));

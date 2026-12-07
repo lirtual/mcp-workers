@@ -16,21 +16,6 @@ test('generic Published input values are never interpreted as type/default or ec
  assert.equal(JSON.stringify(viewed).includes('PROD_SECRET_SHOULD_NOT_ESCAPE'),false);
  assert.equal(JSON.stringify(viewed).includes('secret output'),false);
 });
-test('EnvShare manual Published adapter describes exact defaults and secret handling',()=>{
- const viewed=describe({inputs:{},cloudflare_execution_approved:true,triggers:[],
-   steps:[{uses:'action.run',needs:[],with:{provider:'envshare',action:'envshare.share_text'}}]});
- assert.equal(viewed.kind,'envshare_manual');
- assert.deepEqual(viewed.inputs.text,{type:'string',required:true,
-   min_utf8_bytes:1,max_utf8_bytes:16384});
- assert.equal(viewed.inputs.ttl_seconds.default,86400);
- assert.equal(viewed.inputs.ttl_seconds.minimum,60);
- assert.equal(viewed.inputs.ttl_seconds.maximum,604800);
- assert.equal(viewed.inputs.max_reads.default,1);
- assert.equal(viewed.inputs.max_reads.minimum,1);
- assert.equal(viewed.inputs.max_reads.maximum,10);
- assert.equal(viewed.idempotency_key,'required');
- assert.equal(viewed.result.recovery,'not_recoverable_from_D1');
-});
 test('retired Litterbox Plan remains inspectable but never offers file execution',()=>{
  const raw={inputs:{},triggers:[],cloudflare_execution_approved:true,
   steps:[{uses:'action.run',needs:[],with:{executor:'cloudflare',

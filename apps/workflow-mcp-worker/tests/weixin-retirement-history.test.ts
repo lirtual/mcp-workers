@@ -70,6 +70,19 @@ test('old terminal idempotency keys preserve identity, Run/Step status and immut
  }
 });
 
+test('legacy one-time-key Run marker blocks replay without restoring key recovery',async t=>{
+ const f=await fixture(t,'active','succeeded','started');
+ const retainedPlan=JSON.stringify({version:1,name:'Retained',steps:[{id:'notify',uses:'action.run',
+  with:{executor:'cloudflare',provider:'bark',action:'bark.send_notification'}}]});
+ f.sqlite.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(retainedPlan,version);
+ f.sqlite.prepare('UPDATE runs SET inputs=? WHERE id=?')
+  .run(JSON.stringify({key_digest:'legacy-only'}),run);
+ await assert.rejects(f.service.start(wf,{},'old-key'),/historical_run_cannot_be_replayed/);
+ assert.deepEqual(f.counters,{create:0,get:0,write:0});
+ assert.equal((f.sqlite.prepare('SELECT inputs FROM runs WHERE id=?').get(run) as {inputs:string}).inputs,
+  JSON.stringify({key_digest:'legacy-only'}));
+});
+
 test('old start_unknown and queued reservations can be inspected but never repaired or re-created',async t=>{
  for(const [outcome,start] of [['queued','start_unknown'],['queued','reserved'],['running','started']]){
   await t.test(outcome+'/'+start,async sub=>{

@@ -110,26 +110,8 @@ export function isAuxiliarySessionBark(plan:Pick<Plan,'name'|'steps'|'triggers'|
     (notification as {body?:unknown}).body==='Completed';
 }
 export function auxiliaryBarkStepId(plan:Plan):string|null{
- return (isAuxiliaryBarkPair(plan.steps)||isAuxiliarySessionBark(plan))?
+ return isAuxiliarySessionBark(plan)?
   plan.steps[1]!.id:null;
-}
-export function isAuxiliaryBarkPair(steps:readonly Step[]):boolean{
- if(steps.length!==2)return false;
- const [business,notify]=steps;
- if(business?.uses!=='action.run'||business.with.executor!=='cloudflare'||
-    !['dub','envshare'].includes(String(business.with.provider))||
-    business.with.action!==(business.with.provider==='dub'?'dub.shorten_url':'envshare.share_text')||
-    business.needs?.length>0||business.if!==undefined||business.approval!==undefined||
-    notify?.uses!=='action.run'||notify.with.executor!=='cloudflare'||
-    notify.with.provider!=='bark'||notify.with.action!=='bark.send_notification'||
-    notify.needs?.length!==1||notify.needs[0]!==business.id||
-    notify.if!==undefined||notify.approval!==undefined||notify.needs_policy!==undefined)return false;
- const input=notify.with.input;
- if(!input||typeof input!=='object'||Array.isArray(input)||
-    Object.keys(input).length!==1||!Object.hasOwn(input,'notification'))return false;
- const msg=(input as {notification?:unknown}).notification;
- return msg!==null&&typeof msg==='object'&&!Array.isArray(msg)&&
-   Object.keys(msg).length===1&&(msg as {body?:unknown}).body==='Completed';
 }
 export type ReadonlyOperation = { endpoint:string; tool:string; scope:'read'|'write'; schema_digest:string };
 export type WebhookTrigger = {type:'webhook';token_sha256:string};
@@ -239,7 +221,7 @@ export async function validateStaticOutputReferences(steps:Step[],trustedManifes
   trustedGitHubContracts:Record<string,DiscoveredAction>={}):Promise<void>{
   const manifests=new Map<string,Record<string,unknown>>();
   for(const s of steps)if(s.uses==='action.run'){
-    const kind=s.with.action==='weixin.notify_download'?'download':s.with.provider==='bark'?'bark':s.with.action==='dub.shorten_url'?'dub':s.with.action==='envshare.share_text'?'envshare':'unified-generic';
+    const kind=s.with.action==='weixin.notify_download'?'download':s.with.provider==='bark'?'bark':'unified-generic';
     manifests.set(s.id,trustedManifests[s.id]??await cloudflareActionManifest(kind));
   }
   const knownRef=(ref:string,path:string):KnownOutput=>{
@@ -836,11 +818,9 @@ if(!Array.isArray(spec.on)||spec.on.length<1||spec.on.length>2||
   },0);
   if(totalWaitSeconds>PLAN_LIMITS.maxWaitSeconds)
     throw new PlanError('wait_budget_exceeded','/steps');
-  // Only the three reviewed, manually entered business -> Bark pairs may
-  // exceed the historical one-Cloudflare-Action limit.
+  // A Plan may contain only one Cloudflare Action.
   if(expanded.filter(x=>(x as {uses?:unknown;with?:{executor?:unknown}}).uses==='action.run'&&
-      (x as {with?:{executor?:unknown}}).with?.executor==='cloudflare').length>1&&
-      !isAuxiliaryBarkPair(expanded as Step[]))
+      (x as {with?:{executor?:unknown}}).with?.executor==='cloudflare').length>1)
     throw new PlanError('multiple_cloudflare_actions_unsupported','/steps');
   const steps:Step[]=[];
   const ids=new Set<string>();
@@ -899,30 +879,13 @@ if(!Array.isArray(spec.on)||spec.on.length<1||spec.on.length>2||
         throw new PlanError('litterbox_action_retired',stepPath+'/with');
       if(isRetiredWeixinAction({uses:'action.run',with:withData}))
         throw new PlanError('weixin_action_retired',stepPath+'/with');
-      const manifest=(trustedManifests[String(s.id)]??await cloudflareActionManifest(withData.action==='weixin.notify_download'?'download':withData.provider==='bark'?'bark':withData.action==='dub.shorten_url'?'dub':withData.action==='envshare.share_text'?'envshare':'unified-generic')) as Record<string,any>;
+      const manifest=(trustedManifests[String(s.id)]??await cloudflareActionManifest(withData.action==='weixin.notify_download'?'download':withData.provider==='bark'?'bark':'unified-generic')) as Record<string,any>;
 if(withData.executor!==manifest.executor||withData.provider!==manifest.provider||
          withData.action!==manifest.action||withData.contract_digest!==manifest.contract_digest)
         throw new PlanError('cloudflare_action_not_reviewed',stepPath+'/with');
       const input=object(withData.input,'invalid_cloudflare_input');
-      if(trustedManifests[String(s.id)] && !['dub','bark','envshare'].includes(String(manifest.provider))){
+      if(trustedManifests[String(s.id)] && manifest.provider!=='bark'){
         validateJsonActionInput(manifest.input_schema,input,stepPath+'/with/input',true,manifest.max_input_bytes);
-      }else if(manifest.provider==='dub'){
-        keys(input,['url','public_stats'],stepPath+'/with/input');
-        const target=input.url;
-        if(!target||typeof target!=='object'||Array.isArray(target)||
-           Object.keys(target).length!==1||(target as {ref?:unknown}).ref!=='inputs.url')
-          throw new PlanError('dub_url_must_be_run_input',stepPath+'/with/input/url');
-        if(input.public_stats!==undefined&&typeof input.public_stats!=='boolean')
-          throw new PlanError('invalid_dub_public_stats',stepPath+'/with/input/public_stats');
-      }else if(manifest.provider==='envshare'){
-        keys(input,['encrypted','iv','ttl','reads'],stepPath+'/with/input');
-        for(const field of ['encrypted','iv','ttl','reads']){
-          const target=input[field];
-          if(!target||typeof target!=='object'||Array.isArray(target)||
-             Object.keys(target).length!==1||
-             (target as {ref?:unknown}).ref!=='inputs.'+field)
-            throw new PlanError('envshare_input_must_be_sealed_reference',stepPath+'/with/input/'+field);
-        }
       }else if(manifest.provider==='bark'){
         keys(input,['notification','session_step_id','download_step_id'],stepPath+'/with/input');
         if(input.session_step_id!==undefined&&
@@ -1135,10 +1098,6 @@ if(s.uses==='action.run'&&s.with.provider==='bark'&&
         if(key==='inputs') expression(value,s,0,true,false,'/steps/'+steps.indexOf(s)+'/with/inputs');
         else if(typeof value==='string'&&value.includes('\${{'))throw new PlanError('dynamic_github_identity');
       }
-    } else if(s.uses==='action.run'&&s.with.provider==='dub') {
-      expression((s.with.input as Record<string,unknown>).url,s,0,false,false,'/steps/'+steps.indexOf(s)+'/with/input/url');
-    } else if(s.uses==='action.run'&&s.with.provider==='envshare') {
-      expression((s.with.input as Record<string,unknown>),s,0,false,false,'/steps/'+steps.indexOf(s)+'/with/input');
     } else if(s.uses==='action.run'&&s.with.provider==='bark') {
       expression((s.with.input as {notification:unknown}).notification,s,0,true,false,'/steps/'+steps.indexOf(s)+'/with/input/notification');
     } else expression(s.with,s,0,false,false,'/steps/'+steps.indexOf(s)+'/with');
@@ -1148,18 +1107,6 @@ if(s.uses==='action.run'&&s.with.provider==='bark'&&
       if(typeof s.if!=='boolean' && !(op.length===1 && ['ref','eq','ne','gt','lt','and','or','not'].includes(op[0])))throw new PlanError('invalid_condition');
     }
   }
-  // A secret-bearing EnvShare Run may do exactly one reviewed, manual write.
-  // No literal secret in the Plan, additional Step, Flow or event source.
-  if(steps.some(s=>s.uses==='action.run'&&s.with.provider==='envshare')){
-    if(triggers?.length||(steps.length!==1&&!isAuxiliaryBarkPair(steps))||saga||
-       (o.inputs!==undefined&&Object.keys(o.inputs as Record<string,unknown>).length!==0)||
-       steps[0]?.if!==undefined||steps[0]?.needs.length!==0||
-       steps[0]?.needs_policy!==undefined||steps[0]?.approval!==undefined)
-      throw new PlanError('envshare_manual_single_step_only','/steps');
-  }
-  // Dub is a single explicit manual Run; never Cron, Webhook, or GitHub-push fanout.
-  if(triggers?.length&&steps.some(s=>s.uses==='action.run'&&s.with.action==='dub.shorten_url'))
-    throw new PlanError('dub_manual_run_only','/triggers');
   await validateStaticOutputReferences(steps,trustedManifests);
   // Initial reviewed-write slice permits one static external write per Plan.
   // Do not turn a single owner grant into a multi-write fan-out.

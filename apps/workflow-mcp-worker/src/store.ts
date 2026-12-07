@@ -15,12 +15,11 @@ import {containsDynamicForeachTaskInputs,validateForeachTaskInputTemplate,isSess
 import { reviewedGitHubAction, assertReviewedGitHubAction, type ReviewedGitHubAction } from './github-action-review.ts';
 import { currentExecutorRepository } from './github-action-catalog.ts';
 import {hasHistoricalTaggedGitHubAction,isDynamicMainAction} from './github-action-main.ts';
-import { compilePublicPlan, assertPublicActionSyntax, PlanError, canonicalJsonString, isAuxiliaryBarkPair, validateStaticOutputReferences } from './plan.ts';
+import { compilePublicPlan, assertPublicActionSyntax, PlanError, canonicalJsonString, validateStaticOutputReferences } from './plan.ts';
 import {settleVerifiedAuxiliaryBusiness} from './auxiliary-bark-recovery.ts';
 import {observeInstance, recordNativeTerminalObservation, type InstanceObservation, shouldExpireUnconfirmedOutcome, unresolvedNativeTerminalError, OUTCOME_SETTLE_WINDOW_MS} from './instance-observation.ts';
 import YAML from 'yaml';
 import {reviewedActionDeployment,cloudflareActionManifest,hasRetiredWeixinAction} from './cloudflare-action-contract.ts';
-import {encryptEnvshareAdmission,isEnvsharePlan,buildEnvshareLink} from './envshare-transient.ts';
 import {publishedRunInterface} from './published-run-interface.ts';
 import {isDropPlan,isSealedDropInputs} from './drop-file-contract.ts';
 import {selectedFilePlan} from './selected-file-plan.ts';
@@ -319,7 +318,6 @@ export class WorkflowService {
     // evidence, a child must not launch a GitHub Task or Session whose
     // physical lifecycle might outlast the child Workflow.
     if(childPlan.steps.some(s=>s.uses==='github.run'||s.uses==='http.request'||
-      (s.uses==='action.run'&&s.with.provider==='envshare')||
       (s.uses==='flow.foreach'&&
         (Array.isArray(s.with.templates)?s.with.templates:[s.with.template])
           .some((x:unknown)=>x!==null&&typeof x==='object'&&
@@ -342,7 +340,7 @@ export class WorkflowService {
       const reviewedCloudflare=await Promise.all(plan.steps.filter(s=>s.uses==='action.run')
         .map(async s=>{
           const bark=s.with.provider==='bark';
-          const manifest=(plan.cloudflare_action_contracts?.[s.id]??await cloudflareActionManifest(s.with.action==='weixin.notify_download'?'download':bark?'bark':s.with.action==='dub.shorten_url'?'dub':s.with.action==='envshare.share_text'?'envshare':s.with.action==='litterbox.upload_file'?'litterbox':'unified-generic')) as Record<string,any>;
+          const manifest=(plan.cloudflare_action_contracts?.[s.id]??await cloudflareActionManifest(s.with.action==='weixin.notify_download'?'download':bark?'bark':s.with.action==='litterbox.upload_file'?'litterbox':'unified-generic')) as Record<string,any>;
           // Validation is read-only: display the actual bound Provider version
           // for approval, never a potentially stale Consumer deployment Pin.
           let live=null;
@@ -507,7 +505,7 @@ if(required.length){
       if(!provider)throw new StateError('cloudflare_provider_not_configured');
       const reviewedCloudflare=await Promise.all(cloudflareSteps.map(async step=>{
         const bark=step.with.provider==='bark';
-        const contract=(plan.cloudflare_action_contracts?.[step.id]??await cloudflareActionManifest(step.with.action==='weixin.notify_download'?'download':bark?'bark':step.with.action==='dub.shorten_url'?'dub':step.with.action==='envshare.share_text'?'envshare':step.with.action==='litterbox.upload_file'?'litterbox':'unified-generic')) as Record<string,any>;
+        const contract=(plan.cloudflare_action_contracts?.[step.id]??await cloudflareActionManifest(step.with.action==='weixin.notify_download'?'download':bark?'bark':step.with.action==='litterbox.upload_file'?'litterbox':'unified-generic')) as Record<string,any>;
         // Each business effect and the optional Bark has its own reviewed grant.
         let live;
         try{live=await provider.getContract(contract.action,contract.contract_digest);}
@@ -973,7 +971,16 @@ throw new StateError('reserved_idempotency_key');
           throw new StateError('litterbox_action_retired');
         if(isDropPlan(parsed))throw new StateError('drop_file_tool_required');
         if(selectedFilePlan(parsed)||cloudflareSelectedFilePlan(parsed))
-          throw new StateError('selected_file_tool_required');if((JSON.parse(original.inputs) as Record<string,unknown>).key_digest)throw new StateError('envshare_key_unrecoverable');if(original.request_digest!==request_digest)throw new StateError('idempotency_conflict');if(expected_version_id&&original.version_id!==expected_version_id)throw new StateError('published_version_changed');return this.reconcileStart(original);}
+          throw new StateError('selected_file_tool_required');
+        // Legacy one-time-key inputs cannot be reconstructed; never replay them.
+        if((JSON.parse(original.inputs) as Record<string,unknown>).key_digest)
+          throw new StateError('historical_run_cannot_be_replayed');
+        if(original.request_digest!==request_digest)
+          throw new StateError('idempotency_conflict');
+        if(expected_version_id&&original.version_id!==expected_version_id)
+          throw new StateError('published_version_changed');
+        return this.reconcileStart(original);
+      }
     }
     // Reconcile only the bounded number of stale starts occupying the eight
     // Workflow admission slots. This is ingress repair, not a new scheduler.
@@ -1053,16 +1060,6 @@ throw new StateError('reserved_idempotency_key');
       throw new StateError('selected_file_manual_admission_required');
     if((isDrop||isSelected)&&(!idempotency_key||expected_version_id||!isSealedDropInputs(inputs)))
       throw new StateError('drop_manual_file_admission_required');
-    let deliveryKey:string|undefined;
-    if(isEnvsharePlan(activePlan)){
-      if(expected_version_id||!idempotency_key||activePlan.triggers?.length||
-         activePlan.cloudflare_execution_approved!==true)
-        throw new StateError('envshare_manual_approval_required');
-      const sealed=await encryptEnvshareAdmission(inputs);
-      inputJson=json(sealed.inputs);
-      request_digest=sealed.request_digest;
-      deliveryKey=sealed.delivery_key;
-    }
     const protocolActions=activePlan.steps.filter(step=>
       step.uses==='github.run'&&step.with?.capability==='github.action');
     // Session uses the same reviewed GitHub Action admission as Task.
@@ -1089,7 +1086,6 @@ throw new StateError('reserved_idempotency_key');
           if(expected_published_version_id&&prior.version_id!==expected_published_version_id)
             throw new StateError('published_version_changed');
           if(allowTransientFile)throw new StateError(allowTransientFile==='drop'?'drop_duplicate_admission':'selected_file_duplicate_admission');
-          if(deliveryKey)throw new StateError('envshare_key_unrecoverable');
           if(prior.request_digest!==request_digest)throw new StateError('idempotency_conflict');
           if(expected_version_id&&prior.version_id!==expected_version_id)
             throw new StateError('published_version_changed');
@@ -1102,11 +1098,11 @@ throw new StateError('reserved_idempotency_key');
       if(latest.active_version_id!==version)throw new StateError('published_version_changed');
       throw new StateError('run_capacity_exceeded');
     }
-    try{await this.env.WORKFLOW.create({id,params:{run_id:id}});await this.db.prepare("UPDATE runs SET start_state='started',updated_at=? WHERE id=? AND start_state IN ('reserved','start_unknown')").bind(now(),id).run();return {run_id:id,published_version_id:version,status:'queued',start_state:'started',...(deliveryKey?{delivery_key:deliveryKey}:{})};}
+    try{await this.env.WORKFLOW.create({id,params:{run_id:id}});await this.db.prepare("UPDATE runs SET start_state='started',updated_at=? WHERE id=? AND start_state IN ('reserved','start_unknown')").bind(now(),id).run();return {run_id:id,published_version_id:version,status:'queued',start_state:'started'};}
     catch {
       await this.db.prepare("UPDATE runs SET start_state='start_unknown',updated_at=? WHERE id=? AND start_state='reserved'").bind(now(),id).run();
       const prior=await this.db.prepare('SELECT * FROM runs WHERE id=?').bind(id).first<RunRow>();
-      const ack=await this.reconcileStart(prior!);return {...ack,...(deliveryKey?{delivery_key:deliveryKey}:{})};
+      const ack=await this.reconcileStart(prior!);return ack;
     }
   }
   private async reconcileStart(row:RunRow){
@@ -1365,23 +1361,11 @@ throw new StateError('reserved_idempotency_key');
     })():null;
     return {run_id,workflow_id:row.workflow_id,published_version_id:row.version_id,start_state:row.start_state,status:['succeeded','failed','indeterminate','cancelled'].includes(row.outcome)?row.outcome:row.start_state!=='started'?'start_unknown':applyStatus(native,row.outcome),steps,...(hasSessions?{sessions}:{}),...(saga?{saga}:{})};
   }
-  async result(run_id:string,delivery_key?:string){
+  async result(run_id:string){
     const meta=await this.status(run_id);
     const row=await this.db.prepare('SELECT result,error_code FROM runs WHERE id=?').bind(run_id).first<{result:string|null;error_code:string|null}>();
     const artifactReferences=await workflowGitHubArtifactReferences(
       this.db,run_id,this.env.WORKFLOW_GITHUB_DISPATCH_TOKEN);
-    let share_url:string|undefined;
-    if(delivery_key!==undefined){
-      if(meta.status!=='succeeded')throw new StateError('envshare_result_unavailable');
-      const saved=await this.db.prepare(`SELECT r.inputs,v.plan FROM runs r
-        JOIN workflow_versions v ON v.id=r.version_id WHERE r.id=?`)
-        .bind(run_id).first<{inputs:string;plan:string}>();
-      if(!saved||!isEnvsharePlan(JSON.parse(saved.plan) as Plan))
-        throw new StateError('envshare_not_available');
-      const result=row?.result?JSON.parse(row.result) as Record<string,unknown>:null;
-      if(result?.status!=='accepted')throw new StateError('envshare_result_unavailable');
-      share_url=await buildEnvshareLink(saved?JSON.parse(saved.inputs):null,result.share_id,delivery_key);
-    }
     const businessResult=row?.result?JSON.parse(row.result):null;
     let claim_url:string|undefined;
     let claim_status:string|undefined;
@@ -1438,7 +1422,6 @@ throw new StateError('reserved_idempotency_key');
     }
     return limitResult({...meta,result:businessResult,
       ...(claim_url?{claim_url}:{}),...(claim_status?{claim_status}:{}),
-      ...(share_url?{share_url}:{}),
       ...(artifactReferences.length?{artifact_references:artifactReferences}:{}),
       error_code:row?.error_code??null},64*1024);
   }
