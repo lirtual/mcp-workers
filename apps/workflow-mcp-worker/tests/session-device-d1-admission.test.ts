@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
-import {decideSessionAdmission} from '../src/session-device-authority.ts';
+import {decideSessionAdmission,decideWebSessionAdmission} from '../src/session-device-authority.ts';
 import type {Env} from '../src/store.ts';
 
 const attemptId='11111111-1111-4111-8111-111111111111';
@@ -66,7 +66,7 @@ function fixture(onRead?: (readCount:number)=>void){
   const cancel=()=>db.prepare(`INSERT INTO github_action_cancellations
     (attempt_id,run_id,step_id,cancel_requested_at)
     VALUES(?,?,'launch',1)`).run(attemptId,runId);
-  return {db,admit,cancel};
+  return {db,admit,cancel,env,services};
 }
 
 test('real D1 migration and persisted ready attempt allow reviewed physical Session',async()=>{
@@ -188,4 +188,45 @@ test('dynamic main rejects an unreviewed branch ref', async () => {
       .run(unreviewed,action.repository+'/'+action.workflowPath+'@'+unreviewed,attemptId);
     assert.deepEqual(await f.admit(),{allowed:false});
   } finally {f.db.close();}
+});
+
+const origin='https://session-fixture.trycloudflare.com';
+function webFixture(){
+ const f=fixture();
+ const web={...action,workflowPath:'.github/workflows/code-server.yml'};
+ const webPlan={...plan,github_action_approvals:[web],steps:[{id:'launch',uses:'github.run',
+  with:{capability:'github.action',action:{...web,ref,inputs:{duration_mode:'explicit',duration_minutes:20}}}}]};
+ f.db.prepare("UPDATE workflow_versions SET plan=? WHERE id='v'").run(JSON.stringify(webPlan));
+ f.db.prepare("UPDATE step_attempts SET workflow_ref=? WHERE attempt_id=?").run(web.repository+'/'+web.workflowPath+'@'+ref,attemptId);
+ f.db.prepare("UPDATE session_executions SET session_url=?,rca_duration_minutes=20 WHERE run_id=?").run(origin+'/',runId);
+ return {...f,webAdmit:(url=origin,overrides={})=>decideWebSessionAdmission(f.env,{attempt_id:attemptId,session_url:url},{...f.services,...overrides})};
+}
+test('web admission uses exact signed locator, physical deadline and never grants a device',async()=>{
+ const f=webFixture();
+ try{
+  const result=await f.webAdmit();
+  assert.equal(result.allowed,true);
+  if(result.allowed){assert.equal(result.workflow_name,'code-server');assert.equal(result.session_url,origin);assert.equal(result.github_run_id,123);assert.equal(result.github_run_attempt,2);}
+  assert.deepEqual(await f.admit(),{allowed:false});
+  f.db.prepare('UPDATE session_executions SET rca_duration_minutes=NULL').run();
+  assert.deepEqual(await f.webAdmit(),{allowed:false});
+  f.db.prepare('UPDATE session_executions SET rca_duration_minutes=20').run();
+  for(const invalid of [origin+'/',origin+'/path',origin+'?x=y','https://other.trycloudflare.com','https://session-fixture.trycloudflare.com.evil.test'])
+   assert.deepEqual(await f.webAdmit(invalid),{allowed:false});
+ }finally{f.db.close();}
+});
+test('web admission rejects device-only Session and physical cancellation/locator races',async()=>{
+ const device=fixture();
+ try{assert.deepEqual(await decideWebSessionAdmission(device.env,{attempt_id:attemptId,session_url:origin},device.services),{allowed:false});}finally{device.db.close();}
+ const f=webFixture();
+ try{
+  assert.deepEqual(await f.webAdmit(origin,{physical:async()=>({state:'unknown'})}),{allowed:false});
+  assert.deepEqual(await f.webAdmit(origin,{jobStart:async()=>{
+   f.db.prepare("UPDATE session_executions SET session_url=? WHERE run_id=?").run('https://other.trycloudflare.com/',runId);
+   return Date.now()-60_000;
+  }}),{allowed:false});
+ }finally{f.db.close();}
+ const cancelled=webFixture();
+ try{assert.deepEqual(await cancelled.webAdmit(origin,{jobStart:async()=>{cancelled.cancel();return Date.now()-60_000;}}),{allowed:false});}
+ finally{cancelled.db.close();}
 });

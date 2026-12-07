@@ -1,0 +1,63 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { issueWebSessionCode,redeemWebSessionCode } from "../src/web-session-code.ts";
+import { createHash } from "node:crypto";
+
+const target={attempt_id:"123e4567-e89b-42d3-a456-426614174000",session_url:"https://fixture.trycloudflare.com"};
+const verifier=Buffer.alloc(32,1).toString("base64url");
+const start={...target,state:Buffer.alloc(32,2).toString("base64url"),challenge:createHash("sha256").update(verifier).digest("base64url")};
+function fixture(){
+ const map=new Map<string,unknown>();let tail=Promise.resolve();
+ const io={get:async(k:string)=>structuredClone(map.get(k)),put:async(k:string,v:unknown)=>{map.set(k,structuredClone(v));},delete:async(k:string)=>map.delete(k)};
+ const store={...io,transaction<T>(fn:(tx:typeof io)=>Promise<T>):Promise<T>{
+  const next=tail.then(()=>fn(io));tail=next.then(()=>{},()=>{});return next;
+ }} as unknown as Parameters<typeof issueWebSessionCode>[0];
+ let calls=0;
+ const current={...target,allowed:true,workflow_name:"code-server",github_run_id:123,github_run_attempt:1,expires_at:Date.now()+300_000};
+ const authorize=async()=>{calls++;return current;};
+ const issue=(p:unknown=start)=>issueWebSessionCode(store,authorize,p);
+ const redeem=(p:unknown)=>redeemWebSessionCode(store,authorize,p);
+ return {map,store,current,authorize,issue,redeem,calls:()=>calls};
+}
+test("opaque code is hashed at rest and concurrent redemption succeeds at most once",async()=>{
+ const f=fixture(),result=await f.issue();assert.equal(result.status,200);
+ const code=(result.body as {code:string}).code;
+ assert.match(code,/^[A-Za-z0-9_-]{43}$/);
+ assert.ok(!JSON.stringify([...f.map]).includes(code));
+ const request={...target,state:start.state,code,verifier};
+ const results=await Promise.all([f.redeem(request),f.redeem(request)]);
+ assert.deepEqual(results.map(r=>r.status).sort(),[200,403]);
+ assert.equal(f.map.size,0);
+ const before=f.calls();assert.equal((await f.redeem(request)).status,403);assert.equal(f.calls(),before);
+});
+test("wrong verifier, state, locator, Attempt or unknown code does not call physical authority",async()=>{
+ const f=fixture(),r=await f.issue(),code=(r.body as {code:string}).code;
+ const request={...target,state:start.state,code,verifier};
+ const before=f.calls();
+ for(const change of [{verifier:start.state},{state:verifier},{code:verifier},{session_url:"https://other.trycloudflare.com"},{attempt_id:"223e4567-e89b-42d3-a456-426614174000"}]){
+  assert.equal((await f.redeem({...request,...change})).status,403);
+ }
+ assert.equal(f.calls(),before);
+ assert.equal((await f.redeem(request)).status,200);
+});
+test("expired code, changed physical identity/deadline and cancellation deny",async t=>{
+ let now=Date.now();t.mock.method(Date,"now",()=>now);
+ for(const change of [{allowed:false},{github_run_attempt:2},{expires_at:now+100_000}]){
+  const f=fixture(),r=await f.issue();
+  Object.assign(f.current,change);
+  assert.equal((await f.redeem({...target,state:start.state,code:(r.body as {code:string}).code,verifier})).status,403);
+ }
+ const f=fixture(),r=await f.issue();
+ now+=60_001;
+ assert.equal((await f.redeem({...target,state:start.state,code:(r.body as {code:string}).code,verifier})).status,403);
+ assert.equal((await f.issue()).status,200);
+ assert.equal(Object.keys([...f.map.values()][0] as object).length,1,"expired records pruned on issue");
+});
+test("code issue is bounded and invalid input/authority fail closed",async()=>{
+ const f=fixture();
+ for(const invalid of [{...start,session_url:target.session_url+"/"},{...start,extra:true},{...start,challenge:"short"}])assert.equal((await f.issue(invalid)).status,403);
+ for(let i=0;i<16;i++)assert.equal((await f.issue()).status,200);
+ assert.equal((await f.issue()).status,429);
+ const g=fixture();g.current.allowed=false;assert.equal((await g.issue()).status,403);
+ assert.equal((await issueWebSessionCode(g.store,async()=>{throw Error("unavailable")},start)).status,503);
+});

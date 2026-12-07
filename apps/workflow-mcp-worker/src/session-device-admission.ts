@@ -11,6 +11,7 @@ const MAX_DURATION=300;
 const WORKFLOWS=new Map([
   ['.github/workflows/windows.yml','windows'],
   ['.github/workflows/ubuntu.yml','ubuntu'],
+  ['.github/workflows/code-server.yml','code-server'],
 ]);
 const validMinute=(value:unknown):value is number=>
   typeof value==='number'&&Number.isSafeInteger(value)&&value>=1&&value<=MAX_DURATION;
