@@ -454,7 +454,7 @@ export function verifyWorkflowReleaseConfig(conf) {
  * Additional dependency-specific evidence must be checked before integration
  * into the protected release entry point.
  */
-export function verifyWorkflowTerminalEvidence(run,native,evidence) {
+export function verifyWorkflowTerminalEvidence(run,native,evidence,{codeOnly=false}={}) {
   const require=(condition,reason)=>invariant(condition,
     'Workflow terminal evidence blocked for '+String(run?.id??'unknown')+': '+reason);
   require(run?.id && run.instance_id && run.start_state==='started' &&
@@ -615,6 +615,22 @@ export function verifyWorkflowTerminalEvidence(run,native,evidence) {
     const rejected=result?.status==='failed'&&
       [rejection,'cloudflare_provider_rejected','selected_file_provider_rejected',
         ].filter(Boolean).includes(result.error_code);
+    // A compatible code-only update does not repeat a fenced, completed
+    // native execution. Its external result may remain Unknown. Only these
+    // reviewed synchronous, one-shot contracts currently qualify; this
+    // is not evidence of Provider completion, delivery or rollback.
+    const unknownAction=(step.with?.provider==='bark'&&step.with.action==='bark.send_notification'&&
+      result?.error_code==='bark_outcome_unknown'&&
+      invocation.contract_digest==='937384e390cc9b90af734405569a0ca25fd6f3784aa15c0e7e276067f16f845c')||
+      (step.with?.provider==='litterbox'&&step.with.action==='litterbox.upload_file'&&
+      result?.error_code==='litterbox_outcome_unknown'&&
+      invocation.contract_digest==='1eaee3b7348d26e67808d41e3402941b77186418bd69149e594650430ad2bc3d');
+    const uuid=value=>typeof value==='string'&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(value);
+    const isolatedUnknown=codeOnly===true&&native.status==='complete'&&
+      result?.status==='indeterminate'&&unknownAction&&
+      uuid(invocation.invocation_id)&&uuid(invocation.deployment_id)&&
+      /^[a-f0-9]{64}$/.test(invocation.input_digest)&&positive(invocation.created_at)&&
+      !evidence.cloudflareCancellations.some(c=>c.step_id===invocation.step_id);
     require(step.uses==='action.run'&&step.with?.executor==='cloudflare'&&
       plan.cloudflare_execution_approved===true&&plan.cloudflare_action_approvals?.some(g=>
         g.executor==='cloudflare'&&g.provider===step.with.provider&&g.action===step.with.action&&g.contract_digest===step.with.contract_digest)&&
@@ -622,7 +638,7 @@ export function verifyWorkflowTerminalEvidence(run,native,evidence) {
       typeof invocation.deployment_id==='string'&&invocation.deployment_id.length>0&&
       invocation.binding_generation===0&&/^[a-f0-9]{64}$/.test(invocation.contract_digest)&&
       invocation.contract_digest===step.with.contract_digest&&
-      (result?.status==='succeeded'||rejected)&&sourceMatches(invocation,step),
+      (result?.status==='succeeded'||rejected||isolatedUnknown)&&sourceMatches(invocation,step),
       'invocation '+invocation.step_id+' requires related terminal evidence');
   }
   for(const cancellation of evidence.cloudflareCancellations){
@@ -705,8 +721,8 @@ export function verifyWorkflowTerminalEvidence(run,native,evidence) {
       require(!child.native||(child.native.instance_id===row.instance_id&&child.native.status==='terminated'),
         'child native termination conflicts with D1');
       verifyWorkflowTerminalEvidence({...row,start_state:'started'},
-        child.native??{instance_id:row.instance_id,status:'terminated',observed_at:row.updated_at},child.evidence);
-    }else verifyWorkflowTerminalEvidence(row,child.native,child.evidence);
+        child.native??{instance_id:row.instance_id,status:'terminated',observed_at:row.updated_at},child.evidence,{codeOnly});
+    }else verifyWorkflowTerminalEvidence(row,child.native,child.evidence,{codeOnly});
   }
   for(const cancellation of evidence.childCancellations)
     require(cancellation.parent_run_id===run.id&&evidence.children.some(c=>
@@ -875,8 +891,9 @@ async function verifyTerminalReleaseSchema(query){
 /** D1 half of the release gate. Strict callers additionally prove ingress
  * stopped and native drain; compatible callers retain only exact Ready
  * sessions. This function does not mutate evidence or authorize deployment. */
-export async function verifyWorkflowReleaseInventory(query,{mode,sourceFiles,observe,observeRelated}){
+export async function verifyWorkflowReleaseInventory(query,{mode,sourceFiles,observe,observeRelated,codeOnly=false}){
  invariant(mode==='strict'||mode==='compatible','Unsupported Workflow release operation');
+ invariant(!codeOnly||mode==='compatible','Code-only evidence is incompatible with strict release');
  const migrations=await query('SELECT name FROM d1_migrations ORDER BY name',[]);
  const selection=selectWorkflowSchemaRelease([{success:true,results:migrations}],sourceFiles);
  invariant(selection.source===23&&selection.applied===23,
@@ -905,11 +922,11 @@ export async function verifyWorkflowReleaseInventory(query,{mode,sourceFiles,obs
    }
    for(const child of projected.evidence.children)
      if(child.run.start_state==='started')
-       collect(child,verifyWorkflowTerminalEvidence(child.run,child.native,child.evidence));
+       collect(child,verifyWorkflowTerminalEvidence(child.run,child.native,child.evidence,{codeOnly}));
  };
  for(const id of ids){
    const projected=await readWorkflowTerminalEvidence(query,id,{observe,observeRelated});
-   collect(projected,verifyWorkflowTerminalEvidence(projected.run,projected.native,projected.evidence));
+   collect(projected,verifyWorkflowTerminalEvidence(projected.run,projected.native,projected.evidence,{codeOnly}));
  }
  return {schema,run_count:row.run_count,ready_sessions:row.ready_sessions,ready_instances:readyInstances,
    proofs:Object.fromEntries(proofs)};
@@ -1234,7 +1251,8 @@ export async function workflowReleaseProof(mode,io,env=process.env){
  const selected=selectWorkflowSchemaRelease([{success:true,results:schemaRows}],io.sourceFiles);
  invariant(selected.source===23&&selected.applied===23,
    'Workflow release requires exact v23 schema and complete migration inventory');
- const result=await verifyWorkflowReleaseInventory(io.query,{mode:strict?'strict':'compatible',
+ const codeOnly=!strict&&env.WORKFLOW_CODE_ONLY==='true';
+ const result=await verifyWorkflowReleaseInventory(io.query,{mode:strict?'strict':'compatible',codeOnly,
    sourceFiles:io.sourceFiles,observe:io.observe,observeRelated:io.observeRelated});
  invariant(result.schema===23,'Workflow schema changed during proof');
  if(strict)await io.maintenance(freezing?'maintenance':'frozen');

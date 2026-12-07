@@ -27,6 +27,8 @@
 
 **Spec #1046：** 生产已完成一次性 v23 切换（[Release 45739200216](https://github.com/lirtual/mcp-workers/actions/runs/45739200216)）。所有 Workflow 发布只接受精确 v23 Schema，复用统一终态事实及现有 Ready Session 兼容例外；普通发布只读核对终态证据，不查询已持久证明的历史外部记录，也不执行迁移或回填。旧历史适配器和迁移执行入口已退役；已应用的 SQL 与历史 Git/Issue 回执保留。需要未来 Schema 变更时另行审查迁移及恢复边界。严格维护发布仍须 Owner/main、独立停止入流、严格排空和冻结 gate；验证版本、绑定、健康及未认证拒绝后才可重新开放 gate，再恢复原 Active Workflows。失败时保持入流关闭，按实际状态前向恢复。
 
+**兼容代码发布与历史 Unknown：** 仅现有 `workflow_code_only=true` 且非严格维护时，对已证明原生实例 complete、已持久化一次性调用 fence、不可变 Plan/Grant/调用及关联身份一致、无该调用未决取消的 Bark / Litterbox 同步单次调用 `*_outcome_unknown`，允许本次兼容代码发布。已发生的业务副作用及远端处理终态仍 Unknown，不改历史结果，不生成新的 Provider 终态证明，不重试调用。仅适用于经审查不会改变 Schema、Provider/binding 或历史执行防重放契约的发布；配置发布、严格冻结/解冻、迁移继续要求原终态证据，其他未知调用/冲突仍阻断。新增 Action 或变更执行契约须独立审核，不据此自动放行。所有其他终态、Session、身份、取消、补偿、回调及原生排空检查保留。
+
 **Actions 维护入口：** `actions_gate_freeze=true` 与 `actions_gate_reopen=true` 为互斥独立操作，要求 `deploy_to_production=false`、`actions_ingress_quiesced=true`、Owner/main。冻结只修改现有 gate，严格排空后执行。单独解冻还要求精确审核当前 Provider / Consumer 版本及 v23 终态证明；单独解冻还检查现有 /health 返回的 v23 终态证明支持标识及未认证 MCP 拒绝，避免仅因数据库已迁移而恢复旧 Worker；若新版本未验证，不得用单独解冻替代前向修复。普通兼容发布不自动改变 gate。旧双 Provider 拓扑与历史逐 Run 发布例外不再支持。
 
 

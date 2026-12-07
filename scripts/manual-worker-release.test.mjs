@@ -1359,6 +1359,50 @@ test('#1046 source-bound Bark closure requires exact persisted lineage and compl
  assert.throws(()=>verifyWorkflowTerminalEvidence(run,native,noDispatch),/terminal evidence/);
 });
 
+test('code-only release admits only fenced single-call Unknown results, not strict terminal proof',async()=>{
+ const {verifyWorkflowTerminalEvidence}=await import('./manual-worker-release.mjs');
+ const id='12345678-1234-4123-8123-123456789abc',invocationId='12345678-1234-4123-8123-123456789def';
+ const version='11111111-1111-4111-8111-111111111111';
+ const {cloudflareActionManifest}=await import('../apps/workflow-mcp-worker/src/cloudflare-action-contract.ts');
+ const run={id,instance_id:id,version_id:'v',start_state:'started',outcome:'indeterminate'};
+ const native={instance_id:id,status:'complete',observed_at:1000};
+ for(const [provider,action,error_code] of [['bark','bark.send_notification','bark_outcome_unknown'],
+  ['litterbox','litterbox.upload_file','litterbox_outcome_unknown']]){
+  const digest=(await cloudflareActionManifest(provider)).contract_digest;
+  const grant={executor:'cloudflare',provider,action,contract_digest:digest,deployment_id:version};
+  const planned={id:'send',uses:'action.run',needs:[],with:{...grant,input:{}}};
+  const receipt={run_id:id,step_id:'send',status:'indeterminate',error_code};
+  const inv={run_id:id,step_id:'send',invocation_id:invocationId,source_attempt_id:invocationId,
+   deployment_id:version,contract_digest:digest,input_digest:digest,binding_generation:0,created_at:10};
+  const e={plan:{id:'v',plan:{steps:[planned],cloudflare_execution_approved:true,cloudflare_action_approvals:[grant]}},
+   steps:[receipt],invocations:[inv],attempts:[],sessions:[],callbacks:[],children:[],mcpFences:[],
+   githubCancellations:[],cloudflareCancellations:[],childCancellations:[],gates:[],approvals:[],waits:[]};
+  assert.throws(()=>verifyWorkflowTerminalEvidence(run,native,e),/related terminal evidence/);
+  assert.deepEqual(verifyWorkflowTerminalEvidence(run,native,e,{codeOnly:true}),native);
+  for(const bad of [
+   {...e,plan:{id:'v',plan:{...e.plan.plan,steps:[{...planned,with:{...planned.with,contract_digest:'b'.repeat(64)}}],
+    cloudflare_action_approvals:[{...grant,contract_digest:'b'.repeat(64)}]}},invocations:[{...inv,contract_digest:'b'.repeat(64)}]},
+   {...e,steps:[{...receipt,error_code:'cloudflare_dispatch_unconfirmed'}]},
+   {...e,steps:[{...receipt,status:'running'}]},
+   {...e,invocations:[{...inv,source_attempt_id:'wrong'}]},
+   {...e,invocations:[{...inv,binding_generation:1}]},
+   {...e,invocations:[{...inv,input_digest:'bad'}]},
+   {...e,invocations:[{...inv,invocation_id:'bad',source_attempt_id:'bad'}]},
+   {...e,invocations:[{...inv,deployment_id:'bad'}]},
+   {...e,invocations:[{...inv,created_at:0}]},
+   {...e,plan:{id:'wrong',plan:e.plan.plan}},
+   {...e,plan:{...e.plan,plan:{...e.plan.plan,cloudflare_action_approvals:[]}}},
+   {...e,cloudflareCancellations:[{run_id:id,step_id:'send',created_at:20}]},
+   {...e,sessions:[{run_id:id,step_id:'send',state:'ready'}]},
+   {...e,mcpFences:[{run_id:id,step_id:'send',generation:0}]},
+   {...e,callbacks:[{run_id:id,step_id:'send',attempt_id:'missing',notification_delivered:0}]},
+  ])assert.throws(()=>verifyWorkflowTerminalEvidence(run,native,bad,{codeOnly:true}),/terminal evidence/);
+  assert.throws(()=>verifyWorkflowTerminalEvidence(run,{...native,status:'errored'},e,{codeOnly:true}),/terminal evidence/);
+  assert.throws(()=>verifyWorkflowTerminalEvidence({...run,outcome:'running'},native,e,{codeOnly:true}),/terminal evidence/);
+  assert.throws(()=>verifyWorkflowTerminalEvidence(run,{...native,instance_id:'other'},e,{codeOnly:true}),/terminal evidence/);
+ }
+});
+
 test('#1046 real D1 projection binds immutable Plan and callback to their owning attempt',async()=>{
  const {readWorkflowTerminalEvidence,verifyWorkflowTerminalEvidence}=await import('./manual-worker-release.mjs');
  const db=new DatabaseSync(':memory:');
@@ -1453,6 +1497,22 @@ test('#1046 release inventory selects actual unresolved evidence, not historical
   db.prepare('INSERT INTO d1_migrations VALUES(?)').run(files.at(-1));
   db.exec("DELETE FROM d1_migrations WHERE name='0022_drop_claim_receipts.sql'");
   await assert.rejects(()=>verifyWorkflowReleaseInventory(query,{mode:'compatible',sourceFiles:files}),/inventory|prefix/);
+  db.prepare("INSERT INTO d1_migrations VALUES(?)").run('0022_drop_claim_receipts.sql');
+  const {cloudflareActionManifest}=await import('../apps/workflow-mcp-worker/src/cloudflare-action-contract.ts');
+  const digest=(await cloudflareActionManifest('bark')).contract_digest;
+  const deployment='11111111-1111-4111-8111-111111111111',invocation='22222222-2222-4222-8222-222222222222';
+  const grant={executor:'cloudflare',provider:'bark',action:'bark.send_notification',contract_digest:digest,deployment_id:deployment};
+  db.prepare("UPDATE workflow_versions SET plan=? WHERE id='v'").run(JSON.stringify({steps:[{id:'session',uses:'action.run',needs:[],with:grant}],cloudflare_execution_approved:true,cloudflare_action_approvals:[grant]}));
+  db.prepare("INSERT INTO cloudflare_action_invocations(run_id,step_id,invocation_id,source_attempt_id,input_digest,binding_generation,contract_digest,deployment_id,created_at) VALUES(?,'session',?,?,?,0,?,?,1)").run(fact.instance_id,invocation,invocation,digest,digest,deployment);
+  db.prepare("UPDATE run_steps SET error_code='bark_outcome_unknown' WHERE run_id=?").run(fact.instance_id);
+  db.prepare("UPDATE runs SET execution_terminal_proof=? WHERE id=?").run(JSON.stringify(fact),fact.instance_id);
+  const {workflowReleaseProof}=await import('./manual-worker-release.mjs');
+  const io={query,sourceFiles:files,maintenance:async()=>{},nativeDrain:async ids=>assert.deepEqual(ids,[])};
+  await assert.rejects(()=>workflowReleaseProof('workflow-check',io,{}),/related terminal evidence/);
+  assert.deepEqual((await workflowReleaseProof('workflow-check',io,{WORKFLOW_CODE_ONLY:'true'})).proofs[fact.instance_id],fact);
+  await assert.rejects(()=>workflowReleaseProof('workflow-check',io,{WORKFLOW_CODE_ONLY:'true',ACTIONS_INGRESS_QUIESCED:'true'}),/related terminal evidence/);
+  assert.equal(db.prepare("SELECT error_code FROM run_steps WHERE run_id=?").get(fact.instance_id).error_code,'bark_outcome_unknown');
+
  }finally{db.close();}
 });
 
