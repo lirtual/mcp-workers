@@ -354,34 +354,58 @@ test("SSH release requires EdgeSSH D1, own DO and scoped key", () => {
   assert.throws(() => verifyBindings(worker, settings, secrets.slice(0, 1)), /Secret missing/);
 });
 
-test("Workflow ordinary release verifies inherited configuration before activation",async()=>{
- const {configurationDigest,verifyWorkflowCandidate}=await import('./manual-worker-release.mjs');
+test("Workflow ordinary release pins active configuration and verifies before activation",async()=>{
+ const {configurationDigest,verifyWorkflowCandidate,pinnedWorkflowVersionBody}=await import('./manual-worker-release.mjs');
  const workflow=readFileSync(new URL("../.github/workflows/release.yml",import.meta.url),"utf8");
  assert.doesNotMatch(workflow,/workflow_code_only|WORKFLOW_CODE_ONLY|ACTIONS_INGRESS_QUIESCED|UPDATE cloudflare_action_gate/);
  const publish=workflow.slice(workflow.indexOf('      - name: Publish exactly selected Worker'));
  const ordinary=publish.slice(0,publish.indexOf('          else\n'));
- assert.ok(ordinary.includes('versions upload --keep-vars --tag "$GITHUB_SHA"'));
- assert.ok(ordinary.indexOf('workflow-check workflow-mcp-worker')<ordinary.indexOf('candidate-check workflow-mcp-worker'));
- assert.ok(ordinary.indexOf('candidate-check workflow-mcp-worker')<ordinary.indexOf('versions deploy "$deployed_version@100%" --yes'));
- assert.doesNotMatch(ordinary,/--secrets-file|--var |portal_pins|wrangler deploy /);
- const version={id:'candidate',annotations:{"workers/tag":"approved-sha"},resources:{
-  bindings:[{name:'CONFIG',type:'plain_text',text:'active-value'},{name:'KEY',type:'secret_text'},
-   {name:'DB',type:'d1',id:'db'},{name:'ACTIONS',type:'service',service:'actions',entrypoint:'Entrypoint'},
-   {name:'WORKFLOW',type:'workflow',workflow_name:'orchestrator',class_name:'Runner'}],
-  script_runtime:{compatibility_date:'2026-09-10',compatibility_flags:[]}}};
+ assert.ok(ordinary.includes('versions upload --dry-run --outdir "$bundle"'));
+ assert.ok(ordinary.indexOf('candidate-upload workflow-mcp-worker')<ordinary.lastIndexOf('workflow-check workflow-mcp-worker'));
+ assert.ok(ordinary.lastIndexOf('workflow-check workflow-mcp-worker')<ordinary.indexOf('candidate-activate workflow-mcp-worker'));
+ assert.doesNotMatch(ordinary,/--secrets-file|--var |portal_pins|wrangler (?:versions )?deploy |--keep-vars/);
+ const activeId='2b22ecb6-d67a-4ff2-83c6-828d92017ccf', candidateId='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',sha='a'.repeat(40);
+ const version={id:activeId,annotations:{},env:{},bindings:[
+  {name:'CONFIG',type:'plain_text',text:'active-value'},{name:'KEY',type:'secret_text'},
+  {name:'DB',type:'d1',database_id:'db'},{name:'ACTIONS',type:'service',service:'actions',entrypoint:'Entrypoint'},
+  {name:'WORKFLOW',type:'workflow',workflow_name:'orchestrator',class_name:'Runner'}],
+  compatibility_date:'2026-09-10',compatibility_flags:[],usage_model:'standard',
+  limits:{cpu_ms:50},placement:{mode:'smart'},cache_options:{enabled:false}};
+ const body=pinnedWorkflowVersionBody(version,[{name:'index.js',content_type:'application/javascript+module',content_base64:'YQ=='}],sha);
+ assert.deepEqual(body.bindings.find(b=>b.name==='KEY'),{name:'KEY',type:'inherit',version_id:activeId});
+ assert.equal(body.bindings.find(b=>b.name==='CONFIG').text,'active-value');
+ assert.equal(body.usage_model,'standard');assert.deepEqual(body.limits,version.limits);
+ assert.deepEqual(body.placement,version.placement);assert.deepEqual(body.cache_options,version.cache_options);
+ assert.ok(!('env' in body)&&!('id' in body)&&!('keep_bindings' in body));
  const previous={workflowConfigDigest:configurationDigest(version)};
- assert.equal(verifyWorkflowCandidate(previous,version,'candidate','approved-sha'),true);
+ const candidate={...version,id:candidateId,annotations:{'workers/tag':sha}};
+ assert.equal(verifyWorkflowCandidate(previous,candidate,candidateId,sha),true);
  for(const mutate of [
-  v=>v.resources.bindings[0].text='changed',
-  v=>v.resources.bindings.splice(1,1),
-  v=>v.resources.bindings[2].id='other-db',
-  v=>v.resources.bindings[3].entrypoint='Other',
-  v=>v.resources.script_runtime.compatibility_flags.push('nodejs_compat'),
-  v=>v.annotations['workers/tag']='unreviewed',
+  v=>v.bindings[0].text='changed', v=>v.bindings.splice(1,1),
+  v=>v.bindings[2].database_id='other-db', v=>v.bindings[3].entrypoint='Other',
+  v=>v.compatibility_flags.push('nodejs_compat'),v=>v.usage_model='bundled',
+  v=>v.limits.cpu_ms=100,v=>v.placement={hostname:'example.com'},
+  v=>v.cache_options.enabled=true,v=>v.annotations['workers/tag']='unreviewed',
   v=>v.id='different'
  ]){
-  const changed=structuredClone(version);mutate(changed);
-  assert.throws(()=>verifyWorkflowCandidate(previous,changed,'candidate','approved-sha'),/candidate/);
+  const changed=structuredClone(candidate);mutate(changed);
+  assert.throws(()=>verifyWorkflowCandidate(previous,changed,candidateId,sha),/candidate/);
+ }
+ assert.throws(()=>configurationDigest({...version,migrations:[{}]}),/unsupported resource configuration/);
+});
+test("Workflow ordinary release refuses any unmaintained source declaration change",async()=>{
+ const {verifyWorkflowUnchangedDeclaration,workflowDeployedSource}=await import('./manual-worker-release.mjs');
+ const raw=readFileSync(new URL('../apps/workflow-mcp-worker/wrangler.jsonc',import.meta.url),'utf8');
+ const config=readConfiguration('workflow-mcp-worker',raw);
+ const legacy={id:'2b22ecb6-d67a-4ff2-83c6-828d92017ccf',annotations:{}};
+ const sha='b'.repeat(40),tagged={id:'candidate',annotations:{'workers/tag':sha}};
+ assert.equal(workflowDeployedSource(legacy),'ff4504dbe2fc34f2068167ea498f1536ee988565');
+ assert.throws(()=>workflowDeployedSource({id:'unknown'}),/provenance unavailable/);
+ assert.equal(verifyWorkflowUnchangedDeclaration(config,tagged,observed=>{assert.equal(observed,sha);return raw;}),true);
+ for(const mutate of [c=>c.limits={cpu_ms:50},c=>c.triggers.crons=['*/5 * * * *'],
+   c=>c.kv_namespaces=[{binding:'KV',id:'other'}],c=>c.compatibility_date='2026-12-01']){
+   const changed=structuredClone(config);mutate(changed);
+   assert.throws(()=>verifyWorkflowUnchangedDeclaration(changed,tagged,()=>raw),/declaration changed/);
  }
 });
 
@@ -792,7 +816,7 @@ test("worker release documentation stays aligned with the selected-Worker contra
     }
   }
   const actions = readFileSync(new URL("../apps/github-actions-mcp-worker/README.md", import.meta.url), "utf8");
-  assert.match(actions, /"worker":"github-actions-mcp-worker","deploy_to_production":"true"/);
+  assert.match(actions, /"worker":"github-actions-mcp-worker","expected_release_sha":"<reviewed-main-sha>","deploy_to_production":"true"/);
   assert.doesNotMatch(actions, /"worker":"remote-control-mcp-worker"/);
   const imaConfig = JSON.parse(readFileSync(new URL("../apps/ima-mcp-worker/wrangler.jsonc", import.meta.url), "utf8"));
   assert.ok(!imaConfig.secrets.required.includes("IMA_CLIENT_ID"));

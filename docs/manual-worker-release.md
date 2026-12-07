@@ -16,7 +16,7 @@
 
 ## 手动入口
 
-- `CI`：Push / PR 自动检查，不接受手动发布参数；`Release Worker`：选择 Worker 并明确勾选 `deploy_to_production`，在 `main` 上复用 CI 检查后发布。
+- `CI`：Push / PR 自动检查，不接受手动发布参数；`Release Worker`：选择 Worker、填写审核过的完整 `expected_release_sha` 并明确勾选 `deploy_to_production`，在 `main` 上复用 CI 检查后发布。
 - `Workflow Acceptance`：手动选择唯一的 `test_type`。`portal-readonly` 仅执行正式 Portal MCP 认证、`tools/list` 和只读 `workflow_list`，不读取 IMA 笔记及其他业务数据；使用规范 Variable `WORKFLOW_MCP_PORTAL_CLIENT_ID` 和规范 GitHub Secret `WORKFLOW_MCP_PORTAL_CLIENT_SECRET` 作为客户端输入（不修改 Settings、不可当作解密 E2E）；`production-*` 会创建并清理随机测试记录，其中 GitHub 类型还会触发真实 GitHub Job；`github-action-result-cloud` 使用隔离 D1；`portal-register` **会修改正式 Portal 配置**，与 Worker 部署相互独立，必须额外勾选 `confirm_portal_write`；普通验收保持此选项关闭。
 
 ## Workflow 当前生产资源
@@ -27,13 +27,13 @@
 
 发布前保留 Owner/main/SHA/CI、现行 v23 Schema 与当前执行安全检查。普通路径只选择仍存在物理执行或回调风险的 Run/Attempt/Session，使用既有不可变 Plan 身份校验，并核对原生执行状态；已结束历史业务 Unknown 不再单独阻断。保留 #1046 历史证据及严格维护校验，不重新定义历史结果。
 
-使用 Wrangler `versions upload --keep-vars` 上传未激活候选，核对确切源码 SHA 标识、候选 Version、现行配置摘要及当前执行风险，再激活指定版本至 100%。配置读回包含普通变量值、Secret 名称与类型及资源身份；Secret 原值不可回读，不得将名称一致当作密钥值验证。发现配置漂移或升级不兼容时停止，不自动修复生产配置。
+Wrangler 仅用 `versions upload --dry-run --outdir` 构建模块；Cloudflare 原生 Worker Version API 从实际活跃 Version 复制运行配置并通过 `inherit.version_id` 继承 Secret，上传未激活候选。校验候选 Version、配置、源码 SHA 及当前执行风险，再通过 Deployment API 激活指定版本至 100%，不更新 Script Settings、Cron 或路由。普通发布必须与活跃版本对应的完整 Wrangler 声明一致；首次过渡使用发布记录 47055675020 已核实的旧版本来源，其后使用 Version 的源码 SHA 标记。声明变更必须独立维护并建立新的准确源码来源，不能静默忽略；来源未知时拒绝。Secret 原值不可回读，不得将名称一致当作密钥值验证。发现漂移或升级不兼容时停止，不自动修复生产配置。
 
 **独立维护入口：** Workflow Maintenance 的 `operation=freeze/reopen` 互斥，必须独立授权、Owner/main、`actions_ingress_quiesced=true`，沿用同一发布锁、现有严格排空与 gate 读回检查。解冻需要审核准确 Provider / Consumer 版本、健康与未认证拒绝。维护入口不上传或激活 Worker。普通发布不改变 gate。已应用 SQL 和历史回执保留；不恢复旧专用迁移入口。
 
 ## 发布后核对
 
-- Wrangler 返回的确切 Version ID 与 Cloudflare 100% 活跃 Version ID 必须一致；更新时还需验证是新部署。
+- 发布返回的确切 Version ID 与 Cloudflare 100% 活跃 Version ID 必须一致；更新时还需验证是新部署。
 - 验证该 Worker 必需的 Secret 名称、Durable Objects、限流、Service Binding、观测配置及源码兼容标识。不打印原始 Wrangler 失败日志或敏感内容。
 - 对 IMA、Raindrop 等已有健康检查接口复核响应；未经授权请求必须被拒绝（HTTP 401/403），然后再由用户在原 MCP Portal 完成受认证的 `initialize`、`tools/list` 和安全只读操作。
 - 发布失败不得自动重置 Durable Objects、重放不确定的远程操作、批量发布其他 Worker 或修改原 `edgessh`。
@@ -50,7 +50,7 @@ The protected release uses Repository-scoped canonical Variables and Secrets; no
 
 ## Database Spec #760
 
-Database now uses the [flat URI/Secret configuration and cutover contract](../apps/database-mcp-worker/README.md). Setup, D1/encryption checks and Hyperdrive lifecycle dispatch inputs/jobs are retired. Only `database_expected_release_sha` remains as a Database-specific release input. The documented production cutover and Version 46 legacy Secret cleanup are complete; future production releases still require separate authorization, fresh Unknown-operation/recovery inspection and independent runtime readback. A source merge alone does not publish. Old D1, keys, Secrets, Hyperdrive resources and rollback versions are preserved until separately approved cleanup.
+Database now uses the [flat URI/Secret configuration and cutover contract](../apps/database-mcp-worker/README.md). Setup, D1/encryption checks and Hyperdrive lifecycle dispatch inputs/jobs are retired. The common required `expected_release_sha` retains the exact Owner-reviewed SHA check for Database and all other Workers. The documented production cutover and Version 46 legacy Secret cleanup are complete; future production releases still require separate authorization, fresh Unknown-operation/recovery inspection and independent runtime readback. A source merge alone does not publish. Old D1, keys, Secrets, Hyperdrive resources and rollback versions are preserved until separately approved cleanup.
 
 ### #733 / #774 已完成的一次性清理
 

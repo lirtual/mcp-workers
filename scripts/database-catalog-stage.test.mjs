@@ -48,7 +48,7 @@ test('retired lifecycle jobs, inputs and runtime binding requirements stay absen
   const source=readFileSync('.github/workflows/release.yml','utf8');
   assert.doesNotMatch(source,/database_hyperdrive_|database-hyperdrive-|database-d1-/);
   assert.doesNotMatch(source,/\{"DATABASE_ENCRYPTION_KEY":null,"DATABASE_GITHUB_ACTIONS_TOKEN":null,"DATABASE_KEY_ID":null\}/);
-  assert.match(source,/DATABASE_EXPECTED_RELEASE_SHA/);
+  assert.match(source,/EXPECTED_RELEASE_SHA/);
 });
 
 test('reusable CI retains its independent fail-closed application/database release gate',()=>{

@@ -151,7 +151,7 @@ requirements. Do not add a compatibility flag or a new test environment.
 
 1. Use only the existing GitHub Actions **Release Worker** workflow on reviewed
    current `main`, selecting `database-mcp-worker`, explicitly approving
-   `deploy_to_production`, and setting `database_expected_release_sha` to that exact
+   `deploy_to_production`, and setting the then-current `database_expected_release_sha` (now `expected_release_sha`) to that exact
    reviewed SHA. A later main advance blocks publication. Do not introduce another deployment system.
 2. The normal release enforces application/database integration CI, approved
    exact source and Owner Access, the required Secrets and D1 binding, a

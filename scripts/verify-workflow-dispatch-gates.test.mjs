@@ -123,7 +123,7 @@ test('release documentation contracts reject wrong Worker and Secret/Variable dr
   const docs = {
     imaContext: '`IMA_CLIENT_ID` 是 GitHub Repository Variable；`IMA_API_KEY` 是 GitHub Repository Secret。',
     raindropReadme: 'Production uses Release Worker.',
-    githubActionsReadme: 'inputs={"worker":"github-actions-mcp-worker","deploy_to_production":"true"}',
+    githubActionsReadme: 'inputs={"worker":"github-actions-mcp-worker","expected_release_sha":"<reviewed-main-sha>","deploy_to_production":"true"}',
   };
   assert.doesNotThrow(() => verifyDocumentationContracts(docs));
   assert.throws(() => verifyDocumentationContracts({

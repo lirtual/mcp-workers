@@ -56,7 +56,7 @@ Use [ingress policy](./ingress-policy.md) rather than deriving `workers.dev` for
 ## Deployment verification
 
 1. Verify selected GitHub Repository Secrets/Variables, current migration stage, and actual release gates. Do not use Cloudflare Builds or unreviewed direct Wrangler deploys for routine production publishing.
-2. Manually dispatch **Release Worker** from current `main` with exactly one Worker selected and `deploy_to_production` explicitly approved.
+2. Manually dispatch **Release Worker** from current `main` with exactly one Worker selected, the exact Owner-reviewed `expected_release_sha`, and `deploy_to_production` explicitly approved.
 3. Confirm exact Cloudflare active Version ID and required Secret/Variable/DO/D1/Service Bindings and custom-domain settings where applicable.
 4. Verify public health where implemented and reject anonymous `/mcp` requests. A 401/403 alone does not prove end-to-end authenticated access.
 5. Verify actual One-MCP server address, reusable Access policy IDs/order, authenticated discovery and a safe read-only call.

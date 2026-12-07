@@ -122,6 +122,8 @@ assert.match(ci, /run: node scripts\/verify-workflow-dispatch-gates\.mjs/);
 assert.match(release, /  workflow_dispatch:/);
 assert.match(release, /      worker:/);
 assert.match(release, /      deploy_to_production:/);
+assert.match(release, /      expected_release_sha:\n        description:[^\n]+\n        required: true\n        type: string/);
+assert.doesNotMatch(release,/database_expected_release_sha/);
 assert.match(release, /        default: false/);
 assert.match(release, /uses: \.\/\.github\/workflows\/ci\.yml/);
 assert.ok(release.includes('worker: ' + dollar + '{{ inputs.worker }}'));
@@ -154,8 +156,8 @@ assert.doesNotMatch(maintenance,/wrangler (?:versions )?deploy|wrangler d1 migra
 assert.ok(prepare.content.includes('manual-worker-release.mjs workflow-freeze-check'));
 assert.doesNotMatch(release,/workflow_code_only|actions_gate_(?:freeze|reopen)|actions_ingress_quiesced|UPDATE cloudflare_action_gate/);
 assert.ok(deploy.gate.includes("github.actor == 'lirtual'"), 'Production release Owner gate missing');
-assert.ok(deploy.content.includes('[[ "$GITHUB_SHA" == "$DATABASE_EXPECTED_RELEASE_SHA" ]]'),
-  'Database release expected SHA gate missing');
+assert.ok(deploy.content.includes('[[ "$GITHUB_SHA" == "$EXPECTED_RELEASE_SHA" ]]'),
+  'Owner-reviewed release expected SHA gate missing');
 verifyReleaseWorkers(release, RELEASE_WORKERS);
 assert.doesNotMatch(release, /^    environment:/gm, 'Release jobs must not bind a GitHub Environment');
 assert.ok(deploy.content.includes('group: worker-release-' + dollar + '{{ inputs.worker }}'), 'Release lock missing');
@@ -235,7 +237,7 @@ export function verifyDocumentationContracts({ imaContext, raindropReadme, githu
   assert.doesNotMatch(imaContext, /单用户 Worker Secrets/, 'IMA Client ID must not be documented as a Secret');
   assert.match(raindropReadme, /Release Worker/, 'Raindrop must use the selected-Worker release');
   assert.doesNotMatch(raindropReadme, /wrangler\s+secret\s+put/, 'Raindrop must not recommend direct production secret writes');
-  assert.match(githubActionsReadme, /inputs=\{"worker":"github-actions-mcp-worker","deploy_to_production":"true"\}/,
+  assert.match(githubActionsReadme, /inputs=\{"worker":"github-actions-mcp-worker","expected_release_sha":"<reviewed-main-sha>","deploy_to_production":"true"\}/,
     'GitHub Actions MCP example must select its own Worker');
 }
 
