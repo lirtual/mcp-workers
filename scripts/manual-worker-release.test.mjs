@@ -361,6 +361,8 @@ test("Workflow ordinary release pins active configuration and verifies before ac
  const publish=workflow.slice(workflow.indexOf('      - name: Publish exactly selected Worker'));
  const ordinary=publish.slice(0,publish.indexOf('          else\n'));
  assert.ok(ordinary.includes('versions upload --dry-run --outdir "$bundle"'));
+ const apiSource=readFileSync(new URL('./manual-worker-release.mjs',import.meta.url),'utf8');
+ assert.match(apiSource,/\+id\+'\/versions\?deploy=false'/,'native candidate upload must explicitly remain inactive');
  assert.ok(ordinary.indexOf('candidate-upload workflow-mcp-worker')<ordinary.lastIndexOf('workflow-check workflow-mcp-worker'));
  assert.ok(ordinary.lastIndexOf('workflow-check workflow-mcp-worker')<ordinary.indexOf('candidate-activate workflow-mcp-worker'));
  assert.doesNotMatch(ordinary,/--secrets-file|--var |portal_pins|wrangler (?:versions )?deploy |--keep-vars/);

@@ -1460,7 +1460,7 @@ async function main() {
         name,content_type:name.endsWith('.map')?'application/source-map':'application/javascript+module',
         content_base64:(await readFile(join(dir,name))).toString('base64')
       })));
-      const created=await workflowVersionAPI(account,token,'workers/'+id+'/versions',
+      const created=await workflowVersionAPI(account,token,'workers/'+id+'/versions?deploy=false',
         pinnedWorkflowVersionBody(version,modules,sourceSha));
       invariant(/^[a-f0-9-]{36}$/i.test(created?.id??'')&&created.id!==previous.version_id,
         'Workflow candidate upload outcome Unknown');
