@@ -1217,10 +1217,10 @@ async function workflowVersionAPI(account,token,path,body){
   return doc.result;
 }
 async function workflowWorkerId(account,token){
-  const list=await workflowVersionAPI(account,token,'workers?name=workflow-mcp-worker');
-  const matches=Array.isArray(list)?list.filter(w=>w.name==='workflow-mcp-worker'):[];
-  invariant(matches.length===1&&/^[a-f0-9]{32}$/i.test(matches[0].id),'Workflow native Worker identity unavailable');
-  return matches[0].id;
+  const worker=await workflowVersionAPI(account,token,'workers/workflow-mcp-worker');
+  invariant(worker.name==='workflow-mcp-worker'&&/^[a-f0-9]{32}$/i.test(worker.id),
+    'Workflow native Worker identity unavailable');
+  return worker.id;
 }
 async function readNativeVersion(account,token,id,versionId){
   const v=await workflowVersionAPI(account,token,'workers/'+id+'/versions/'+versionId);
