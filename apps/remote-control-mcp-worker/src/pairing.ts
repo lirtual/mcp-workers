@@ -307,7 +307,7 @@ export class OwnerCoordinator {
   }>();
   private readonly secureInput: SecureInputCoordinator;
 
-  private async readFile(request: Request, isOperation = false): Promise<Response> {
+  private async readFile(request: Request, isOperation = false, internalGui = false): Promise<Response> {
     let body: unknown;
     try { body = await limitedJson(request, protocolLimits.messageBytes); }
     catch { return Response.json({ error: "bad_request" }, { status: 400 }); }
@@ -342,7 +342,7 @@ export class OwnerCoordinator {
         Boolean(mutationParsers[arg.tool]?.({ ...(arg.arguments as object), operation_id: operationId }))));
     if ((isOperation ? Object.keys(arg).length !== 4 : Object.keys(arg).length !== 3) ||
         typeof arg.tool !== "string" ||
-        (isOperation ? !validOperation : (!Object.hasOwn(parsers, arg.tool) || !parsers[arg.tool]?.(arg.arguments))) ||
+        (isOperation ? !validOperation : (!(internalGui && arg.tool === "web_session_gui_status" && JSON.stringify(arg.arguments) === "{}") && (!Object.hasOwn(parsers, arg.tool) || !parsers[arg.tool]?.(arg.arguments)))) ||
         typeof deviceId !== "string" || !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(deviceId)) {
       return Response.json({ error: "bad_request" }, { status: 400 });
     }
@@ -351,7 +351,7 @@ export class OwnerCoordinator {
       this.state.storage.get<DeviceRecord>("device:" + deviceId),
       this.state.storage.get<string>("session:epoch:" + deviceId),
     ]);
-    if (!await grantCurrent(device, this.sessionCheck) || !epoch) {
+    if (!(internalGui ? deviceIsAuthorized(device) && device.grant_type === "session" && device.session_workflow_name === "ubuntu" && device.device_info?.web_session_gui === true : await grantCurrent(device, this.sessionCheck)) || !epoch) {
       return Response.json({ error: "offline" }, { status: 503 });
     }
     let active: WebSocket | undefined;
@@ -364,6 +364,11 @@ export class OwnerCoordinator {
       } catch { /* Ignore malformed detached sessions. */ }
     }
     if (!active) return Response.json({ error: "offline" }, { status: 503 });
+    if (internalGui) {
+      const metadata = active.deserializeAttachment() as {device_info_reported?:boolean;connected_at?:number};
+      if (metadata.device_info_reported !== true || metadata.connected_at !== device?.last_connected_at)
+        return Response.json({error:"unsupported_agent"}, {status:503});
+    }
     if (["mcp_start","mcp_call","mcp_result"].includes(arg.tool)) {
       const metadata = active.deserializeAttachment() as { device_info_reported?: boolean; connected_at?: number };
       const protocol = device?.device_info?.builtin_mcp_protocol;
@@ -420,6 +425,48 @@ export class OwnerCoordinator {
           : { error: "offline" }, { status: 503 }));
       }
     });
+  }
+
+  /** Query the currently authenticated Agent executor, not a persisted URL or
+   * an arbitrary browser-provided redirect. No public read tool is added. */
+  private async authorizeWebTarget(target:{attempt_id:string;session_url:string},binding:WorkflowSessionAuthorization):Promise<unknown> {
+    if (!binding.authorizeUbuntuBrowserParent) return binding.authorizeWebSession?.(target);
+    const rows=await this.state.storage.list<DeviceRecord>({prefix:"device:",limit:65});
+    if(rows.size>=65)return {allowed:false};
+    const candidates=[...rows.values()].filter(d=>deviceIsAuthorized(d)&&d.grant_type==="session"&&
+      d.session_workflow_name==="ubuntu"&&d.session_attempt_id===target.attempt_id&&d.device_info?.web_session_gui===true);
+    if(candidates.length===0)return binding.authorizeWebSession?.(target);
+    if(candidates.length!==1)return {allowed:false};
+    const device=candidates[0];
+    if(!device)return {allowed:false};
+    const key="device:"+device.device_id,epochKey="session:epoch:"+device.device_id;
+    const epoch=await this.state.storage.get<string>(epochKey);
+    if(!epoch)return {allowed:false};
+    const parent=await binding.authorizeUbuntuBrowserParent({attempt_id:target.attempt_id});
+    const matches=(d:DeviceRecord|undefined)=> {
+      if(!parent||typeof parent!=="object"||!deviceIsAuthorized(d)||d.grant_type!=="session"||
+        d.session_workflow_name!=="ubuntu"||d.device_info?.web_session_gui!==true||d.public_key!==device.public_key)return false;
+      const a=parent as Record<string,unknown>;
+      return a.allowed===true&&a.workflow_name==="ubuntu"&&a.attempt_id===d.session_attempt_id&&
+        a.github_run_id===d.session_run_id&&a.github_run_attempt===d.session_run_attempt&&
+        a.expires_at===d.expires_at&&d.session_attempt_id===target.attempt_id;
+    };
+    if(!matches(device))return {allowed:false};
+    // This private read uses the exact fixed parent already checked above.
+    const reply=await this.readFile(new Request("https://device.internal/read",{method:"POST",body:JSON.stringify({
+      device_id:device.device_id,tool:"web_session_gui_status",arguments:{}
+    })}),false,true);
+    if(!reply.ok)return {allowed:false};
+    const response=await reply.json() as {text?:unknown};
+    if(typeof response.text!=="string"||response.text.length>256)return {allowed:false};
+    const gui=JSON.parse(response.text) as {session_url?:unknown;gui_generation?:unknown}|null;
+    if(!gui||gui.session_url!==target.session_url||typeof gui.gui_generation!=="string"||
+      !/^[a-f0-9]{32}$/.test(gui.gui_generation))return {allowed:false};
+    const [current,currentEpoch]=await Promise.all([this.state.storage.get<DeviceRecord>(key),this.state.storage.get<string>(epochKey)]);
+    if(currentEpoch!==epoch||!matches(current)||!this.state.getWebSockets(key).some(socket=>{
+      try{const a=socket.deserializeAttachment() as {device_id?:unknown;epoch?:unknown;connected_at?:unknown;device_info_reported?:unknown};return socket.readyState===1&&a?.device_id===device.device_id&&a.epoch===epoch&&a.device_info_reported===true&&a.connected_at===current?.last_connected_at;}catch{return false;}
+    }))return {allowed:false};
+    return {...parent as object,session_url:target.session_url,gui_generation:gui.gui_generation};
   }
 
   private async handleReadResult(socket: WebSocket, message: string): Promise<boolean> {
@@ -718,7 +765,7 @@ export class OwnerCoordinator {
       if(!binding?.authorizeWebSession)return Response.json({error:"authorization_unavailable"},{status:503});
       try {
         const input=await limitedJson(request,MAX_BOOTSTRAP_BODY);
-        const authorize=(target:{attempt_id:string;session_url:string})=>binding.authorizeWebSession!(target);
+        const authorize=(target:{attempt_id:string;session_url:string})=>this.authorizeWebTarget(target,binding);
         const result=await (path.endsWith("/issue")?issueWebSessionCode:redeemWebSessionCode)(this.state.storage,authorize,input);
         return Response.json(result.body,{status:result.status,headers:{"cache-control":"no-store"}});
       } catch { return Response.json({error:"authorization_denied"},{status:403}); }

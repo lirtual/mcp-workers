@@ -125,3 +125,75 @@ test('actual owner DO checks live Workflow before new read/mutation and device d
   assert.equal(sent.length,oldFrames,'cancelled Session sends no additional frames');
   assert.ok(admissions>=6,'every new admission reads Workflow independently');
 });
+
+test('Ubuntu web admission reads the current signed GUI only, and rejects stale generations and public reads',async()=>{
+  const connected_at=Date.now(),epoch='gui-epoch',key='device:'+device.device_id;
+  const current:DeviceRecord={...device,last_connected_at:connected_at,device_info:{
+    hostname:'fixture',os:'linux',os_version:'fixture',arch:'x64',environment:'native',
+    wire_protocol:'bounded',builtin_mcp_protocol:'curated-managed',web_session_gui:true}};
+  const rows=new Map<string,unknown>([[key,current],['session:epoch:'+device.device_id,epoch]]);
+  let generation='a'.repeat(32),url='https://gui.trycloudflare.com',ready=true,admitted=true,reads=0,replaceEpoch=false;
+  let owner!:OwnerCoordinator;
+  const socket={
+    readyState:WebSocket.OPEN,
+    deserializeAttachment:()=>({device_id:device.device_id,epoch,connected_at,device_info_reported:true,wire_protocol:'bounded'}),
+    send(raw:string){
+      const frame=JSON.parse(raw);
+      assert.equal(frame.tool,'web_session_gui_status');
+      reads++;
+      queueMicrotask(()=>{
+        if(replaceEpoch)rows.set('session:epoch:'+device.device_id,'new-epoch');
+        void owner.webSocketMessage(socket as unknown as WebSocket,JSON.stringify({
+          kind:'read_result',request_id:frame.request_id,status:ready?'completed':'failed',
+          ...(ready?{text:JSON.stringify({session_url:url,gui_generation:generation})}:{})}));
+      });
+    },close(){},
+  };
+  const storage={
+    get:async(key:string)=>rows.get(key),
+    put:async(key:string,value:unknown)=>{rows.set(key,value);},
+    delete:async(key:string)=>rows.delete(key),
+    list:async({prefix,limit}:{prefix:string;limit:number})=>new Map([...rows].filter(([k])=>k.startsWith(prefix)).slice(0,limit)),
+    transaction:async<T>(fn:(tx:Pick<DurableObjectStorage,"get"|"put"|"delete"|"list">)=>Promise<T>):Promise<T>=>fn(storage as unknown as DurableObjectStorage),
+  };
+  const state={storage,getWebSockets:(tag:string)=>tag===key?[socket]:[]} as unknown as DurableObjectState;
+  owner=new OwnerCoordinator(state,{WORKFLOW_SESSION_AUTHORIZATION:{
+    authorizeSessionAttempt:async()=>decision,
+    authorizeWebSession:async()=>({allowed:false}),
+    authorizeUbuntuBrowserParent:async()=>admitted?decision:{allowed:false},
+  }});
+  const send=(path:string,payload:unknown)=>owner.fetch(new Request('https://device.internal/'+path,{method:'POST',body:JSON.stringify(payload)}));
+  const verifier=Buffer.alloc(32,1).toString('base64url');
+  const challenge=Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier))).toString('base64url');
+  const target={attempt_id:device.session_attempt_id,session_url:url,state:Buffer.alloc(32,2).toString('base64url')};
+  const start={...target,challenge};
+  assert.equal((await send('read',{device_id:device.device_id,tool:'web_session_gui_status',arguments:{}})).status,400);
+  assert.equal(reads,0);
+  admitted=false;
+  assert.equal((await send('web-session/issue',start)).status,403);
+  assert.equal(reads,0);
+  admitted=true;
+  const issue=await send('web-session/issue',start);
+  assert.equal(issue.status,200);
+  const {code}=await issue.json() as {code:string};
+  generation='b'.repeat(32);
+  assert.equal((await send('web-session/redeem',{...target,code,verifier})).status,403);
+  const fresh=await send('web-session/issue',start);
+  assert.equal(fresh.status,200);
+  const freshCode=(await fresh.json() as {code:string}).code;
+  assert.equal((await send('web-session/redeem',{...target,code:freshCode,verifier})).status,200);
+  ready=false;
+  assert.equal((await send('web-session/issue',start)).status,403);
+  ready=true;
+  url='https://other.trycloudflare.com';
+  assert.equal((await send('web-session/issue',start)).status,403);
+  url=target.session_url;
+  replaceEpoch=true;
+  assert.equal((await send('web-session/issue',start)).status,403);
+  replaceEpoch=false;
+  rows.set('session:epoch:'+device.device_id,epoch);
+  rows.set(key,{...current,device_info:{...current.device_info,web_session_gui:undefined}});
+  const before=reads;
+  assert.equal((await send('web-session/issue',start)).status,403);
+  assert.equal(reads,before,'old Agent must not receive an unsupported frame');
+});

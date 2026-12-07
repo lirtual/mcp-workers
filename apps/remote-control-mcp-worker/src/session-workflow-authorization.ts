@@ -4,6 +4,7 @@ import type { DeviceRecord, SessionCheck } from './session.ts';
 /** Only the named WorkerEntrypoint may provide this RPC; there is no public URL. */
 export interface WorkflowSessionAuthorization {
   authorizeSessionAttempt(input: { attempt_id: string; oidc_jwt?: string }): Promise<unknown>;
+  authorizeUbuntuBrowserParent?(input: { attempt_id: string }): Promise<unknown>;
   authorizeWebSession?(input: { attempt_id: string; session_url: string }): Promise<unknown>;
 }
 

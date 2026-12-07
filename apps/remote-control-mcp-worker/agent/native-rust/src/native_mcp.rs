@@ -1606,6 +1606,39 @@ impl NativeMcp {
         }
     }
 
+    /// Internal read on the authenticated Session connection. The executor
+    /// owns the GUI state; never infer a live GUI from a leftover URL file.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn web_session_gui(&self) -> Option<serde_json::Value> {
+        let browser = self.instances.iter().find(|i| i.session_browser)?;
+        let access = browser.browser_access.as_ref()?;
+        if access.closing
+            || access.uncertain
+            || access.starting.is_some()
+            || !browser.running(access.service.as_deref()?)
+            || browser
+                .session_connection
+                .as_ref()
+                .is_none_or(|c| !c.load(Ordering::Acquire))
+        {
+            return None;
+        }
+        let directory = access.directory.as_deref()?;
+        let generation = directory
+            .file_name()?
+            .to_str()?
+            .strip_prefix("browser-access-")?;
+        if generation.len() != 32
+            || !generation
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return None;
+        }
+        let url = builtin_install::session_access_clerk_url(directory)?;
+        Some(serde_json::json!({"session_url":url,"gui_generation":generation}))
+    }
+
     #[cfg(target_os = "linux")]
     pub(crate) fn browser_access(
         &mut self,

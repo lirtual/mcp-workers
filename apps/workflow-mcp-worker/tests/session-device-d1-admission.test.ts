@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
-import {decideSessionAdmission,decideWebSessionAdmission} from '../src/session-device-authority.ts';
+import {decideSessionAdmission,decideWebSessionAdmission,decideUbuntuBrowserParent} from '../src/session-device-authority.ts';
 import type {Env} from '../src/store.ts';
 
 const attemptId='11111111-1111-4111-8111-111111111111';
@@ -243,5 +243,33 @@ test('Chrome uses exact reviewed physical web admission and is never a device gr
   assert.deepEqual(await f.webAdmit('https://different.trycloudflare.com'),{allowed:false});
   f.cancel();
   assert.deepEqual(await f.webAdmit(),{allowed:false});
+ }finally{f.db.close();}
+});
+
+
+test('Ubuntu GUI parent requires a fixed physical Session, frozen deadline and unchanged ownership',async()=>{
+ const f=fixture();
+ const admit=(overrides={})=>decideUbuntuBrowserParent(f.env,{attempt_id:attemptId},{...f.services,...overrides});
+ try{
+  assert.deepEqual(await admit(),{allowed:false});
+  f.db.prepare("UPDATE session_executions SET fixed_key='fixed-ubuntu',rca_duration_minutes=20 WHERE run_id=?").run(runId);
+  const result=await admit();
+  assert.equal(result.allowed,true);
+  if(result.allowed){
+   assert.equal(result.workflow_name,'ubuntu');
+   assert.equal(result.github_run_id,123);
+   assert.equal(result.github_run_attempt,2);
+   assert.equal(Object.hasOwn(result,'session_url'),false);
+  }
+  assert.deepEqual(await decideWebSessionAdmission(f.env,{attempt_id:attemptId,session_url:origin},f.services),{allowed:false});
+  assert.deepEqual(await admit({jobStart:async()=>{
+   f.db.prepare("UPDATE session_executions SET fixed_key=NULL WHERE run_id=?").run(runId);
+   return Date.now()-60_000;
+  }}),{allowed:false});
+  f.db.prepare("UPDATE session_executions SET fixed_key='fixed-ubuntu',rca_duration_minutes=NULL WHERE run_id=?").run(runId);
+  assert.deepEqual(await admit(),{allowed:false});
+  f.db.prepare("UPDATE session_executions SET rca_duration_minutes=20 WHERE run_id=?").run(runId);
+  f.cancel();
+  assert.deepEqual(await admit(),{allowed:false});
  }finally{f.db.close();}
 });

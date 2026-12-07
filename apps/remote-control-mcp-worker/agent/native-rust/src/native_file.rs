@@ -135,6 +135,10 @@ use serde_json::{json, Value};
 use zeroize::Zeroize;
 
 pub(crate) enum NativeFileCommand {
+    #[cfg(target_os = "linux")]
+    WebSessionGui {
+        request_id: String,
+    },
     Read(ReadCommand),
     Search(SearchFrame),
     Mutation {
@@ -279,6 +283,12 @@ pub(crate) fn parse_native_managed_frame(
     let tool = object.get("tool").and_then(Value::as_str).ok_or(())?;
     let arguments = object.get("arguments").ok_or(())?;
     if kind == "read" && object.len() == 4 {
+        #[cfg(target_os = "linux")]
+        if tool == "web_session_gui_status" && arguments.as_object().is_some_and(|a| a.is_empty()) {
+            return Ok(NativeFileCommand::WebSessionGui {
+                request_id: request_id.into(),
+            });
+        }
         if native_mcp::valid_result_read(tool, arguments, wire_bytes) {
             return Ok(NativeFileCommand::McpRead {
                 request_id: request_id.into(),
@@ -801,6 +811,17 @@ fn execute_native_file(
                 continue;
             }
             let response = match command {
+                #[cfg(target_os = "linux")]
+                NativeFileCommand::WebSessionGui { request_id } => {
+                    let result = mcp
+                        .as_ref()
+                        .filter(|_| writes.available())
+                        .and_then(NativeMcp::web_session_gui);
+                    match result {
+                        Some(value) => json!({"kind":"read_result","request_id":request_id,"status":"completed","text":value.to_string()}).to_string(),
+                        None => json!({"kind":"read_result","request_id":request_id,"status":"failed"}).to_string(),
+                    }
+                }
                 NativeFileCommand::Read(read) => native_read::execute_read_frame_guarded(
                     &read,
                     Some(writes.boundary()),
