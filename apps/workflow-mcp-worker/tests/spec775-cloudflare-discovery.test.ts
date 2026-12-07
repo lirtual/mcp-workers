@@ -62,3 +62,16 @@ test('a new reviewed side effect needs no Consumer action name',async()=>{
   getContract:async()=>({manifest:relabeled,deployment_id:deployment,contract_digest:await digest(relabeled)}),
  } as any}));
 });
+
+test('retired Litterbox is omitted even before older Provider production cutover',async()=>{
+ let retiredContractReads=0;
+ const found=await discoverCloudflareActionCatalog({ACTIONS:{
+  listActions:async()=>[{action_id:'litterbox.upload_file'},{action_id:'json.report'}],
+  getContract:async(id:string)=>{
+   if(id==='litterbox.upload_file'){retiredContractReads++;throw Error('Retired contract must not be queried');}
+   return {manifest:report,deployment_id:deployment,contract_digest:await digest(report)};
+  },
+ } as any});
+ assert.deepEqual(found.actions.map(a=>a.action_id),['json.report']);
+ assert.equal(retiredContractReads,0);
+});

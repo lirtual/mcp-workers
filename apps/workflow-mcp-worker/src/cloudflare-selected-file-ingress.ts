@@ -3,7 +3,7 @@
  * selected bytes, file locator or external side effect enter durable Run input.
  */
 import {WorkflowService,StateError,type Env} from './store.ts';
-import {readBoundedAttachment,approvedAttachmentUrl,type ChatGptFile} from './litterbox-file-source.ts';
+import {readBoundedAttachment,approvedAttachmentUrl,type ChatGptFile} from './selected-file-source.ts';
 import {reviewedActionDeployment,canonical} from './cloudflare-action-contract.ts';
 import {validateJsonActionInput} from './action-input-schema.ts';
 import {cloudflareSelectedFilePlan,type CloudflareFilePlan} from './cloudflare-selected-file.ts';

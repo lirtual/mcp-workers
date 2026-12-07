@@ -16,8 +16,10 @@ export async function runPublishedCloudflareAction(
  ctx?:{inputs:Record<string,unknown>;steps:Record<string,{status:string;output?:unknown}>},
 ):Promise<Result>{
  if(isRetiredWeixinAction(action))return {status:'failed',error_code:'weixin_action_retired'};
+ if(action.with.provider==='litterbox'||action.with.action==='litterbox.upload_file')
+   return {status:'failed',error_code:'litterbox_action_retired'};
  if(plan.cloudflare_action_contracts?.[action.id] &&
-   !['bark','dub','envshare','litterbox'].includes(String(action.with.provider)))
+   !['bark','dub','envshare'].includes(String(action.with.provider)))
    return runGenericJsonAction(env,plan,action,runId,ctx);
  if(action.with.provider==='dub'&&action.with.action==='dub.shorten_url')
    return runDubAction(env,plan,action,runId,ctx);

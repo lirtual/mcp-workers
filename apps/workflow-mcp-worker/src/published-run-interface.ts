@@ -1,6 +1,5 @@
 import type {Plan} from './plan.ts';
 import {isEnvsharePlan} from './envshare-transient.ts';
-import {isLitterboxPlan} from './litterbox-executor.ts';
 import {isDropPlan} from './drop-file-contract.ts';
 import {selectedFilePlan} from './selected-file-plan.ts';
 import {cloudflareSelectedFilePlan} from './cloudflare-selected-file.ts';
@@ -52,15 +51,8 @@ export function publishedRunInterface(plan:Plan,published_version_id:string){
        :{approval:'fresh_owner_public_upload_authorization_required'}),
      unknown_result:'never_retry'};
  }
- if(isLitterboxPlan(plan)){
-   return {...base,kind:'litterbox_manual_file',
-     inputs:{time:{type:'string',required:false,default:'24h',
-       enum:['1h','12h','24h','72h']}},
-     top_level_file:{required:true,source:'ChatGPT file descriptor',
-       note:'File bytes are uploaded in plaintext to a public external service'},
-     idempotency_key:'required',
-     approval:'fresh_owner_public_upload_authorization_required',
-     unknown_result:'never_retry'};
+ if(plan.steps.some(s=>s.uses==='action.run'&&s.with.provider==='litterbox')){
+   return {...base,kind:'retired_action',available:false,reason:'litterbox_action_retired'};
  }
  if(isDropPlan(plan)){
    return {...base,kind:'drop_manual_file',

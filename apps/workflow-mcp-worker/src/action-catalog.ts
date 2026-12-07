@@ -10,7 +10,6 @@ const AUDITED_EFFECTS:Record<string,string>={
  'bark.send_notification':'send_to_configured_owner_only',
  'dub.shorten_url':'create_public_short_link_at_dub',
  'envshare.share_text':'store_encrypted_text_at_envshare',
- 'litterbox.upload_file':'upload_plaintext_file_to_public_litterbox',
 };
 const EFFECT=/^[a-z][a-z0-9_]{0,80}$/;
 const RESERVED_EFFECTS=new Set(Object.values(AUDITED_EFFECTS));
@@ -79,6 +78,8 @@ export async function discoverCloudflareActionCatalog(env:Pick<Env,'ACTIONS'>){
   deployment_id:string;availability:'supported_with_grant';manifest:Record<string,unknown>;}>=[];
  const seen=new Set<string>();let deployment:string|undefined;
  for(const item of found){
+  // Retired action may still appear in an older live Provider inventory.
+  if(record(item)&&item.action_id==='litterbox.upload_file')continue;
   if(!record(item)||typeof item.action_id!=='string'||!ACTION.test(item.action_id)||
     seen.has(item.action_id)||item.action_id.startsWith('weixin.'))reject();
   seen.add(item.action_id);

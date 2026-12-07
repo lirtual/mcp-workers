@@ -3,5 +3,5 @@ IMA_CLIENT_ID=
 IMA_API_KEY=
 MCP_ACCESS_TOKEN=
 
-# Temporary exports use public Litterbox directly with fixed 24h retention.
+# IMA file export and public temporary uploads are retired.
 # No R2 storage binding or download domain is required.
