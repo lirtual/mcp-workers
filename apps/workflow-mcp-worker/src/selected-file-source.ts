@@ -1,14 +1,14 @@
 /**
- * Fail-closed, memory-only retrieval for a separately approved Litterbox
+ * Fail-closed, memory-only retrieval for an explicitly selected file
  * upload. The ChatGPT fileParams descriptor is user-selected, not a
  * cryptographic provenance attestation. The signed URL never enters D1,
- * the Provider or tool responses, and redirects are never followed.
+ * an Action or tool responses, and redirects are never followed.
  */
-export const LITTERBOX_MAX_BYTES=10*1024*1024;
+export const SELECTED_FILE_MAX_BYTES=10*1024*1024;
 export type ChatGptFile={download_url:string;file_id:string;file_name?:string;mime_type?:string};
 // OpenAI fileParams declares file_id as an opaque string; there is no
 // guaranteed prefix, UUID shape or character alphabet. This is NOT proof
-// of file provenance and is never sent to the Litterbox Provider.
+// of file provenance and is never sent to any Provider.
 const validFileId=(value:unknown):value is string=>
  typeof value==='string'&&value.length>0&&value.length<=512&&
  value.trim().length>0&&!/[\u0000-\u001f\u007f]/.test(value);
@@ -88,13 +88,13 @@ export class AttachmentReadError extends Error{
  constructor(code:string){super(code);this.code=code;}
 }
 export async function readBoundedAttachment(
- file:ChatGptFile,fetcher:typeof fetch=fetch,maxBytes=LITTERBOX_MAX_BYTES,
+ file:ChatGptFile,fetcher:typeof fetch=fetch,maxBytes=SELECTED_FILE_MAX_BYTES,
 ):Promise<{
  bytes:Uint8Array;size_bytes:number;sha256:string;
 }>{
  const url=approvedAttachmentUrl(file);
  if(!url)throw new AttachmentReadError('file_source_unverified');
- if(!Number.isSafeInteger(maxBytes)||maxBytes<1||maxBytes>LITTERBOX_MAX_BYTES)
+ if(!Number.isSafeInteger(maxBytes)||maxBytes<1||maxBytes>SELECTED_FILE_MAX_BYTES)
   throw new AttachmentReadError('file_size_limit');
  let response:Response;
  try{

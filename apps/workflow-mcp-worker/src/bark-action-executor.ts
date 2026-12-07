@@ -122,7 +122,7 @@ export async function runBarkAction(env:Env,plan:Plan,action:Step,runId:string,
     title:string;body:string;url?:string}|undefined;
   if(isAuxiliaryBarkPair(plan.steps)&&plan.steps[1]?.id===action.id){
    const business=plan.steps[0]!;
-   const kind=business.with.provider as 'dub'|'envshare'|'litterbox';
+   const kind=business.with.provider as 'dub'|'envshare';
    const contract=await cloudflareActionManifest(kind);
    if(business.with.contract_digest!==contract.contract_digest||
       !plan.cloudflare_action_approvals?.some(g=>g.provider===kind&&
@@ -156,13 +156,6 @@ export async function runBarkAction(env:Env,plan:Plan,action:Step,runId:string,
       !/^https:\/\/dub\.sh\/[A-Za-z0-9_-]{3,64}$/.test(value.short_link))
       return deny('untrusted_business_result');
     details={title:'Short link created',body:'Short link created successfully',url:value.short_link};
-   }else if(kind==='litterbox'){
-    if(typeof value.download_url!=='string'||value.download_url.length>512||
-       !/^https:\/\/(?:litterbox|litter)\.catbox\.moe\/[A-Za-z0-9._%/-]+$/.test(value.download_url)||
-       typeof inputs.time!=='string'||!['1h','12h','24h','72h'].includes(inputs.time))
-      return deny('untrusted_business_result');
-    details={title:'Temporary file uploaded',body:'File is available for '+inputs.time,
-      url:value.download_url};
    }else{
     if(typeof value.share_id!=='string'||!/^[1-9A-HJ-NP-Za-km-z]{16,32}$/.test(value.share_id)||
        !Number.isSafeInteger(inputs.ttl)||!Number.isSafeInteger(inputs.reads)||

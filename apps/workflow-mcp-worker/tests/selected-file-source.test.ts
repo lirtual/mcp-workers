@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {approvedAttachmentUrl,inspectAttachmentUrl,readBoundedAttachment,AttachmentReadError,
- LITTERBOX_MAX_BYTES} from '../src/litterbox-file-source.ts';
+ SELECTED_FILE_MAX_BYTES} from '../src/selected-file-source.ts';
 const file={file_id:'file_00000001',download_url:'https://files.oaiusercontent.com/test-fixture?token=disposable',
  mime_type:'text/plain',file_name:'fixture.txt'};
 test('only exact OpenAI HTTPS file host and valid file ID can be fetched',()=>{
@@ -98,9 +98,9 @@ test('fetches the one file with no credentials or redirect, hashes bounded bytes
 test('rejects redirects, content-length overflow, streamed overflow, empty and unreadable bytes',async()=>{
  for(const response of [
   new Response(null,{status:302,headers:{location:'https://evil.test/'}}),
-  new Response('x',{headers:{'content-length':String(LITTERBOX_MAX_BYTES+1)}}),
+  new Response('x',{headers:{'content-length':String(SELECTED_FILE_MAX_BYTES+1)}}),
   new Response(null,{status:404}),new Response(''),
-  new Response(new Uint8Array(LITTERBOX_MAX_BYTES+1)),
+  new Response(new Uint8Array(SELECTED_FILE_MAX_BYTES+1)),
  ]){
   await assert.rejects(()=>readBoundedAttachment(file,async()=>response),AttachmentReadError);
  }
@@ -110,10 +110,10 @@ test('rejects redirects, content-length overflow, streamed overflow, empty and u
  assert.equal(fetches,0);
 });
 test('exactly 10 MiB accepted and 10 MiB plus one denied',async()=>{
- const ok=await readBoundedAttachment(file,async()=>new Response(new Uint8Array(LITTERBOX_MAX_BYTES)));
- assert.equal(ok.size_bytes,LITTERBOX_MAX_BYTES);
+ const ok=await readBoundedAttachment(file,async()=>new Response(new Uint8Array(SELECTED_FILE_MAX_BYTES)));
+ assert.equal(ok.size_bytes,SELECTED_FILE_MAX_BYTES);
  await assert.rejects(()=>readBoundedAttachment(file,async()=>new Response(
-  new Uint8Array(LITTERBOX_MAX_BYTES+1))),/file_size_limit/);
+  new Uint8Array(SELECTED_FILE_MAX_BYTES+1))),/file_size_limit/);
 });
 
 const azure={...file,download_url:
@@ -172,7 +172,7 @@ test('Azure Blob signed source inherits redirect and byte-limit safety',async()=
  const redirect=new Response(null,{status:307,
   headers:{location:'https://evil.test/redirect'}});
  await assert.rejects(()=>readBoundedAttachment(azure,async()=>redirect),/file_read_unavailable/);
- const tooLarge=new Response('x',{headers:{'content-length':String(LITTERBOX_MAX_BYTES+1)}});
+ const tooLarge=new Response('x',{headers:{'content-length':String(SELECTED_FILE_MAX_BYTES+1)}});
  await assert.rejects(()=>readBoundedAttachment(azure,async()=>tooLarge),/file_size_limit/);
 });
 

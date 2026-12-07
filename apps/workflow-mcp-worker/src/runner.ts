@@ -1,5 +1,4 @@
 import {runPublishedCloudflareAction} from './cloudflare-action-executor.ts';
-import {recordedLitterboxStep} from './litterbox-executor.ts';
 import {cloudflareSelectedFilePlan} from './cloudflare-selected-file.ts';
 import {recordedCloudflareFileStep} from './cloudflare-selected-file-ingress.ts';
 import {watchPersistedSessions} from './github-action-session-watch.ts';
@@ -795,9 +794,7 @@ async function runAwaitedChild(
  * the native engine. The durable fenced result is authoritative, not the wake.
  */
 async function awaitSelectedFileReceipt(env:Env,plan:Plan,s:Step,runId:string,step:WorkflowStep):Promise<Outcome>{
- const selected=cloudflareSelectedFilePlan(plan)?.step_id===s.id;
- const receipt=()=>selected?recordedCloudflareFileStep(env.DB,plan,runId,s.id):
-   recordedLitterboxStep(env.DB,runId,s.id);
+ const receipt=()=>recordedCloudflareFileStep(env.DB,plan,runId,s.id);
  try{
   await env.DB.prepare(`INSERT INTO run_steps(run_id,step_id,status,updated_at)
     SELECT ?,?,'waiting',? WHERE EXISTS(
@@ -807,9 +804,8 @@ async function awaitSelectedFileReceipt(env:Env,plan:Plan,s:Step,runId:string,st
   const recorded=await receipt();
   if(recorded)return recorded;
   try{
-   await step.waitForEvent('workflow-'+s.id+
-     (selected?'-selected-file':'-litterbox'),{
-    type:(selected?'selected-file-complete-':'litterbox-complete-')+s.id,
+   await step.waitForEvent('workflow-'+s.id+'-selected-file',{
+    type:'selected-file-complete-'+s.id,
     timeout:'180 seconds'});
   }catch{/* A lost wake is never evidence that the upload did not happen. */}
   const final=await receipt();
@@ -934,7 +930,7 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
             : s.uses==='flow.foreach'
             ? await runForeachStep(this.env,plan,s,id,step,ctx)
             : s.uses==='action.run'&&
-              (s.with.provider==='litterbox'||cloudflareSelectedFilePlan(plan)?.step_id===s.id)
+              cloudflareSelectedFilePlan(plan)?.step_id===s.id
             ? await awaitSelectedFileReceipt(this.env,plan,s,id,step)
             : s.uses==='action.run'
             ? await step.do('workflow-'+s.id,

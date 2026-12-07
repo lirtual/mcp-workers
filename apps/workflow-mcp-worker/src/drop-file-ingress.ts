@@ -3,8 +3,7 @@
  * Task Attempt. D1 receives ciphertext only, never the plaintext locator.
  */
 import {WorkflowService,StateError,type Env} from './store.ts';
-import {inspectAttachmentUrl,type ChatGptFile} from './litterbox-file-source.ts';
-import {startLitterboxUpload} from './litterbox-executor.ts';
+import {inspectAttachmentUrl,type ChatGptFile} from './selected-file-source.ts';
 import {selectedFilePlan} from './selected-file-plan.ts';
 import {cloudflareSelectedFilePlan} from './cloudflare-selected-file.ts';
 import {startCloudflareSelectedFile} from './cloudflare-selected-file-ingress.ts';
@@ -107,15 +106,8 @@ export async function startSelectedFile(env:Env,args:{
  const cloudflareCapability=cloudflareSelectedFilePlan(plan);
  if(cloudflareCapability)return startCloudflareSelectedFile(env,args,cloudflareCapability,version);
  const fileCapability=selectedFilePlan(plan);
- if(!fileCapability&&!isDropPlan(plan)){
-  const supplied=args.inputs;
-  if(Object.keys(supplied).some(k=>k!=='time')||
-     (supplied.time!==undefined&&typeof supplied.time!=='string'))
-   throw new StateError('file_inputs_invalid');
-  return startLitterboxUpload(env,{workflow_id:args.workflow_id,file:args.file,
-   ...(supplied.time===undefined?{}:{time:supplied.time as string}),
-   idempotency_key:args.idempotency_key,expected_published_version_id:version});
- }
+ if(!fileCapability&&!isDropPlan(plan))
+  throw new StateError('selected_file_plan_required');
  // The owner-initiated manual Run authorizes this selected-file upload.
  // Cloudflare Terms and Privacy acceptance is a one-time prerequisite before
  // the first temporary account; it is not a repeated Workflow input.

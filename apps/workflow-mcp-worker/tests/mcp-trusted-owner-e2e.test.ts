@@ -637,7 +637,7 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
       idempotency_key:'local-file-denied',
       file:{file_id:'file_fixture',file_name:'fixture.txt',
         download_url:'https://files.oaiusercontent.com/fixture?token=fake-only'}},
-      'litterbox_published_plan_required');
+      'selected_file_plan_required');
     assert.equal(internetCalls,priorInternetCalls);
     assert.equal(privilegedCalls,0);
 

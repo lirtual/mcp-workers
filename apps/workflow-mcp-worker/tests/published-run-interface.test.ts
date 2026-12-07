@@ -31,20 +31,18 @@ test('EnvShare manual Published adapter describes exact defaults and secret hand
  assert.equal(viewed.idempotency_key,'required');
  assert.equal(viewed.result.recovery,'not_recoverable_from_D1');
 });
-test('Litterbox declares file only when the frozen single manual file gate is valid',()=>{
+test('retired Litterbox Plan remains inspectable but never offers file execution',()=>{
  const raw={inputs:{},triggers:[],cloudflare_execution_approved:true,
   steps:[{uses:'action.run',needs:[],with:{executor:'cloudflare',
    provider:'litterbox',action:'litterbox.upload_file',
    input:Object.fromEntries(['file_name','size_bytes','sha256','time']
      .map(name=>[name,{ref:'inputs.'+name}]))}}]};
  const viewed=describe(raw);
- assert.equal(viewed.kind,'litterbox_manual_file');
- assert.deepEqual(viewed.inputs.time.enum,['1h','12h','24h','72h']);
- assert.equal(viewed.inputs.time.default,'24h');
- assert.equal(viewed.top_level_file.required,true);
- assert.equal(viewed.idempotency_key,'required');
- assert.equal(viewed.unknown_result,'never_retry');
- assert.equal(describe({...raw,triggers:[{type:'cron'}]}).kind,'generic');
+ assert.equal(viewed.kind,'retired_action');
+ assert.equal(viewed.available,false);
+ assert.equal(viewed.reason,'litterbox_action_retired');
+ assert.ok(!Object.hasOwn(viewed,'top_level_file'));
+ assert.equal(describe({...raw,triggers:[{type:'cron'}]}).kind,'retired_action');
 });
 test('Drop Published adapter requires a selected HTML/ZIP file and a unique key, without repeated consent',()=>{
  const action={repository:'lirtual/github-actions',repositoryId:123,workflowId:456,

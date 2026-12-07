@@ -117,9 +117,8 @@ export function isAuxiliaryBarkPair(steps:readonly Step[]):boolean{
  if(steps.length!==2)return false;
  const [business,notify]=steps;
  if(business?.uses!=='action.run'||business.with.executor!=='cloudflare'||
-    !['dub','envshare','litterbox'].includes(String(business.with.provider))||
-    business.with.action!==({dub:'dub.shorten_url',envshare:'envshare.share_text',
-      litterbox:'litterbox.upload_file'} as Record<string,string>)[String(business.with.provider)]||
+    !['dub','envshare'].includes(String(business.with.provider))||
+    business.with.action!==(business.with.provider==='dub'?'dub.shorten_url':'envshare.share_text')||
     business.needs?.length>0||business.if!==undefined||business.approval!==undefined||
     notify?.uses!=='action.run'||notify.with.executor!=='cloudflare'||
     notify.with.provider!=='bark'||notify.with.action!=='bark.send_notification'||
@@ -240,7 +239,7 @@ export async function validateStaticOutputReferences(steps:Step[],trustedManifes
   trustedGitHubContracts:Record<string,DiscoveredAction>={}):Promise<void>{
   const manifests=new Map<string,Record<string,unknown>>();
   for(const s of steps)if(s.uses==='action.run'){
-    const kind=s.with.action==='weixin.notify_download'?'download':s.with.provider==='bark'?'bark':s.with.action==='dub.shorten_url'?'dub':s.with.action==='envshare.share_text'?'envshare':s.with.action==='litterbox.upload_file'?'litterbox':'unified-generic';
+    const kind=s.with.action==='weixin.notify_download'?'download':s.with.provider==='bark'?'bark':s.with.action==='dub.shorten_url'?'dub':s.with.action==='envshare.share_text'?'envshare':'unified-generic';
     manifests.set(s.id,trustedManifests[s.id]??await cloudflareActionManifest(kind));
   }
   const knownRef=(ref:string,path:string):KnownOutput=>{
@@ -896,14 +895,16 @@ if(!Array.isArray(spec.on)||spec.on.length<1||spec.on.length>2||
       keys(withData,['token_sha256','timeout_seconds'],stepPath+'/with');
     }else if(s.uses==='action.run'){
       keys(withData,['executor','provider','action','contract_digest','input'],stepPath+'/with');
+      if(withData.provider==='litterbox'||withData.action==='litterbox.upload_file')
+        throw new PlanError('litterbox_action_retired',stepPath+'/with');
       if(isRetiredWeixinAction({uses:'action.run',with:withData}))
         throw new PlanError('weixin_action_retired',stepPath+'/with');
-      const manifest=(trustedManifests[String(s.id)]??await cloudflareActionManifest(withData.action==='weixin.notify_download'?'download':withData.provider==='bark'?'bark':withData.action==='dub.shorten_url'?'dub':withData.action==='envshare.share_text'?'envshare':withData.action==='litterbox.upload_file'?'litterbox':'unified-generic')) as Record<string,any>;
+      const manifest=(trustedManifests[String(s.id)]??await cloudflareActionManifest(withData.action==='weixin.notify_download'?'download':withData.provider==='bark'?'bark':withData.action==='dub.shorten_url'?'dub':withData.action==='envshare.share_text'?'envshare':'unified-generic')) as Record<string,any>;
 if(withData.executor!==manifest.executor||withData.provider!==manifest.provider||
          withData.action!==manifest.action||withData.contract_digest!==manifest.contract_digest)
         throw new PlanError('cloudflare_action_not_reviewed',stepPath+'/with');
       const input=object(withData.input,'invalid_cloudflare_input');
-      if(trustedManifests[String(s.id)] && !['dub','bark','litterbox','envshare'].includes(String(manifest.provider))){
+      if(trustedManifests[String(s.id)] && !['dub','bark','envshare'].includes(String(manifest.provider))){
         validateJsonActionInput(manifest.input_schema,input,stepPath+'/with/input',true,manifest.max_input_bytes);
       }else if(manifest.provider==='dub'){
         keys(input,['url','public_stats'],stepPath+'/with/input');
@@ -922,21 +923,6 @@ if(withData.executor!==manifest.executor||withData.provider!==manifest.provider|
              (target as {ref?:unknown}).ref!=='inputs.'+field)
             throw new PlanError('envshare_input_must_be_sealed_reference',stepPath+'/with/input/'+field);
         }
-      }else if(manifest.provider==='litterbox'){
-        // A literal file, URL or arbitrary input cannot enter a Published Plan.
-        // The only executable ingress is a manually selected fileParams tool.
-        keys(input,['file_name','size_bytes','sha256','time'],stepPath+'/with/input');
-        if(Object.keys(input).length!==4)
-          throw new PlanError('invalid_litterbox_input',stepPath+'/with/input');
-        for(const field of ['file_name','size_bytes','sha256','time']){
-          const v=input[field];
-          if(!v||typeof v!=='object'||Array.isArray(v)||
-             Object.keys(v).length!==1||
-             (v as {ref?:unknown}).ref!=='inputs.'+field)
-            throw new PlanError('litterbox_input_must_be_transient_reference',stepPath+'/with/input/'+field);
-        }
-        if(o.triggers?.length||needs.length||s.if!==undefined)
-          throw new PlanError('litterbox_manual_single_step_only',stepPath);
       }else if(manifest.provider==='bark'){
         keys(input,['notification','session_step_id','download_step_id'],stepPath+'/with/input');
         if(input.session_step_id!==undefined&&
@@ -1170,15 +1156,6 @@ if(s.uses==='action.run'&&s.with.provider==='bark'&&
        steps[0]?.if!==undefined||steps[0]?.needs.length!==0||
        steps[0]?.needs_policy!==undefined||steps[0]?.approval!==undefined)
       throw new PlanError('envshare_manual_single_step_only','/steps');
-  }
-  // Transient Litterbox bytes must never originate from Plan literals,
-  // scheduled/event admissions, other Steps, or serializable Run inputs.
-  if(steps.some(s=>s.uses==='action.run'&&s.with.provider==='litterbox')){
-    if(triggers?.length||(steps.length!==1&&!isAuxiliaryBarkPair(steps))||saga||
-       (o.inputs!==undefined&&Object.keys(o.inputs as Record<string,unknown>).length!==0)||
-       steps[0]?.if!==undefined||steps[0]?.needs.length!==0||
-       steps[0]?.needs_policy!==undefined||steps[0]?.approval!==undefined)
-      throw new PlanError('litterbox_manual_single_step_only','/steps');
   }
   // Dub is a single explicit manual Run; never Cron, Webhook, or GitHub-push fanout.
   if(triggers?.length&&steps.some(s=>s.uses==='action.run'&&s.with.action==='dub.shorten_url'))

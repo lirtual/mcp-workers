@@ -39,7 +39,7 @@ export function reviewedCloudflareFilePolicy(raw:unknown):CloudflareFilePolicy|n
  return raw as CloudflareFilePolicy;
 }
 /** Exactly one manual, approved consumer with a frozen four-field binding.
- * Existing Litterbox remains a historical adapter until explicit cutover.
+ * Litterbox execution is retired; its historical D1 records remain available for audit.
  */
 export function cloudflareSelectedFilePlan(plan:Plan):CloudflareFilePlan|null{
  if(!plan||!Array.isArray(plan.steps)||plan.steps.length!==1||

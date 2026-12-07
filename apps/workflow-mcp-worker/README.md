@@ -26,3 +26,7 @@ shared Profile allocation and runtime mode are retired. An old physical
 holder remains fenced until verified termination; historical Run records
 remain readable. Parent Ready/success is not physical release.
 Slot numbers are read-only diagnostics, assigned by the Worker.
+
+### Retired Litterbox Action
+
+Litterbox has no current Published Workflow consumer. The Consumer no longer admits, publishes or executes Litterbox uploads; historical Plan, Run, invocation and receipt records remain in D1 for audit, including unknown outcomes. Generic selected-file and Drop uploads continue through their separate reviewed paths. Do not replay historical Litterbox actions. Production Provider retirement is tracked separately in Spec #1175 and requires exact deployment verification; this source change does not delete Cloudflare resources, credentials or persisted data.
