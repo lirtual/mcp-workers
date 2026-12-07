@@ -10,11 +10,10 @@ test('current production release choices, guarded allowlist and releasable Worke
   assert.doesNotThrow(() => verifyReleaseWorkers(release, RELEASE_WORKERS));
 });
 
-test('canonical SSH and Workflow GitHub Secret inputs are scoped, single-source and reject legacy names',()=>{
+test('canonical SSH GitHub Secret inputs are scoped, single-source and reject legacy names',()=>{
   assert.doesNotThrow(()=>verifyReleaseWorkers(release,RELEASE_WORKERS));
   for(const [canonical,legacy,worker] of [
     ['SSH_ENCRYPTION_KEY','ENCRYPTION_KEY','ssh-mcp-worker'],
-    ['WORKFLOW_MCP_PORTAL_CLIENT_SECRET','MCP_PORTAL_CLIENT_SECRET','workflow-mcp-worker'],
   ]) {
     assert.throws(()=>verifyReleaseWorkers(
       release.replace('secrets.'+canonical, 'secrets.'+legacy),RELEASE_WORKERS),
@@ -35,7 +34,6 @@ test('Repository-scoped Secret staging rejects any unscoped selected-Worker inpu
     ['RAINDROP_ACCESS_TOKEN','raindrop-mcp-worker'],
     ['IMA_API_KEY','ima-mcp-worker'],
     ['ACTIONS_GITHUB_DISPATCH_TOKENS','github-actions-mcp-worker'],
-    ['WORKFLOW_GITHUB_DISPATCH_TOKEN','workflow-mcp-worker'],
   ]) {
     const scoped = name + ': ' + '$' +
       "{{ inputs.worker == '" + worker + "' && secrets." + name + " || '' }}";
@@ -125,7 +123,7 @@ test('release documentation contracts reject wrong Worker and Secret/Variable dr
   const docs = {
     imaContext: '`IMA_CLIENT_ID` 是 GitHub Repository Variable；`IMA_API_KEY` 是 GitHub Repository Secret。',
     raindropReadme: 'Production uses Release Worker.',
-    githubActionsReadme: 'inputs={"worker":"github-actions-mcp-worker","deploy_to_production":"true"}',
+    githubActionsReadme: 'inputs={"worker":"github-actions-mcp-worker","expected_release_sha":"<reviewed-main-sha>","deploy_to_production":"true"}',
   };
   assert.doesNotThrow(() => verifyDocumentationContracts(docs));
   assert.throws(() => verifyDocumentationContracts({

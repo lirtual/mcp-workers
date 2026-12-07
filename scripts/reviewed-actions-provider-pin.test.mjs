@@ -86,8 +86,7 @@ test("cannot write a pin outside approved Runner temporary directory",async()=>{
   const temp=await mkdtemp(join(tmpdir(),"actions-reviewed-"));
   try{
     await assert.rejects(()=>stagePin({pin:version,runnerTemp:temp,
-      variablesFile:join(temp,"unrelated.txt"),
-      pinFile:join(temp,"actions-provider-version.txt")}),/blocked/);
+      pinFile:join(temp,"unrelated.txt")}),/blocked/);
   }finally{await rm(temp,{recursive:true,force:true});}
 });
 

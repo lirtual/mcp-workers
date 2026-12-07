@@ -23,7 +23,7 @@ export function verifyReleaseWorkers(source, expectedWorkers) {
   sameMembers(choices, expectedWorkers, 'manual release choices');
 
   const gate = job(source, 'deploy').gate.replace(/\s+/g, ' ').trim();
-  const prefix = dollar + "{{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'lirtual' && inputs.deploy_to_production == true && needs.checks.result == 'success' && needs.checks.outputs.release_ready == 'true' && inputs.actions_gate_freeze != true && inputs.actions_gate_reopen != true && ";
+  const prefix = dollar + "{{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'lirtual' && inputs.deploy_to_production == true && needs.checks.result == 'success' && needs.checks.outputs.release_ready == 'true' && ";
   assert.ok(gate.startsWith(prefix) && gate.endsWith(' }}'), 'Unsafe or unsupported release gate');
   const list = gate.slice(prefix.length, -3);
   assert.match(list, /^\(inputs\.worker == '[a-z0-9-]+'(?: \|\| inputs\.worker == '[a-z0-9-]+')*\)$/, 'Unsafe or unsupported Worker allowlist');
@@ -36,9 +36,17 @@ export function verifyReleaseWorkers(source, expectedWorkers) {
   const stageEnd=source.indexOf('      - name: Stage approved Worker variables',stageStart);
   assert.ok(stageStart>0 && stageEnd>stageStart, 'Missing selected Worker Secret staging boundary');
   const secretStage=source.slice(stageStart,stageEnd);
+  assert.match(secretStage,/if: inputs.worker != 'workflow-mcp-worker'/,
+    'Workflow ordinary release must not stage Secrets');
+  assert.doesNotMatch(secretStage,/^          WORKFLOW_[A-Z_]+:/m,
+    'Workflow runtime Secrets must not be staged by ordinary release');
+  const variableStage=source.slice(stageEnd,source.indexOf('      - name: Pin the reviewed unified Actions Worker',stageEnd));
+  assert.match(variableStage,/if: inputs.worker != 'workflow-mcp-worker'/,
+    'Workflow ordinary release must not stage Variables');
+  assert.doesNotMatch(variableStage,/^          WORKFLOW_[A-Z_]+:/m);
+
   for(const [canonical,legacy,worker] of [
     ['SSH_ENCRYPTION_KEY','ENCRYPTION_KEY','ssh-mcp-worker'],
-    ['WORKFLOW_MCP_PORTAL_CLIENT_SECRET','MCP_PORTAL_CLIENT_SECRET','workflow-mcp-worker'],
   ]) {
     const line=canonical+': '+String.fromCharCode(36)+
       "{{ inputs.worker == '"+worker+"' && secrets."+canonical+" || '' }}";
@@ -54,7 +62,6 @@ export function verifyReleaseWorkers(source, expectedWorkers) {
     ['RAINDROP_ACCESS_TOKEN', 'raindrop-mcp-worker'],
     ['IMA_API_KEY', 'ima-mcp-worker'],
     ['ACTIONS_GITHUB_DISPATCH_TOKENS', 'github-actions-mcp-worker'],
-    ['WORKFLOW_GITHUB_DISPATCH_TOKEN', 'workflow-mcp-worker'],
   ]) {
     const scoped = '          ' + name + ': ' + String.fromCharCode(36) +
       "{{ inputs.worker == '" + worker + "' && secrets." + name + " || '' }}";
@@ -115,6 +122,8 @@ assert.match(ci, /run: node scripts\/verify-workflow-dispatch-gates\.mjs/);
 assert.match(release, /  workflow_dispatch:/);
 assert.match(release, /      worker:/);
 assert.match(release, /      deploy_to_production:/);
+assert.match(release, /      expected_release_sha:\n        description:[^\n]+\n        required: true\n        type: string/);
+assert.doesNotMatch(release,/database_expected_release_sha/);
 assert.match(release, /        default: false/);
 assert.match(release, /uses: \.\/\.github\/workflows\/ci\.yml/);
 assert.ok(release.includes('worker: ' + dollar + '{{ inputs.worker }}'));
@@ -128,8 +137,8 @@ for (const clause of [
 ]) assert.ok(deploy.gate.includes(clause), 'Unsafe production release: ' + clause);
 assert.ok(RELEASE_WORKERS.every(worker => APPLICATIONS.includes(worker)), 'Releasable Worker missing from CI applications');
 const dispatchInputs = release.slice(release.indexOf('    inputs:'),release.indexOf('\npermissions:'));
-assert.ok([...dispatchInputs.matchAll(/^      [a-z][a-z0-9_]*:$/gm)].length === 9,
-  'Release workflow_dispatch must have exactly nine reviewed inputs');
+assert.ok([...dispatchInputs.matchAll(/^      [a-z][a-z0-9_]*:$/gm)].length === 3,
+  'Release retains the Worker, production approval and Database reviewed SHA inputs');
 assert.doesNotMatch(release, /browser_access_readonly|browser-access-readonly|browser-mcp-worker|register-browser-portal/, 'Retired Browser release entry remains');
 
 // Completed destructive migrations must not regain a special publisher.
@@ -139,17 +148,16 @@ assert.ok(!release.slice(release.indexOf('      - name: Stage selected Worker Se
   release.indexOf('      - name: Stage approved Worker variables'))
   .includes('secrets.SESSION_RUNTIME_DATA_KEY'),
   'ordinary Worker release may not re-upload the retired UU Secret');
-const prepare = job(release, 'workflow-actions-gate-freeze');
-assert.ok(prepare.gate.includes("inputs.actions_gate_freeze == true")&&
-  prepare.gate.includes("inputs.deploy_to_production == false")&&
-  prepare.gate.includes("github.actor == 'lirtual'"),'Gate-freeze release gate missing');
-assert.doesNotMatch(prepare.content,/wrangler deploy|wrangler d1 migrations apply/,'Gate freeze must never deploy or migrate');
-assert.ok(prepare.content.includes('manual-worker-release.mjs workflow-freeze-check'),'Gate freeze requires strict execution drain');
-assert.ok(deploy.gate.includes('inputs.actions_gate_freeze != true'),
-  'Production release must not overlap gate-freeze mode');
+const maintenance=read('workflow-maintenance');
+const prepare=job(maintenance,'workflow-actions-gate-freeze');
+assert.ok(prepare.gate.includes("inputs.operation == 'freeze'")&&
+  prepare.gate.includes("github.actor == 'lirtual'"),'Gate-freeze authorization missing');
+assert.doesNotMatch(maintenance,/wrangler (?:versions )?deploy|wrangler d1 migrations apply/);
+assert.ok(prepare.content.includes('manual-worker-release.mjs workflow-freeze-check'));
+assert.doesNotMatch(release,/workflow_code_only|actions_gate_(?:freeze|reopen)|actions_ingress_quiesced|UPDATE cloudflare_action_gate/);
 assert.ok(deploy.gate.includes("github.actor == 'lirtual'"), 'Production release Owner gate missing');
-assert.ok(deploy.content.includes('[[ "$GITHUB_SHA" == "$DATABASE_EXPECTED_RELEASE_SHA" ]]'),
-  'Database release expected SHA gate missing');
+assert.ok(deploy.content.includes('[[ "$GITHUB_SHA" == "$EXPECTED_RELEASE_SHA" ]]'),
+  'Owner-reviewed release expected SHA gate missing');
 verifyReleaseWorkers(release, RELEASE_WORKERS);
 assert.doesNotMatch(release, /^    environment:/gm, 'Release jobs must not bind a GitHub Environment');
 assert.ok(deploy.content.includes('group: worker-release-' + dollar + '{{ inputs.worker }}'), 'Release lock missing');
@@ -229,7 +237,7 @@ export function verifyDocumentationContracts({ imaContext, raindropReadme, githu
   assert.doesNotMatch(imaContext, /单用户 Worker Secrets/, 'IMA Client ID must not be documented as a Secret');
   assert.match(raindropReadme, /Release Worker/, 'Raindrop must use the selected-Worker release');
   assert.doesNotMatch(raindropReadme, /wrangler\s+secret\s+put/, 'Raindrop must not recommend direct production secret writes');
-  assert.match(githubActionsReadme, /inputs=\{"worker":"github-actions-mcp-worker","deploy_to_production":"true"\}/,
+  assert.match(githubActionsReadme, /inputs=\{"worker":"github-actions-mcp-worker","expected_release_sha":"<reviewed-main-sha>","deploy_to_production":"true"\}/,
     'GitHub Actions MCP example must select its own Worker');
 }
 

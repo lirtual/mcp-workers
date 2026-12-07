@@ -354,28 +354,61 @@ test("SSH release requires EdgeSSH D1, own DO and scoped key", () => {
   assert.throws(() => verifyBindings(worker, settings, secrets.slice(0, 1)), /Secret missing/);
 });
 
-test("Workflow code-only release preserves Secrets and other Variables, pins Portal and rejects drift", () => {
-  const workflow = readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
-  assert.match(workflow, /workflow_code_only:\n\s*description:.*no secret upload/);
-  assert.match(workflow, /WORKFLOW_CODE_ONLY: \$\{\{ inputs.workflow_code_only \}\}/);
-  const releaseScript = readFileSync(new URL("./manual-worker-release.mjs", import.meta.url), "utf8");
-  assert.match(releaseScript, /requireExistingSecrets: mode === "preflight"/,
-    "existing Secret names checked in read-only preflight");
-  assert.match(releaseScript, /Code-only release requires an existing Workflow Worker/);
-  assert.doesNotMatch(workflow, /wrangler d1 migrations apply workflow-mcp-db/);
-  const deployment = workflow.slice(workflow.indexOf('      - name: Publish exactly selected Worker'));
-  assert.match(deployment, /\[\[ ! -e "\$RUNNER_TEMP\/mcp-worker-secrets.json" \]\]/);
-  assert.ok(deployment.includes('mapfile -t portal_pins < <(grep'));
-  assert.ok(deployment.includes('WORKFLOW_MCP_PORTAL_ENDPOINT:https://mcp-portal.lirtual.dpdns.org/mcp'));
-  assert.ok(deployment.includes('deploy_args=(--keep-vars --var "${portal_pins[0]}")'));
-  assert.match(deployment, /deploy_args=\(--secrets-file "\$RUNNER_TEMP\/mcp-worker-secrets.json"\)/);
-  assert.match(deployment, /if \[\[ "\$WORKFLOW_CODE_ONLY" == "true" \]\]/);
-  assert.match(workflow, /ACTIONS_INGRESS_QUIESCED.*!= "true"/);
-  for (const job of ["workflow-actions-gate-freeze","workflow-actions-gate-reopen"]) {
-    const block = workflow.slice(workflow.indexOf("  "+job+":"));
-    assert.match(block.slice(0,550), /inputs.workflow_code_only != true/,
-      "code-only selection must not enter maintenance job "+job);
-  }
+test("Workflow ordinary release pins active configuration and verifies before activation",async()=>{
+ const {configurationDigest,verifyWorkflowCandidate,pinnedWorkflowVersionBody}=await import('./manual-worker-release.mjs');
+ const workflow=readFileSync(new URL("../.github/workflows/release.yml",import.meta.url),"utf8");
+ assert.doesNotMatch(workflow,/workflow_code_only|WORKFLOW_CODE_ONLY|ACTIONS_INGRESS_QUIESCED|UPDATE cloudflare_action_gate/);
+ const publish=workflow.slice(workflow.indexOf('      - name: Publish exactly selected Worker'));
+ const ordinary=publish.slice(0,publish.indexOf('          else\n'));
+ assert.ok(ordinary.includes('versions upload --dry-run --outdir "$bundle"'));
+ const apiSource=readFileSync(new URL('./manual-worker-release.mjs',import.meta.url),'utf8');
+ assert.match(apiSource,/\+id\+'\/versions\?deploy=false'/,'native candidate upload must explicitly remain inactive');
+ assert.ok(ordinary.indexOf('candidate-upload workflow-mcp-worker')<ordinary.lastIndexOf('workflow-check workflow-mcp-worker'));
+ assert.ok(ordinary.lastIndexOf('workflow-check workflow-mcp-worker')<ordinary.indexOf('candidate-activate workflow-mcp-worker'));
+ assert.doesNotMatch(ordinary,/--secrets-file|--var |portal_pins|wrangler (?:versions )?deploy |--keep-vars/);
+ const activeId='2b22ecb6-d67a-4ff2-83c6-828d92017ccf', candidateId='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',sha='a'.repeat(40);
+ const version={id:activeId,annotations:{},env:{},bindings:[
+  {name:'CONFIG',type:'plain_text',text:'active-value'},{name:'KEY',type:'secret_text'},
+  {name:'DB',type:'d1',database_id:'db'},{name:'ACTIONS',type:'service',service:'actions',entrypoint:'Entrypoint'},
+  {name:'WORKFLOW',type:'workflow',workflow_name:'orchestrator',class_name:'Runner'}],
+  compatibility_date:'2026-09-10',compatibility_flags:[],usage_model:'standard',
+  limits:{cpu_ms:50},placement:{mode:'smart'},cache_options:{enabled:false}};
+ const body=pinnedWorkflowVersionBody(version,[{name:'index.js',content_type:'application/javascript+module',content_base64:'YQ=='}],sha);
+ assert.deepEqual(body.bindings.find(b=>b.name==='KEY'),{name:'KEY',type:'inherit',version_id:activeId});
+ assert.equal(body.bindings.find(b=>b.name==='CONFIG').text,'active-value');
+ assert.equal(body.usage_model,'standard');assert.deepEqual(body.limits,version.limits);
+ assert.deepEqual(body.placement,version.placement);assert.deepEqual(body.cache_options,version.cache_options);
+ assert.ok(!('env' in body)&&!('id' in body)&&!('keep_bindings' in body));
+ const previous={workflowConfigDigest:configurationDigest(version)};
+ const candidate={...version,id:candidateId,annotations:{'workers/tag':sha}};
+ assert.equal(verifyWorkflowCandidate(previous,candidate,candidateId,sha),true);
+ for(const mutate of [
+  v=>v.bindings[0].text='changed', v=>v.bindings.splice(1,1),
+  v=>v.bindings[2].database_id='other-db', v=>v.bindings[3].entrypoint='Other',
+  v=>v.compatibility_flags.push('nodejs_compat'),v=>v.usage_model='bundled',
+  v=>v.limits.cpu_ms=100,v=>v.placement={hostname:'example.com'},
+  v=>v.cache_options.enabled=true,v=>v.annotations['workers/tag']='unreviewed',
+  v=>v.id='different'
+ ]){
+  const changed=structuredClone(candidate);mutate(changed);
+  assert.throws(()=>verifyWorkflowCandidate(previous,changed,candidateId,sha),/candidate/);
+ }
+ assert.throws(()=>configurationDigest({...version,migrations:[{}]}),/unsupported resource configuration/);
+});
+test("Workflow ordinary release refuses any unmaintained source declaration change",async()=>{
+ const {verifyWorkflowUnchangedDeclaration,workflowDeployedSource}=await import('./manual-worker-release.mjs');
+ const raw=readFileSync(new URL('../apps/workflow-mcp-worker/wrangler.jsonc',import.meta.url),'utf8');
+ const config=readConfiguration('workflow-mcp-worker',raw);
+ const legacy={id:'2b22ecb6-d67a-4ff2-83c6-828d92017ccf',annotations:{}};
+ const sha='b'.repeat(40),tagged={id:'candidate',annotations:{'workers/tag':sha}};
+ assert.equal(workflowDeployedSource(legacy),'ff4504dbe2fc34f2068167ea498f1536ee988565');
+ assert.throws(()=>workflowDeployedSource({id:'unknown'}),/provenance unavailable/);
+ assert.equal(verifyWorkflowUnchangedDeclaration(config,tagged,observed=>{assert.equal(observed,sha);return raw;}),true);
+ for(const mutate of [c=>c.limits={cpu_ms:50},c=>c.triggers.crons=['*/5 * * * *'],
+   c=>c.kv_namespaces=[{binding:'KV',id:'other'}],c=>c.compatibility_date='2026-12-01']){
+   const changed=structuredClone(config);mutate(changed);
+   assert.throws(()=>verifyWorkflowUnchangedDeclaration(changed,tagged,()=>raw),/declaration changed/);
+ }
 });
 
 test("manual release retains Owner/main and selected-Worker deployment gates without an Environment", () => {
@@ -400,8 +433,7 @@ test("Repository-scoped jobs never bind an Environment and staging limits app Se
     ["RAINDROP_ACCESS_TOKEN","raindrop-mcp-worker"],
     ["IMA_API_KEY","ima-mcp-worker"],
     ["ACTIONS_GITHUB_DISPATCH_TOKENS","github-actions-mcp-worker"],
-    ["WORKFLOW_GITHUB_DISPATCH_TOKEN","workflow-mcp-worker"],
-  ]) {
+      ]) {
     const expression = `          ${name}: ` + '$' +
       `{{ inputs.worker == '${worker}' && secrets.${name} || '' }}`;
     assert.ok(secretStep.includes(expression), `${name} must be nonblank only for ${worker}`);
@@ -416,16 +448,15 @@ test("manual release always syncs selected Worker Secrets from GitHub and never 
   const variableStart = workflow.indexOf("      - name: Stage approved Worker variables", secretStart);
   assert.ok(secretStart > 0 && variableStart > secretStart);
   const secretStep = workflow.slice(secretStart, variableStart);
-  assert.match(secretStep, /if: inputs.worker != 'workflow-mcp-worker' \|\| inputs.workflow_code_only != true/,
-    "only explicitly selected Workflow code-only release may omit Secret staging");
+  assert.match(secretStep, /if: inputs.worker != 'workflow-mcp-worker'/,
+    "ordinary Workflow release must omit Secret staging");
   for (const name of ["MCP_ACCESS_TOKEN", "RAINDROP_ACCESS_TOKEN", "IMA_API_KEY",
     "DATABASE_B2B_PASSWORD", "DATABASE_SCRAPE_RELAY_PASSWORD", "ACTIONS_GITHUB_DISPATCH_TOKENS"]) {
     assert.ok(secretStep.includes("secrets." + name), "GitHub must provide " + name);
   }
   assert.ok(secretStep.includes("SSH_ENCRYPTION_KEY: ${{ inputs.worker == 'ssh-mcp-worker' && secrets.SSH_ENCRYPTION_KEY || '' }}"),
     "SSH Repository Secret source and runtime binding must use the same canonical name");
-  assert.ok(secretStep.includes("WORKFLOW_MCP_PORTAL_CLIENT_SECRET: ${{ inputs.worker == 'workflow-mcp-worker' && secrets.WORKFLOW_MCP_PORTAL_CLIENT_SECRET || '' }}"),
-    "Workflow Portal Secret source and runtime binding must use the same canonical name");
+  assert.doesNotMatch(secretStep,/^          WORKFLOW_[A-Z_]+:/m);
   assert.ok(!secretStep.includes("WORKFLOW_SESSION_RUNTIME_DATA_KEY:") &&
     !secretStep.includes("secrets.SESSION_RUNTIME_DATA_KEY"),
     "retired UU GitHub source must not be restored during normal Worker releases");
@@ -445,7 +476,7 @@ test("manual release always syncs selected Worker Secrets from GitHub and never 
   assert.ok(deployStep.includes('test -s "$RUNNER_TEMP/mcp-worker-secrets.json"'),
     "do not allow publishing when staged Secrets are missing");
   assert.ok(deployStep.includes('deploy_args=(--secrets-file "$RUNNER_TEMP/mcp-worker-secrets.json")'),
-    "must upload Secrets alongside every code deployment");
+    "other Workers retain the existing Secret synchronization contract");
   assert.doesNotMatch(deployStep, /steps\.preflight\.outputs\.bootstrap/,
     "Secret upload must not be limited to bootstrap");
   assert.equal(workflow.includes("mcp-bootstrap-secrets.json"), false);
@@ -667,87 +698,30 @@ test("Workflow readback verifies one integrated runtime, GitHub Action audience 
 });
 
 
-test("Workflow protected release requires exact v23 and keeps maintenance gate operations separate", () => {
- const ci=readFileSync(new URL("../.github/workflows/release.yml",import.meta.url),"utf8");
- const freezeStart=ci.indexOf("  workflow-actions-gate-freeze:");
- const reopenStart=ci.indexOf("  workflow-actions-gate-reopen:");
- const checksStart=ci.indexOf("  checks:");
- const publish=ci.indexOf("      - name: Publish exactly selected Worker");
- const workflowCheck=ci.indexOf("node scripts/manual-worker-release.mjs workflow-check workflow-mcp-worker",publish);
- const deploy=ci.indexOf("pnpm exec wrangler deploy",publish);
- const health=ci.indexOf("      - name: Check existing public health endpoint");
- const unauth=ci.indexOf("      - name: Check unauthenticated MCP surface without credentials");
- assert.ok(freezeStart>0&&reopenStart>freezeStart&&checksStart>reopenStart);
- assert.ok(publish>0&&workflowCheck>publish&&deploy>workflowCheck&&health>deploy&&unauth>health);
- const freeze=ci.slice(freezeStart,reopenStart);
- const reopen=ci.slice(reopenStart,checksStart);
- assert.ok(freeze.includes("workflow-freeze-check workflow-mcp-worker"));
- assert.ok(reopen.includes("workflow-check workflow-mcp-worker"));
- assert.ok(reopen.includes("actions_expected_provider_version"));
- assert.ok(reopen.includes("actions_expected_consumer_version"));
- assert.ok(freeze.includes("inputs.actions_gate_freeze == true"));
- assert.ok(reopen.includes("inputs.actions_gate_reopen == true"));
- assert.ok(ci.includes('health_endpoint="https://workflow.lirtual.dpdns.org/health"'));
- assert.ok(ci.includes("body.execution_terminal_proof_schema !== 23"));
- assert.ok(ci.includes("Unauthenticated MCP request denied"));
- const pin=ci.indexOf("      - name: Pin the reviewed unified Actions Worker (read-only)");
- const recheck=ci.indexOf("      - name: Recheck unified Actions Worker before Workflow publication (read-only)");
- const gate=ci.indexOf("      - name: Verify current unified Actions binding and gate (read-only)");
- const activation=ci.indexOf("      - name: Reopen only the now-verified unified Action admission gate");
- assert.ok(pin>0&&recheck>pin&&gate>recheck&&gate<publish&&activation>unauth);
- assert.match(ci,/body\.scope !== "workflow"/);
- assert.match(ci,/github\.ref == 'refs\/heads\/main'/);
- assert.ok(ci.includes("vars.WORKFLOW_GITHUB_ACTION_REPOSITORY"));
- assert.ok(!ci.includes("vars.WORKFLOW_ACTION_APPROVED_REPOSITORIES"));
- assert.doesNotMatch(ci,/workflow-prepare|workflow-backfill|workflow-cutover-recheck|workflow-cutover-bookmark|workflow-cutover-proof|wrangler d1 migrations apply workflow-mcp-db/);
+test("Workflow ordinary release and independently authorized maintenance use separate paths",()=>{
+ const release=readFileSync(new URL("../.github/workflows/release.yml",import.meta.url),"utf8");
+ const maintenance=readFileSync(new URL("../.github/workflows/workflow-maintenance.yml",import.meta.url),"utf8");
+ assert.doesNotMatch(release,/workflow-freeze-check|workflow-maintenance-check|UPDATE cloudflare_action_gate/);
+ assert.ok(maintenance.includes("workflow-freeze-check workflow-mcp-worker"));
+ assert.ok(maintenance.includes("workflow-maintenance-check workflow-mcp-worker"));
+ assert.ok(maintenance.includes("group: worker-release-workflow-mcp-worker"));
+ assert.ok(release.includes("body.execution_terminal_proof_schema !== 23"));
+ assert.ok(release.includes("Unauthenticated MCP request denied"));
+ assert.ok(release.includes('health_endpoint="https://workflow.lirtual.dpdns.org/health"'));
+ assert.ok(release.includes("vars.WORKFLOW_GITHUB_ACTION_REPOSITORY"));
+ assert.doesNotMatch(release,/workflow-backfill|wrangler d1 migrations apply workflow-mcp-db|vars.WORKFLOW_ACTION_APPROVED_REPOSITORIES/);
 });
 
-test("Spec 733: scoped GitHub Secret inputs map directly to canonical runtime bindings",()=> {
-  const release=readFileSync(new URL("../.github/workflows/release.yml",import.meta.url),"utf8");
-  // The separate cleanup job reads approved identity Variables for read-only checks;
-  // normal release stages them at the original three protected steps only.
-  const normalRelease=release.split('  legacy-secret-cleanup:\n')[0];
-  const lines=normalRelease.split(/\r?\n/);
-  // Canonical nonsecret Variables are the only supported release inputs.
-  for(const [binding,canonical,legacy] of [
-    ["WORKFLOW_MCP_PORTAL_CLIENT_ID","vars.WORKFLOW_MCP_PORTAL_CLIENT_ID","vars.MCP_PORTAL_CLIENT_ID"],
-    ["WORKFLOW_GITHUB_ACTION_REPOSITORY","vars.WORKFLOW_GITHUB_ACTION_REPOSITORY","vars.WORKFLOW_ACTION_APPROVED_REPOSITORIES"],
-  ]) {
-    const matched=lines.filter(line=>line.trimStart().startsWith(binding+": "));
-    assert.equal(matched.length,binding==="WORKFLOW_GITHUB_ACTION_REPOSITORY"?4:3,
-      binding+" must be staged only at reviewed release gates");
-    const expected=binding+": "+String.fromCharCode(36)+"{{ inputs.worker == 'workflow-mcp-worker' && "+
-      canonical+" || '' }}";
-    for(const line of matched) {
-      if(binding==="WORKFLOW_GITHUB_ACTION_REPOSITORY" &&
-         line.includes("vars.WORKFLOW_GITHUB_ACTION_REPOSITORY") &&
-         !line.includes("inputs.worker"))continue;
-      assert.equal(line.trim(),expected);
-    }
-    assert.equal(normalRelease.split(legacy).length-1,0,
-      legacy+" must not be referenced in release expressions");
-  }
-  // Canonical GitHub Secret inputs match the runtime binding names, without aliases.
-  for(const [canonical,legacy,worker] of [
-    ["WORKFLOW_MCP_PORTAL_CLIENT_SECRET","MCP_PORTAL_CLIENT_SECRET","workflow-mcp-worker"],
-    ["SSH_ENCRYPTION_KEY","ENCRYPTION_KEY","ssh-mcp-worker"],
-  ]) {
-    const selected=lines.filter(line=>line.trimStart().startsWith(canonical+": "));
-    assert.equal(selected.length,1,canonical);
-    const expected=canonical+": "+String.fromCharCode(36)+
-      "{{ inputs.worker == '"+worker+"' && secrets."+canonical+" || '' }}";
-    assert.equal(selected[0].trim(),expected);
-    assert.equal(lines.filter(line=>line.trimStart().startsWith(legacy+": ")).length,0,
-      "Do not stage an independent legacy-named runtime entry: "+legacy);
-    assert.ok(!normalRelease.includes("secrets."+legacy),
-      "Retired GitHub Secret name must not be consumed: "+legacy);
-  }
-  assert.match(release,/if: inputs.worker != 'workflow-mcp-worker' \|\| inputs.workflow_code_only != true/);
-  assert.match(release,/node scripts\/bootstrap-worker-secrets\.mjs/);
-  assert.match(release,/node scripts\/worker-release-variables\.mjs/);
-  const worker=readFileSync(new URL("../apps/workflow-mcp-worker/wrangler.jsonc",import.meta.url),"utf8");
-  assert.ok(!worker.includes('"MCP_PORTAL_CLIENT_SECRET"'));
-  assert.ok(!worker.includes('"SESSION_RUNTIME_DATA_KEY"'));
+test("canonical Workflow inputs are read-only checks, not runtime configuration staging",()=>{
+ const release=readFileSync(new URL("../.github/workflows/release.yml",import.meta.url),"utf8");
+ const stage=release.slice(release.indexOf("      - name: Stage selected Worker Secrets"),release.indexOf("      - name: Pin the reviewed unified Actions Worker"));
+ assert.doesNotMatch(stage,/^          WORKFLOW_[A-Z_]+:/m);
+ assert.equal((stage.match(/if: inputs.worker != 'workflow-mcp-worker'/g)||[]).length,2);
+ assert.ok(release.includes("vars.WORKFLOW_MCP_PORTAL_CLIENT_ID"));
+ assert.ok(release.includes("vars.WORKFLOW_GITHUB_ACTION_REPOSITORY"));
+ assert.ok(!release.includes("secrets.WORKFLOW_MCP_PORTAL_CLIENT_SECRET"));
+ assert.ok(!release.includes("vars.MCP_PORTAL_CLIENT_ID"));
+ assert.ok(!release.includes("vars.WORKFLOW_ACTION_APPROVED_REPOSITORIES"));
 });
 
 test("Workflow release pins the exact Portal and rejects target drift",()=>{
@@ -844,7 +818,7 @@ test("worker release documentation stays aligned with the selected-Worker contra
     }
   }
   const actions = readFileSync(new URL("../apps/github-actions-mcp-worker/README.md", import.meta.url), "utf8");
-  assert.match(actions, /"worker":"github-actions-mcp-worker","deploy_to_production":"true"/);
+  assert.match(actions, /"worker":"github-actions-mcp-worker","expected_release_sha":"<reviewed-main-sha>","deploy_to_production":"true"/);
   assert.doesNotMatch(actions, /"worker":"remote-control-mcp-worker"/);
   const imaConfig = JSON.parse(readFileSync(new URL("../apps/ima-mcp-worker/wrangler.jsonc", import.meta.url), "utf8"));
   assert.ok(!imaConfig.secrets.required.includes("IMA_CLIENT_ID"));
@@ -1396,7 +1370,7 @@ test('#1046 real D1 projection binds immutable Plan and callback to their owning
  }finally{db.close();}
 });
 
-test('#1046 release inventory selects actual unresolved evidence, not historical IDs or every settled Run',async()=>{
+test('#1175 compatible inventory selects execution risk, not ended business Unknown; strict proof remains independent',async()=>{
  const {verifyWorkflowReleaseInventory}=await import('./manual-worker-release.mjs');
  const db=new DatabaseSync(':memory:');
  try{
@@ -1409,7 +1383,7 @@ test('#1046 release inventory selects actual unresolved evidence, not historical
   }
   db.exec("INSERT INTO workflows(id,name,draft,created_at,updated_at) VALUES('wf','test','{}',1,1)");
   db.prepare("INSERT INTO workflow_versions(id,workflow_id,digest,plan,created_at) VALUES('v','wf','d',?,1)")
-   .run(JSON.stringify({steps:[{id:'session',uses:'github.run',with:{action:{type:'session'}}}]}));
+   .run(JSON.stringify({name:'test',github_execution_approved:true,github_action_approvals:[{repository:'owner/repo',repositoryId:1,workflowId:12,workflowPath:'.github/workflows/test.yml',commitSha:'a'.repeat(40),type:'session',contractDigest:'b'.repeat(64)}],steps:[{id:'session',uses:'github.run',with:{capability:'github.action',action:{repository:'owner/repo',repositoryId:1,workflowId:12,workflowPath:'.github/workflows/test.yml',commitSha:'a'.repeat(40),type:'session',contractDigest:'b'.repeat(64),ref:'refs/heads/main',inputs:{}}}}]}));
   const add=(id,outcome,proof=null)=>{
    db.prepare("INSERT INTO runs(id,workflow_id,version_id,instance_id,request_digest,inputs,start_state,outcome,created_at,updated_at,execution_terminal_proof) VALUES(?,'wf','v',?,'d','{}','started',?,1,2,?)")
     .run(id,id,outcome,proof?JSON.stringify(proof):null);
@@ -1421,32 +1395,58 @@ test('#1046 release inventory selects actual unresolved evidence, not historical
   add('ready','succeeded');
   db.exec("INSERT INTO step_attempts(attempt_id,run_id,step_id,capability_id,dispatch_id,state,repository,repository_id,workflow_ref,ref,candidate_run_id,candidate_run_attempt,owner_run_id,owner_run_attempt,created_at,updated_at) VALUES('a','ready','session','github.action','d1','claimed','owner/repo','1','owner/repo/.github/workflows/test.yml@refs/heads/main','refs/heads/main',1,1,1,1,1,2)");
   db.exec("INSERT INTO session_executions(run_id,step_id,slot,state,created_at,updated_at) VALUES('ready','session',1,'ready',1,2)");
+  db.exec("UPDATE step_attempts SET resolved_sha='"+'a'.repeat(40)+"' WHERE attempt_id='a'");
   const seen=[];
   const query=async(sql,params=[])=>{seen.push({sql,params});return db.prepare(sql).all(...params);};
   const result=await verifyWorkflowReleaseInventory(query,{mode:'compatible',sourceFiles:files,
    observe:async()=>{throw Error('unexpected external observation');}});
   assert.equal(result.schema,23);assert.equal(result.run_count,402);assert.equal(result.ready_sessions,1);
-  assert.deepEqual(Object.keys(result.proofs),[fact.instance_id]);
-  assert.deepEqual(result.proofs[fact.instance_id],fact);
-  assert.equal(seen.filter(q=>q.params.includes(fact.instance_id)).length,1);
+  assert.deepEqual(Object.keys(result.proofs),[]);
+  assert.equal(seen.filter(q=>q.params.includes(fact.instance_id)).length,0,
+    'historical business Unknown alone does not trigger a physical proof read');
   assert(!seen.some(q=>q.params.some(p=>String(p).startsWith('settled-'))));
   await assert.rejects(()=>verifyWorkflowReleaseInventory(query,{mode:'strict',sourceFiles:files}),/terminal evidence/);
+  db.exec("UPDATE step_attempts SET workflow_ref='owner/repo/.github/workflows/wrong.yml@refs/heads/main' WHERE attempt_id='a'");
+  await assert.rejects(()=>verifyWorkflowReleaseInventory(query,{mode:'compatible',sourceFiles:files}),/immutable Attempt identity mismatch/);
+  db.exec("UPDATE step_attempts SET workflow_ref='owner/repo/.github/workflows/test.yml@refs/heads/main' WHERE attempt_id='a'");
   // Model a corrupt/imported physical identity in this isolated fixture.
   db.exec("PRAGMA ignore_check_constraints=ON; UPDATE step_attempts SET owner_run_id=2 WHERE attempt_id='a'; PRAGMA ignore_check_constraints=OFF");
   await assert.rejects(()=>verifyWorkflowReleaseInventory(query,{mode:'compatible',sourceFiles:files}),/terminal evidence/);
   db.exec("UPDATE step_attempts SET owner_run_id=1,state='cancelled' WHERE attempt_id='a'; UPDATE session_executions SET state='terminated' WHERE run_id='ready'");
   assert.equal((await verifyWorkflowReleaseInventory(query,{mode:'strict',sourceFiles:files})).ready_sessions,0);
-  db.exec("UPDATE run_steps SET status='cancelled',error_code='unexpected' WHERE run_id='arbitrary-new-unknown'");
-  await assert.rejects(()=>verifyWorkflowReleaseInventory(query,{mode:'compatible',sourceFiles:files}),/cancelled Step/);
-  db.exec("UPDATE run_steps SET status='indeterminate',error_code=NULL WHERE run_id='arbitrary-new-unknown'");
   db.exec("UPDATE runs SET execution_terminal_proof=NULL WHERE id='arbitrary-new-unknown'");
-  await assert.rejects(()=>verifyWorkflowReleaseInventory(query,{mode:'compatible',sourceFiles:files}),/terminal evidence/);
-  assert.deepEqual((await verifyWorkflowReleaseInventory(query,{mode:'compatible',sourceFiles:files,observe:async()=>fact})).proofs[fact.instance_id],fact);
-  // A settled business result cannot hide an invalid physical identity.
-  db.exec("PRAGMA ignore_check_constraints=ON; UPDATE step_attempts SET owner_run_id=2 WHERE attempt_id='a'; PRAGMA ignore_check_constraints=OFF");
-  await assert.rejects(()=>verifyWorkflowReleaseInventory(query,{mode:'compatible',sourceFiles:files,
-    observe:async r=>({instance_id:r.id,status:'complete',observed_at:1000})}),/Attempt a physical termination or identity unresolved/);
-  db.exec("UPDATE step_attempts SET owner_run_id=1 WHERE attempt_id='a'");
+  const {workflowReleaseProof}=await import('./manual-worker-release.mjs');
+  const io={query,sourceFiles:files,observe:async()=>{throw Error('unexpected historical native read');},
+    nativeDrain:async ids=>assert.deepEqual(ids,[]),maintenance:async()=>{}};
+  assert.deepEqual((await workflowReleaseProof('workflow-check',io,{})).proofs,{});
+  await assert.rejects(()=>workflowReleaseProof('workflow-check',{
+    ...io,nativeDrain:async()=>{throw Error('native execution active outside Ready inventory');}
+  },{}),/native execution active/);
+  await assert.rejects(()=>workflowReleaseProof('workflow-maintenance-check',io,{ACTIONS_INGRESS_QUIESCED:'true'}),/unexpected historical native read/);
+  // Observed production shapes: Bark has a distinct source Attempt and a
+  // successful parent Run; Litterbox is self-sourced with an Unknown parent.
+  // Include a previously unseen provider outcome: no name/digest exception.
+  const invoke=db.prepare("INSERT INTO cloudflare_action_invocations(run_id,step_id,invocation_id,source_attempt_id,input_digest,binding_generation,contract_digest,deployment_id,created_at) VALUES(?,'session',?,?,?,0,?,'deployment',1)");
+  const attempt=db.prepare("INSERT INTO step_attempts(attempt_id,run_id,step_id,capability_id,dispatch_id,state,repository,repository_id,workflow_ref,ref,candidate_run_id,candidate_run_attempt,owner_run_id,owner_run_attempt,created_at,updated_at) VALUES(?,?,'session','github.action',?,'succeeded','owner/repo','1','owner/repo/.github/workflows/test.yml@refs/heads/main','refs/heads/main',3,1,3,1,1,2)");
+  for(const [id,outcome,code,distinct] of [
+    ['bark-shape','succeeded','bark_outcome_unknown',true],
+    ['litterbox-shape','indeterminate','litterbox_outcome_unknown',false],
+    ['new-provider-shape','indeterminate','some_future_provider_unknown',false],
+  ]){
+    add(id,outcome,{instance_id:id,status:'complete',observed_at:1000});
+    db.prepare("UPDATE run_steps SET status='indeterminate',error_code=? WHERE run_id=?").run(code,id);
+    if(distinct)attempt.run('source-'+id,id,'dispatch-'+id);
+    invoke.run(id,'invoke-'+id,distinct?'source-'+id:'invoke-'+id,'a'.repeat(64),'b'.repeat(64));
+  }
+  const receiptsBefore=db.prepare('SELECT * FROM cloudflare_action_invocations ORDER BY run_id').all();
+  const stepsBefore=db.prepare('SELECT * FROM run_steps ORDER BY run_id').all();
+  assert.deepEqual((await workflowReleaseProof('workflow-check',io,{})).proofs,{});
+  assert.deepEqual(db.prepare('SELECT * FROM cloudflare_action_invocations ORDER BY run_id').all(),receiptsBefore);
+  assert.deepEqual(db.prepare('SELECT * FROM run_steps ORDER BY run_id').all(),stepsBefore);
+  // A currently running invocation cannot be excluded by a terminal-looking Step.
+  db.exec("UPDATE runs SET outcome='running' WHERE id='litterbox-shape'; INSERT INTO cloudflare_action_cancellations(run_id,step_id,created_at) VALUES('litterbox-shape','session',20)");
+  await assert.rejects(()=>workflowReleaseProof('workflow-check',io,{}),/terminal|unresolved|active/i);
+  db.exec("UPDATE runs SET outcome='indeterminate' WHERE id='litterbox-shape'; DELETE FROM cloudflare_action_cancellations");
   db.exec("DELETE FROM d1_migrations WHERE name='0023_execution_terminal_proof.sql'");
   for(const mode of ['strict','compatible'])
    await assert.rejects(()=>verifyWorkflowReleaseInventory(query,{mode,sourceFiles:files}),/exact v23/);

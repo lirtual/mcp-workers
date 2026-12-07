@@ -16,41 +16,10 @@ on:
           - remote-control-mcp-worker
           - github-actions-mcp-worker
           - workflow-mcp-worker
-      database_expected_release_sha:
-        description: 'Database production release: exact Owner-reviewed main commit SHA'
-        required: false
+      expected_release_sha:
+        description: Exact Owner-reviewed main commit SHA
+        required: true
         type: string
-        default: ''
-      actions_gate_freeze:
-        description: 'Freeze the existing Workflow Actions gate, without Worker deployment or schema migration'
-        type: boolean
-        required: false
-        default: false
-      actions_gate_reopen:
-        description: 'Spec #54: reopen the existing frozen Actions admission gate without Worker release'
-        type: boolean
-        required: false
-        default: false
-      actions_expected_provider_version:
-        description: 'Gate-only recovery: exact reviewed live unified Provider version'
-        type: string
-        required: false
-        default: ''
-      actions_expected_consumer_version:
-        description: 'Gate-only recovery: exact reviewed live Consumer version'
-        type: string
-        required: false
-        default: ''
-      actions_ingress_quiesced:
-        description: Owner verified Workflow admissions are stopped independently for maintenance (not a technical substitute)
-        type: boolean
-        required: false
-        default: false
-      workflow_code_only:
-        description: 'Workflow Worker only: deploy code and approved Portal endpoint pin; preserve other Variables/Secrets, no secret upload'
-        required: false
-        type: boolean
-        default: false
       deploy_to_production:
         description: Explicit approval to publish exactly the selected Worker
         required: true
@@ -65,156 +34,10 @@ env:
   HUSKY: "0"
 
 jobs:
-  workflow-actions-gate-freeze:
-    name: Freeze existing Workflow Actions gate (no Worker deployment)
-    if: >-
-      ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
-          github.actor == 'lirtual' && inputs.workflow_code_only != true && inputs.worker == 'workflow-mcp-worker' &&
-          inputs.deploy_to_production == false && inputs.actions_gate_freeze == true &&
-          inputs.actions_gate_reopen != true && inputs.actions_ingress_quiesced == true }}
-    runs-on: ubuntu-latest
-    concurrency:
-      group: worker-release-workflow-mcp-worker
-      cancel-in-progress: false
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Validate exact current main without release credentials
-        shell: bash
-        run: |
-          set -euo pipefail
-          [[ "$GITHUB_ACTOR" == 'lirtual' && "$GITHUB_REF" == 'refs/heads/main' ]]
-          [[ "$GITHUB_SHA" == "$(git rev-parse HEAD)" ]]
-          [[ "$GITHUB_SHA" == "$(git ls-remote origin refs/heads/main | cut -f1)" ]]
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
-        with:
-          version: 10.17.1
-          run_install: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 24
-      - run: pnpm install --frozen-lockfile --ignore-scripts
-      - name: Verify all Published Workflows paused, all old Runs terminal and all native instances drained (read-only)
-        env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          ACTIONS_INGRESS_QUIESCED: ${{ inputs.actions_ingress_quiesced }}
-        run: node scripts/actions-cutover-prepare.mjs preflight
-      - name: Verify strict Workflow execution drain before gate freeze (read-only)
-        env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          WORKFLOW_GITHUB_DISPATCH_TOKEN: ${{ secrets.WORKFLOW_GITHUB_DISPATCH_TOKEN }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          ACTIONS_INGRESS_QUIESCED: ${{ inputs.actions_ingress_quiesced }}
-        run: node scripts/manual-worker-release.mjs workflow-freeze-check workflow-mcp-worker
-
-      - name: Freeze only the existing Actions admission gate (no release or migration)
-        shell: bash
-        env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: |
-          set -euo pipefail
-          [[ "$GITHUB_SHA" == "$(git ls-remote origin refs/heads/main | cut -f1)" ]]
-          (cd apps/workflow-mcp-worker && pnpm exec wrangler d1 execute workflow-mcp-db --remote --json --command "UPDATE cloudflare_action_gate SET state='frozen',changed_at=unixepoch()*1000 WHERE id=1 AND state='open'") > /dev/null
-      - name: Independently verify frozen gate and continued quiescence (read-only)
-        env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          ACTIONS_INGRESS_QUIESCED: ${{ inputs.actions_ingress_quiesced }}
-        run: node scripts/actions-cutover-prepare.mjs postflight
-
-  workflow-actions-gate-reopen:
-    name: Reopen reviewed Workflow Actions gate (no Worker deployment)
-    if: >-
-      ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
-          github.actor == 'lirtual' && inputs.workflow_code_only != true && inputs.worker == 'workflow-mcp-worker' &&
-          inputs.deploy_to_production == false && inputs.actions_gate_freeze != true &&
-          inputs.actions_gate_reopen == true && inputs.actions_ingress_quiesced == true &&
-          inputs.actions_expected_provider_version != '' && inputs.actions_expected_consumer_version != '' &&
-          inputs.database_expected_release_sha == '' }}
-    runs-on: ubuntu-latest
-    concurrency:
-      group: worker-release-workflow-mcp-worker
-      cancel-in-progress: false
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Verify current reviewed main
-        shell: bash
-        run: |
-          set -euo pipefail
-          [[ "$GITHUB_ACTOR" == 'lirtual' && "$GITHUB_REF" == 'refs/heads/main' ]]
-          [[ "$GITHUB_SHA" == "$(git rev-parse HEAD)" ]]
-          [[ "$GITHUB_SHA" == "$(git ls-remote origin refs/heads/main | cut -f1)" ]]
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
-        with:
-          version: 10.17.1
-          run_install: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 24
-      - run: pnpm install --frozen-lockfile --ignore-scripts
-      - name: Verify exact Secret-free Provider, Consumer deployment and Pin (read-only)
-        env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          ACTIONS_EXPECTED_PROVIDER_VERSION: ${{ inputs.actions_expected_provider_version }}
-          ACTIONS_EXPECTED_CONSUMER_VERSION: ${{ inputs.actions_expected_consumer_version }}
-        run: |
-          node --input-type=module -e '
-            import {inspectGateRecovery} from "./scripts/reviewed-actions-provider-pin.mjs";
-            const e=process.env;
-            await inspectGateRecovery(e.CLOUDFLARE_ACCOUNT_ID,e.CLOUDFLARE_API_TOKEN,
-              e.ACTIONS_EXPECTED_PROVIDER_VERSION,e.ACTIONS_EXPECTED_CONSUMER_VERSION);
-            console.log("Exact active unified Provider, v23 Consumer and authentication boundary verified; read-only");
-          '
-      - name: Verify frozen gate, paused Workflows and native drain (read-only)
-        env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          ACTIONS_INGRESS_QUIESCED: ${{ inputs.actions_ingress_quiesced }}
-        run: node scripts/actions-cutover-prepare.mjs activate-preflight
-      - name: Verify strict v23 execution readiness before gate-only recovery (read-only)
-        env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          WORKFLOW_GITHUB_DISPATCH_TOKEN: ${{ secrets.WORKFLOW_GITHUB_DISPATCH_TOKEN }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          ACTIONS_INGRESS_QUIESCED: ${{ inputs.actions_ingress_quiesced }}
-        run: node scripts/manual-worker-release.mjs workflow-check workflow-mcp-worker
-
-      - name: Reopen exactly the existing frozen admission gate (no release)
-        shell: bash
-        env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: |
-          set -euo pipefail
-          [[ "$GITHUB_ACTOR" == 'lirtual' && "$GITHUB_REF" == 'refs/heads/main' ]]
-          [[ "$GITHUB_SHA" == "$(git ls-remote origin refs/heads/main | cut -f1)" ]]
-          (cd apps/workflow-mcp-worker &&
-            pnpm exec wrangler d1 execute workflow-mcp-db --remote --json --command "UPDATE cloudflare_action_gate SET state='open',changed_at=unixepoch()*1000 WHERE id=1 AND state='frozen'") > /dev/null
-      - name: Verify gate open, unchanged paused Workflows and native drain (read-only)
-        env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          ACTIONS_INGRESS_QUIESCED: ${{ inputs.actions_ingress_quiesced }}
-        run: node scripts/actions-cutover-prepare.mjs activate-postflight
-
   checks:
     name: Pre-release checks
     if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
-      inputs.deploy_to_production == true &&
-      inputs.actions_gate_freeze != true && inputs.actions_gate_reopen != true }}
+      inputs.deploy_to_production == true }}
     uses: ./.github/workflows/ci.yml
     permissions:
       contents: read
@@ -233,7 +56,7 @@ jobs:
           github.actor == 'lirtual' &&
           inputs.deploy_to_production == true &&
           needs.checks.result == 'success' &&
-          needs.checks.outputs.release_ready == 'true' && inputs.actions_gate_freeze != true && inputs.actions_gate_reopen != true && (inputs.worker == 'raindrop-mcp-worker' ||
+          needs.checks.outputs.release_ready == 'true' && (inputs.worker == 'raindrop-mcp-worker' ||
            inputs.worker == 'mcp-gateway-worker' ||
            inputs.worker == 'ima-mcp-worker' ||
            inputs.worker == 'database-mcp-worker' ||
@@ -260,9 +83,7 @@ jobs:
       - name: Validate current trusted main without deployment credentials
         env:
           DATABASE_CONNECTIONS: ${{ inputs.worker == 'database-mcp-worker' && vars.DATABASE_CONNECTIONS || '' }}
-          DATABASE_EXPECTED_RELEASE_SHA: ${{ inputs.database_expected_release_sha }}
-          WORKFLOW_CODE_ONLY: ${{ inputs.workflow_code_only }}
-          ACTIONS_INGRESS_QUIESCED: ${{ inputs.actions_ingress_quiesced }}
+          EXPECTED_RELEASE_SHA: ${{ inputs.expected_release_sha }}
         shell: bash
         run: |
           set -euo pipefail
@@ -272,19 +93,11 @@ jobs:
             echo "Manual dispatch source no longer matches main HEAD" >&2
             exit 1
           }
-          if [[ "$WORKFLOW_CODE_ONLY" == "true" ]]; then
-            [[ "$SELECTED_WORKER" == "workflow-mcp-worker" && "$ACTIONS_INGRESS_QUIESCED" != "true" ]] || {
-              echo "Code-only release accepts only existing Workflow Worker without admission-gate changes" >&2
-              exit 1
-            }
-          fi
-          if [[ "$SELECTED_WORKER" == 'database-mcp-worker' ]]; then
-            [[ "$DATABASE_EXPECTED_RELEASE_SHA" =~ ^[a-f0-9]{40}$ ]]
-            [[ "$GITHUB_SHA" == "$DATABASE_EXPECTED_RELEASE_SHA" ]] || {
-              echo 'Database release source differs from Owner-reviewed SHA' >&2
-              exit 1
-            }
-          fi
+          [[ "$EXPECTED_RELEASE_SHA" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$GITHUB_SHA" == "$EXPECTED_RELEASE_SHA" ]] || {
+            echo 'Release source differs from Owner-reviewed SHA' >&2
+            exit 1
+          }
 
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
@@ -308,7 +121,6 @@ jobs:
       - name: Cloudflare release preflight (read-only)
         id: preflight
         env:
-          WORKFLOW_CODE_ONLY: ${{ inputs.workflow_code_only }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           WORKFLOW_MCP_PORTAL_CLIENT_ID: ${{ inputs.worker == 'workflow-mcp-worker' && vars.WORKFLOW_MCP_PORTAL_CLIENT_ID || '' }}
@@ -319,13 +131,10 @@ jobs:
           DB_HOST: ${{ inputs.worker == 'database-mcp-worker' && vars.DB_HOST || '' }}
         run: node scripts/manual-worker-release.mjs preflight "$SELECTED_WORKER"
 
-      # SSH/Workflow Repository Secrets use canonical runtime binding names.
-      # Only the selected Worker stages its canonical Secret, without legacy aliases.
-      # Workflow code-only releases use deployed Secrets (read-only inventory),
-      # never stage or re-upload their values.
-
+      # Workflow ordinary release preserves its existing runtime configuration.
+      # Other Workers keep the existing staging contract until reviewed.
       - name: Stage selected Worker Secrets for every release
-        if: inputs.worker != 'workflow-mcp-worker' || inputs.workflow_code_only != true
+        if: inputs.worker != 'workflow-mcp-worker'
         shell: bash
         env:
           # Repository Secrets and Variables are staged only for the selected Worker.
@@ -336,10 +145,6 @@ jobs:
           IMA_API_KEY: ${{ inputs.worker == 'ima-mcp-worker' && secrets.IMA_API_KEY || '' }}
           SSH_ENCRYPTION_KEY: ${{ inputs.worker == 'ssh-mcp-worker' && secrets.SSH_ENCRYPTION_KEY || '' }}
           ACTIONS_GITHUB_DISPATCH_TOKENS: ${{ inputs.worker == 'github-actions-mcp-worker' && secrets.ACTIONS_GITHUB_DISPATCH_TOKENS || '' }}
-          WORKFLOW_MCP_PORTAL_CLIENT_SECRET: ${{ inputs.worker == 'workflow-mcp-worker' && secrets.WORKFLOW_MCP_PORTAL_CLIENT_SECRET || '' }}
-          WORKFLOW_GITHUB_DISPATCH_TOKEN: ${{ inputs.worker == 'workflow-mcp-worker' && secrets.WORKFLOW_GITHUB_DISPATCH_TOKEN || '' }}
-          WORKFLOW_GITHUB_DROP_PUBLIC_KEY: ${{ inputs.worker == 'workflow-mcp-worker' && vars.WORKFLOW_GITHUB_DROP_PUBLIC_KEY || '' }}
-          WORKFLOW_GITHUB_DROP_RECEIPT_PRIVATE_KEY: ${{ inputs.worker == 'workflow-mcp-worker' && secrets.WORKFLOW_GITHUB_DROP_RECEIPT_PRIVATE_KEY || '' }}
           DATABASE_CONNECTIONS: ${{ inputs.worker == 'database-mcp-worker' && vars.DATABASE_CONNECTIONS || '' }}
           DB_HOST: ${{ inputs.worker == 'database-mcp-worker' && vars.DB_HOST || '' }}
           DATABASE_B2B_PASSWORD: ${{ inputs.worker == 'database-mcp-worker' && secrets.DATABASE_B2B_PASSWORD || '' }}
@@ -350,6 +155,7 @@ jobs:
           node scripts/bootstrap-worker-secrets.mjs "$SELECTED_WORKER" "$RUNNER_TEMP/mcp-worker-secrets.json"
 
       - name: Stage approved Worker variables
+        if: inputs.worker != 'workflow-mcp-worker'
         shell: bash
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
@@ -360,7 +166,6 @@ jobs:
           CLERK_PILOT_ISSUER: ${{ (inputs.worker == 'mcp-gateway-worker' || inputs.worker == 'remote-control-mcp-worker') && vars.CLERK_PILOT_ISSUER || '' }}
           IMA_BASE_URL: ${{ vars.IMA_BASE_URL }}
           IMA_CLIENT_ID: ${{ vars.IMA_CLIENT_ID }}
-          WORKFLOW_MCP_PORTAL_CLIENT_ID: ${{ inputs.worker == 'workflow-mcp-worker' && vars.WORKFLOW_MCP_PORTAL_CLIENT_ID || '' }}
           MCP_GATEWAY_PORTAL_CLIENT_ID: ${{ inputs.worker == 'mcp-gateway-worker' && vars.MCP_GATEWAY_PORTAL_CLIENT_ID || '' }}
           # The Provider pin is resolved read-only after the existing Owner/main preflight,
           # not copied from a stale manually maintained GitHub Variable.
@@ -371,7 +176,6 @@ jobs:
           DATABASE_MAX_WRITE_AFFECTED_ROWS: ${{ inputs.worker == 'database-mcp-worker' && vars.DATABASE_MAX_WRITE_AFFECTED_ROWS || '' }}
           # GitHub reserves GITHUB_* variable names; translate our reviewed
           # Repository variable into the selected Worker's runtime binding.
-          WORKFLOW_GITHUB_ACTION_REPOSITORY: ${{ inputs.worker == 'workflow-mcp-worker' && vars.WORKFLOW_GITHUB_ACTION_REPOSITORY || '' }}
           DATABASE_CONNECTIONS: ${{ inputs.worker == 'database-mcp-worker' && vars.DATABASE_CONNECTIONS || '' }}
           DB_HOST: ${{ inputs.worker == 'database-mcp-worker' && vars.DB_HOST || '' }}
           DATABASE_B2B_PASSWORD: ${{ inputs.worker == 'database-mcp-worker' && secrets.DATABASE_B2B_PASSWORD || '' }}
@@ -434,7 +238,6 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          ACTIONS_INGRESS_QUIESCED: ${{ inputs.actions_ingress_quiesced }}
         run: |
           set -euo pipefail
           (cd apps/workflow-mcp-worker &&
@@ -446,9 +249,7 @@ jobs:
         shell: bash
         env:
           DATABASE_CONNECTIONS: ${{ inputs.worker == 'database-mcp-worker' && vars.DATABASE_CONNECTIONS || '' }}
-          DATABASE_EXPECTED_RELEASE_SHA: ${{ inputs.database_expected_release_sha }}
-          WORKFLOW_CODE_ONLY: ${{ inputs.workflow_code_only }}
-          ACTIONS_INGRESS_QUIESCED: ${{ inputs.actions_ingress_quiesced }}
+          EXPECTED_RELEASE_SHA: ${{ inputs.expected_release_sha }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           WORKFLOW_GITHUB_DISPATCH_TOKEN: ${{ inputs.worker == 'workflow-mcp-worker' && secrets.WORKFLOW_GITHUB_DISPATCH_TOKEN || '' }}
@@ -456,10 +257,8 @@ jobs:
           set -euo pipefail
           [[ "$GITHUB_ACTOR" == 'lirtual' && "$GITHUB_REF" == 'refs/heads/main' ]]
           [[ "$GITHUB_SHA" == "$(git ls-remote origin refs/heads/main | cut -f1)" ]]
-          if [[ "$SELECTED_WORKER" == 'database-mcp-worker' ]]; then
-            [[ "$DATABASE_EXPECTED_RELEASE_SHA" =~ ^[a-f0-9]{40}$ ]]
-            [[ "$GITHUB_SHA" == "$DATABASE_EXPECTED_RELEASE_SHA" ]]
-          fi
+          [[ "$EXPECTED_RELEASE_SHA" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$GITHUB_SHA" == "$EXPECTED_RELEASE_SHA" ]]
           case "$SELECTED_WORKER" in
             mcp-gateway-worker|raindrop-mcp-worker|ima-mcp-worker|database-mcp-worker|ssh-mcp-worker|remote-control-mcp-worker|github-actions-mcp-worker|workflow-mcp-worker) ;;
             *) echo "Invalid Worker target" >&2; exit 1 ;;
@@ -474,38 +273,39 @@ jobs:
             echo "Source became stale immediately before publication" >&2
             exit 1
           }
-          if [[ "$WORKFLOW_CODE_ONLY" == "true" ]]; then
-            [[ "$SELECTED_WORKER" == "workflow-mcp-worker" ]] || exit 1
-            [[ ! -e "$RUNNER_TEMP/mcp-worker-secrets.json" ]] || { echo 'Code-only release must not stage Secrets' >&2; exit 1; }
-            # Wrangler retains existing Secrets and unrelated Variables. Explicitly
-            # override only the reviewed Portal endpoint that a hostname cutover requires.
-            mapfile -t portal_pins < <(grep '^WORKFLOW_MCP_PORTAL_ENDPOINT:' "$RUNNER_TEMP/mcp-worker-variables.txt" || true)
-            [[ ${#portal_pins[@]} -eq 1 && "${portal_pins[0]}" == 'WORKFLOW_MCP_PORTAL_ENDPOINT:https://mcp-portal.lirtual.dpdns.org/mcp' ]] || {
-              echo 'Workflow code-only Portal endpoint pin missing or drifted' >&2
-              exit 1
+          if [[ "$SELECTED_WORKER" == "workflow-mcp-worker" ]]; then
+            [[ ! -e "$RUNNER_TEMP/mcp-worker-secrets.json" && ! -e "$RUNNER_TEMP/mcp-worker-variables.txt" ]] || {
+              echo 'Workflow ordinary release must not stage runtime configuration' >&2; exit 1;
             }
-            deploy_args=(--keep-vars --var "${portal_pins[0]}")
+            node scripts/manual-worker-release.mjs workflow-check workflow-mcp-worker
+            # Wrangler builds only. The native API inherits the active Version's
+            # Secrets by ID and copies its configuration without updating settings.
+            bundle="$(mktemp -d)"
+            trap 'rm -rf "$bundle"; cleanup' EXIT
+            if ! (cd "apps/$SELECTED_WORKER" && pnpm exec wrangler versions upload --dry-run --outdir "$bundle") >"$log" 2>&1; then
+              node scripts/manual-worker-release.mjs diagnostic "$log" prepare
+              exit 1
+            fi
+            deployed_version="$(WORKFLOW_BUNDLE_DIR="$bundle" node scripts/manual-worker-release.mjs candidate-upload workflow-mcp-worker)"
+            node scripts/manual-worker-release.mjs workflow-check workflow-mcp-worker
+            node scripts/reviewed-actions-provider-pin.mjs recheck
+            [[ "$GITHUB_SHA" == "$(git ls-remote origin refs/heads/main | cut -f1)" ]]
+            EXPECTED_VERSION_ID="$deployed_version" node scripts/manual-worker-release.mjs candidate-activate workflow-mcp-worker
           else
-            # Existing releases always restage exactly the approved GitHub Secrets.
+            # Other Workers retain the existing configuration staging contract.
             test -s "$RUNNER_TEMP/mcp-worker-secrets.json"
             deploy_args=(--secrets-file "$RUNNER_TEMP/mcp-worker-secrets.json")
             test -f "$RUNNER_TEMP/mcp-worker-variables.txt"
             while IFS= read -r variable_pair; do
               deploy_args+=(--var "$variable_pair")
             done < "$RUNNER_TEMP/mcp-worker-variables.txt"
+            [[ "$GITHUB_SHA" == "$(git ls-remote origin refs/heads/main | cut -f1)" ]]
+            if ! (cd "apps/$SELECTED_WORKER" && pnpm exec wrangler deploy "${deploy_args[@]}") >"$log" 2>&1; then
+              node scripts/manual-worker-release.mjs diagnostic "$log"
+              exit 1
+            fi
+            deployed_version="$(node scripts/manual-worker-release.mjs version "$log")"
           fi
-          if [[ "$SELECTED_WORKER" == "workflow-mcp-worker" ]]; then
-            node scripts/manual-worker-release.mjs workflow-check workflow-mcp-worker
-          fi
-          [[ "$GITHUB_SHA" == "$(git ls-remote origin refs/heads/main | cut -f1)" ]]
-          if ! (cd "apps/$SELECTED_WORKER" && pnpm exec wrangler deploy "${deploy_args[@]}") >"$log" 2>&1; then
-            echo "Wrangler deploy failed (stage=deploy); no automated rollback attempted" >&2
-            # Report only a whitelisted error code and a bounded, sanitized summary.
-            # Never print raw Wrangler output (may contain secrets or configuration).
-            node scripts/manual-worker-release.mjs diagnostic "$log"
-            exit 1
-          fi
-          deployed_version="$(node scripts/manual-worker-release.mjs version "$log")"
           echo "version_id=$deployed_version" >> "$GITHUB_OUTPUT"
           echo "Wrangler reported a version ID; verifying Cloudflare active deployment next"
 
@@ -633,36 +433,3 @@ jobs:
             echo "Unexpected unauthenticated MCP status: $status" >&2
             exit 1
           done
-
-      # Frozen maintenance only. Do not reopen admission until the active
-      # Consumer version, single Actions Service Binding and Provider pin
-      # have already been independently read back; all plans remain paused.
-      - name: Verify frozen Action gate and paused unified runtime before activation (read-only)
-        if: inputs.worker == 'workflow-mcp-worker' && inputs.actions_ingress_quiesced == true
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          WORKFLOW_GITHUB_DISPATCH_TOKEN: ${{ secrets.WORKFLOW_GITHUB_DISPATCH_TOKEN }}
-          ACTIONS_INGRESS_QUIESCED: ${{ inputs.actions_ingress_quiesced }}
-        run: node scripts/manual-worker-release.mjs workflow-check workflow-mcp-worker
-
-      - name: Reopen only the now-verified unified Action admission gate
-        if: inputs.worker == 'workflow-mcp-worker' && inputs.actions_ingress_quiesced == true
-        shell: bash
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          set -euo pipefail
-          [[ "$GITHUB_ACTOR" == 'lirtual' && "$GITHUB_REF" == 'refs/heads/main' ]]
-          [[ "$GITHUB_SHA" == "$(git ls-remote origin refs/heads/main | cut -f1)" ]]
-          (cd apps/workflow-mcp-worker &&
-            pnpm exec wrangler d1 execute workflow-mcp-db --remote --json --command               "UPDATE cloudflare_action_gate SET state='open',changed_at=unixepoch()*1000 WHERE id=1 AND state='frozen'") > /dev/null
-
-      - name: Verify only unified admission reopened and all Workflow plans still paused (read-only)
-        if: inputs.worker == 'workflow-mcp-worker' && inputs.actions_ingress_quiesced == true
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          ACTIONS_INGRESS_QUIESCED: ${{ inputs.actions_ingress_quiesced }}
-        run: node scripts/actions-cutover-prepare.mjs activate-postflight

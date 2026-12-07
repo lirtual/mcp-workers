@@ -30,7 +30,7 @@ Source changes are not production acceptance. Before a separately authorized rel
 
 The Owner manually supplies existing Direct passwords as the independent GitHub Repository Secrets through a separately authorized configuration action. No D1 password extraction, rotation or generated replacement is provided. Secret metadata does not prove byte equality.
 
-Use only existing protected **Release Worker**, selecting `database-mcp-worker` with exact `database_expected_release_sha` and production authorization. Staging validates the entire catalog before deploy, retaining unresolved Secret references in the plain Variable and placing each credential in `secret_text`. Verify exact active version, catalog, binding IDs/types and referenced Variables after publication. Normal Wrangler releases preserve omitted legacy Secrets; their presence is recovery compatibility, not cleanup success.
+Use only existing protected **Release Worker**, selecting `database-mcp-worker` with exact `expected_release_sha` and production authorization. Staging validates the entire catalog before deploy, retaining unresolved Secret references in the plain Variable and placing each credential in `secret_text`. Verify exact active version, catalog, binding IDs/types and referenced Variables after publication. Normal Wrangler releases preserve omitted legacy Secrets; their presence is recovery compatibility, not cleanup success.
 
 After an authorized release, independently verify authenticated `list_connections`, health and bounded `SELECT 1` for reviewed active connections, plus Portal/auth denial semantics. Record code/CI, protected release, real DB and Portal statuses separately. No business-data write is required.
 

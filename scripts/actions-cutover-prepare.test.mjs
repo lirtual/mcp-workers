@@ -39,24 +39,18 @@ test('read-only maintenance preflight checks unified bindings, D1 paused invento
  await assert.rejects(()=>readOnlyPrepare({...env,ACTIONS_INGRESS_QUIESCED:'false'},fake),/quiescence/);
  assert.equal(calls.length,8);
 });
-test('gate freeze uses current main, strict drain and existing release lock without deployment or migration',()=>{
- const s=readFileSync(new URL('../.github/workflows/release.yml',import.meta.url),'utf8');
- const idx=s.indexOf('  workflow-actions-gate-freeze:');
- const end=s.indexOf('  checks:',idx);
- assert.ok(idx>0&&end>idx);
- const job=s.slice(idx,end);
- for(const required of ["github.actor == 'lirtual'", "inputs.deploy_to_production == false",
-  "inputs.actions_gate_freeze == true", "inputs.actions_ingress_quiesced == true",
-  'group: worker-release-workflow-mcp-worker',
-  'actions-cutover-prepare.mjs preflight','manual-worker-release.mjs workflow-freeze-check workflow-mcp-worker',
-  "state='frozen'",'actions-cutover-prepare.mjs postflight'])
-  assert.ok(job.includes(required),required);
+test('maintenance freeze retains exact Owner, shared release lock and strict drain',()=>{
+ const s=readFileSync(new URL('../.github/workflows/workflow-maintenance.yml',import.meta.url),'utf8');
+ const job=s.slice(s.indexOf('  workflow-actions-gate-freeze:'),s.indexOf('  workflow-actions-gate-reopen:'));
+ for(const required of ["github.actor == 'lirtual'","github.ref == 'refs/heads/main'",
+  "inputs.operation == 'freeze'","inputs.actions_ingress_quiesced == true",
+  'group: worker-release-workflow-mcp-worker','actions-cutover-prepare.mjs preflight',
+  'manual-worker-release.mjs workflow-freeze-check workflow-mcp-worker',
+  "state='frozen'",'actions-cutover-prepare.mjs postflight'])assert.ok(job.includes(required),required);
  assert.ok(job.indexOf('mjs preflight')<job.indexOf('workflow-freeze-check workflow-mcp-worker'));
  assert.ok(job.indexOf('workflow-freeze-check workflow-mcp-worker')<job.indexOf("UPDATE cloudflare_action_gate SET state='frozen'"));
  assert.ok(job.indexOf("UPDATE cloudflare_action_gate SET state='frozen'")<job.indexOf('mjs postflight'));
- assert.doesNotMatch(job,/wrangler d1 migrations apply/);
- assert.ok(!job.includes('wrangler deploy')&&!job.includes('deploy_to_production == true'));
- assert.ok(s.includes("needs.checks.outputs.release_ready == 'true' && inputs.actions_gate_freeze != true"));
+ assert.doesNotMatch(s,/wrangler (?:versions |d1 migrations )?deploy|wrangler d1 migrations apply/);
 });
 
 const unified=[{type:'service',name:'ACTIONS',service:'cloudflare-actions',entrypoint:'ActionsEntrypoint'}];
@@ -119,46 +113,22 @@ test('activation remains read-only before and after the UPDATE and refuses unpau
   await assert.rejects(()=>readOnlyPrepare(env,fails,phase),/blocked/);
  }
 });
-test('consumer release reopens only after exact version and Provider pin verification',()=>{
- const source=readFileSync(new URL('../.github/workflows/release.yml',import.meta.url),'utf8');
- const deployed=source.slice(source.indexOf('  deploy:'));
- const first=source.indexOf('Verify Workflow pin matches deployed Actions Worker (read-only)');
- const pre=source.indexOf('manual-worker-release.mjs workflow-check workflow-mcp-worker',first);
- const update=source.indexOf("UPDATE cloudflare_action_gate SET state='open'",first);
- const post=source.indexOf('actions-cutover-prepare.mjs activate-postflight',first);
- assert.ok(first>=0&&first<pre&&pre<update&&update<post);
- assert.equal(deployed.split("UPDATE cloudflare_action_gate SET state='open'").length,2);
- const activation=source.slice(first,post+65);
- assert.match(activation,/inputs.actions_ingress_quiesced == true/g);
- assert.match(activation,/inputs.worker == 'workflow-mcp-worker'/);
- assert.match(activation,/GITHUB_SHA.*git ls-remote origin refs\/heads\/main/);
-});
-
-test('protected gate-only recovery is mutually exclusive with freeze and Worker deployment',()=>{
- const s=readFileSync(new URL('../.github/workflows/release.yml',import.meta.url),'utf8');
+test('ordinary release cannot mutate admission; separate maintenance retains reviewed reopen checks',()=>{
+ const release=readFileSync(new URL('../.github/workflows/release.yml',import.meta.url),'utf8');
+ const s=readFileSync(new URL('../.github/workflows/workflow-maintenance.yml',import.meta.url),'utf8');
+ assert.doesNotMatch(release,/actions_gate_(?:freeze|reopen)|actions_ingress_quiesced|UPDATE cloudflare_action_gate/);
  const start=s.indexOf('  workflow-actions-gate-reopen:');
- const end=s.indexOf('  checks:',start);
- const recovery=s.slice(start,end);
- const freeze=s.slice(s.indexOf('  workflow-actions-gate-freeze:'),start);
- const checks=s.slice(end,s.indexOf('  deploy:',end));
- const deploy=s.slice(s.indexOf('  deploy:',end));
- assert.ok(start>=0&&end>start);
- for(const guard of ["github.actor == 'lirtual'","inputs.worker == 'workflow-mcp-worker'",
-  'inputs.actions_gate_reopen == true','inputs.deploy_to_production == false',
-  'inputs.actions_gate_freeze != true','inputs.actions_ingress_quiesced == true',
-  'group: worker-release-workflow-mcp-worker',
-  'actions-cutover-prepare.mjs activate-preflight','actions-cutover-prepare.mjs activate-postflight',
-'inspectGateRecovery',
-  "inputs.actions_expected_provider_version != ''",
-  "inputs.actions_expected_consumer_version != ''"])
-  assert.ok(recovery.includes(guard),guard);
- assert.ok(recovery.indexOf('inspectProvider,inspectConsumer')<recovery.indexOf('activate-preflight'));
- assert.ok(recovery.indexOf('activate-preflight')<recovery.indexOf("UPDATE cloudflare_action_gate SET state='open'"));
+ const recovery=s.slice(start);
+ for(const guard of ["github.actor == 'lirtual'","github.ref == 'refs/heads/main'",
+  "inputs.operation == 'reopen'","inputs.actions_ingress_quiesced == true",
+  'group: worker-release-workflow-mcp-worker','actions-cutover-prepare.mjs activate-preflight',
+  'actions-cutover-prepare.mjs activate-postflight','workflow-maintenance-check workflow-mcp-worker',
+  'inspectGateRecovery',"inputs.actions_expected_provider_version != ''",
+  "inputs.actions_expected_consumer_version != ''"])assert.ok(recovery.includes(guard),guard);
+ assert.ok(recovery.indexOf('inspectGateRecovery')<recovery.indexOf('activate-preflight'));
+ assert.ok(recovery.indexOf('activate-preflight')<recovery.indexOf('workflow-maintenance-check'));
+ assert.ok(recovery.indexOf('workflow-maintenance-check')<recovery.indexOf("UPDATE cloudflare_action_gate SET state='open'"));
  assert.ok(recovery.indexOf("UPDATE cloudflare_action_gate SET state='open'")<recovery.indexOf('activate-postflight'));
- assert.equal(recovery.split("UPDATE cloudflare_action_gate SET state='open'").length,2);
- assert.ok(!recovery.includes('wrangler deploy')&&!recovery.includes('migrations apply'));
- assert.ok(freeze.includes('inputs.actions_gate_reopen != true'));
- assert.ok(checks.includes('inputs.actions_gate_reopen != true'));
- assert.ok(deploy.slice(0,1900).includes('inputs.actions_gate_reopen != true'));
- assert.equal(s.split("UPDATE cloudflare_action_gate SET state='open'").length,3);
+ assert.equal(s.split("UPDATE cloudflare_action_gate SET state='open'").length,2);
+ assert.doesNotMatch(s,/wrangler (?:versions |d1 migrations )?deploy|wrangler d1 migrations apply/);
 });
