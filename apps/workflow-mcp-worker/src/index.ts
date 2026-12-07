@@ -1,6 +1,6 @@
 import { createMcpHandler } from '@modelcontextprotocol/server';
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import {decideSessionAdmission,type SessionAdmission} from './session-device-authority.ts';
+import {decideSessionAdmission,type SessionAdmission,decideWebSessionAdmission,type WebSessionAdmission} from './session-device-authority.ts';
 import { authenticatePortalRequest } from '@mcp-workers/portal-auth';
 import { buildMcpServer } from './tools.ts';
 import { WorkflowOrchestrator } from './runner.ts';
@@ -57,5 +57,8 @@ export default {
 export class SessionAuthorization extends WorkerEntrypoint<Env> {
  async authorizeSessionAttempt(input:{attempt_id:unknown;oidc_jwt?:unknown}):Promise<SessionAdmission>{
   return decideSessionAdmission(this.env,input);
+ }
+ async authorizeWebSession(input:{attempt_id:unknown;session_url:unknown}):Promise<WebSessionAdmission>{
+  return decideWebSessionAdmission(this.env,input);
  }
 }

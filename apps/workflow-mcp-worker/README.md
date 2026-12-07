@@ -13,6 +13,7 @@ The compiler and immutable Published Plan determine valid steps, inputs, grants 
 - For the reviewed GitHub temporary Cloudflare Drop file action, an owner-initiated manual Run needs no repeated `cloudflare_terms_accepted` input or extra per-run confirmation. Before the first temporary account is created, the owner must have accepted [Cloudflare Terms of Service](https://www.cloudflare.com/terms/) and [Privacy Policy](https://www.cloudflare.com/privacypolicy/); preserve that one-time decision in the existing Issue/Spec. This prerequisite is not proof of acceptance by itself.
 - Preserve immutable Plan grants, original Invocation identity and D1 admission receipts. Indeterminate/Unknown effects must not be blindly retried or reclassified.
 - GitHub Runner Sessions are temporary and bounded; Agent pairing is a separate device-level permission. Source merges do not automatically change a published Plan, active Runner or Cloudflare production deployment.
+- Spec #1172: private Web Session admission is code-server only. It requires a claimed, physically running Attempt, exact signed Ready origin and frozen effective duration, then rechecks the admission fence. It grants no device rights. Old OTP Ready records without a duration remain outside this admission. Roll out compatible Workflow and RCA Workers before synchronizing the executor; source changes alone do not authorize rollout.
 
 For current accepted values and input schemas, use the live Workflow MCP tools, compiler and Action manifests rather than copying example payloads from README.
 

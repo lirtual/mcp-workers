@@ -13,6 +13,7 @@ import { issueSessionChallenge, authorizeSession, acceptAuthenticatedSocket, han
 import { sessionAllowedByWorkflow, type WorkflowSessionAuthorization } from "./session-workflow-authorization.ts";
 import {issueOwnerIntentChallenge,commitOwnerIntent} from './owner-intent.ts';
 import { SecureInputCoordinator } from "./secure-input-coordinator.ts";
+import { issueWebSessionCode, redeemWebSessionCode } from "./web-session-code.ts";
 import {registerSessionDevice} from "./session-device-registration.ts";
 import { parseLocalRead, parseReadMultiple, parseListDirectory, parseFileInfo, parseSearchStart, parseSearchSessionId, parseLocalWriteFile, parseLocalCreateDirectory, parseLocalEditBlock, parseLocalMoveFile, parseLocalDeleteFile, parseStartProcess, parseLocalProcessOutput, parseListSessions, parseLocalProcessInteraction, parseLocalProcessTermination, parseOperationId } from "./local-read.ts";
 
@@ -712,6 +713,16 @@ export class OwnerCoordinator {
     const path = new URL(request.url).pathname;
     if (request.method !== "POST") return new Response(null, { status: 405 });
     if (path.startsWith("/secure-input/")) return this.secureInput.fetch(request);
+    if (path === "/web-session/issue" || path === "/web-session/redeem") {
+      const binding=this.env?.WORKFLOW_SESSION_AUTHORIZATION;
+      if(!binding?.authorizeWebSession)return Response.json({error:"authorization_unavailable"},{status:503});
+      try {
+        const input=await limitedJson(request,MAX_BOOTSTRAP_BODY);
+        const authorize=(target:{attempt_id:string;session_url:string})=>binding.authorizeWebSession!(target);
+        const result=await (path.endsWith("/issue")?issueWebSessionCode:redeemWebSessionCode)(this.state.storage,authorize,input);
+        return Response.json(result.body,{status:result.status,headers:{"cache-control":"no-store"}});
+      } catch { return Response.json({error:"authorization_denied"},{status:403}); }
+    }
     if (path === "/rename") {
       try { return await this.renameDevice(request); }
       catch { return Response.json({ error: "unavailable" }, { status: 503 }); }

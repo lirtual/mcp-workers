@@ -1450,10 +1450,10 @@ test('unknown outbound dispatch ACK never releases a Session slot or posts twice
 });
 
 
-test('signed web Ready persists the exact Quick Tunnel locator without inventing a Tailnet hostname',async()=>{
+for(const web of ['chrome','code-server'])test('signed '+web+' Ready persists exact locator and applicable duration',async()=>{
  const f=fixture();
  try{
-  const webAction={...action,workflowPath:'.github/workflows/chrome.yml'};
+  const webAction={...action,workflowPath:'.github/workflows/'+web+'.yml'};
   const webPlan={...plan,github_action_approvals:[webAction],steps:[{...plan.steps[0],
    with:{...plan.steps[0].with,action:{...webAction,ref:'refs/tags/release-v1',inputs:{duration_minutes:5}}}}]};
   f.db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?')
@@ -1469,12 +1469,17 @@ test('signed web Ready persists the exact Quick Tunnel locator without inventing
    WORKFLOW_GITHUB_DISPATCH_TOKEN:'token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,WORKFLOW:{}} as Env;
   const request=(sessionUrl:string)=>new Request('https://worker.example/github/action/ready',{
    method:'POST',headers:{authorization:'Bearer '+jwt},
-   body:JSON.stringify({attemptId:run(11),sessionUrl}),
+   body:JSON.stringify({attemptId:run(11),sessionUrl,...(web==='code-server'?{durationMinutes:5}:{})}),
   });
   const first=await handleGithubActionClaimRequest(request(url),env,publicKey,inspect);
   assert.equal(first.status,200);
   assert.deepEqual(await first.json(),{result:'ready'});
   assert.equal(f.db.prepare('SELECT session_url FROM session_executions').get()?.session_url,url);
+  assert.equal(f.db.prepare('SELECT rca_duration_minutes FROM session_executions').get()?.rca_duration_minutes,web==='code-server'?5:null);
+  if(web==='code-server'){
+   const changed=new Request('https://worker.example/github/action/ready',{method:'POST',headers:{authorization:'Bearer '+jwt},body:JSON.stringify({attemptId:run(11),sessionUrl:url,durationMinutes:6})});
+   assert.deepEqual(await (await handleGithubActionClaimRequest(changed,env,publicKey,inspect)).json(),{result:'ready_denied'});
+  }
   const status=await new WorkflowService(env).status(run(1));
   assert.equal(status.sessions?.[0]?.session_url,url);
   assert.equal(status.sessions?.[0]?.private_hostname,null);

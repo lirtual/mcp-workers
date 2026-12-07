@@ -1,4 +1,4 @@
-/** One source of truth for Session-only Remote Control admission.
+/** Shared physical Session facts; device and web admissions remain separate.
  * Called only by the named private Workflow WorkerEntrypoint.
  * Never an HTTP endpoint, public bearer check or independent GitHub OIDC engine.
  */
@@ -18,13 +18,20 @@ export type SessionAdmission=typeof DENY | {
   allowed:true;attempt_id:string;github_run_id:number;github_run_attempt:number;
   expires_at:number;workflow_name:'windows'|'ubuntu';
 };
+export type WebSessionAdmission=typeof DENY | {
+  allowed:true;attempt_id:string;github_run_id:number;github_run_attempt:number;
+  expires_at:number;session_url:string;workflow_name:'code-server';
+};
+const DEVICE_PATHS=['.github/workflows/windows.yml','.github/workflows/ubuntu.yml'];
+const WEB_PATHS=['.github/workflows/code-server.yml'];
+const WEB_ORIGIN=/^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.trycloudflare\.com$/;
 type Row={
  attempt_id:string;run_id:string;step_id:string;state:string;session_state:string;
  capability_id:string;repository:string;repository_id:string;workflow_ref:string;
  ref:string;resolved_sha:string|null;candidate_run_id:number|null;candidate_run_attempt:number|null;
  owner_run_id:number|null;owner_run_attempt:number|null;
  plan:string;run_inputs:string;run_outcome:string;
- rca_duration_minutes:number|null;
+ rca_duration_minutes:number|null;session_url:string|null;
 };
 type AdmissionServices={
  oidc:(env:Env,attemptId:string,jwt:string)=>Promise<boolean>;
@@ -54,7 +61,7 @@ const read=async(db:D1Database,attemptId:string)=>db.prepare(
   `SELECT a.attempt_id,a.run_id,a.step_id,a.state,a.capability_id,
     a.repository,a.repository_id,a.workflow_ref,a.ref,a.resolved_sha,
     a.candidate_run_id,a.candidate_run_attempt,a.owner_run_id,a.owner_run_attempt,
-    s.state AS session_state,s.rca_duration_minutes,r.outcome AS run_outcome,
+    s.state AS session_state,s.rca_duration_minutes,s.session_url,r.outcome AS run_outcome,
     r.inputs AS run_inputs,v.plan
    FROM step_attempts a JOIN runs r ON r.id=a.run_id
    JOIN workflow_versions v ON v.id=r.version_id
@@ -67,7 +74,7 @@ const read=async(db:D1Database,attemptId:string)=>db.prepare(
     AND NOT EXISTS(SELECT 1 FROM github_action_cancellations c WHERE c.attempt_id=a.attempt_id)`)
  .bind(attemptId).first<Row>();
 
-function reviewedAction(row:Row, approval:AdmissionServices['approval'],currentExecutor:unknown):
+function reviewedAction(row:Row, approval:AdmissionServices['approval'],currentExecutor:unknown,paths:readonly string[]):
   {action:ReviewedGitHubAction;pinned:Record<string,unknown>;
    defaults:Record<string,unknown>;supplied:Record<string,unknown>}|null{
  try{
@@ -79,7 +86,7 @@ function reviewedAction(row:Row, approval:AdmissionServices['approval'],currentE
   if(!step||step.uses!=='github.run'||step.with?.capability!=='github.action')return null;
   const raw=step.with.action as (ReviewedGitHubAction & {inputs?:Record<string,unknown>;ref?:string})|undefined;
   if(!raw||raw.type!=='session'||!isCurrentWorkflowGitHubAction(readWorkflowGitHubExecutor(currentExecutor),raw)||
-    !['.github/workflows/windows.yml','.github/workflows/ubuntu.yml'].includes(raw.workflowPath)||
+    !paths.includes(raw.workflowPath)||
     !raw.inputs||typeof raw.inputs!=='object'||Array.isArray(raw.inputs))return null;
   const action:ReviewedGitHubAction={
     repository:raw.repository,repositoryId:raw.repositoryId,workflowId:raw.workflowId,
@@ -103,34 +110,35 @@ function reviewedAction(row:Row, approval:AdmissionServices['approval'],currentE
  * Cancellation committed before the FINAL D1 read necessarily denies.
  * In-flight actions already admitted before cancellation retain their receipts.
  */
-export async function decideSessionAdmission(
+async function decidePhysicalSession(
  env:Env,input:{attempt_id:unknown;oidc_jwt?:unknown},
- overrides:Partial<AdmissionServices>={},
-):Promise<SessionAdmission>{
+ paths:readonly string[],overrides:Partial<AdmissionServices>,origin?:string,
+):Promise<{row:Row;deadline:number;workflowPath:string}|null>{
  const deps={...services,...overrides};
  if(!env.DB||!env.WORKFLOW_GITHUB_DISPATCH_TOKEN||
     typeof input?.attempt_id!=='string'||!UUID.test(input.attempt_id)||
     (input.oidc_jwt!==undefined&&
-      (typeof input.oidc_jwt!=='string'||input.oidc_jwt.length>8192)))return DENY;
+      (typeof input.oidc_jwt!=='string'||input.oidc_jwt.length>8192)))return null;
  const attemptId=input.attempt_id;
  try{
   const row=await read(env.DB,attemptId);
   if(!row||row.session_state!=='ready'||row.state!=='claimed'||
      row.owner_run_id!==row.candidate_run_id||
      row.owner_run_attempt!==row.candidate_run_attempt||
-     !row.candidate_run_id||!row.candidate_run_attempt)return DENY;
-  const approved=reviewedAction(row,deps.approval,env.WORKFLOW_GITHUB_ACTION_IDENTITY);
-  if(!approved)return DENY;
+     !row.candidate_run_id||!row.candidate_run_attempt)return null;
+  const approved=reviewedAction(row,deps.approval,env.WORKFLOW_GITHUB_ACTION_IDENTITY,paths);
+  if(!approved || (origin!==undefined && (row.rca_duration_minutes===null ||
+    (row.session_url!==origin && row.session_url!==origin+'/'))))return null;
   if(input.oidc_jwt!==undefined&&
-     !await deps.oidc(env,attemptId,input.oidc_jwt))return DENY;
+     !await deps.oidc(env,attemptId,input.oidc_jwt))return null;
   const physical=await deps.physical(env,attemptId);
-  if(physical.state!=='running')return DENY;
+  if(physical.state!=='running')return null;
   const started=await deps.jobStart(approved.action,row.candidate_run_id,
     row.candidate_run_attempt,env.WORKFLOW_GITHUB_DISPATCH_TOKEN);
-  if(started===null)return DENY;
+  if(started===null)return null;
   const deadline=resolveSessionDeadline(approved.pinned,approved.defaults,
     approved.supplied,started,row.rca_duration_minutes);
-  if(deadline===null||deadline<=Date.now())return DENY;
+  if(deadline===null||deadline<=Date.now())return null;
   // Physical and admission reads are intentionally NOT cross-storage atomic;
   // this final D1 read is the logical cancellation admission fence.
   const current=await read(env.DB,attemptId);
@@ -142,10 +150,35 @@ export async function decideSessionAdmission(
      current.plan!==row.plan||current.run_inputs!==row.run_inputs||
      current.resolved_sha!==row.resolved_sha||
      current.rca_duration_minutes!==row.rca_duration_minutes||
-     deadline<=Date.now())return DENY;
-  return {allowed:true,attempt_id:attemptId,
-    github_run_id:row.candidate_run_id,github_run_attempt:row.candidate_run_attempt,
-    expires_at:deadline,workflow_name:approved.action.workflowPath.endsWith('/windows.yml')
-      ? 'windows':'ubuntu'};
- }catch{return DENY;}
+     (origin!==undefined&&current.session_url!==row.session_url)||
+     deadline<=Date.now())return null;
+  return {row,deadline,workflowPath:approved.action.workflowPath};
+ }catch{return null;}
+}
+
+/** Existing device grant admission stays Ubuntu/Windows only. */
+export async function decideSessionAdmission(
+ env:Env,input:{attempt_id:unknown;oidc_jwt?:unknown},overrides:Partial<AdmissionServices>={},
+):Promise<SessionAdmission>{
+ const result=await decidePhysicalSession(env,input,DEVICE_PATHS,overrides);
+ if(!result)return DENY;
+ const {row,deadline,workflowPath}=result;
+ return {allowed:true,attempt_id:row.attempt_id,
+   github_run_id:row.candidate_run_id!,github_run_attempt:row.candidate_run_attempt!,
+   expires_at:deadline,workflow_name:workflowPath.endsWith('/windows.yml')?'windows':'ubuntu'};
+}
+
+/** Private browser admission: only the exact signed code-server Ready origin.
+ * Does not grant device rights; Chrome and on-demand GUI are later adapters.
+ */
+export async function decideWebSessionAdmission(
+ env:Env,input:{attempt_id:unknown;session_url:unknown},overrides:Partial<AdmissionServices>={},
+):Promise<WebSessionAdmission>{
+ if(typeof input?.session_url!=='string'||!WEB_ORIGIN.test(input.session_url))return DENY;
+ const result=await decidePhysicalSession(env,{attempt_id:input.attempt_id},WEB_PATHS,overrides,input.session_url);
+ if(!result)return DENY;
+ const {row,deadline}=result;
+ return {allowed:true,attempt_id:row.attempt_id,
+   github_run_id:row.candidate_run_id!,github_run_attempt:row.candidate_run_attempt!,
+   expires_at:deadline,session_url:input.session_url,workflow_name:'code-server'};
 }
