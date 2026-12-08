@@ -164,6 +164,10 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - name: Exclude Provider checkout from Consumer source status
+        if: contains(needs.scope.outputs.apps, 'workflow-mcp-worker')
+        run: printf '/actions-provider/\n' >> "$GITHUB_WORKSPACE/.git/info/exclude"
+
       - name: Validate actual Actions Provider contracts through Workflow Consumer
         if: contains(needs.scope.outputs.apps, 'workflow-mcp-worker')
         env:
