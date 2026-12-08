@@ -51,9 +51,15 @@ async function request(path, token, http, endpoint) {
     throw Error('GitHub executor request failed: endpoint=' + endpoint +
       '; category=network_error');
   }
-  if (response.status !== 200)
+  if (response.status !== 200) {
+    const category = response.status === 401 || response.status === 403
+      ? 'permission_denied'
+      : response.status === 408 || response.status === 425 ||
+        response.status === 429 || response.status >= 500
+        ? 'temporarily_unavailable' : 'http_status';
     throw Error('GitHub executor request failed: endpoint=' + endpoint +
-      '; category=http_status; status=' + response.status);
+      '; category=' + category + '; status=' + response.status);
+  }
   let body;
   try {
     const text = await response.text();
