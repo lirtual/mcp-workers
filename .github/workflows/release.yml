@@ -25,7 +25,7 @@ on:
           - release
           - sync
       confirm_retire_drop_keys:
-        description: Separately approved permanent removal of two obsolete Workflow RSA Secrets
+        description: Separately approved removal of obsolete Workflow RSA bindings on code release
         required: true
         type: boolean
         default: false
@@ -115,6 +115,10 @@ jobs:
             echo 'Release source differs from Owner-reviewed SHA' >&2
             exit 1
           }
+          if [[ "$CONFIRM_RETIRE_DROP_KEYS" == "true" && ( "$SELECTED_WORKER" != "workflow-mcp-worker" || "$RELEASE_OPERATION" != "release" ) ]]; then
+            echo 'Retired RSA binding cleanup requires a separately authorized Workflow code release' >&2
+            exit 1
+          fi
           if [[ "$RELEASE_OPERATION" == "sync" && "$SELECTED_WORKER" != "workflow-mcp-worker" ]]; then
             echo 'Active-code configuration sync is not implemented for this Worker' >&2
             exit 1

@@ -415,8 +415,20 @@ test("Workflow release stages GitHub credentials, while config sync copies activ
  const retired={...version,bindings:[...version.bindings,
    {name:'WORKFLOW_GITHUB_DROP_PUBLIC_KEY',type:'secret_text'},
    {name:'WORKFLOW_GITHUB_DROP_RECEIPT_PRIVATE_KEY',type:'secret_text'}]};
- assert.throws(()=>pinnedWorkflowVersionBody(retired,modules,sha,{secrets,variables}),
-   /separately authorized cleanup/);
+ const preserved=pinnedWorkflowVersionBody(retired,modules,sha,{secrets,variables});
+ assert.deepEqual(preserved.bindings.filter(b=>b.type==='inherit'),[
+   {name:'WORKFLOW_GITHUB_DROP_PUBLIC_KEY',type:'inherit',version_id:activeId},
+   {name:'WORKFLOW_GITHUB_DROP_RECEIPT_PRIVATE_KEY',type:'inherit',version_id:activeId}]);
+ assert.equal(preserved.bindings.find(b=>b.name==='WORKFLOW_GITHUB_DISPATCH_TOKEN').text,
+   secrets.WORKFLOW_GITHUB_DISPATCH_TOKEN);
+ const preservedCandidate={...candidate,bindings:preserved.bindings.map(b=>
+   ['secret_text','inherit'].includes(b.type)?{name:b.name,type:'secret_text'}:b)};
+ assert.equal(verifyWorkflowCandidate({desiredWorkflowConfigDigest:reviewedWorkflowConfigDigest(preserved)},
+   preservedCandidate,candidateId,sha),true);
+ assert.throws(()=>verifyWorkflowCandidate({desiredWorkflowConfigDigest:reviewedWorkflowConfigDigest(preserved)},
+   candidate,candidateId,sha),/candidate/);
+ assert.throws(()=>pinnedWorkflowVersionBody({...retired,bindings:[...retired.bindings,
+   {name:'UNREVIEWED_SECRET',type:'secret_text'}]},modules,sha,{secrets,variables}),/unexpected active Secret/);
  assert.equal(pinnedWorkflowVersionBody(retired,modules,sha,{secrets,variables},
    {retireDropSecrets:true}).bindings.some(b=>b.name.includes('DROP_')),false);
 });
@@ -664,8 +676,12 @@ test("Workflow readback verifies one integrated runtime, GitHub Action audience 
   assert.equal(check(),true);
   for (const name of ["WORKFLOW_GITHUB_DROP_PUBLIC_KEY",
     "WORKFLOW_GITHUB_DROP_RECEIPT_PRIVATE_KEY"]) {
-    assert.throws(()=>check([...bindings,{name,type:"secret_text"}],
-      [...secrets,{name}]),/Unexpected runtime Secret/);
+    const retainedBindings=[...bindings,{name,type:"secret_text"}];
+    const retainedSecrets=[...secrets,{name}];
+    assert.throws(()=>check(retainedBindings,retainedSecrets),/Unexpected runtime Secret/);
+    assert.equal(verifyBindings("workflow-mcp-worker",{...settings,bindings:retainedBindings},
+      retainedSecrets,{mode:"readback",expectedWorkflowIdentity:executorIdentity,
+        preservedRetiredSecrets:[name]}),true);
   }
   // Configuration sync may repair an old, drifted value without requiring
   // that the old running Worker already matches GitHub.

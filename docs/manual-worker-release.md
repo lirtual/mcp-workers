@@ -26,7 +26,7 @@
 **Spec #1175 现行契约：** 默认普通发布将审核的 main 代码及选中 Worker 的 GitHub Repository 配置一并发布；独立配置同步将同一 GitHub 配置用于当前实际活跃代码版本，不能激活未发布候选。两个操作都只作用于一个 Worker，需各自获得实际生产授权。当前独立同步已接入 Workflow 原生 Version API，其他 Worker 暂时 fail closed，不假装支持。
 普通代码发布保留 Owner/main/SHA/CI、现行 v23 Schema 与当前执行安全检查。普通路径只选择仍存在物理执行或回调风险的 Run/Attempt/Session，使用既有不可变 Plan 身份校验，并核对原生执行状态；已结束历史业务 Unknown 不再单独阻断。保留 #1046 历史证据及严格维护校验，不重新定义历史结果。
 
-普通发布由 Wrangler dry-run 仅构建代码模块；独立同步使用 Cloudflare 原生 Version API 从实际 100% 活跃 Version 读取原始模块。两者从 GitHub 受管 Secret/Variable 暂存值构造新的候选绑定，仅 D1/Workflow/Service 等原生资源身份从活跃 Version 复用。未激活候选经过源码来源、配置摘要、活跃基线和精确版本核验后才由 Deployment API 激活。不可再从旧活跃版本静默继承 PAT。Secret 名称、类型或摘要相同不等于原值一致，最终需实测；代码与凭据回退分别评估，禁止恢复已撤销凭据。实际仍存在的 Drop RSA Secret 必须获得单独的生产删除授权并显式选择 confirm_retire_drop_keys，否则拒绝生成会隐式删除它们的候选。
+普通发布由 Wrangler dry-run 仅构建代码模块；独立同步使用 Cloudflare 原生 Version API 从实际 100% 活跃 Version 读取原始模块。两者从 GitHub 受管 Secret/Variable 暂存值构造新的候选绑定，仅 D1/Workflow/Service 等原生资源身份从活跃 Version 复用。未激活候选经过源码来源、配置摘要、活跃基线和精确版本核验后才由 Deployment API 激活。不可再从旧活跃版本静默继承 PAT。Secret 名称、类型或摘要相同不等于原值一致，最终需实测；代码与凭据回退分别评估，禁止恢复已撤销凭据。实际仍存在的两枚 Drop RSA 绑定默认从精确活跃 Version 临时继承，不影响受管配置同步；仅在获得单独生产删除授权的普通代码发布中显式选择 confirm_retire_drop_keys 才移除。配置同步不会删除这些绑定或恢复已退役功能；旧绑定不存在时不重建。完成实际退役后退出此过渡保护。
 **独立维护入口：** Workflow Maintenance 的 `operation=freeze/reopen` 互斥，必须独立授权、Owner/main、`actions_ingress_quiesced=true`，沿用同一发布锁、现有严格排空与 gate 读回检查。解冻需要审核准确 Provider / Consumer 版本、健康与未认证拒绝。维护入口不上传或激活 Worker。普通发布不改变 gate。已应用 SQL 和历史回执保留；不恢复旧专用迁移入口。
 
 ## 发布后核对

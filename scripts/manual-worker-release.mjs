@@ -40,6 +40,9 @@ function isHistoricalDubEnvshareBarkPair(steps) {
     Object.keys(note).length===1&&note.body==='Completed';
 }
 
+// Temporary preservation boundary for obsolete bindings still present on the
+// active version. Never inherit a managed GitHub credential.
+const RETIRED_WORKFLOW_SECRETS = ['WORKFLOW_GITHUB_DROP_PUBLIC_KEY','WORKFLOW_GITHUB_DROP_RECEIPT_PRIVATE_KEY'];
 const WORKERS = new Set(["mcp-gateway-worker", "raindrop-mcp-worker", "ima-mcp-worker", "database-mcp-worker", "ssh-mcp-worker", "remote-control-mcp-worker", "github-actions-mcp-worker", "workflow-mcp-worker"]);
 export const REQUIRED_SECRETS = {
   "mcp-gateway-worker": ["CLERK_SECRET_KEY", "CF_ACCESS_CLIENT_SECRET"],
@@ -413,7 +416,9 @@ export function verifyBindings(worker, settings, secrets, options = {}) {
   }
   if (options.mode === "readback" && ["database-mcp-worker", "ssh-mcp-worker", "workflow-mcp-worker"].includes(worker)) {
     const allowedSecrets = new Set([...REQUIRED_SECRETS[worker],
-      ...(worker === "database-mcp-worker" ? references.secrets : [])]);
+      ...(worker === "database-mcp-worker" ? references.secrets : []),
+      ...(worker === "workflow-mcp-worker" ? (options.preservedRetiredSecrets??[])
+        .filter(name=>RETIRED_WORKFLOW_SECRETS.includes(name)) : [])]);
     invariant(secrets.every(b => allowedSecrets.has(b.name) && !!find(b.name, "secret_text")) &&
       bindings.filter(b => b.type === "secret_text").every(b => allowedSecrets.has(b.name)),
       "Unexpected runtime Secret name or type after publication");
@@ -1197,7 +1202,8 @@ export function configurationDigest(version){
   return createHash('sha256').update(JSON.stringify(canonical(workflowVersionConfig(version)))).digest('hex');
 }
 /** Use the *staged GitHub values* for the candidate; a previous active
- * Version supplies only immutable resource bindings, never stale credentials.
+ * Version supplies immutable resource bindings and explicitly retained retired
+ * Secrets only, never stale managed credentials.
  * Nothing is deployed by constructing this body. */
 export function pinnedWorkflowVersionBody(version,modules,sourceSha,staged,{retireDropSecrets=false}={}){
   invariant(/^[a-f0-9-]{36}$/i.test(version?.id??'')&&/^[a-f0-9]{40}$/.test(sourceSha),
@@ -1222,12 +1228,14 @@ export function pinnedWorkflowVersionBody(version,modules,sourceSha,staged,{reti
       staged.variables[k].trim().length>0),
     'Workflow GitHub Variables missing, unexpected or empty');
   const previously=version.bindings.filter(b=>b.type==='secret_text').map(b=>b.name);
-  const retired=['WORKFLOW_GITHUB_DROP_PUBLIC_KEY','WORKFLOW_GITHUB_DROP_RECEIPT_PRIVATE_KEY'];
-  invariant(previously.every(k=>secretNames.includes(k)||retired.includes(k)) &&
-    (!previously.some(k=>retired.includes(k))||retireDropSecrets===true),
-    'Workflow retired RSA Secrets require separately authorized cleanup');
+  invariant(previously.every(k=>secretNames.includes(k)||RETIRED_WORKFLOW_SECRETS.includes(k)),
+    'Workflow unexpected active Secret requires independent maintenance');
+  // Retain only actually active retired bindings until separately authorized
+  // cleanup. Never read their bytes or inherit from the latest upload.
+  const retained=retireDropSecrets?[]:previously.filter(k=>RETIRED_WORKFLOW_SECRETS.includes(k));
   const bindings=[
     ...version.bindings.filter(b=>!['secret_text','plain_text'].includes(b.type)),
+    ...retained.map(name=>({name,type:'inherit',version_id:version.id})),
     ...secretNames.map(name=>({name,type:'secret_text',text:staged.secrets[name]})),
     ...variableNames.map(name=>({name,type:'plain_text',text:staged.variables[name]})),
   ];
@@ -1238,7 +1246,9 @@ export function pinnedWorkflowVersionBody(version,modules,sourceSha,staged,{reti
 }
 export function reviewedWorkflowConfigDigest(body){
   return configurationDigest({id:'candidate',compatibility_date:body.compatibility_date,
-    ...Object.fromEntries(Object.entries(body).filter(([k])=>VERSION_CONFIG.has(k)))});
+    ...Object.fromEntries(Object.entries(body).filter(([k])=>VERSION_CONFIG.has(k))),
+    bindings:body.bindings.map(b=>b.type==='inherit'&&RETIRED_WORKFLOW_SECRETS.includes(b.name)
+      ? {name:b.name,type:'secret_text'} : b)});
 }
 export function readWorkflowStagedVariables(content){
   const result={};
@@ -1278,7 +1288,7 @@ async function workflowWorkerId(account,token){
 }
 async function readNativeVersion(account,token,id,versionId,includeModules=false){
   const v=await workflowVersionAPI(account,token,'workers/'+id+'/versions/'+versionId+
-    (includeModules?'?include=modules':''));
+    (includeModules?'?include=modules,sourcemaps':''));
   invariant(v.id===versionId,'Workflow native Version identity mismatch');
   return v;
 }
@@ -1485,6 +1495,8 @@ async function main() {
   const operation=process.env.RELEASE_OPERATION??'release';
   const configurationSync=operation==='sync';
   invariant(['release','sync'].includes(operation),'Unknown Worker release operation');
+  invariant(process.env.CONFIRM_RETIRE_DROP_KEYS!=='true'||(worker==='workflow-mcp-worker'&&!configurationSync),
+    'Retired RSA Secret cleanup requires a separately authorized code release');
   const configPath = join(process.cwd(), "apps", worker, "wrangler.jsonc");
   const rawConfig = await readFile(configPath, "utf8");
   const sourceConfig = readConfiguration(worker, rawConfig);
@@ -1549,12 +1561,15 @@ async function main() {
       invariant(/^[a-f0-9-]{36}$/i.test(created?.id??'')&&created.id!==previous.version_id,
         'Workflow candidate upload outcome Unknown');
       await writeFile(statePath,JSON.stringify({...previous,
-        desiredWorkflowConfigDigest,candidateSource,configurationSync}),{mode:0o600});
+        desiredWorkflowConfigDigest,candidateSource,configurationSync,candidateId:created.id,
+        preservedRetiredSecrets:body.bindings.filter(b=>b.type==='inherit').map(b=>b.name)}),{mode:0o600});
       console.log(created.id);
       return;
     }
     const candidate=process.env.EXPECTED_VERSION_ID;
-    invariant(/^[a-f0-9-]{36}$/i.test(candidate??'')&&candidate!==previous.version_id,'Invalid Workflow candidate version');
+    invariant(/^[a-f0-9-]{36}$/i.test(candidate??'')&&candidate!==previous.version_id&&
+      candidate===previous.candidateId&&configurationSync===previous.configurationSync,
+      'Invalid Workflow candidate version or operation');
     const version=await readNativeVersion(account,token,id,candidate);
     verifyWorkflowCandidate(previous,version,candidate,previous.candidateSource);
     if(!configurationSync)verifyWorkflowUnchangedDeclaration(sourceConfig,version);
@@ -1600,6 +1615,7 @@ async function main() {
         ? process.env.WORKFLOW_MCP_PORTAL_CLIENT_ID : undefined,
       expectedWorkflowIdentity: workflowExecutorIdentity,
       workflowExecutorBaseline: previous?.workflowExecutorBaseline,
+      preservedRetiredSecrets: previous?.preservedRetiredSecrets,
       expectedRcaClerkIdentity: worker==="remote-control-mcp-worker" && mode==="readback"
         ? remoteControlClerkIdentity(process.env) : undefined,
     });
