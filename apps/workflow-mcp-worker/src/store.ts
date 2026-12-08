@@ -1107,6 +1107,7 @@ throw new StateError('reserved_idempotency_key');
   }
   private async reconcileStart(row:RunRow){
     if(row.parent_run_id)throw new StateError('child_start_requires_parent');
+    let recoveryPlan:Plan|undefined;
     // A stale start-unknown Weixin Run must not be re-created, even with its
     // original instance ID. Leave the original unknown reservation untouched.
     if(!['succeeded','failed','indeterminate','cancelled'].includes(row.outcome)){
@@ -1118,6 +1119,7 @@ throw new StateError('reserved_idempotency_key');
         published_version_id:row.version_id,
         status:row.start_state==='started'?row.outcome:'start_unknown',
         start_state:row.start_state,idempotent_replay:true};
+      recoveryPlan=plan as Plan;
     }
     const started=()=>({run_id:row.id,published_version_id:row.version_id,status:row.outcome,start_state:'started',idempotent_replay:true});
     if(row.start_state==='started')return started();
@@ -1141,6 +1143,24 @@ throw new StateError('reserved_idempotency_key');
       return started();
     }
     if(observation.kind==='missing' && row.outcome==='queued' && now()-row.created_at<START_RECONCILE_WINDOW_MS){
+      // Recreate only while every saved Cloudflare Action still resolves to its
+      // exact current Provider contract. This is catalog-driven, not a retired-ID
+      // list, and only adds lookups on the positive-missing recovery path.
+      for(const step of recoveryPlan?.steps??[]){
+        if(step.uses!=='action.run'||step.with.executor!=='cloudflare')continue;
+        const action=step.with.action,digest=step.with.contract_digest;
+        if(typeof action!=='string'||typeof digest!=='string'||!this.env.ACTIONS)
+          return {run_id:row.id,published_version_id:row.version_id,
+            status:'start_unknown',start_state:'start_unknown',idempotent_replay:true};
+        let live;
+        try{live=await this.env.ACTIONS.getContract(action,digest);}catch{
+          return {run_id:row.id,published_version_id:row.version_id,
+            status:'start_unknown',start_state:'start_unknown',idempotent_replay:true};
+        }
+        if(!reviewedActionDeployment(live,digest))
+          return {run_id:row.id,published_version_id:row.version_id,
+            status:'start_unknown',start_state:'start_unknown',idempotent_replay:true};
+      }
       // Positive missing evidence: create only with the ORIGINAL deterministic ID.
       try{await this.env.WORKFLOW.create({id:row.instance_id,params:{run_id:row.id}});}catch{}
       observation=await observeInstance(this.env.WORKFLOW,row.instance_id);
