@@ -21,7 +21,7 @@ on:
           - portal-register
           - transcript-portal-register
       confirm_portal_write:
-        description: Explicitly authorize production Portal configuration changes (portal-register only)
+        description: Explicitly authorize Portal configuration changes (selected register target only)
         required: true
         type: boolean
         default: false
