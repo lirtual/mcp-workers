@@ -23,7 +23,7 @@ export function verifyReleaseWorkers(source, expectedWorkers) {
   sameMembers(choices, expectedWorkers, 'manual release choices');
 
   const gate = job(source, 'deploy').gate.replace(/\s+/g, ' ').trim();
-  const prefix = dollar + "{{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'lirtual' && inputs.deploy_to_production == true && needs.checks.result == 'success' && needs.checks.outputs.release_ready == 'true' && ";
+  const prefix = dollar + "{{ always() && !cancelled() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'lirtual' && inputs.deploy_to_production == true && (inputs.operation == 'sync' || (needs.checks.result == 'success' && needs.checks.outputs.release_ready == 'true')) && ";
   assert.ok(gate.startsWith(prefix) && gate.endsWith(' }}'), 'Unsafe or unsupported release gate');
   const list = gate.slice(prefix.length, -3);
   assert.match(list, /^\(inputs\.worker == '[a-z0-9-]+'(?: \|\| inputs\.worker == '[a-z0-9-]+')*\)$/, 'Unsafe or unsupported Worker allowlist');
@@ -36,14 +36,13 @@ export function verifyReleaseWorkers(source, expectedWorkers) {
   const stageEnd=source.indexOf('      - name: Stage approved Worker variables',stageStart);
   assert.ok(stageStart>0 && stageEnd>stageStart, 'Missing selected Worker Secret staging boundary');
   const secretStage=source.slice(stageStart,stageEnd);
-  assert.match(secretStage,/if: inputs.worker != 'workflow-mcp-worker'/,
-    'Workflow ordinary release must not stage Secrets');
-  assert.doesNotMatch(secretStage,/^          WORKFLOW_[A-Z_]+:/m,
-    'Workflow runtime Secrets must not be staged by ordinary release');
+  assert.doesNotMatch(secretStage,/if: inputs.worker != 'workflow-mcp-worker'/);
+  for(const name of ['WORKFLOW_MCP_PORTAL_CLIENT_SECRET','WORKFLOW_GITHUB_DISPATCH_TOKEN'])
+    assert.ok(secretStage.includes('secrets.'+name),'Workflow GitHub Secret omitted: '+name);
   const variableStage=source.slice(stageEnd,source.indexOf('      - name: Pin the reviewed unified Actions Worker',stageEnd));
-  assert.match(variableStage,/if: inputs.worker != 'workflow-mcp-worker'/,
-    'Workflow ordinary release must not stage Variables');
-  assert.doesNotMatch(variableStage,/^          WORKFLOW_[A-Z_]+:/m);
+  assert.doesNotMatch(variableStage,/if: inputs.worker != 'workflow-mcp-worker'/);
+  for(const name of ['WORKFLOW_MCP_PORTAL_CLIENT_ID','WORKFLOW_GITHUB_ACTION_REPOSITORY'])
+    assert.ok(variableStage.includes('vars.'+name),'Workflow GitHub Variable omitted: '+name);
 
   for(const [canonical,legacy,worker] of [
     ['SSH_ENCRYPTION_KEY','ENCRYPTION_KEY','ssh-mcp-worker'],
@@ -137,8 +136,8 @@ for (const clause of [
 ]) assert.ok(deploy.gate.includes(clause), 'Unsafe production release: ' + clause);
 assert.ok(RELEASE_WORKERS.every(worker => APPLICATIONS.includes(worker)), 'Releasable Worker missing from CI applications');
 const dispatchInputs = release.slice(release.indexOf('    inputs:'),release.indexOf('\npermissions:'));
-assert.ok([...dispatchInputs.matchAll(/^      [a-z][a-z0-9_]*:$/gm)].length === 3,
-  'Release retains the Worker, production approval and Database reviewed SHA inputs');
+assert.ok([...dispatchInputs.matchAll(/^      [a-z][a-z0-9_]*:$/gm)].length === 5,
+  'Release retains the selected Worker, operation, specific retirement approval, production approval and exact main SHA');
 assert.doesNotMatch(release, /browser_access_readonly|browser-access-readonly|browser-mcp-worker|register-browser-portal/, 'Retired Browser release entry remains');
 
 // Completed destructive migrations must not regain a special publisher.
