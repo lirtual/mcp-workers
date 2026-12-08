@@ -255,8 +255,8 @@ async function runS2Smoke() {
 async function runGitHubActionContractSmoke(workflowName) {
   // The only public GitHub Task currently downloads and uploads files. Exercise
   // Catalog → Validate → exact Publish without dispatching that external action.
-  const outstanding=sql("SELECT count(*) AS n FROM runs WHERE outcome NOT IN ('succeeded','failed','cancelled')");
-  assert.equal(outstanding[0]?.n,0,'Production has nonterminal Runs: GitHub contract smoke aborted');
+  // This contract-only smoke never admits a Run. The scoped zero-Run check
+  // and temporary Workflow cleanup do not depend on unrelated historical Runs.
   await client.connect(transport);
   const catalog=await tool('workflow_action_list',{});
   const candidates=catalog.actions.filter(a=>
