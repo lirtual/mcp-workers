@@ -24,6 +24,7 @@ export const WORKER_VARIABLES = Object.freeze({
     "DATABASE_MAX_WRITE_AFFECTED_ROWS",
   ],
   "ssh-mcp-worker": [],
+  "transcript-mcp-worker": [],
   "remote-control-mcp-worker": ["RCA_PERMANENT_IDLE_DAYS"],
   "github-actions-mcp-worker": [],
   "workflow-mcp-worker": ["WORKFLOW_MCP_PORTAL_CLIENT_ID"],

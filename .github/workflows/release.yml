@@ -11,6 +11,7 @@ on:
           - mcp-gateway-worker
           - database-mcp-worker
           - ima-mcp-worker
+          - transcript-mcp-worker
           - raindrop-mcp-worker
           - ssh-mcp-worker
           - remote-control-mcp-worker
@@ -98,6 +99,7 @@ jobs:
           needs.checks.outputs.release_ready == 'true')) && (inputs.worker == 'raindrop-mcp-worker' ||
            inputs.worker == 'mcp-gateway-worker' ||
            inputs.worker == 'ima-mcp-worker' ||
+           inputs.worker == 'transcript-mcp-worker' ||
            inputs.worker == 'database-mcp-worker' ||
            inputs.worker == 'ssh-mcp-worker' ||
            inputs.worker == 'remote-control-mcp-worker' ||
@@ -307,7 +309,7 @@ jobs:
           [[ "$EXPECTED_RELEASE_SHA" =~ ^[a-f0-9]{40}$ ]]
           [[ "$GITHUB_SHA" == "$EXPECTED_RELEASE_SHA" ]]
           case "$SELECTED_WORKER" in
-            mcp-gateway-worker|raindrop-mcp-worker|ima-mcp-worker|database-mcp-worker|ssh-mcp-worker|remote-control-mcp-worker|github-actions-mcp-worker|workflow-mcp-worker) ;;
+            mcp-gateway-worker|raindrop-mcp-worker|ima-mcp-worker|transcript-mcp-worker|database-mcp-worker|ssh-mcp-worker|remote-control-mcp-worker|github-actions-mcp-worker|workflow-mcp-worker) ;;
             *) echo "Invalid Worker target" >&2; exit 1 ;;
           esac
           log="$(mktemp)"
@@ -396,7 +398,7 @@ jobs:
         run: node scripts/verify-database-hyperdrive.mjs
 
       - name: Check existing public health endpoint
-        if: inputs.worker == 'ima-mcp-worker' || inputs.worker == 'raindrop-mcp-worker' || inputs.worker == 'workflow-mcp-worker'
+        if: inputs.worker == 'ima-mcp-worker' || inputs.worker == 'raindrop-mcp-worker' || inputs.worker == 'workflow-mcp-worker' || inputs.worker == 'transcript-mcp-worker'
         shell: bash
         env:
           FIRST_DEPLOY: ${{ steps.preflight.outputs.bootstrap }}
