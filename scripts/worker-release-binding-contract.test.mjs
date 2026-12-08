@@ -10,11 +10,12 @@ const workflowOptions = { mode: 'preflight', expectedWorkflowPortalClientId: 'or
   expectedWorkflowGrants: '[{"repository":"lirtual/github-actions","repositoryId":42,"commitSha":"' + 'a'.repeat(40) + '"}]' };
 const workflowSettings = variables => ({ bindings: [...workflowBase, ...variables], observability: obs });
 
-test('Workflow preflight refuses conflicting old/new Portal identities', () => {
+test('Workflow preflight permits old Portal identity drift before GitHub configuration staging', () => {
   const old = plain('MCP_PORTAL_CLIENT_ID', 'original');
   const newer = plain('WORKFLOW_MCP_PORTAL_CLIENT_ID', 'replacement');
   const approved = plain('GITHUB_ACTION_APPROVED_REPOSITORIES', workflowOptions.expectedWorkflowGrants);
-  assert.throws(() => verifyBindings('workflow-mcp-worker', workflowSettings([old, newer, approved]), [], workflowOptions), /Portal client identity/);
+  assert.equal(verifyBindings('workflow-mcp-worker', workflowSettings([old, newer, approved]), [],
+    workflowOptions), true);
   assert.equal(verifyBindings('workflow-mcp-worker', workflowSettings([old, plain(newer.name, 'original'), approved]), [], workflowOptions), true);
   assert.throws(() => verifyBindings('workflow-mcp-worker', workflowSettings([plain(newer.name, 'original'), approved]), [],
     {...workflowOptions, expectedWorkflowPortalClientId: ''}), /Portal client identity/);
