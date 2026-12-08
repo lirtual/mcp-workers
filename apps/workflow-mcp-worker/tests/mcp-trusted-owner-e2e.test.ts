@@ -182,7 +182,7 @@ test('Portal-authenticated MCP -> validate -> approve -> Publish -> Run -> Resul
     assert.ok(listSql);
     assert.doesNotMatch(listSql,/SELECT \*|\bdraft\b/);
     const portalFetch=globalThis.fetch;
-    let githubPublish:any; let exactApproval:any;
+    let githubPublish:any; let exactApproval:any; let githubFetch:typeof fetch;
     const repo='lirtual/github-actions';
     const names=['ubuntu','windows','chrome','code-server','openlist','report'];
     env.WORKFLOW_GITHUB_ACTION_IDENTITY=JSON.stringify({repository:repo,repositoryId:1430925009,ciWorkflowId:901});
@@ -197,7 +197,7 @@ test('Portal-authenticated MCP -> validate -> approve -> Publish -> Run -> Resul
       const n=names.find(n=>path.endsWith('/'+n+'.yml'));
       if(!n)throw Error('unexpected fixture request');
       const session=n!=='report';
-      const declaration=`name: ${n}
+      const declaration=`name: ${n==='report'?'Verify Workflow Action':n}
 on:
   workflow_dispatch:
     inputs:
@@ -215,12 +215,14 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
 `;
       return Response.json({path:'.github/workflows/'+n+'.yml',encoding:'base64',content:btoa(declaration)});
     }) as typeof fetch;
+    githubFetch=globalThis.fetch;
     try{
       const all=await call('workflow_action_list',{});
       const sessions=await call('workflow_action_list',{query:'SESSION'});
       assert.deepEqual(sessions.actions.map((a:any)=>a.action_id),['github.chrome','github.code-server','github.openlist','github.ubuntu','github.windows']);
       assert.deepEqual((await call('workflow_action_list',{query:'task'})).actions,[all.actions.find((a:any)=>a.action_id==='github.report')]);
       assert.equal(all.actions.length,6);
+      assert.equal(all.actions.find((a:any)=>a.action_id==='github.report')?.name,'Verify Workflow Action');
 
       const githubDefinition={version:1,name:'Exact GitHub approval fixture',steps:[{
         id:'report',uses:'action.run',with:{action_id:'github.report',input:{}},
@@ -234,6 +236,7 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
       assert.deepEqual(githubCheck.reviewed_actions,githubCheck.required_action_approvals);
       assert.equal(githubCheck.required_action_approvals.length,1);
       exactApproval=githubCheck.required_action_approvals[0];
+      assert.equal(Object.hasOwn(exactApproval,'action_id'),false);
       githubPublish={workflow_id:githubDraft.workflow_id,expected_revision:1};
       const versionsBeforeInvalidApprovals=(sqlite.prepare('SELECT count(*) AS n FROM workflow_versions').get() as {n:number}).n;
       for(const [label,approved_actions] of [
@@ -685,6 +688,21 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
     assert.equal((sqlite.prepare('SELECT count(*) AS n FROM cloudflare_action_invocations WHERE run_id=?')
       .get(explicitRun.run_id) as {n:number}).n,1);
 
+    const fetchBeforePositivePublish=globalThis.fetch;
+    try{
+      // Complete the positive approval path in the same isolated GitHub fixture.
+      globalThis.fetch=githubFetch;
+      env.WORKFLOW_GITHUB_ACTION_IDENTITY=JSON.stringify({repository:repo,repositoryId:1430925009,ciWorkflowId:901});
+      env.WORKFLOW_GITHUB_DISPATCH_TOKEN='fixture-token';
+      const githubPublished=await call('workflow_publish',{
+        ...githubPublish,approved_actions:[exactApproval],
+      });
+      assert.ok(githubPublished.published_version_id);
+    }finally{
+      globalThis.fetch=fetchBeforePositivePublish;
+      delete env.WORKFLOW_GITHUB_ACTION_IDENTITY;
+      delete env.WORKFLOW_GITHUB_DISPATCH_TOKEN;
+    }
   }finally{
     await client.close();
   }
