@@ -132,7 +132,8 @@ jobs:
     steps:
       - name: Claim approved physical Run before any task work
         run: |
-          sys.exit("Action claim configuration or server-owned identity invalid")
+          or os.environ.get("CAPABILITY_ID") != "github.action"):
+              sys.exit("Action claim configuration or server-owned identity invalid")
           endpoint = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL", "")
 `;
   const requests=[];
@@ -171,7 +172,8 @@ jobs:
   const body=JSON.parse(await dispatch.clone().text());
   assert.equal(body.return_run_details,true);
   assert.equal(body.ref,'main');
-  assert.equal(body.inputs.attempt_id,'permission-probe-invalid');
+  assert.equal(body.inputs.attempt_id,'00000000-0000-4000-8000-000000000001');
+  assert.equal(body.inputs.capability_id,'permission-probe-invalid');
   assert.ok(requests.every(request=>request.headers.get('authorization')==='Bearer token'));
   assert.equal(requests.filter(request=>new URL(request.url).pathname.endsWith('/dispatches')).length,1);
   assert.deepEqual(pauses,[1000]);
