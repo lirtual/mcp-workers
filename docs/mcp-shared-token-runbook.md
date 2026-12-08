@@ -23,7 +23,7 @@ Required **non-secret** Variables include Database's `DATABASE_CONNECTIONS` and 
 5. For each affected Worker verify its active version, actual MCP ingress, denied anonymous access, authenticated Portal discovery and one explicitly safe read-only call. A health endpoint or source test alone is insufficient.
 6. On failure stop and use operator-held prior values and the reviewed Worker-specific release/Portal procedure to restore service. Do not assume the operation was atomic, fetch live Secret plaintext or automatically replay uncertain writes.
 
-IMA source and release integration are retired under #1214. This does not retire its production Worker, remove its Portal client, or expire its deployed token; those remain under separate authorization in #1215.
+IMA source and production resources were retired under #1215. Its Portal/Access registrations, Worker, empty legacy DO namespace, and dedicated repository configuration were removed. The Owner confirmed deletion of its dedicated Clerk OAuth Resource. This did not rotate or revoke the shared MCP_ACCESS_TOKEN or upstream credentials.
 
 The independent Browser MCP was retired under [#1096](https://github.com/lirtual/mcp-workers/issues/1096); do not restore its old credentials, configuration or Portal mapping. RCA provides browser control. See [runtime configuration](./runtime-configuration.md) for the current release contract. No credential rotation or deployment is authorized by this runbook.
 

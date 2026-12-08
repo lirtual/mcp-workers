@@ -36,4 +36,4 @@ This ADR approves the **design choice only**, not implementation, secrets creati
 
 ## Current status (Spec #1214)
 
-IMA has since been retired from maintained source and release entry points. Its production Worker, Portal mapping, deployed token and Durable Object are not retired by this source change; verify and remove them only under the separately authorized production work tracked by #1215.
+IMA has since been retired from maintained source and production under #1215. Its Portal/Access registrations, Worker, empty Durable Object namespace, and dedicated repository configuration were removed; the Owner confirmed removal of its dedicated Clerk OAuth Resource. The historical credential-separation decision above remains applicable to the retained Workers.

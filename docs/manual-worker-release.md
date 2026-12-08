@@ -39,7 +39,7 @@
 - SSH 使用既有 EdgeSSH D1 的只读应用访问和自己的 `SSH_OPERATIONS` Durable Object，并以相同的 `SSH_ENCRYPTION_KEY` 解密选定主机记录；它不是数据库级只读权限。现行方案不使用已退役的 `EDGE_SSH_BROKER` Service Binding，不重建数据库，也不擅自轮换已有密钥。
 - Remote Control 严格维持独立 SQLite `DeviceCoordinator`（不能复用 Preview DO、不能使用 VPC 和 v1/v2 运行模式开关）；不将既有的配对、身份或回执验收默认为新环境测试。
 
-正常版本回退需重新审核代码并人工发布，不要在不确定性操作发生后盲目重试或擦除状态。MCP_ACCESS_TOKEN 来自 GitHub Repository Secret；选中 Worker 的普通发布会重新同步相应 Secret，Workflow 配置同步可独立实现授权轮换。修改 Repository Secret 不会自动部署全部 Worker；需要协调逐个手动发布与 Portal 客户端凭据切换，尤其共享的 `MCP_ACCESS_TOKEN` 和 SSH 的 `SSH_ENCRYPTION_KEY`（EdgeSSH 与 SSH MCP 需与既有加密记录对应并分别验收），以及 GitHub Actions MCP 的 `ACTIONS_GITHUB_DISPATCH_TOKENS`。IMA 已从源码和发布白名单退役；其生产 Worker、Portal 映射及 Durable Object 仍待 #1215 单独核实与授权清理。
+正常版本回退需重新审核代码并人工发布，不要在不确定性操作发生后盲目重试或擦除状态。MCP_ACCESS_TOKEN 来自 GitHub Repository Secret；选中 Worker 的普通发布会重新同步相应 Secret，Workflow 配置同步可独立实现授权轮换。修改 Repository Secret 不会自动部署全部 Worker；需要协调逐个手动发布与 Portal 客户端凭据切换，尤其共享的 `MCP_ACCESS_TOKEN` 和 SSH 的 `SSH_ENCRYPTION_KEY`（EdgeSSH 与 SSH MCP 需与既有加密记录对应并分别验收），以及 GitHub Actions MCP 的 `ACTIONS_GITHUB_DISPATCH_TOKENS`。IMA 已按 #1215 完成源码、生产 Worker、Portal/Access 注册、空 DO namespace 及专属仓库配置退役；Owner 已确认删除专属 Clerk OAuth Resource。已删除 Worker 不支持原地版本回退，恢复需独立授权重建。
 
 独立 Browser MCP 已按 [#1096](https://github.com/lirtual/mcp-workers/issues/1096) 退役，不再提供独立发布入口。
 
