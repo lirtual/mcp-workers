@@ -152,9 +152,7 @@ test('pinned recheck returns nothing when the workflow is no longer active', asy
   assert.equal(paths.some(p => p.includes('/contents/')), false);
 });
 
-// A newly reviewed file Action must not require a workflow-path allowlist entry.
-test('reviewed selected-file Task is discoverable without a known Action basename',async()=>{
- const {reviewedGitHubOutputSource}=await import('../src/github-action-discovery.ts');
+test('retired GitHub encrypted-locator Task declaration cannot be discovered',async()=>{
  const {parseGitHubAction}=await import('../src/github-action-contract.ts');
  const extra=`name: Arbitrary selected-file action
 on:
@@ -188,8 +186,5 @@ jobs:
     steps:
       - run: echo safe
 `;
- const reviewed=parseGitHubAction(extra);
- assert.equal(reviewedGitHubOutputSource('.github/workflows/new-preview.yml',reviewed),true);
- assert.equal(reviewedGitHubOutputSource('.github/workflows/new-preview.yml',
-  {...reviewed,selectedFile:undefined}),false);
+ assert.throws(()=>parseGitHubAction(extra),/retired_selected_file/);
 });

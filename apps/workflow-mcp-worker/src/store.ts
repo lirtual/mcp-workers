@@ -21,10 +21,8 @@ import {observeInstance, recordNativeTerminalObservation, type InstanceObservati
 import YAML from 'yaml';
 import {reviewedActionDeployment,cloudflareActionManifest,hasRetiredWeixinAction} from './cloudflare-action-contract.ts';
 import {publishedRunInterface} from './published-run-interface.ts';
-import {isDropPlan,isSealedDropInputs} from './drop-file-contract.ts';
-import {selectedFilePlan} from './selected-file-plan.ts';
 import {cloudflareSelectedFilePlan} from './cloudflare-selected-file.ts';
-import {openDropClaim} from './drop-claim-receipt.ts';
+import {hasRetiredGitHubFileAction} from './github-file-retirement.ts';
 import {recordRuntimeApproval} from './runtime-approval.ts';
 import {portalAuthorization,changePortalAuthorization} from './portal-authorization.ts';
 function draftName(definition:string):string {
@@ -61,10 +59,8 @@ export type Env = {
   // This is an identity binding, not an execution feature switch.
   WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE?: string;
   // Optional and inactive until independently authorized configuration.
-  WORKFLOW_GITHUB_DROP_PUBLIC_KEY?: string;
   // Dedicated reverse-direction key: only the Owner MCP result can decrypt
   // a Runner-sealed Cloudflare claim. Never reuse a generic access token.
-  WORKFLOW_GITHUB_DROP_RECEIPT_PRIVATE_KEY?: string;
   // Current unified Actions service binding.
   ACTIONS?: {
     listActions():Promise<Array<{action_id:string}>>;
@@ -460,6 +456,7 @@ export class WorkflowService {
     if(row.draft_revision!==expected_revision)throw new StateError('revision_conflict');
     const resolved=await resolvePublicActionDefinition(row.draft,this.env);
     const {plan,digest:plan_digest}=await compilePublicPlan(resolved.definition,resolved.manifests);
+    if(hasRetiredGitHubFileAction(plan))throw new StateError('github_file_action_retired');
     const reviewedActions=await this.checkedGitHubActions(plan);
     const children=await this.checkedChildWorkflows(plan,workflow_id);
     if(selfApproved){
@@ -927,7 +924,7 @@ if(required.length){
     if(parent)throw new StateError('workflow_referenced_by_parent');
     throw new StateError('workflow_delete_conflict');
   }
-  async start(workflow_id:string,inputs:Record<string,unknown>={},idempotency_key?:string,expected_version_id?:string,allowTransientFile:false|'drop'|'github_selected_file'|'cloudflare_selected_file'=false,expected_published_version_id?:string){
+  async start(workflow_id:string,inputs:Record<string,unknown>={},idempotency_key?:string,expected_version_id?:string,allowTransientFile:false|'cloudflare_selected_file'=false,expected_published_version_id?:string){
     assertId(workflow_id);
     // Caller assertion is not an internal trigger identity. Check it before
     // replay, ephemeral secret generation or any Run reservation.
@@ -949,7 +946,7 @@ throw new StateError('reserved_idempotency_key');
       if(original){
         if(expected_published_version_id&&original.version_id!==expected_published_version_id)
           throw new StateError('published_version_changed');
-        if(allowTransientFile)throw new StateError(allowTransientFile==='drop'?'drop_duplicate_admission':'selected_file_duplicate_admission');
+        if(allowTransientFile)throw new StateError('selected_file_duplicate_admission');
         // A file-less workflow_run cannot use a prior file-backed Run key
         // to bypass the selected-file admission gate, even on replay.
         const oldPlan=await this.db.prepare('SELECT plan FROM workflow_versions WHERE id=?')
@@ -969,8 +966,8 @@ throw new StateError('reserved_idempotency_key');
         }
         if(parsed.steps?.some(s=>s.uses==='action.run'&&s.with.provider==='litterbox'))
           throw new StateError('litterbox_action_retired');
-        if(isDropPlan(parsed))throw new StateError('drop_file_tool_required');
-        if(selectedFilePlan(parsed)||cloudflareSelectedFilePlan(parsed))
+        if(hasRetiredGitHubFileAction(parsed))throw new StateError('github_file_action_retired');
+        if(cloudflareSelectedFilePlan(parsed))
           throw new StateError('selected_file_tool_required');
         // Legacy one-time-key inputs cannot be reconstructed; never replay them.
         if((JSON.parse(original.inputs) as Record<string,unknown>).key_digest)
@@ -1049,17 +1046,12 @@ throw new StateError('reserved_idempotency_key');
     // No new or replayed Litterbox invocation is authorized after retirement.
     if(activePlan.steps.some(s=>s.uses==='action.run'&&s.with.provider==='litterbox'))
       throw new StateError('litterbox_action_retired');
+    if(hasRetiredGitHubFileAction(activePlan))throw new StateError('github_file_action_retired');
     const isCloudflareSelected=cloudflareSelectedFilePlan(activePlan)!==null;
-    const isSelected=selectedFilePlan(activePlan)!==null;
-    const isDrop=!isSelected&&isDropPlan(activePlan);
-    if(isDrop!==(allowTransientFile==='drop'))throw new StateError('drop_file_tool_required');
-    if(isSelected!==(allowTransientFile==='github_selected_file')||
-       isCloudflareSelected!==(allowTransientFile==='cloudflare_selected_file'))
+    if(isCloudflareSelected!==(allowTransientFile==='cloudflare_selected_file'))
       throw new StateError('selected_file_tool_required');
     if(isCloudflareSelected&&(!idempotency_key||expected_version_id))
       throw new StateError('selected_file_manual_admission_required');
-    if((isDrop||isSelected)&&(!idempotency_key||expected_version_id||!isSealedDropInputs(inputs)))
-      throw new StateError('drop_manual_file_admission_required');
     const protocolActions=activePlan.steps.filter(step=>
       step.uses==='github.run'&&step.with?.capability==='github.action');
     // Session uses the same reviewed GitHub Action admission as Task.
@@ -1085,7 +1077,7 @@ throw new StateError('reserved_idempotency_key');
         if(prior){
           if(expected_published_version_id&&prior.version_id!==expected_published_version_id)
             throw new StateError('published_version_changed');
-          if(allowTransientFile)throw new StateError(allowTransientFile==='drop'?'drop_duplicate_admission':'selected_file_duplicate_admission');
+          if(allowTransientFile)throw new StateError('selected_file_duplicate_admission');
           if(prior.request_digest!==request_digest)throw new StateError('idempotency_conflict');
           if(expected_version_id&&prior.version_id!==expected_version_id)
             throw new StateError('published_version_changed');
@@ -1387,61 +1379,12 @@ throw new StateError('reserved_idempotency_key');
     const artifactReferences=await workflowGitHubArtifactReferences(
       this.db,run_id,this.env.WORKFLOW_GITHUB_DISPATCH_TOKEN);
     const businessResult=row?.result?JSON.parse(row.result):null;
-    let claim_url:string|undefined;
-    let claim_status:string|undefined;
-    // A valid signed Callback is independent of later Run reconciliation.
-    // An indeterminate Run must not hide a claim that was already sealed.
-    const advertised=businessResult&&typeof businessResult==='object'&&
-      !Array.isArray(businessResult)&&Object.hasOwn(businessResult,'claim_receipt_ref')
-      ?businessResult as Record<string,unknown>:null;
-    if(advertised||['succeeded','failed','indeterminate','cancelled','start_unknown']
-      .includes(meta.status)){
-      const source=await this.db.prepare(`SELECT v.plan FROM runs r
-        JOIN workflow_versions v ON v.id=r.version_id WHERE r.id=?`)
-        .bind(run_id).first<{plan:string}>();
-      let approved=false;
-      try{if(source){const plan=JSON.parse(source.plan) as Plan;
-      approved=isDropPlan(plan)||selectedFilePlan(plan)!==null;}}
-      catch{approved=false;}
-      if(approved){
-        // Never expose an orphan ciphertext row: an authenticated Callback
-        // receipt must also exist and agree on Attempt and public metadata.
-        const saved=await this.db.prepare(`SELECT c.attempt_id,c.sealed_claim,
-          c.preview_url,c.expires_at,cb.result_json AS callback_result
-          FROM drop_claim_receipts c
-          JOIN step_attempts a ON a.attempt_id=c.attempt_id
-          JOIN callback_receipts cb ON cb.attempt_id=a.attempt_id
-          WHERE a.run_id=? AND a.capability_id='github.action'
-            AND cb.outcome='succeeded'`)
-          .bind(run_id).first<{attempt_id:string;sealed_claim:string;
-            preview_url:string;expires_at:number;callback_result:string}>();
-        if(!saved)claim_status='unavailable';
-        else if(saved.expires_at<=Date.now())claim_status='expired';
-        else{
-          let callback:unknown;
-          try{callback=JSON.parse(saved.callback_result);}
-          catch{callback=null;}
-          const receipt=callback&&typeof callback==='object'&&!Array.isArray(callback)
-            ?callback as Record<string,unknown>:null;
-          const matches=receipt&&receipt.claim_receipt_ref===saved.attempt_id&&
-            receipt.preview_url===saved.preview_url&&
-            receipt.expires_at===saved.expires_at&&
-            (!advertised||(advertised.claim_receipt_ref===saved.attempt_id&&
-              advertised.preview_url===saved.preview_url&&
-              advertised.expires_at===saved.expires_at));
-          if(matches&&this.env.WORKFLOW_GITHUB_DROP_RECEIPT_PRIVATE_KEY){
-            try{claim_url=await openDropClaim({drop_claim_v:1,
-              preview_url:saved.preview_url,expires_at:saved.expires_at,
-              sealed_claim:saved.sealed_claim},saved.attempt_id,
-              this.env.WORKFLOW_GITHUB_DROP_RECEIPT_PRIVATE_KEY);
-              claim_status='available';}
-            catch{claim_status='unavailable';}
-          }else claim_status='unavailable';
-        }
-      }else if(advertised)claim_status='unavailable';
-    }
+    // Historical sealed-claim ciphertext remains in D1 for audit, but
+    // decryption and new claims are retired with their unused RSA keys.
+    const legacyClaim=businessResult&&typeof businessResult==='object'&&
+      !Array.isArray(businessResult)&&Object.hasOwn(businessResult,'claim_receipt_ref');
     return limitResult({...meta,result:businessResult,
-      ...(claim_url?{claim_url}:{}),...(claim_status?{claim_status}:{}),
+      ...(legacyClaim?{claim_status:'retired'}:{}),
       ...(artifactReferences.length?{artifact_references:artifactReferences}:{}),
       error_code:row?.error_code??null},64*1024);
   }

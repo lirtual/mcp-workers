@@ -95,12 +95,12 @@ test("Workflow deployment readback retries only bounded propagation or read-only
   assert.equal(exhausted,6);
 });
 
-test("code-only preflight requires already deployed Secrets, normal bootstrap is unchanged", () => {
-  assert.equal(verifyBindings("raindrop-mcp-worker", goodSettings, [], {mode:"preflight"}), true);
-  assert.throws(() => verifyBindings("raindrop-mcp-worker", goodSettings, [],
-    {mode:"preflight",requireExistingSecrets:true}), /Required runtime Secret missing/);
-  assert.equal(verifyBindings("raindrop-mcp-worker", goodSettings, secretList,
-    {mode:"preflight",requireExistingSecrets:true}), true);
+test("preflight accepts absent old runtime Secret bindings; readback does not",()=>{
+ assert.equal(verifyBindings("raindrop-mcp-worker",goodSettings,[],{mode:"preflight"}),true);
+ assert.throws(()=>verifyBindings("raindrop-mcp-worker",goodSettings,[],{mode:"readback"}),
+   /Required runtime Secret missing/);
+ assert.equal(verifyBindings("raindrop-mcp-worker",goodSettings,secretList,
+   {mode:"readback"}),true);
 });
 
 test("Active-version readback requires exactly one 100 percent version", () => {
@@ -354,47 +354,73 @@ test("SSH release requires EdgeSSH D1, own DO and scoped key", () => {
   assert.throws(() => verifyBindings(worker, settings, secrets.slice(0, 1)), /Secret missing/);
 });
 
-test("Workflow ordinary release pins active configuration and verifies before activation",async()=>{
- const {configurationDigest,verifyWorkflowCandidate,pinnedWorkflowVersionBody}=await import('./manual-worker-release.mjs');
+test("Workflow release stages GitHub credentials, while config sync copies active modules",async()=>{
+ const {configurationDigest,reviewedWorkflowConfigDigest,verifyWorkflowCandidate,
+  pinnedWorkflowVersionBody,readWorkflowStagedVariables}=await import('./manual-worker-release.mjs');
  const workflow=readFileSync(new URL("../.github/workflows/release.yml",import.meta.url),"utf8");
- assert.doesNotMatch(workflow,/workflow_code_only|WORKFLOW_CODE_ONLY|ACTIONS_INGRESS_QUIESCED|UPDATE cloudflare_action_gate/);
+ assert.match(workflow,/inputs.operation == 'sync'/);
+ assert.match(workflow,/always\(\) && !cancelled\(\)/);
+ assert.match(workflow,/\?include=modules|RELEASE_OPERATION/);
  const publish=workflow.slice(workflow.indexOf('      - name: Publish exactly selected Worker'));
- const ordinary=publish.slice(0,publish.indexOf('          else\n'));
- assert.ok(ordinary.includes('versions upload --dry-run --outdir "$bundle"'));
- const apiSource=readFileSync(new URL('./manual-worker-release.mjs',import.meta.url),'utf8');
- assert.match(apiSource,/\+id\+'\/versions\?deploy=false'/,'native candidate upload must explicitly remain inactive');
- assert.ok(ordinary.indexOf('candidate-upload workflow-mcp-worker')<ordinary.lastIndexOf('workflow-check workflow-mcp-worker'));
- assert.ok(ordinary.lastIndexOf('workflow-check workflow-mcp-worker')<ordinary.indexOf('candidate-activate workflow-mcp-worker'));
- assert.doesNotMatch(ordinary,/--secrets-file|--var |portal_pins|wrangler (?:versions )?deploy |--keep-vars/);
- const activeId='2b22ecb6-d67a-4ff2-83c6-828d92017ccf', candidateId='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',sha='a'.repeat(40);
- const version={id:activeId,annotations:{},env:{},bindings:[
-  {name:'CONFIG',type:'plain_text',text:'active-value'},{name:'KEY',type:'secret_text'},
-  {name:'DB',type:'d1',database_id:'db'},{name:'ACTIONS',type:'service',service:'actions',entrypoint:'Entrypoint'},
-  {name:'WORKFLOW',type:'workflow',workflow_name:'orchestrator',class_name:'Runner'}],
-  compatibility_date:'2026-09-10',compatibility_flags:[],usage_model:'standard',
-  limits:{cpu_ms:50},placement:{mode:'smart'},cache_options:{enabled:false}};
- const body=pinnedWorkflowVersionBody(version,[{name:'index.js',content_type:'application/javascript+module',content_base64:'YQ=='}],sha);
- assert.deepEqual(body.bindings.find(b=>b.name==='KEY'),{name:'KEY',type:'inherit',version_id:activeId});
- assert.equal(body.bindings.find(b=>b.name==='CONFIG').text,'active-value');
- assert.equal(body.usage_model,'standard');assert.deepEqual(body.limits,version.limits);
- assert.deepEqual(body.placement,version.placement);assert.deepEqual(body.cache_options,version.cache_options);
- assert.ok(!('env' in body)&&!('id' in body)&&!('keep_bindings' in body));
- const previous={workflowConfigDigest:configurationDigest(version)};
- const candidate={...version,id:candidateId,annotations:{'workers/tag':sha}};
+ assert.ok(publish.includes('versions upload --dry-run --outdir "$bundle"'));
+ assert.ok(publish.indexOf('candidate-upload workflow-mcp-worker')<
+   publish.indexOf('candidate-activate workflow-mcp-worker'));
+ const activeId='2b22ecb6-d67a-4ff2-83c6-828d92017ccf';
+ const candidateId='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',sha='a'.repeat(40);
+ const modules=[{name:'index.js',content_type:'application/javascript+module',content_base64:'YQ=='}];
+ const secrets={MCP_ACCESS_TOKEN:'new-portal',WORKFLOW_MCP_PORTAL_CLIENT_SECRET:'new-client',
+   WORKFLOW_GITHUB_DISPATCH_TOKEN:'new-verified-credential'};
+ const variables={WORKFLOW_MCP_PORTAL_CLIENT_ID:'client-id',
+   WORKFLOW_MCP_PORTAL_ENDPOINT:'https://mcp-portal.lirtual.dpdns.org/mcp',
+   WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:'workflow-github-action',
+   WORKFLOW_GITHUB_ACTION_IDENTITY:'{"repository":"autoactions/github-actions","repositoryId":3,"ciWorkflowId":5}'};
+ const version={id:activeId,annotations:{'workers/tag':sha},bindings:[
+   {name:'MCP_ACCESS_TOKEN',type:'secret_text'},
+   {name:'WORKFLOW_GITHUB_DISPATCH_TOKEN',type:'secret_text'},
+   {name:'WORKFLOW_MCP_PORTAL_CLIENT_SECRET',type:'secret_text'},
+   {name:'WORKFLOW_MCP_PORTAL_CLIENT_ID',type:'plain_text',text:'old-client'},
+   {name:'DB',type:'d1',database_id:'db'},
+   {name:'ACTIONS',type:'service',service:'actions',entrypoint:'Entrypoint'},
+   {name:'WORKFLOW',type:'workflow',workflow_name:'orchestrator',class_name:'Runner'}],
+   compatibility_date:'2026-09-10',compatibility_flags:[],usage_model:'standard',
+   limits:{cpu_ms:50},placement:{mode:'smart'},cache_options:{enabled:false}};
+ const body=pinnedWorkflowVersionBody(version,modules,sha,{secrets,variables});
+ assert.equal(body.bindings.find(b=>b.name==='WORKFLOW_GITHUB_DISPATCH_TOKEN').text,
+   secrets.WORKFLOW_GITHUB_DISPATCH_TOKEN);
+ assert.deepEqual(body.bindings.find(b=>b.name==='DB'),version.bindings.find(b=>b.name==='DB'));
+ assert.equal(body.bindings.find(b=>b.name==='WORKFLOW_MCP_PORTAL_CLIENT_ID').text,'client-id');
+ assert.equal(body.modules,modules);
+ assert.equal(body.usage_model,'standard');
+ assert.ok(!('id' in body)&&!('env' in body));
+ assert.notEqual(reviewedWorkflowConfigDigest(body),configurationDigest(version));
+ const candidate={...version,id:candidateId,bindings:body.bindings.map(b=>
+   b.type==='secret_text'?{name:b.name,type:'secret_text'}:b)};
+ const previous={desiredWorkflowConfigDigest:reviewedWorkflowConfigDigest(body)};
  assert.equal(verifyWorkflowCandidate(previous,candidate,candidateId,sha),true);
  for(const mutate of [
-  v=>v.bindings[0].text='changed', v=>v.bindings.splice(1,1),
-  v=>v.bindings[2].database_id='other-db', v=>v.bindings[3].entrypoint='Other',
-  v=>v.compatibility_flags.push('nodejs_compat'),v=>v.usage_model='bundled',
-  v=>v.limits.cpu_ms=100,v=>v.placement={hostname:'example.com'},
-  v=>v.cache_options.enabled=true,v=>v.annotations['workers/tag']='unreviewed',
-  v=>v.id='different'
+   v=>v.bindings.find(b=>b.name==='WORKFLOW_MCP_PORTAL_CLIENT_ID').text='old-client',
+   v=>v.bindings.splice(1,1),
+   v=>v.bindings.find(b=>b.name==='DB').database_id='wrong-db',
+   v=>v.compatibility_flags.push('nodejs_compat'),
+   v=>v.annotations['workers/tag']='wrong',v=>v.id='wrong',
  ]){
-  const changed=structuredClone(candidate);mutate(changed);
-  assert.throws(()=>verifyWorkflowCandidate(previous,changed,candidateId,sha),/candidate/);
+   const changed=structuredClone(candidate);mutate(changed);
+   assert.throws(()=>verifyWorkflowCandidate(previous,changed,candidateId,sha),/candidate/);
  }
- assert.throws(()=>configurationDigest({...version,migrations:[{}]}),/unsupported resource configuration/);
+ assert.throws(()=>pinnedWorkflowVersionBody(version,modules,sha,undefined),/stage required/);
+ assert.throws(()=>pinnedWorkflowVersionBody(version,modules,sha,{
+   secrets:{...secrets,WORKFLOW_GITHUB_DISPATCH_TOKEN:''},variables}),/Secrets missing/);
+ assert.deepEqual(readWorkflowStagedVariables('A:a\nB:b\n'),{A:'a',B:'b'});
+ assert.throws(()=>readWorkflowStagedVariables('A:x\nA:y'),/duplicate/);
+ const retired={...version,bindings:[...version.bindings,
+   {name:'WORKFLOW_GITHUB_DROP_PUBLIC_KEY',type:'secret_text'},
+   {name:'WORKFLOW_GITHUB_DROP_RECEIPT_PRIVATE_KEY',type:'secret_text'}]};
+ assert.throws(()=>pinnedWorkflowVersionBody(retired,modules,sha,{secrets,variables}),
+   /separately authorized cleanup/);
+ assert.equal(pinnedWorkflowVersionBody(retired,modules,sha,{secrets,variables},
+   {retireDropSecrets:true}).bindings.some(b=>b.name.includes('DROP_')),false);
 });
+
 test("Workflow ordinary release refuses any unmaintained source declaration change",async()=>{
  const {verifyWorkflowUnchangedDeclaration,workflowDeployedSource}=await import('./manual-worker-release.mjs');
  const raw=readFileSync(new URL('../apps/workflow-mcp-worker/wrangler.jsonc',import.meta.url),'utf8');
@@ -448,15 +474,16 @@ test("manual release always syncs selected Worker Secrets from GitHub and never 
   const variableStart = workflow.indexOf("      - name: Stage approved Worker variables", secretStart);
   assert.ok(secretStart > 0 && variableStart > secretStart);
   const secretStep = workflow.slice(secretStart, variableStart);
-  assert.match(secretStep, /if: inputs.worker != 'workflow-mcp-worker'/,
-    "ordinary Workflow release must omit Secret staging");
+  assert.doesNotMatch(secretStep,/if: inputs.worker != 'workflow-mcp-worker'/,
+    "Workflow and other Workers must stage GitHub Secrets");
   for (const name of ["MCP_ACCESS_TOKEN", "RAINDROP_ACCESS_TOKEN", "IMA_API_KEY",
     "DATABASE_B2B_PASSWORD", "DATABASE_SCRAPE_RELAY_PASSWORD", "ACTIONS_GITHUB_DISPATCH_TOKENS"]) {
     assert.ok(secretStep.includes("secrets." + name), "GitHub must provide " + name);
   }
   assert.ok(secretStep.includes("SSH_ENCRYPTION_KEY: ${{ inputs.worker == 'ssh-mcp-worker' && secrets.SSH_ENCRYPTION_KEY || '' }}"),
     "SSH Repository Secret source and runtime binding must use the same canonical name");
-  assert.doesNotMatch(secretStep,/^          WORKFLOW_[A-Z_]+:/m);
+  for(const name of ["WORKFLOW_MCP_PORTAL_CLIENT_SECRET","WORKFLOW_GITHUB_DISPATCH_TOKEN"])
+    assert.ok(secretStep.includes("secrets."+name));
   assert.ok(!secretStep.includes("WORKFLOW_SESSION_RUNTIME_DATA_KEY:") &&
     !secretStep.includes("secrets.SESSION_RUNTIME_DATA_KEY"),
     "retired UU GitHub source must not be restored during normal Worker releases");
@@ -635,34 +662,20 @@ test("Workflow readback verifies one integrated runtime, GitHub Action audience 
   const check=(list=bindings,ss=secrets)=>
     verifyBindings("workflow-mcp-worker",{...settings,bindings:list},ss,{mode:"readback",expectedWorkflowIdentity:executorIdentity});
   assert.equal(check(),true);
-  const dropNames=["WORKFLOW_GITHUB_DROP_PUBLIC_KEY", "WORKFLOW_GITHUB_DROP_RECEIPT_PRIVATE_KEY"];
-  const dropBindings=dropNames.map(name=>({name,type:"secret_text"}));
-  const dropSecrets=dropNames.map(name=>({name}));
-  assert.equal(check([...bindings,...dropBindings],[...secrets,...dropSecrets]),true);
-  for(const missing of dropNames){
-    assert.throws(()=>check([...bindings,...dropBindings.filter(x=>x.name!==missing)],
-      [...secrets,...dropSecrets.filter(x=>x.name!==missing)]),/complete pair/);
-    assert.throws(()=>check([...bindings,...dropBindings],
-      [...secrets,...dropSecrets.filter(x=>x.name!==missing)]),/complete pair/);
-    assert.throws(()=>check([...bindings,...dropBindings.map(x=>x.name===missing?{...x,type:"plain_text"}:x)],
-      [...secrets,...dropSecrets]),/Unexpected runtime Secret/);
+  for (const name of ["WORKFLOW_GITHUB_DROP_PUBLIC_KEY",
+    "WORKFLOW_GITHUB_DROP_RECEIPT_PRIVATE_KEY"]) {
+    assert.throws(()=>check([...bindings,{name,type:"secret_text"}],
+      [...secrets,{name}]),/Unexpected runtime Secret/);
   }
-  // A Drop key name must not bypass the pair gate by being exposed as a plain-text Variable.
-  assert.throws(()=>check([...bindings,...dropNames.map(name=>({name,type:"plain_text",text:"unexpected"}))],secrets),
-    /complete pair/);
-  // A code-only release preserves deployed Variables: reject Audience drift
-  // BEFORE deploy, not only during post-publication readback.
-  const codeOnlyPreflight=(list=bindings)=>verifyBindings("workflow-mcp-worker",
-    {...settings,bindings:list},secrets,{mode:"preflight",requireExistingSecrets:true});
-  assert.equal(codeOnlyPreflight(),true);
-  for(const value of ["workflow-github-action:production", "workflow-github-action:staging", ""]){
-    assert.throws(()=>codeOnlyPreflight(bindings.map(binding=>
-      binding.name==="WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE"?{...binding,text:value}:binding)),
-    /Workflow code-only Action OIDC audience drift/);
+  // Configuration sync may repair an old, drifted value without requiring
+  // that the old running Worker already matches GitHub.
+  const preflight=(list=bindings)=>verifyBindings("workflow-mcp-worker",
+    {...settings,bindings:list},secrets,{mode:"preflight"});
+  assert.equal(preflight(),true);
+  for(const value of ["workflow-github-action:production",""]){
+    assert.equal(preflight(bindings.map(binding=>
+      binding.name==="WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE"?{...binding,text:value}:binding)),true);
   }
-  assert.throws(()=>codeOnlyPreflight(bindings.filter(binding=>
-    binding.name!=="WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE")),
-  /Workflow code-only release blocked/);
   assert.throws(()=>check([...bindings,{name:"WORKFLOW_SESSION_RUNTIME_DATA_KEY",type:"secret_text"}],
     [...secrets,{name:"WORKFLOW_SESSION_RUNTIME_DATA_KEY"}]),/Unexpected runtime Secret/);
   assert.throws(()=>check([...bindings,{name:"WEIXIN_ACTION_PROVIDER",type:"service",service:"weixin-mcp-worker"}]),
@@ -712,16 +725,18 @@ test("Workflow ordinary release and independently authorized maintenance use sep
  assert.doesNotMatch(release,/workflow-backfill|wrangler d1 migrations apply workflow-mcp-db|vars.WORKFLOW_ACTION_APPROVED_REPOSITORIES/);
 });
 
-test("canonical Workflow inputs are read-only checks, not runtime configuration staging",()=>{
+test("Workflow canonical GitHub Secrets/Variables are staged, not inherited",()=>{
  const release=readFileSync(new URL("../.github/workflows/release.yml",import.meta.url),"utf8");
- const stage=release.slice(release.indexOf("      - name: Stage selected Worker Secrets"),release.indexOf("      - name: Pin the reviewed unified Actions Worker"));
- assert.doesNotMatch(stage,/^          WORKFLOW_[A-Z_]+:/m);
- assert.equal((stage.match(/if: inputs.worker != 'workflow-mcp-worker'/g)||[]).length,2);
- assert.ok(release.includes("vars.WORKFLOW_MCP_PORTAL_CLIENT_ID"));
- assert.ok(release.includes("vars.WORKFLOW_GITHUB_ACTION_REPOSITORY"));
- assert.ok(!release.includes("secrets.WORKFLOW_MCP_PORTAL_CLIENT_SECRET"));
- assert.ok(!release.includes("vars.MCP_PORTAL_CLIENT_ID"));
- assert.ok(!release.includes("vars.WORKFLOW_ACTION_APPROVED_REPOSITORIES"));
+ const stage=release.slice(release.indexOf("      - name: Stage selected Worker Secrets"),
+   release.indexOf("      - name: Pin the reviewed unified Actions Worker"));
+ for(const name of ['WORKFLOW_GITHUB_DISPATCH_TOKEN','WORKFLOW_MCP_PORTAL_CLIENT_SECRET'])
+   assert.ok(stage.includes('secrets.'+name));
+ for(const name of ['WORKFLOW_MCP_PORTAL_CLIENT_ID','WORKFLOW_GITHUB_ACTION_REPOSITORY'])
+   assert.ok(stage.includes('vars.'+name));
+ assert.doesNotMatch(stage,/if: inputs.worker != 'workflow-mcp-worker'/);
+ assert.doesNotMatch(stage,/secrets.SESSION_RUNTIME_DATA_KEY|vars.MCP_PORTAL_CLIENT_ID/);
+ assert.ok(release.includes('RELEASE_OPERATION:'));
+ assert.ok(release.includes("if [[ \"$RELEASE_OPERATION\" == \"sync\""));
 });
 
 test("Workflow release pins the exact Portal and rejects target drift",()=>{

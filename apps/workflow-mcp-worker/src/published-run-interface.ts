@@ -1,6 +1,5 @@
 import type {Plan} from './plan.ts';
-import {isDropPlan} from './drop-file-contract.ts';
-import {selectedFilePlan} from './selected-file-plan.ts';
+import {hasRetiredGitHubFileAction} from './github-file-retirement.ts';
 import {cloudflareSelectedFilePlan} from './cloudflare-selected-file.ts';
 import {isSessionDurationInputRef} from './github-action-inputs.ts';
 
@@ -36,32 +35,10 @@ export function publishedRunInterface(plan:Plan,published_version_id:string){
      idempotency_key:'required',approval:'fresh_owner_public_upload_authorization_required',
      unknown_result:'never_retry'};
  }
- const selected=selectedFilePlan(plan);
- if(selected){
-   return {...base,kind:'manual_selected_file',
-     inputs:selected.file.consent==='owner_public_upload_v1'
-       ?{public_file_upload_accepted:{type:'boolean',required:true,const:true,
-         note:'Fresh authorization to send this file to the reviewed public GitHub Action'}}:{},
-     top_level_file:{required:true,source:'ChatGPT file descriptor',
-       extensions:selected.file.extensions,max_bytes:selected.file.max_bytes},
-     idempotency_key:'required',
-     ...(selected.file.consent==='cloudflare_terms_v1'
-       ?{terms:'one_time_cloudflare_terms_and_privacy_acceptance_before_first_deployment'}
-       :{approval:'fresh_owner_public_upload_authorization_required'}),
-     unknown_result:'never_retry'};
- }
- if(plan.steps.some(s=>s.uses==='action.run'&&s.with.provider==='litterbox')){
+ if(hasRetiredGitHubFileAction(plan))
+   return {...base,kind:'retired_action',available:false,reason:'github_file_action_retired'};
+ if(plan.steps.some(s=>s.uses==='action.run'&&s.with.provider==='litterbox'))
    return {...base,kind:'retired_action',available:false,reason:'litterbox_action_retired'};
- }
- if(isDropPlan(plan)){
-   return {...base,kind:'drop_manual_file',
-     inputs:{},
-     top_level_file:{required:true,source:'ChatGPT file descriptor',
-       extensions:['.html','.zip'],max_bytes:10*1024*1024},
-     idempotency_key:'required',
-     terms:'one_time_cloudflare_terms_and_privacy_acceptance_before_first_deployment',
-     unknown_result:'never_retry'};
- }
  const sessions=plan.steps.filter(s=>s.uses==='github.run'&&
    (s.with.action as {type?:unknown}|undefined)?.type==='session');
  if(sessions.length&&sessions.every(s=>{

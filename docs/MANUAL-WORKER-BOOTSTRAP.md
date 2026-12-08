@@ -38,7 +38,7 @@ Repository Secrets 对仓库内符合条件的工作流开放，不能再视为�
 
 ## 三、按选中 Worker 发布（迁移后）
 
-打开 [Release Worker](https://github.com/lirtual/mcp-workers/actions/workflows/release.yml)，固定 `main`，选择一个 `worker`，填写审核过的完整 `expected_release_sha`；生产发布需显式授权并设置 `deploy_to_production=true`。当前工作流持续执行 Owner/main/SHA/CI/互斥与 Worker 范围检查，先行校验必需配置。Workflow 普通发布保留现有运行时配置并核对候选 Version；其他 Worker 仍沿用选中 Worker 的配置同步。Workflow 首次配置和轮换另行授权，不通过普通发布执行。
+打开 [Release Worker](https://github.com/lirtual/mcp-workers/actions/workflows/release.yml)，固定 `main`，选择一个 `worker`，填写审核过的完整 `expected_release_sha`；生产发布需显式授权并设置 `deploy_to_production=true`。当前工作流持续执行 Owner/main/SHA/CI/互斥与 Worker 范围检查，先行校验必需配置。所有选中 Worker 的普通发布都会同步 GitHub 配置；Workflow 另外支持保留实际活跃代码的 operation=sync。其他 Worker 的独立配置同步尚未实现，当前会明确拒绝；生产凭据轮换、Drop RSA Secret 删除仍需具体授权，Drop 删除须显式确认。
 
 - 现行七个业务 Worker 使用共享 `MCP_ACCESS_TOKEN`；`CLOUDFLARE_API_TOKEN` 仅供必要的受控发布步骤使用。
 - IMA 必需 `IMA_CLIENT_ID`（Repository Variable）和 `IMA_API_KEY`（Repository Secret），运行时分别为 `plain_text` / `secret_text`。

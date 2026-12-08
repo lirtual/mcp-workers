@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { discoverPortalTools } from './portal-discovery.ts';
 import {portalAuthorization} from './portal-authorization.ts';
 import { WorkflowService, StateError, cleanError } from './store.ts';
-import {startSelectedFile} from './drop-file-ingress.ts';
+import {startSelectedFile} from './cloudflare-selected-file-ingress.ts';
 import type { Env } from './store.ts';
 
 const id=z.string().uuid();
@@ -85,7 +85,7 @@ export function buildMcpServer(env:Env){
  server.registerTool('workflow_delete',{description:'Tombstone a paused or never-published Workflow at its exact Draft revision. Rejects unsettled Runs, physical Sessions and published parent references; preserves Run, Version and receipt history. Repeated deletion is idempotent.',inputSchema:z.object({workflow_id:id,expected_revision:revision}).strict(),annotations:write},async({workflow_id,expected_revision})=>safe(()=>service.delete(workflow_id,expected_revision)));
  server.registerTool('workflow_resume',{description:'Allow new Run admissions for a previously paused published Workflow.',inputSchema:z.object({workflow_id:id}).strict(),annotations:write},async({workflow_id})=>safe(()=>service.resume(workflow_id)));
  server.registerTool('workflow_run',{
-   description:'Run an approved Published Workflow. Ordinary calls without a file start asynchronously and return the Run ID; A selected top-level file is allowed only for a reviewed Published file-capable Plan. GitHub encrypted-locator file Task uses one-time Cloudflare Terms acceptance without a repeated per-Run flag. Cloudflare bounded-memory file Action requires fresh public-upload consent via the reviewed input. An idempotency_key and the applicable Owner authorization for real external effects remain mandatory for file runs. Never retry unknown effects; arbitrary file URLs and unreviewed providers are forbidden.',
+   description:'Run an approved Published Workflow. Ordinary calls without a file start asynchronously and return the Run ID; A selected top-level file is allowed only for a reviewed Published file-capable Plan. Cloudflare bounded-memory file Action requires fresh public-upload consent via the reviewed input. An idempotency_key and the applicable Owner authorization for real external effects remain mandatory for file runs. Never retry unknown effects; arbitrary file URLs and unreviewed providers are forbidden.',
    inputSchema:z.object({
      workflow_id:id,inputs:z.record(z.string(),z.unknown()).optional(),
      idempotency_key:z.string().min(1).max(128).optional(),
