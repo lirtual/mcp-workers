@@ -4,11 +4,14 @@ import { registerHooks } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import {generateKeyPair,SignJWT} from 'jose';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { toolSchemaDigest, canonicalJsonString } from '../src/plan.ts';
 import {cloudflareActionManifest,canonical} from '../src/cloudflare-action-contract.ts';
 import { PRODUCTION_PORTAL_ENDPOINT } from '../src/mcp-public-fetch.ts';
 import type { Env } from '../src/store.ts';
+import {verifyAndClaimPinnedGitHubAction} from '../src/github-action-oidc-claim.ts';
+import {recordSignedGitHubActionTaskResult} from '../src/github-action-task.ts';
 import type { WorkflowEvent, WorkflowStep } from 'cloudflare:workers';
 import readonlyWorker from './fixtures/readonly-worker.ts';
 
@@ -185,6 +188,7 @@ test('Portal-authenticated MCP -> validate -> approve -> Publish -> Run -> Resul
     assert.doesNotMatch(listSql,/SELECT \*|\bdraft\b/);
     const portalFetch=globalThis.fetch;
     let githubPublish:any; let exactApproval:any; let githubFetch:typeof fetch;
+    let githubPrivateKey:any,githubPublicKey:any;
     const repo='lirtual/github-actions';
     let names=['ubuntu','windows','chrome','code-server','openlist','report'];
     let githubDispatchCalls=0,githubCatalogLookups=0;
@@ -196,6 +200,11 @@ test('Portal-authenticated MCP -> validate -> approve -> Publish -> Run -> Resul
       if(path===`/repos/${repo}`)return Response.json({id:1430925009,full_name:repo,default_branch:'main'});
       if(path.endsWith('/git/ref/heads/main'))return Response.json({ref:'refs/heads/main',object:{sha:'a'.repeat(40),type:'commit'}});
       if(path.endsWith('/commits/main')||path.endsWith('/commits/'+'a'.repeat(40)))return Response.json({sha:'a'.repeat(40)});
+      if(path.endsWith('/actions/workflows/ci.yml/runs'))return Response.json({workflow_runs:[{
+        id:900,workflow_id:901,event:'push',head_branch:'main',head_sha:'a'.repeat(40),
+        status:'completed',conclusion:'success',path:'.github/workflows/ci.yml',
+        repository:{id:1430925009},head_repository:{id:1430925009},
+      }]});
       if(path.endsWith('/actions/workflows')){
         githubCatalogLookups++;
         return Response.json({workflows:names.map((n,i)=>({id:810+i,path:'.github/workflows/'+n+'.yml',state:'active'}))});
@@ -207,7 +216,29 @@ test('Portal-authenticated MCP -> validate -> approve -> Publish -> Run -> Resul
       }
       if(request.method==='POST'&&path.endsWith('/dispatches')){
         githubDispatchCalls++;
-        return new Response(null,{status:204});
+        const body=await request.json() as {ref:string;inputs:Record<string,string>};
+        assert.equal(body.ref,'main');
+        assert.equal(body.inputs.capability_id,'github.action');
+        return Response.json({workflow_run_id:42});
+      }
+      if(path.endsWith('/actions/runs/42')){
+        const row=sqlite.prepare(`SELECT attempt_id,resolved_sha FROM step_attempts
+          ORDER BY created_at DESC LIMIT 1`).get() as {attempt_id:string;resolved_sha:string}|undefined;
+        assert.ok(row,'the Run must register its immutable Attempt before inspecting GitHub');
+        const jwt=await new SignJWT({repository:repo,repository_id:'1430925009',
+          workflow_ref:repo+'/.github/workflows/report.yml@refs/heads/main',
+          ref:'refs/heads/main',sha:row.resolved_sha,run_id:'42',run_attempt:'1',
+          event_name:'workflow_dispatch'})
+          .setProtectedHeader({alg:'RS256'}).setIssuer('https://token.actions.githubusercontent.com')
+          .setAudience('workflow-github-action').setIssuedAt().setExpirationTime('5m').sign(githubPrivateKey);
+        assert.equal(await verifyAndClaimPinnedGitHubAction(env.DB,row.attempt_id,jwt,
+          'workflow-github-action',githubPublicKey),true);
+        assert.equal(await recordSignedGitHubActionTaskResult(env.DB,row.attempt_id,jwt,
+          'workflow-github-action',{verified:'new GitHub Task'},githubPublicKey),'recorded');
+        return Response.json({id:42,workflow_id:815,run_attempt:1,
+          repository:{id:1430925009,full_name:repo},path:'.github/workflows/report.yml',
+          head_branch:'main',head_sha:row.resolved_sha,event:'workflow_dispatch',
+          status:'completed',conclusion:'success'});
       }
       const n=names.find(n=>path.endsWith('/'+n+'.yml'));
       if(!n)throw Error('unexpected fixture request');
@@ -726,10 +757,22 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
       env.WORKFLOW_GITHUB_ACTION_IDENTITY=JSON.stringify({repository:repo,repositoryId:1430925009,ciWorkflowId:901});
       env.WORKFLOW_GITHUB_DISPATCH_TOKEN='fixture-token';
       env.WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE='workflow-github-action';
+      const keys=await generateKeyPair('RS256');
+      githubPrivateKey=keys.privateKey;githubPublicKey=keys.publicKey;
       const githubPublished=await call('workflow_publish',{
         ...githubPublish,approved_actions:[exactApproval],
       });
       assert.ok(githubPublished.published_version_id);
+      const addedTaskRun=await call('workflow_run',{workflow_id:githubPublish.workflow_id});
+      await new WorkflowOrchestrator({} as ExecutionContext,env).run({
+        payload:{run_id:addedTaskRun.run_id},
+      } as WorkflowEvent<{run_id:string}>,{
+        do:async(_name:unknown,_options:unknown,fn:()=>Promise<unknown>)=>fn(),
+      } as unknown as WorkflowStep);
+      const addedTaskResult=await call('workflow_result',{run_id:addedTaskRun.run_id});
+      assert.equal(addedTaskResult.status,'succeeded',JSON.stringify(addedTaskResult));
+      assert.deepEqual(addedTaskResult.result,{verified:'new GitHub Task'});
+      assert.equal(githubDispatchCalls,1,'the newly added Task completes one reviewed physical dispatch');
       const oldPlanRun=await call('workflow_run',{workflow_id:githubPublish.workflow_id});
       names=names.filter(name=>name!=='report');
       assert.equal((await call('workflow_action_list',{})).actions.some(
@@ -744,7 +787,7 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
       assert.equal(removedResult.status,'failed',JSON.stringify(removedResult));
       assert.equal(removedResult.steps.find((step:any)=>step.step_id==='report').error_code,
         'github_action_dispatch_rejected',JSON.stringify(removedResult));
-      assert.equal(githubDispatchCalls,0,'removed source must be rejected before dispatch');
+      assert.equal(githubDispatchCalls,1,'removing a source must not add another physical dispatch');
       assert.equal((await call('workflow_get',{workflow_id:githubPublish.workflow_id}))
         .published_version_id,githubPublished.published_version_id,
       'deleting a current source does not erase Published Plan or history');
