@@ -57,13 +57,15 @@ async function historicalPlan(provider:'dub'|'envshare'):Promise<Plan>{
 
 async function fixture(t:test.TestContext,options:{
  plan:Plan;inputs?:Record<string,unknown>;result?:unknown;outcome?:string;start?:string;
- native?:'missing'|'unavailable';provider?:'retired'|'available';
+ native?:'missing'|'unavailable'|'missing_then_created';
+ provider?:'retired'|'available'|'unavailable';
 }){
  const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());
  for(const name of ['0001_s1.sql','0014_workflow_deletion.sql','0002_native_complete_seen.sql',
   '0003_s3_attempt_claim.sql','0004_s3_callback_receipts.sql','0005_github_workflow_check.sql',
   '0006_action_attempt_capabilities.sql','0007_session_executions.sql','0011_awaited_child_capacity.sql',
-  '0013_cloudflare_action_invocations.sql','0018_cloudflare_action_migration_fence.sql'])
+  '0013_cloudflare_action_invocations.sql','0018_cloudflare_action_migration_fence.sql',
+  '0023_execution_terminal_proof.sql'])
   sqlite.exec(readFileSync(new URL('../migrations/'+name,import.meta.url),'utf8'));
  const planJSON=JSON.stringify(options.plan),now=Date.now();
  sqlite.prepare('INSERT INTO workflows(id,name,draft,draft_revision,state,active_version_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)')
@@ -78,6 +80,8 @@ async function fixture(t:test.TestContext,options:{
   sqlite.prepare('INSERT INTO run_steps(run_id,step_id,status,output,updated_at) VALUES(?,?,?,?,?)')
    .run(runId,step.id,options.outcome??'succeeded',null,now-1000);
  const counters={create:0,get:0,write:0,contract:[] as string[],execute:0};
+ const createIds:string[]=[];
+ let nativeCreated=false;
  const db={prepare(sql:string){
   let args:unknown[]=[];
   return {bind(...a:unknown[]){args=a;return this;},
@@ -86,17 +90,41 @@ async function fixture(t:test.TestContext,options:{
    async run(){counters.write++;return {meta:{changes:Number(sqlite.prepare(sql).run(...args as any[]).changes)}};}};
  }} as unknown as Env['DB'];
  const env={DB:db,WORKFLOW:{
-  create(){counters.create++;return {};},
-  get(){counters.get++;if(options.native==='missing')throw Error('instance.not_found');throw Error('native get unavailable');},
+  create(input:{id:string}){counters.create++;createIds.push(input.id);
+   nativeCreated=options.native==='missing_then_created';return {};},
+  get(){counters.get++;
+   if(options.native==='missing_then_created'&&nativeCreated)
+    return {async status(){return {status:'running'};}};
+   if(options.native==='missing'||options.native==='missing_then_created')throw Error('instance.not_found');
+   throw Error('native get unavailable');
+  },
  },ACTIONS:{
   async getContract(action_id:string,contract_digest?:string){
    counters.contract.push(action_id);
-   if(options.provider==='retired')throw Error('action_not_found');
+   if(options.provider==='retired'||options.provider==='unavailable')
+    throw Error(options.provider==='retired'?'action_not_found':'provider_unavailable');
    return {deployment_id:versionId,contract_digest:contract_digest??''};
   },
   async execute(){counters.execute++;return {status:'accepted',input_digest:sha('{}')};},
  }} as unknown as Env;
- return {sqlite,service:new WorkflowService(env),counters};
+ return {sqlite,service:new WorkflowService(env),counters,createIds};
+}
+
+const EMAIL_CONTRACT_DIGEST='c0065f2b1ad554ab466f2f799380fc12af092f3f3dc89fbec8f5d410d47f49ef';
+async function retainedPlan(provider:'bark'|'email'):Promise<Plan>{
+ const bark=await cloudflareActionManifest('bark');
+ const action=provider==='bark'?'bark.send_notification':'email.send';
+ const contract_digest=provider==='bark'?bark.contract_digest:EMAIL_CONTRACT_DIGEST;
+ const input=provider==='bark'?{notification:{body:'Retained action'}}:
+  {to:'agent@example.invalid',subject:'Retained action',text:'Recovered safely'};
+ return {
+  version:1,name:'Retained '+provider,inputs:{},
+  steps:[{id:'retained',uses:'action.run',needs:[],with:{
+   executor:'cloudflare',provider,action,contract_digest,input}}],
+  cloudflare_execution_approved:true,
+  cloudflare_action_approvals:[{executor:'cloudflare',provider,action,contract_digest,
+   deployment_id:versionId}],
+ } as unknown as Plan;
 }
 
 test('historical EnvShare Plan and one-time-key Run remain inspectable but cannot replay or rebuild a link',async t=>{
@@ -115,13 +143,21 @@ test('historical EnvShare Plan and one-time-key Run remain inspectable but canno
   .run(JSON.stringify({status:'accepted',share_id:'1'.repeat(16)}),runId,'share');
  f.sqlite.prepare('UPDATE run_steps SET output=? WHERE run_id=? AND step_id=?')
   .run(JSON.stringify({status:'accepted'}),runId,'notify_bark');
+ const snapshot=()=>({
+  run:f.sqlite.prepare('SELECT * FROM runs WHERE id=?').get(runId),
+  steps:f.sqlite.prepare('SELECT * FROM run_steps WHERE run_id=? ORDER BY step_id').all(runId),
+  receipts:f.sqlite.prepare('SELECT * FROM cloudflare_action_invocations WHERE run_id=? ORDER BY step_id').all(runId),
+ });
+ const before=snapshot();
+ assert.equal((before.run as {execution_terminal_proof:unknown}).execution_terminal_proof,null);
  await assert.rejects(f.service.start(workflowId,{},'legacy-key'),/historical_run_cannot_be_replayed/);
  const status=await f.service.result(runId);
  assert.equal(status.status,'succeeded');
  assert.equal(status.steps.find(step=>step.step_id==='share')?.status,'succeeded');
  assert.deepEqual(status.result,{status:'accepted',share_id:'1'.repeat(16)});
  assert.equal('share_url' in status,false);
- assert.deepEqual(f.counters,{create:0,get:0,write:0,contract:[],execute:0});
+ assert.deepEqual(f.counters,{create:0,get:1,write:0,contract:[],execute:0});
+ assert.deepEqual(snapshot(),before,'historical Run, business result, Steps, terminal proof, and receipts are read-only');
  assert.equal(JSON.stringify(status).includes('delivery_key'),false);
  assert.equal(JSON.stringify(status).includes('envshare.dev/unseal'),false);
 });
@@ -151,4 +187,47 @@ test('retired Dub and EnvShare Bark Plans cannot enter auxiliary completion reco
   assert.equal(await settleVerifiedAuxiliaryBusiness(db,plan,runId),false);
   assert.equal(reads,0);
  }
+
+
+test('retained Bark and Email contracts permit start_unknown recovery after positive missing evidence',async t=>{
+ for(const provider of ['bark','email'] as const){
+  await t.test(provider,async sub=>{
+   const plan=await retainedPlan(provider);
+   const action=provider==='bark'?'bark.send_notification':'email.send';
+   const f=await fixture(sub,{plan,outcome:'queued',start:'start_unknown',
+    native:'missing_then_created',provider:'available'});
+   const result=await f.service.start(workflowId,{},'legacy-key');
+   assert.equal(result.status,'queued');
+   assert.equal(result.start_state,'started');
+   assert.deepEqual(f.createIds,[runId],'reuses the original deterministic instance ID');
+   assert.deepEqual(f.counters,{create:1,get:2,write:1,contract:[action],execute:0});
+   const saved=f.sqlite.prepare('SELECT outcome,start_state FROM runs WHERE id=?').get(runId) as
+    {outcome:string;start_state:string};
+   assert.deepEqual(saved,{outcome:'queued',start_state:'started'});
+  });
+ }
+});
+
+test('temporary Provider outage preserves start_unknown and the existing recovery deadline',async t=>{
+ const plan=await retainedPlan('bark');
+ const f=await fixture(t,{plan,outcome:'queued',start:'start_unknown',
+  native:'missing',provider:'unavailable'});
+ const pending=await f.service.start(workflowId,{},'legacy-key');
+ assert.equal(pending.status,'start_unknown');
+ assert.equal(pending.start_state,'start_unknown');
+ assert.deepEqual(f.counters,{create:0,get:1,write:0,
+  contract:['bark.send_notification'],execute:0});
+ const beforeExpiry=f.sqlite.prepare('SELECT outcome,start_state,error_code FROM runs WHERE id=?').get(runId);
+ assert.deepEqual(beforeExpiry,{outcome:'queued',start_state:'start_unknown',error_code:null});
+
+ f.sqlite.prepare('UPDATE runs SET created_at=? WHERE id=?')
+  .run(Date.now()-11*60*1000,runId);
+ const expired=await f.service.start(workflowId,{},'legacy-key');
+ assert.equal(expired.status,'indeterminate');
+ assert.equal(expired.start_state,'start_unknown');
+ assert.deepEqual(f.counters,{create:0,get:2,write:1,
+  contract:['bark.send_notification'],execute:0});
+ const afterExpiry=f.sqlite.prepare('SELECT outcome,start_state,error_code FROM runs WHERE id=?').get(runId);
+ assert.deepEqual(afterExpiry,{outcome:'indeterminate',start_state:'start_unknown',
+  error_code:'start_unconfirmed'});
 });
