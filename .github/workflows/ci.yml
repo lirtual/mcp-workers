@@ -114,7 +114,7 @@ jobs:
         run: node --test scripts/verify-workflow-dispatch-gates.test.mjs scripts/workflow-github-executor.test.mjs
 
       - name: Verify Workflow Portal registration contract (offline)
-        run: node --test scripts/register-workflow-portal.test.mjs
+        run: node --test scripts/register-workflow-portal.test.mjs scripts/register-transcript-portal.test.mjs
 
       - name: Verify shared MCP Access policy registration gate (offline)
         run: node --test scripts/verify-mcp-access-policies.test.mjs
