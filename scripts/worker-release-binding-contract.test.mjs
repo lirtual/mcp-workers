@@ -50,28 +50,18 @@ const dbBase = [
 const dbOptions = {mode:'preflight',sharedAccessTeamDomain:'owner.cloudflareaccess.com',sharedOwnerEmail:'owner@example.com',databaseAudience:'a'.repeat(64)};
 const dbSettings = variables => ({bindings:[...dbBase, ...variables],observability:obs});
 
-test('Database preflight preserves each of the five old effective numeric limits', () => {
-  for(const [oldName,[name,defaultValue]] of Object.entries(limits)) {
-    const newExpected = Object.fromEntries(Object.values(limits));
-    newExpected[name] = String(Number(defaultValue) + 1);
-    const old = plain(oldName,defaultValue);
-    assert.throws(()=>verifyBindings('database-mcp-worker',dbSettings([old]),[],
-      {...dbOptions,expectedDatabaseLimits:newExpected}),/Database.*limit|original value/);
-    assert.throws(()=>verifyBindings('database-mcp-worker',dbSettings([old,plain(name,newExpected[name])]),[],
-      {...dbOptions,expectedDatabaseLimits:newExpected}),/Database.*limit|original value/);
-    assert.equal(verifyBindings('database-mcp-worker',dbSettings([old]),[],
-      {...dbOptions,expectedDatabaseLimits:Object.fromEntries(Object.values(limits))}),true);
+test('Database preflight permits valid source limit changes without matching current bindings', () => {
+  for(const [, [name,defaultValue]] of Object.entries(limits)) {
+    const expected = Object.fromEntries(Object.values(limits));
+    expected[name] = String(Number(defaultValue) + 1);
+    assert.equal(verifyBindings('database-mcp-worker',dbSettings([plain(name,defaultValue)]),[],
+      {...dbOptions,expectedDatabaseLimits:expected}),true);
+    const [legacy] = Object.entries(limits).find(([, [currentName]]) => currentName === name);
+    assert.equal(verifyBindings('database-mcp-worker',dbSettings([plain(legacy,defaultValue)]),[],
+      {...dbOptions,expectedDatabaseLimits:expected}),true);
+    assert.equal(verifyBindings('database-mcp-worker',dbSettings([]),[],
+      {...dbOptions,expectedDatabaseLimits:expected}),true);
   }
-});
-
-test('Database first-cutover guards absence/default and malformed legacy limits', () => {
-  const expected = Object.fromEntries(Object.values(limits));
-  assert.equal(verifyBindings('database-mcp-worker',dbSettings([]),[],
-    {...dbOptions,expectedDatabaseLimits:expected}),true);
-  assert.throws(()=>verifyBindings('database-mcp-worker',dbSettings([]),[],
-    {...dbOptions,expectedDatabaseLimits:{...expected,DATABASE_MAX_ROWS:'300'}}),/Database.*limit|original value/);
-  assert.throws(()=>verifyBindings('database-mcp-worker',dbSettings([plain('MAX_ROWS','invalid')]),[],
-    {...dbOptions,expectedDatabaseLimits:expected}),/Database.*limit|original value/);
 });
 
 test('unaffected Worker retains historical extra Secret readback compatibility', () => {

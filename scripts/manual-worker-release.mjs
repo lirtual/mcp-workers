@@ -51,14 +51,13 @@ export const REQUIRED_SECRETS = {
   "github-actions-mcp-worker": ["MCP_ACCESS_TOKEN", "ACTIONS_GITHUB_DISPATCH_TOKENS"],
   "workflow-mcp-worker": ["MCP_ACCESS_TOKEN", "WORKFLOW_MCP_PORTAL_CLIENT_SECRET", "WORKFLOW_GITHUB_DISPATCH_TOKEN"],
 };
-// The pre-migration Database runtime defaults are part of the original-value
-// contract. A missing legacy Variable means its deployed value was this default.
-const DATABASE_LIMIT_MIGRATION = Object.freeze({
-  MAX_ROWS: ["DATABASE_MAX_ROWS", 500, 5000],
-  MAX_RESULT_BYTES: ["DATABASE_MAX_RESULT_BYTES", 1048576, 8388608],
-  MAX_SCHEMA_BYTES: ["DATABASE_MAX_SCHEMA_BYTES", 524288, 4194304],
-  QUERY_TIMEOUT_MS: ["DATABASE_QUERY_TIMEOUT_MS", 15000, 60000],
-  MAX_WRITE_AFFECTED_ROWS: ["DATABASE_MAX_WRITE_AFFECTED_ROWS", 20, 100],
+// Retired binding names remain only for preflight type checks; values are source-owned.
+const DATABASE_LIMIT_BINDINGS = Object.freeze({
+  MAX_ROWS: ["DATABASE_MAX_ROWS", 5000],
+  MAX_RESULT_BYTES: ["DATABASE_MAX_RESULT_BYTES", 8388608],
+  MAX_SCHEMA_BYTES: ["DATABASE_MAX_SCHEMA_BYTES", 4194304],
+  QUERY_TIMEOUT_MS: ["DATABASE_QUERY_TIMEOUT_MS", 60000],
+  MAX_WRITE_AFFECTED_ROWS: ["DATABASE_MAX_WRITE_AFFECTED_ROWS", 100],
 });
 
 function validDatabaseLimit(value, max) {
@@ -68,7 +67,7 @@ function validDatabaseLimit(value, max) {
 
 // Database limits are source-owned Wrangler values, not Repository overrides.
 export function expectedDatabaseLimits(sourceConfig) {
-  return Object.fromEntries(Object.values(DATABASE_LIMIT_MIGRATION).map(([name, , max]) => {
+  return Object.fromEntries(Object.values(DATABASE_LIMIT_BINDINGS).map(([name, max]) => {
     const raw = String(sourceConfig?.vars?.[name] ?? "");
     invariant(validDatabaseLimit(raw, max), "Invalid Database limit release input: " + name);
     return [name, raw];
@@ -298,7 +297,7 @@ export function verifyBindings(worker, settings, secrets, options = {}) {
       const actualHD=bindings.filter(b=>b.type==='hyperdrive');
       invariant(actualHD.length===expectedHD.length && expectedHD.every(cfg=>actualHD.some(b=>b.name===cfg.binding && b.id===cfg.id)),
         'Database Hyperdrive binding identity mismatch');
-      for (const name of ['DATABASE_SETUP_HOST','ACCESS_TEAM_DOMAIN','OWNER_EMAIL','DATABASE_ACCESS_AUD','ACCESS_AUD','DATABASE_CONFIG','MAX_ROWS','MAX_RESULT_BYTES','MAX_SCHEMA_BYTES','QUERY_TIMEOUT_MS','MAX_WRITE_AFFECTED_ROWS'])
+      for (const name of ['DATABASE_SETUP_HOST','ACCESS_TEAM_DOMAIN','OWNER_EMAIL','DATABASE_ACCESS_AUD','ACCESS_AUD','DATABASE_CONFIG',...Object.keys(DATABASE_LIMIT_BINDINGS)])
         invariant(!find(name,'plain_text'),'Database old unprefixed or retired Variable remains: '+name);
     }
     const limiter = find("RATE_LIMITER", "ratelimit");
@@ -307,21 +306,16 @@ export function verifyBindings(worker, settings, secrets, options = {}) {
       "Database RATE_LIMITER binding/policy drift");
   }
   if (worker === "database-mcp-worker" && options.expectedDatabaseLimits) {
-    for (const [legacy, [currentName, originalDefault, max]] of Object.entries(DATABASE_LIMIT_MIGRATION)) {
+    for (const [legacy, [currentName, max]] of Object.entries(DATABASE_LIMIT_BINDINGS)) {
       const expected = options.expectedDatabaseLimits[currentName];
       invariant(validDatabaseLimit(expected, max), "Database limit release input missing: " + currentName);
       for (const name of [legacy, currentName]) {
         invariant(!bindings.some(b => b.name === name && b.type !== "plain_text"),
           "Database limit binding type drift: " + name);
       }
-      const oldBinding = find(legacy, "plain_text");
       const newBinding = find(currentName, "plain_text");
       const same = binding => validDatabaseLimit(binding.text, max) && Number(binding.text) === Number(expected);
-      if (options.mode === "preflight") {
-        invariant((!oldBinding || same(oldBinding)) && (!newBinding || same(newBinding)) &&
-          (oldBinding || newBinding || Number(expected) === originalDefault),
-          "Database limit migration changes original value: " + currentName);
-      } else if (options.mode === "readback") {
+      if (options.mode === "readback") {
         invariant(!!newBinding && same(newBinding),
           "Database limit readback differs from reviewed input: " + currentName);
       }
