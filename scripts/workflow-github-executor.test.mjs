@@ -73,6 +73,6 @@ test('protected release preserves a separate environment-free Repository source 
   const validation=readFileSync(new URL('./manual-worker-release.mjs',import.meta.url),'utf8');
   assert.match(ci,/canonical_workflow_executor_repository:/);
   assert.match(ci,/validate-source "\$SOURCE_REPOSITORY"/);
-  assert.match(release,/CANONICAL_WORKFLOW_EXECUTOR_REPOSITORY: \$\{\{ needs\.checks\.outputs\.canonical_workflow_executor_repository \}\}/);
+  assert.match(release,/CANONICAL_WORKFLOW_EXECUTOR_REPOSITORY: \$\{\{ inputs\.operation == 'sync' && vars\.WORKFLOW_GITHUB_ACTION_REPOSITORY \|\| needs\.checks\.outputs\.canonical_workflow_executor_repository \}\}/);
   assert.match(validation,/CANONICAL_WORKFLOW_EXECUTOR_REPOSITORY ===/);
 });

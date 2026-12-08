@@ -46,7 +46,7 @@ test('Cloudflare selected file refuses arbitrary fields, unapproved consumer and
 test('source-reviewed Cloudflare file ingress makes exactly one bounded private invocation, with no locator in D1',async t=>{
  const {DatabaseSync}=await import('node:sqlite');
  const {readFileSync}=await import('node:fs');
- const {startSelectedFile}=await import('../src/drop-file-ingress.ts');
+ const {startSelectedFile}=await import('../src/cloudflare-selected-file-ingress.ts');
  const {WorkflowService}=await import('../src/store.ts');
  const {recordedCloudflareFileStep}=await import('../src/cloudflare-selected-file-ingress.ts');
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());

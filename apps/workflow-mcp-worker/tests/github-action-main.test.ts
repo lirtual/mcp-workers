@@ -203,7 +203,7 @@ test('Unknown POST never retries, signed Claim and physical Run require frozen H
  }finally{db.close();}
 });
 
-test('Drop sealed Attempt follows the full reviewed main/CI preflight and dispatch fence',async()=>{
+test('retired Drop sealed Attempt cannot pass publication or reach GitHub dispatch',async()=>{
  const dropPath='.github/workflows/drop.yml',dropId=777;
  const dropYaml=['name: drop','on:','  workflow_dispatch:','    inputs:',
   '      attempt_id: {type: string, required: true}',
@@ -230,15 +230,10 @@ test('Drop sealed Attempt follows the full reviewed main/CI preflight and dispat
  db.prepare('UPDATE workflow_versions SET plan=?').run(JSON.stringify(dropPlan));
  db.prepare('UPDATE runs SET inputs=?').run(JSON.stringify(sealed));
  const api=fake({sourceYaml:dropYaml,sourcePath:dropPath,sourceWorkflowId:dropId});
- const out=await registerAndDispatchGitHubAction(adapter,{
+ await assert.rejects(()=>registerAndDispatchGitHubAction(adapter,{
   ...dispatch,stepId:'drop',action:dropAction,
   inputs:{drop_part_0:sealed.drop_part_0,drop_part_1:sealed.drop_part_1,drop_part_2:''},
- },api.http);
- assert.deepEqual(out,{status:'confirmed',runId:88,runAttempt:1});
- assert.equal(api.posts(),1);
- const attempt=db.prepare('SELECT attempt_id,ref,resolved_sha FROM step_attempts').get() as {
-  attempt_id:string;ref:string;resolved_sha:string};
- assert.equal(attempt.attempt_id,AID);
- assert.equal(attempt.ref,'refs/heads/main');
- assert.equal(attempt.resolved_sha,HEAD);
+ },api.http),/github_file_action_retired/);
+ assert.equal(api.posts(),0);
+ assert.equal(db.prepare('SELECT count(*) AS count FROM step_attempts').get()?.count,0);
 });

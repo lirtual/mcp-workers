@@ -49,6 +49,24 @@ export async function recordedCloudflareFileStep(
  catch{return {status:'indeterminate',error_code:'selected_file_receipt_invalid'};}
  return reviewedResponse(output,reviewed.manifest);
 }
+// File admission supports only the live Cloudflare memory-byte transport.
+export async function startSelectedFile(env:Env,args:{
+ workflow_id:string;file:ChatGptFile;inputs:Record<string,unknown>;
+ idempotency_key:string;expected_published_version_id?:string;
+}){
+ const row=await env.DB.prepare(`SELECT w.state,w.active_version_id,v.plan
+  FROM workflows w JOIN workflow_versions v ON v.id=w.active_version_id
+  WHERE w.id=? AND w.deleted_at IS NULL`).bind(args.workflow_id)
+  .first<{state:string;active_version_id:string;plan:string}>();
+ if(!row||row.state!=='active')throw new StateError('workflow_not_active');
+ if(args.expected_published_version_id&&row.active_version_id!==args.expected_published_version_id)
+  throw new StateError('published_version_changed');
+ let plan:Plan;
+ try{plan=JSON.parse(row.plan) as Plan;}catch{throw new StateError('published_plan_invalid');}
+ const capability=cloudflareSelectedFilePlan(plan);
+ if(!capability)throw new StateError('selected_file_plan_required');
+ return startCloudflareSelectedFile(env,args,capability,row.active_version_id);
+}
 export async function startCloudflareSelectedFile(env:Env,args:{
  workflow_id:string;file:ChatGptFile;inputs:Record<string,unknown>;
  idempotency_key:string;expected_published_version_id?:string;

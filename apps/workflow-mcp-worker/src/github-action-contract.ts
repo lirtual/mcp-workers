@@ -1,5 +1,4 @@
 import { parseDocument, isMap } from 'yaml';
-import {parseGitHubSelectedFile,type GitHubSelectedFileContract} from './selected-file-contract.ts';
 
 export type ActionInput = {
   type: 'string' | 'choice' | 'boolean' | 'number';
@@ -15,7 +14,6 @@ export type DiscoveredAction = {
   publicMain?: boolean;
   outputKind?: 'tailnet'|'web'|'none';
   outputSchema?: Record<string,unknown>;
-  selectedFile?: GitHubSelectedFileContract;
 };
 
 const outputLeaf=(type:string)=>({type});
@@ -136,11 +134,12 @@ export function parseGitHubAction(yaml: string): DiscoveredAction {
        (duration.default as number)<1 || (duration.default as number)>300)
       fail('invalid_session_duration');
   }
-  const selectedFile=parseGitHubSelectedFile(env.WORKFLOW_ACTION_SELECTED_FILE,
-    inputs,env.WORKFLOW_ACTION_TYPE as 'task'|'session',kind as 'tailnet'|'web'|'none'|undefined);
+  // No native GitHub workflow currently consumes the old encrypted-locator
+  // selected-file capability; reject attempts to reintroduce it.
+  if(env.WORKFLOW_ACTION_SELECTED_FILE!==undefined)fail('retired_selected_file');
   return { name: root.name, type: env.WORKFLOW_ACTION_TYPE as 'task' | 'session', inputs,
     publicMain: env.WORKFLOW_ACTION_PUBLIC === 'true',
     ...(kind===undefined?{}:{outputKind:kind as 'tailnet'|'web'|'none'}),
     ...(kind==='tailnet'||kind==='web'?{outputSchema:REVIEWED_OUTPUTS[kind]}:{}),
-    ...(selectedFile?{selectedFile}:{}) };
+};
 }

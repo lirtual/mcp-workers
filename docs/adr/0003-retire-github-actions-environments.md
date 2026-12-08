@@ -5,3 +5,8 @@
 **Accepted trade-off:** Repository Secrets have a broader availability surface, and removing Environment reviewer gates is not equivalent to having branch protection. Manually triggered Owner/main release and preflight checks still apply but cannot prevent an identity with repository write authority from changing Workflow source. Reassess this decision if the set of writers or deployment triggers expands.
 
 Secret values cannot be read back from GitHub API. An uncertain Secret migration, credential change or production configuration write must stop for independent confirmation; do not assume identical names mean identical bytes. Migration and accepted historical evidence remain in Git and the project Issues. This ADR does not authorize settings changes or production deployment.
+
+
+**2026-12-08 / #1175 current decision:** GitHub main is the code source, Repository Secrets/Variables are the sole managed configuration source, and Release Worker in GitHub Actions is the sole normal deployment entrance. Normal release synchronizes reviewed code and GitHub configuration; independent configuration sync must retain the *actually active* code Version, not the most recently uploaded candidate. Preserve native resources, checked Owner/main/SHA, exact target, version activation and readback. A Worker without a verified active-code sync path must fail closed rather than silently publishing a different revision.
+
+GitHub Drop/encrypted-locator transfers no longer have consumers; source retirement does not authorize production RSA Secret deletion, D1 migration/data cleanup or restoration of revoked credentials. Cloudflare memory-byte selected-file and ordinary Download are separate supported capabilities.
