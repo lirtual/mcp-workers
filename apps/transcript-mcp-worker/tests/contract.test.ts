@@ -107,3 +107,18 @@ test('pending result is not an error or action_required after the poll budget',a
   const r=await getTranscript({source,language:'en'},fixture({state:'running',staysProcessing:true}).api);
   assert.equal(r.status,'processing');assert.deepEqual(r.segments,[]);assert.equal(r.action_url,undefined);
 });
+
+test('Bilibili mobile h5awaken shares preserve the selected part and timestamp',()=>{
+  const expected='https://www.bilibili.com/video/BV1GJ411x7h7?p=4&t=65';
+  const target='https://www.bilibili.com/video/BV1GJ411x7h7?p=4';
+  const encoded=btoa(new URLSearchParams({open_app_url:target}).toString());
+  const jsonEncoded=btoa(JSON.stringify({open_app_url:target})).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+  for(const awaken of [encoded,jsonEncoded]) assert.equal(normalizeSource('bilibili://video/BV1GJ411x7h7?h5awaken='+encodeURIComponent(awaken)+'&start_progress=65000'),expected);
+  assert.equal(normalizeSource('bilibili://video/BV1GJ411x7h7?p=2&h5awaken='+encodeURIComponent(encoded)+'&t=10&start_progress=65000'),'https://www.bilibili.com/video/BV1GJ411x7h7?p=2&t=10');
+});
+test('share text adjacent to a URL does not become part of the video address',()=>{
+  const url='https://www.bilibili.com/video/BV1GJ411x7h7';
+  assert.equal(normalizeSource(url+'视频'),url);
+  assert.equal(normalizeSource('分享：'+url+'?p=4视频'),url+'?p=4');
+  assert.equal(normalizeSource('分享 www.bilibili.com/video/BV1GJ411x7h7视频'),url);
+});
