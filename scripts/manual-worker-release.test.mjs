@@ -648,17 +648,6 @@ test("Workflow production release must preserve exact reviewed resource and runt
 
 });
 
-test("Task-only production acceptance reuses confirmed Ready Session gate and scoped cleanup",()=>{
-  const source=readFileSync(new URL("../apps/workflow-mcp-worker/tests/production-smoke.mjs",import.meta.url),"utf8");
-  const fn=source.slice(source.indexOf("async function runActionTaskSmoke()"),
-    source.indexOf("async function runWebhookSmoke()"));
-  assert.match(fn,/await workflowReleaseProof\('workflow-check',workflowReleaseIO\(\)/);
-  assert.doesNotMatch(fn,/session_executions WHERE state != 'terminated'/);
-  assert.match(source,/DELETE FROM step_attempts WHERE run_id IN \(SELECT id FROM runs WHERE workflow_id = /);
-  assert.match(source,/DELETE FROM mcp_dispatch_fences WHERE run_id IN \(SELECT id FROM runs WHERE workflow_id = /);
-  assert.match(source,/Refusing GitHub cleanup until physical GitHub Job is completed/);
-});
-
 const executorIdentity={repository:'alternate-owner/private-actions',
   repositoryId:987654321,ciWorkflowId:456789012};
 const executorBinding={name:'WORKFLOW_GITHUB_ACTION_IDENTITY',

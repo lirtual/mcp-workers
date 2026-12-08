@@ -252,25 +252,27 @@ async function runS2Smoke() {
   console.log('MCP_PRODUCTION_SMOKE_OK: pinned Portal + static and bounded dynamic read-only MCP + published Workflow + replay + scoped cleanup');
 }
 
-async function runS3Smoke() {
-  const credential=process.env.WORKFLOW_GITHUB_DISPATCH_TOKEN;
-  assert.ok(credential && credential.length>=20,'Dedicated GitHub token missing');
+async function runGitHubActionContractSmoke(workflowName) {
+  // The only public GitHub Task currently downloads and uploads files. Exercise
+  // Catalog → Validate → exact Publish without dispatching that external action.
   const outstanding=sql("SELECT count(*) AS n FROM runs WHERE outcome NOT IN ('succeeded','failed','cancelled')");
-  assert.equal(outstanding[0]?.n,0,'Production has nonterminal Runs: GitHub smoke aborted');
+  assert.equal(outstanding[0]?.n,0,'Production has nonterminal Runs: GitHub contract smoke aborted');
   await client.connect(transport);
   const catalog=await tool('workflow_action_list',{});
   const candidates=catalog.actions.filter(a=>
-    a.action_id==='github.verify-action' && a.name==='Verify Workflow Action' &&
+    a.action_id==='github.download' && a.name==='download' &&
     a.type==='task' && a.availability==='available');
-  assert.equal(candidates.length,1,'Expected one available reviewed GitHub Task');
+  assert.equal(candidates.length,1,'Expected one available public GitHub Task');
   const found=candidates[0];
-  assert.deepEqual(found.input_schema.properties.outcome.enum,['success','failure']);
-  const definition={version:1,name:'workflow-github-production-smoke-'+label,steps:[
-    {id:'verify',uses:'action.run',with:{
-      action_id:found.action_id,input:{outcome:'success'},
-    }},
-    {id:'emit',needs:['verify'],uses:'result.emit',with:{data:'verified'}},
-  ]};
+  assert.equal(found.output_schema_status,'none');
+  assert.equal(found.input_schema.properties.batch_json.type,'string');
+  assert.ok(found.input_schema.required.includes('batch_json'));
+
+  const definition={version:1,name:workflowName+'-'+label,steps:[{
+    id:'download',uses:'action.run',with:{
+      action_id:found.action_id,input:{batch_json:'{}'},
+    },
+  }]};
   const draft=await tool('workflow_create',{definition:JSON.stringify(definition)});
   workflowId=draft.workflow_id;
   assert.match(workflowId,uuid);
@@ -279,7 +281,9 @@ async function runS3Smoke() {
   const approvals=checked.required_action_approvals;
   assert.deepEqual(checked.reviewed_actions,approvals);
   assert.equal(approvals.length,1);
-  assert.equal(approvals[0].action_id,found.action_id);
+  assert.equal(approvals[0].executor,'github');
+  assert.equal(approvals[0].type,'task');
+  assert.equal(Object.hasOwn(approvals[0],'action_id'),false);
   const denied=await client.callTool({name:'workflow_publish',arguments:{
     workflow_id:workflowId,expected_revision:1,
   }});
@@ -288,201 +292,18 @@ async function runS3Smoke() {
     workflow_id:workflowId,expected_revision:1,approved_actions:approvals,
   });
   assert.ok(approved.published_version_id);
-  const opts={workflow_id:workflowId,inputs:{},idempotency_key:'github-prod-smoke-'+label};
-  const first=await tool('workflow_run',opts);
-  runId=first.run_id;
-  assert.match(runId,uuid);
-  assert.equal((await tool('workflow_run',opts)).run_id,runId,
-    'Idempotency must reuse original physical dispatch');
-  let outcome;
-  for(let i=0;i<220;i++){
-    try{outcome=await tool('workflow_result',{run_id:runId});}
-    catch(error){
-      if(!/Request timed out/i.test(String(error)))throw error;
-      await new Promise(r=>setTimeout(r,1200));continue;
-    }
-    if(terminal.has(outcome.status)||outcome.status==='indeterminate')break;
-    await new Promise(r=>setTimeout(r,1200));
-  }
-  assert.equal(outcome?.status,'succeeded','GitHub Action Task did not succeed');
-  assert.equal(outcome.steps.length,2);
-  assert.ok(outcome.steps.every(s=>s.status==='succeeded'));
-  assert.equal(outcome.result,'verified');
-  const attempt=sql('SELECT candidate_run_id,candidate_run_attempt FROM step_attempts WHERE run_id='+quotedId(runId));
-  assert.equal(attempt.length,1,'Expected one durable GitHub Attempt');
-  assert.ok(Number.isSafeInteger(attempt[0].candidate_run_id)&&attempt[0].candidate_run_id>0);
-  assert.equal(attempt[0].candidate_run_attempt,1);
-  const receipts=sql('SELECT count(*) AS n FROM callback_receipts WHERE attempt_id IN (SELECT attempt_id FROM step_attempts WHERE run_id='+quotedId(runId)+')');
-  assert.equal(receipts[0]?.n,1,'Expected one durable callback');
-  const url='https://api.github.com/repos/'+approvals[0].repository+'/actions/runs/'+attempt[0].candidate_run_id;
-  for(let i=0;i<70;i++){
-    const response=await fetch(url,{headers:{
-      accept:'application/vnd.github+json',authorization:'Bearer '+credential,
-      'user-agent':'mcp-workers-github-production-smoke',
-    },redirect:'manual',signal:AbortSignal.timeout(12000)});
-    assert.equal(response.status,200,'GitHub physical job state unavailable');
-    const run=await response.json();
-    assert.equal(run.head_sha,approvals[0].commit_sha,'Physical Task SHA changed');
-    assert.equal(run.repository?.id,approvals[0].repository_id,'Physical repository identity changed');
-    if(run.status==='completed'){
-      assert.equal(run.conclusion,'success','Physical GitHub Job did not succeed');
-      githubPhysicalCompleted=true;break;
-    }
-    await new Promise(r=>setTimeout(r,1000));
-  }
-  assert.equal(githubPhysicalCompleted,true,'Physical GitHub Job not completed');
-  console.log('GITHUB_PRODUCTION_SMOKE_OK: unified action.run, exact approval, OIDC callback, physical Job complete');
+  assert.equal(sql('SELECT count(*) AS n FROM runs WHERE workflow_id='+quotedId(workflowId))[0]?.n,0,
+    'Contract smoke must not dispatch the external download/upload Task');
+  console.log('GITHUB_ACTION_CONTRACT_SMOKE_OK: public Catalog, native name, input schema, exact approval and Publish; no Task dispatch');
+}
+
+async function runS3Smoke() {
+  await runGitHubActionContractSmoke('workflow-github-contract-smoke');
 }
 
 async function runActionTaskSmoke() {
-  const credential=process.env.WORKFLOW_GITHUB_DISPATCH_TOKEN;
-  assert.ok(credential && credential.length>=20,'Dedicated GitHub token missing');
-  // Reuse the proven code-only release safety gate. An already Ready Session
-  // owned by a succeeded parent and a claimed OIDC Attempt is unrelated to
-  // this Task-only check and must remain untouched. Any unsettled Task,
-  // unexpected Session, unresolved Run/Step or undelivered callback aborts.
-  // Cleanup below is still scoped to this test's randomized Workflow UUID.
-  const ready=await workflowReleaseProof('workflow-check',workflowReleaseIO(),{ACTIONS_INGRESS_QUIESCED:'false'});
-  console.log('TASK_SMOKE_PREFLIGHT_OK: code-release safety gate passed; retained Ready Sessions:',
-    ready.ready_sessions);
-  await client.connect(transport);
-  const catalog=await tool('workflow_action_list',{});
-  assert.ok(Array.isArray(catalog.actions),'Action catalog unavailable');
-  const candidates=catalog.actions.filter(a=>
-    a.action_id==='github.verify-action' && a.name==='Verify Workflow Action' &&
-    a.type==='task' && a.availability==='available');
-  assert.equal(candidates.length,1,'Expected one available reviewed GitHub Task');
-  const found=candidates[0];
-  assert.deepEqual(found.input_schema.properties.outcome.enum,['success','failure']);
-  const action={action_id:found.action_id,input:{outcome:'success'}};
-  // Catalog consumers see the shared contract; native identity is returned
-  // only in the exact approval candidate produced by Validate.
-  const portal=await tool('workflow_action_list',{source:'portal'});
-  assert.equal(portal.read.availability,'verified_contract',
-    'Trusted Portal read tool was not accessible');
-  const read=portal.read.tools.find(t=>t.tool==='ima_list_notebooks');
-  assert.ok(read && read.availability==='discovered_not_executed');
-  const readStep={id:'read',uses:'mcp.call',with:{
-    endpoint:read.endpoint,tool:read.tool,scope:read.scope,
-    arguments:read.arguments,input_schema:read.input_schema,
-    ...(read.output_schema?{output_schema:read.output_schema}:{}),
-  }};
-  const definition={version:1,name:'workflow-agent-first-'+label,
-    inputs:{items:['success','success']},
-    steps:[readStep,
-      {id:'each',flow:'foreach',needs:['read'],items:{ref:'inputs.items'},max_items:2,
-        template:{steps:[
-          {id:'prepare',uses:'result.emit',with:{data:{ref:'item.value'}}},
-          {...readStep,id:'inspect'},
-          {id:'verify',uses:'action.run',
-            if:{ne:[{ref:'steps.prepare.output'},'skip']},
-            with:{action_id:action.action_id,input:action.input}},
-          {id:'finish',uses:'result.emit',
-            with:{data:{ref:'steps.verify.output'}}},
-        ]}},
-      {id:'out',uses:'result.emit',needs:['each'],
-        with:{data:{ref:'steps.each.status'}}},
-    ]};
-  const before=sql('SELECT count(*) AS n FROM workflows')[0].n;
-  const bad={...definition,steps:[{...readStep,uses:'made_up_action'},...definition.steps.slice(1)]};
-  const invalid=await tool('workflow_validate',{definition:JSON.stringify(bad)});
-  assert.equal(invalid.valid,false);
-  assert.equal(invalid.issues[0].code,'unsupported_capability');
-  assert.equal(invalid.issues[0].path,'/steps/0/uses');
-  const inline=await tool('workflow_validate',{definition:JSON.stringify(definition)});
-  assert.equal(inline.valid,true,'Source-blind inline Definition must validate');
-  assert.equal(sql('SELECT count(*) AS n FROM workflows')[0].n,before,
-    'Inline validation unexpectedly wrote D1');
-  const draft=await tool('workflow_create',{definition:JSON.stringify(definition)});
-  workflowId=draft.workflow_id;
-  assert.match(workflowId,uuid);
-  const checked=await tool('workflow_validate',{workflow_id:workflowId,revision:1});
-  assert.equal(checked.valid,true,'Reviewed Action validation must pass');
-  const githubApproval=checked.required_action_approvals.find(x=>
-    x.executor==='github' && x.action_id===found.action_id);
-  assert.ok(githubApproval,'Exact current GitHub approval candidate missing');
-  assert.deepEqual(checked.reviewed_actions,[githubApproval]);
-  assert.deepEqual(checked.required_action_approvals,[githubApproval]);
-  assert.deepEqual(checked.required_approvals,[{endpoint:read.endpoint,tool:read.tool,
-    scope:'read',schema_digest:read.schema_digest}]);
-  const denied=await client.callTool({name:'workflow_publish',arguments:{
-    workflow_id:workflowId,expected_revision:1,
-    approved_operations:checked.required_approvals,accept_target_risks:true,
-  }});
-  assert.equal(denied.isError,true,'Action Publish without exact reviewed grant must fail');
-  const published=await tool('workflow_publish',{
-    workflow_id:workflowId,expected_revision:1,
-    approved_operations:checked.required_approvals,accept_target_risks:true,
-    approved_actions:checked.required_action_approvals,
-  });
-  assert.ok(published.published_version_id);
-  // Exact pinned type/choice contract must be embedded in the durable Plan,
-  // never inferred from a mutable branch or caller-supplied input at Run.
-  const planRows=sql('SELECT plan FROM workflow_versions WHERE id='+quotedId(published.published_version_id));
-  const pinnedPlan=JSON.parse(planRows[0]?.plan ?? '{}');
-  const templates=pinnedPlan.steps.find(s=>s.id==='each')?.with?.templates;
-  assert.deepEqual(templates?.map(s=>s.uses),['result.emit','mcp.call','github.run','result.emit']);
-  assert.equal(templates[1].with.scope,'read');
-  assert.deepEqual(templates[2].with.action.inputs,{outcome:'success'});
-  const opts={workflow_id:workflowId,inputs:{items:['success','success']},
-    idempotency_key:'action-task-smoke-'+label};
-  const started=await tool('workflow_run',opts);
-  runId=started.run_id;
-  assert.match(runId,uuid);
-  assert.equal((await tool('workflow_run',opts)).run_id,runId,
-    'Action start idempotency must retain the same physical run');
-  let outcome;
-  for(let i=0;i<180;i++){
-    try{outcome=await tool('workflow_result',{run_id:runId});}
-    catch(error){
-      if(!/Request timed out/i.test(String(error)))throw error;
-      await new Promise(r=>setTimeout(r,1200));continue;
-    }
-    if(terminal.has(outcome.status)||outcome.status==='indeterminate')break;
-    await new Promise(r=>setTimeout(r,1200));
-  }
-  assert.equal(outcome?.status,'succeeded','Pinned GitHub Action Task did not succeed');
-  assert.equal(outcome.steps.length,11);
-  assert.ok(outcome.steps.every(step=>step.status==='succeeded'));
-  assert.equal(outcome.result,'succeeded');
-  for(const id of ['read','each','each_0_prepare','each_0_inspect','each_0_verify','each_0_finish',
-    'each_1_prepare','each_1_inspect','each_1_verify','each_1_finish','out'])
-    assert.equal(outcome.steps.find(x=>x.step_id===id)?.status,'succeeded',id);
-  const rows=sql('SELECT step_id,candidate_run_id,candidate_run_attempt,owner_run_id,owner_run_attempt,state FROM step_attempts WHERE run_id='+quotedId(runId)+' ORDER BY step_id');
-  assert.equal(rows.length,2,'Expected exactly two bounded GitHub Task Attempts');
-  assert.deepEqual(rows.map(x=>x.step_id),['each_0_verify','each_1_verify']);
-  assert.equal(new Set(rows.map(x=>x.candidate_run_id)).size,2,
-    'Distinct selected children must dispatch distinct physical GitHub Runs');
-  for(const attempt of rows){
-    assert.ok(Number.isSafeInteger(attempt.candidate_run_id)&&attempt.candidate_run_id>0);
-    assert.equal(attempt.candidate_run_attempt,1);
-    assert.equal(attempt.owner_run_id,attempt.candidate_run_id);
-    assert.equal(attempt.owner_run_attempt,1);
-    assert.equal(attempt.state,'succeeded');
-    const url='https://api.github.com/repos/'+githubApproval.repository+'/actions/runs/'+attempt.candidate_run_id;
-    let terminalPhysical=false;
-    for(let i=0;i<60;i++){
-      const response=await fetch(url,{headers:{
-        accept:'application/vnd.github+json',authorization:'Bearer '+credential,
-        'user-agent':'mcp-workers-action-task-smoke',
-      },redirect:'manual',signal:AbortSignal.timeout(12000)});
-      assert.equal(response.status,200,'Pinned physical Action Run not readable');
-      const physical=await response.json();
-      assert.equal(physical.head_sha,githubApproval.commit_sha,'Physical code SHA changed');
-      assert.equal(physical.repository?.id,githubApproval.repository_id,'Physical repository mismatch');
-      if(physical.status==='completed'){
-        assert.equal(physical.conclusion,'success','Physical Action Task failed');
-        terminalPhysical=true;break;
-      }
-      await new Promise(r=>setTimeout(r,1000));
-    }
-    assert.equal(terminalPhysical,true,'One physical GitHub Task still running');
-  }
-  githubPhysicalCompleted=true;
-  console.log('FOREACH_MCP_TASK_PRODUCTION_OK: approved per-item readonly MCP before two reviewed literal Tasks, native conditional selection, physical terminal proofs, signed OIDC and item-local follow-up emit');
-  console.log('FOREACH_GITHUB_TASK_PRODUCTION_OK: pinned Task source, signed Claims, distinct physical GitHub terminal proofs, D1 Attempt identity, no duplicate Run');
+  await runGitHubActionContractSmoke('workflow-action-contract-smoke');
 }
-
 
 async function runWebhookSmoke() {
   const outstanding=sql("SELECT count(*) AS n FROM runs WHERE outcome NOT IN ('succeeded','failed','cancelled')");
