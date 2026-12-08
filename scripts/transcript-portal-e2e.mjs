@@ -40,6 +40,30 @@ try {
   const invalid=await client.callTool({name:tool.name,arguments:{source:'https://example.com/video/1'}});
   assert.equal(invalid.isError,true,'transcript_invalid_input_was_accepted');
   console.log('TRANSCRIPT_PORTAL_INPUT_REJECTION_PASS');
+  const searchTools=tools.filter(t=>/(^|[._-])search_transcript$/.test(t.name));
+  assert.equal(searchTools.length,1,'transcript_search_tool_inventory_drift');
+  assert.equal(searchTools[0].annotations?.readOnlyHint,true,'transcript_search_not_readonly');
+  async function find(args) {
+    const response=await client.callTool({name:searchTools[0].name,arguments:args});
+    assert.notEqual(response.isError,true,'transcript_search_tool_error');
+    const text=response.content?.find(x=>x.type==='text')?.text;
+    assert.equal(typeof text,'string','transcript_search_missing_response');
+    const result=JSON.parse(text);
+    assert.equal(result.status,'ready','transcript_search_not_ready');
+    return result;
+  }
+  const query=await find({source,language:'en',keywords:['connect the dots']});
+  assert.ok(query.total_hits>0 && query.hits.some(h=>h.start>0),'transcript_search_no_timestamped_hit');
+  console.log('TRANSCRIPT_PORTAL_YOUTUBE_SEARCH_PASS');
+  const missing=await find({source,language:'en',keywords:['phrase-that-cannot-be-in-the-captions-9487']});
+  assert.equal(missing.total_hits,0,'transcript_search_missing_phrase_false_positive');
+  assert.deepEqual(missing.hits,[],'transcript_search_missing_phrase_hits');
+  console.log('TRANSCRIPT_PORTAL_NO_MATCH_PASS');
+  const long=await find({source:'https://www.bilibili.com/video/BV1cQYYzYEDX',
+    language:'zh',keywords:['因为我觉得此刻']});
+  assert.ok(long.total_hits>0 && long.hits.some(h=>h.start>3000),
+    'transcript_search_long_video_timestamp_missing');
+  console.log('TRANSCRIPT_PORTAL_BILIBILI_LONG_SEARCH_PASS');
 } catch(error) {
   console.error('TRANSCRIPT_PORTAL_E2E_FAILED',error instanceof Error?error.name:'unknown');
   process.exitCode=1;

@@ -7,7 +7,7 @@ import {VidleafClient} from '../src/vidleaf.ts';
 const source = 'https://www.youtube.com/watch?v=UF8uR6Z6KLc';
 const token = 'test-portal-token';
 const originalFetch = globalThis.fetch;
-function fixture(options: {http?:number;state?:string;noTracks?:boolean;empty?:boolean;changed?:boolean;origin?:string;badNext?:boolean;network?:boolean;metadataMissing?:boolean;lang?:string;staysProcessing?:boolean} = {}) {
+function fixture(options: {http?:number;state?:string;noTracks?:boolean;empty?:boolean;changed?:boolean;origin?:string;requested?:string;badNext?:boolean;network?:boolean;metadataMissing?:boolean;lang?:string;staysProcessing?:boolean} = {}) {
   const requests: string[] = [];
   const send: typeof fetch = async (input, init) => {
     const u = new URL(String(input));
@@ -21,7 +21,7 @@ function fixture(options: {http?:number;state?:string;noTracks?:boolean;empty?:b
     if (u.pathname === '/api/auth/me') return Response.json({}, {headers:{'Set-Cookie':'vsub_session=anonymous; Secure; HttpOnly'}});
     assert.equal(h.get('cookie'),'vsub_session=anonymous');
     if (u.pathname === '/api/jobs') {
-      assert.deepEqual(JSON.parse(String(init?.body)),{url:source,langs:['en'],use_cache:true});
+      assert.deepEqual(JSON.parse(String(init?.body)),{url:source,langs:[options.requested??'en'],use_cache:true});
       return Response.json({status:options.state ?? 'done',job_id:'job',video_key:'video'});
     }
     if (u.pathname === '/api/jobs/job') return Response.json({status:options.staysProcessing?'running':'done',video_key:'video'});
@@ -40,10 +40,10 @@ async function rpc(method:string,params:unknown, bearer=token) {
   const body = await res.text();
   return {status:res.status,body:JSON.parse(body.startsWith('event:')?body.split('\n').find(l=>l.startsWith('data: '))!.slice(6):body)};
 }
-test('MCP only exposes one read tool, rejects wrong bearer and reports tool errors',async()=>{
+test('MCP exposes two read tools, rejects wrong bearer and reports tool errors',async()=>{
   assert.equal((await rpc('tools/list',{},'wrong')).status,401);
   const list=await rpc('tools/list',{});
-  assert.deepEqual(list.body.result.tools.map((t:any)=>t.name),['get_transcript']);
+  assert.deepEqual(list.body.result.tools.map((t:any)=>t.name),['get_transcript','search_transcript']);
   assert.deepEqual(Object.keys(list.body.result.tools[0].inputSchema.properties).sort(),['cursor','language','source']);
   assert.equal((await rpc('tools/call',{name:'get_transcript',arguments:{source:'https://example.com'}})).body.result.isError,true);
   globalThis.fetch=fixture().send;
@@ -103,6 +103,13 @@ test('opaque vendor language selector does not leak as public language',async()=
   assert.ok(r.next_cursor);
   assert.equal(atob(r.next_cursor!).includes('en-eEY6OEpapPo'),false);
 });
+test('Bilibili auto-generated Chinese caption tracks match requested zh without exposing upstream selector',async()=>{
+  const result=await getTranscript({source,language:'zh'},fixture({lang:'ai-zh',requested:'zh'}).api);
+  assert.equal(result.status,'ready');
+  assert.equal(result.language,'zh');
+  assert.equal(result.segments.length,100);
+});
+
 test('pending result is not an error or action_required after the poll budget',async()=>{
   const r=await getTranscript({source,language:'en'},fixture({state:'running',staysProcessing:true}).api);
   assert.equal(r.status,'processing');assert.deepEqual(r.segments,[]);assert.equal(r.action_url,undefined);

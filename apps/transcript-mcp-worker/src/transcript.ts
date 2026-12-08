@@ -27,9 +27,11 @@ function segment(value: unknown): Segment {
 }
 // Vidleaf sometimes appends an opaque track suffix to a language tag.
 // Expose only a valid language tag, not the upstream track selector.
-function languageTag(value: unknown): string | undefined {
-  const raw = string(value);
-  if (!raw) return;
+export function languageTag(value: unknown): string | undefined {
+  const vendorTrack = string(value);
+  if (!vendorTrack) return;
+  // Vidleaf's "ai-zh" names an automatic Chinese track, not language "ai-ZH".
+  const raw = vendorTrack.replace(/^ai-(?=[a-z]{2,3}(?:-|$))/i,'');
   const parts = raw.split('-');
   if (!/^[a-z]{2,3}$/i.test(parts[0] ?? '')) return;
   const language = parts[0]!;

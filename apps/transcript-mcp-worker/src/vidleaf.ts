@@ -46,5 +46,8 @@ export class VidleafClient {
   cues(key: string, lang: string, offset: number, limit: number) {
     return this.request('/api/videos/' + encodeURIComponent(key) + '/cues?' + new URLSearchParams({lang,offset:String(offset),limit:String(limit)}));
   }
+  search(key: string, keywords: string[], lang: string, offset: number, limit: number) {
+    return this.request('/api/search',{video_key:key,keywords,lang,context:1,limit,offset});
+  }
   action(source: string) { return BASE + '/open?' + new URLSearchParams({url:source}); }
 }
