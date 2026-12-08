@@ -73,13 +73,13 @@ test('missing token, redirects, denial, network errors, and invalid API bodies f
     const {http}=httpMock({metaStatus:status});
     await assert.rejects(verifyWorkflowGitHubExecutor(valid,'sensitive-token',http),
       new RegExp('endpoint=repository_metadata; category='+
-        ([401,403].includes(status)?'permission_denied':
+        (status===401?'permission_denied':
          [408,425,429].includes(status)||status>=500?'temporarily_unavailable':'http_status')+
         '; status='+status));
   }
   const {http:ciDenied}=httpMock({ciStatus:403});
   await assert.rejects(verifyWorkflowGitHubExecutor(valid,'sensitive-token',ciDenied),
-    /endpoint=ci_workflow_metadata; category=permission_denied; status=403/);
+    /endpoint=ci_workflow_metadata; category=http_status; status=403/);
   const {http:repositoryNetwork}=httpMock({metaNetworkError:true});
   await assert.rejects(verifyWorkflowGitHubExecutor(valid,'sensitive-token',repositoryNetwork),
     error=>{
@@ -89,10 +89,10 @@ test('missing token, redirects, denial, network errors, and invalid API bodies f
     });
   const {http:contentsDenied}=httpMock({contentsStatus:403});
   await assert.rejects(verifyWorkflowGitHubExecutor(valid,'sensitive-token',contentsDenied),
-    /endpoint=ci_workflow_contents; category=permission_denied; status=403/);
+    /endpoint=ci_workflow_contents; category=http_status; status=403/);
   const {http:runsDenied}=httpMock({runsStatus:403});
   await assert.rejects(verifyWorkflowGitHubExecutor(valid,'sensitive-token',runsDenied),
-    /endpoint=workflow_run_list; category=permission_denied; status=403/);
+    /endpoint=workflow_run_list; category=http_status; status=403/);
   const {http:rateLimited}=httpMock({runsStatus:429});
   await assert.rejects(verifyWorkflowGitHubExecutor(valid,'sensitive-token',rateLimited),
     /endpoint=workflow_run_list; category=temporarily_unavailable; status=429/);
@@ -109,6 +109,21 @@ test('missing token, redirects, denial, network errors, and invalid API bodies f
     async()=>new Response('x'.repeat(70_000))),/response invalid/);
 });
 
+test('403 rate-limit evidence is temporary, while an unclassified 403 stays ambiguous',async()=>{
+  for(const headers of [
+    {'x-ratelimit-remaining':'0'},
+    {'retry-after':'30'},
+  ]){
+    const http=async()=>new Response(JSON.stringify({message:'Forbidden'}),{status:403,headers});
+    await assert.rejects(verifyWorkflowGitHubExecutor(valid,'token',http),
+      /endpoint=repository_metadata; category=temporarily_unavailable; status=403/);
+  }
+  const http=async()=>new Response(JSON.stringify({message:'Forbidden'}),{status:403,
+    headers:{'x-ratelimit-remaining':'12'}});
+  await assert.rejects(verifyWorkflowGitHubExecutor(valid,'token',http),
+    /endpoint=repository_metadata; category=http_status; status=403/);
+});
+
 
 test('protected release preserves a separate environment-free Repository source capture',async()=>{
   const {readFileSync}=await import('node:fs');
@@ -121,13 +136,15 @@ test('protected release preserves a separate environment-free Repository source 
   assert.match(validation,/CANONICAL_WORKFLOW_EXECUTOR_REPOSITORY ===/);
   assert.match(release,/Verify Workflow GitHub permissions \(no Worker deployment\)/);
   assert.match(release,/inputs\.deploy_to_production == false/);
+  assert.doesNotMatch(validation,/verifyWorkflowGitHubDispatchPermission/,
+    'a side-effecting permission probe must not gate ordinary release preflight');
   const probeJob=release.match(/  verify-executor-permissions:\n([\s\S]*?)(?=\n  [a-z0-9-]+:|\n?$)/)?.[1];
   assert.ok(probeJob);
   assert.doesNotMatch(probeJob,/CLOUDFLARE_API_TOKEN|CLOUDFLARE_ACCOUNT_ID|wrangler|manual-worker-release\.mjs/);
 });
 
 
-test('dispatch permission probe requests a run ID and verifies pre-claim failure',async()=>{
+test('explicit dispatch permission probe verifies task rejection without relying on runner setup steps',async()=>{
   const repository='different-owner/private-actions';
   const source=`name: Verify Workflow Action
 on:
@@ -163,12 +180,11 @@ jobs:
       else body={id:44112233,status:'completed',conclusion:'failure'};
     } else if(url.pathname.endsWith('/actions/runs/44112233/jobs'))
       body={jobs:[{id:5566,status:'completed',conclusion:'failure',steps:[
-        {name:'Set up job',status:'completed',conclusion:'success'},
         {name:'Claim approved physical Run before any task work',status:'completed',conclusion:'failure'},
         {name:'Hold bounded Task after signed Claim',status:'completed',conclusion:laterConclusion},
         {name:'Execute bounded verification Task',status:'completed',conclusion:'skipped'},
         {name:'Submit small signed Task result after successful work',status:'completed',conclusion:'skipped'},
-        {name:'Complete job',status:'completed',conclusion:'success'}]}]};
+        {name:'Runner generated setup detail may change',status:'completed',conclusion:'success'}]}]};
     else throw Error('unexpected request '+url.pathname);
     return new Response(JSON.stringify(body),{status});
   };
