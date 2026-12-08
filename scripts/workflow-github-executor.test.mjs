@@ -163,6 +163,8 @@ jobs:
   const requests=[];
   let firstStatusRead=true;
   let laterConclusion='skipped';
+  let extraSteps=[];
+  let duplicateKnownStep=false;
   const http=async request=>{
     const url=new URL(request.url);
     requests.push(request);
@@ -178,13 +180,20 @@ jobs:
         !url.pathname.endsWith('/jobs')) {
       if(firstStatusRead){firstStatusRead=false;status=404;body={message:'Not Found'};}
       else body={id:44112233,status:'completed',conclusion:'failure'};
-    } else if(url.pathname.endsWith('/actions/runs/44112233/jobs'))
-      body={jobs:[{id:5566,status:'completed',conclusion:'failure',steps:[
+    } else if(url.pathname.endsWith('/actions/runs/44112233/jobs')) {
+      const steps=[
+        {name:'Set up job',status:'completed',conclusion:'success'},
         {name:'Claim approved physical Run before any task work',status:'completed',conclusion:'failure'},
         {name:'Hold bounded Task after signed Claim',status:'completed',conclusion:laterConclusion},
         {name:'Execute bounded verification Task',status:'completed',conclusion:'skipped'},
         {name:'Submit small signed Task result after successful work',status:'completed',conclusion:'skipped'},
-        {name:'Runner generated setup detail may change',status:'completed',conclusion:'success'}]}]};
+        ...extraSteps,
+        {name:'Complete job',status:'completed',conclusion:'success'},
+      ];
+      if(duplicateKnownStep)steps.push({name:'Hold bounded Task after signed Claim',
+        status:'completed',conclusion:'success'});
+      body={jobs:[{id:5566,status:'completed',conclusion:'failure',steps}]};
+    }
     else throw Error('unexpected request '+url.pathname);
     return new Response(JSON.stringify(body),{status});
   };
@@ -204,7 +213,17 @@ jobs:
   assert.equal(requests.filter(request=>new URL(request.url).pathname.endsWith('/dispatches')).length,1);
   assert.deepEqual(pauses,[1000]);
   firstStatusRead=true;
-  laterConclusion='cancelled';
+  laterConclusion='success';
+  await assert.rejects(verifyWorkflowGitHubDispatchPermission(repository,'token',http),
+    /exceeded the pre-claim rejection boundary/);
+  firstStatusRead=true;
+  laterConclusion='skipped';
+  extraSteps=[{name:'Unexpected business step',status:'completed',conclusion:'success'}];
+  await assert.rejects(verifyWorkflowGitHubDispatchPermission(repository,'token',http),
+    /exceeded the pre-claim rejection boundary/);
+  firstStatusRead=true;
+  extraSteps=[];
+  duplicateKnownStep=true;
   await assert.rejects(verifyWorkflowGitHubDispatchPermission(repository,'token',http),
     /exceeded the pre-claim rejection boundary/);
 });

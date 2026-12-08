@@ -148,13 +148,20 @@ export async function verifyWorkflowGitHubDispatchPermission(repository, token,
     '/jobs?per_page=10',token,http,'workflow_run_jobs');
   const job=Array.isArray(jobs.jobs)&&jobs.jobs.length===1?jobs.jobs[0]:undefined;
   const steps=Array.isArray(job?.steps)?job.steps:[];
-  const claim=steps.find(step=>step.name==='Claim approved physical Run before any task work');
   const businessSteps=['Hold bounded Task after signed Claim',
     'Execute bounded verification Task',
     'Submit small signed Task result after successful work'];
-  const taskSteps=businessSteps.map(name=>steps.find(step=>step.name===name));
+  const expectedSteps=['Claim approved physical Run before any task work',...businessSteps];
+  const runnerSteps=new Set(['Set up job','Complete job']);
+  const observedSteps=steps.filter(step=>!runnerSteps.has(step?.name));
+  const taskSteps=expectedSteps.map(name=>{
+    const matches=observedSteps.filter(step=>step?.name===name);
+    return matches.length===1?matches[0]:undefined;
+  });
   if(!job||job.status!=='completed'||job.conclusion!=='failure'||
-     claim?.conclusion!=='failure'||taskSteps.some(step=>step?.conclusion!=='skipped'))
+     taskSteps.some(step=>!step)||taskSteps[0]?.conclusion!=='failure'||
+     taskSteps.slice(1).some(step=>step.conclusion!=='skipped')||
+     observedSteps.some(step=>!expectedSteps.includes(step?.name)))
     throw Error('GitHub executor permission probe exceeded the pre-claim rejection boundary');
   return Object.freeze({workflowRunId:result.workflow_run_id,
     result:'dispatch_and_status_permissions_verified',businessAttempt:'not_claimed'});
