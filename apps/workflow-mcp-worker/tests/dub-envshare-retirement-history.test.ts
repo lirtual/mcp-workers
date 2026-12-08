@@ -187,7 +187,7 @@ test('retired Dub and EnvShare Bark Plans cannot enter auxiliary completion reco
   assert.equal(await settleVerifiedAuxiliaryBusiness(db,plan,runId),false);
   assert.equal(reads,0);
  }
-
+});
 
 test('retained Bark and Email contracts permit start_unknown recovery after positive missing evidence',async t=>{
  for(const provider of ['bark','email'] as const){
