@@ -136,8 +136,9 @@ for (const clause of [
 ]) assert.ok(deploy.gate.includes(clause), 'Unsafe production release: ' + clause);
 assert.ok(RELEASE_WORKERS.every(worker => APPLICATIONS.includes(worker)), 'Releasable Worker missing from CI applications');
 const dispatchInputs = release.slice(release.indexOf('    inputs:'),release.indexOf('\npermissions:'));
-assert.ok([...dispatchInputs.matchAll(/^      [a-z][a-z0-9_]*:$/gm)].length === 5,
-  'Release retains the selected Worker, operation, specific retirement approval, production approval and exact main SHA');
+assert.deepEqual([...dispatchInputs.matchAll(/^      ([a-z][a-z0-9_]*):$/gm)].map(match=>match[1]).sort(),
+  ['deploy_to_production','expected_release_sha','operation','worker'],
+  'Release retains only selected Worker, operation, production approval and exact main SHA');
 assert.doesNotMatch(release, /browser_access_readonly|browser-access-readonly|browser-mcp-worker|register-browser-portal/, 'Retired Browser release entry remains');
 
 // Completed destructive migrations must not regain a special publisher.
