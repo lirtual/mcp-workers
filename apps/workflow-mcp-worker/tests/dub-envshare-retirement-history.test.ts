@@ -203,7 +203,7 @@ test('retained Bark and Email contracts permit start_unknown recovery after posi
    assert.deepEqual(f.counters,{create:1,get:2,write:1,contract:[action],execute:0});
    const saved=f.sqlite.prepare('SELECT outcome,start_state FROM runs WHERE id=?').get(runId) as
     {outcome:string;start_state:string};
-   assert.deepEqual(saved,{outcome:'queued',start_state:'started'});
+   assert.deepEqual({...saved},{outcome:'queued',start_state:'started'});
   });
  }
 });
@@ -218,7 +218,7 @@ test('temporary Provider outage preserves start_unknown and the existing recover
  assert.deepEqual(f.counters,{create:0,get:1,write:0,
   contract:['bark.send_notification'],execute:0});
  const beforeExpiry=f.sqlite.prepare('SELECT outcome,start_state,error_code FROM runs WHERE id=?').get(runId);
- assert.deepEqual(beforeExpiry,{outcome:'queued',start_state:'start_unknown',error_code:null});
+ assert.deepEqual({...beforeExpiry},{outcome:'queued',start_state:'start_unknown',error_code:null});
 
  f.sqlite.prepare('UPDATE runs SET created_at=? WHERE id=?')
   .run(Date.now()-11*60*1000,runId);
@@ -228,6 +228,6 @@ test('temporary Provider outage preserves start_unknown and the existing recover
  assert.deepEqual(f.counters,{create:0,get:2,write:1,
   contract:['bark.send_notification'],execute:0});
  const afterExpiry=f.sqlite.prepare('SELECT outcome,start_state,error_code FROM runs WHERE id=?').get(runId);
- assert.deepEqual(afterExpiry,{outcome:'indeterminate',start_state:'start_unknown',
+ assert.deepEqual({...afterExpiry},{outcome:'indeterminate',start_state:'start_unknown',
   error_code:'start_unconfirmed'});
 });
