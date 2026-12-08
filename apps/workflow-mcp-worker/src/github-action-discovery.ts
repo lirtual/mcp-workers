@@ -61,6 +61,22 @@ async function get(path: string, token: string, http: Http): Promise<unknown> {
   const response = await http(new Request(api + path, { headers: headers(token), redirect: 'manual' }));
   return readJson(response);
 }
+/** Check only the pinned workflow's live GitHub registration; do not rescan
+ * the repository catalog on every dispatch. An old Published Plan must not
+ * dispatch an Action after its owning workflow has been removed or disabled.
+ */
+export async function isActiveGitHubActionSource(
+  action: Pick<GitHubActionSource,'repository'|'workflowId'|'workflowPath'>,
+  token: string,
+  http: Http = fetch,
+): Promise<boolean> {
+  try {
+    const workflow = await get('/repos/' + action.repository + '/actions/workflows/' + action.workflowId, token, http);
+    return required(workflow,'id') === action.workflowId &&
+      required(workflow,'path') === action.workflowPath &&
+      required(workflow,'state') === 'active';
+  } catch { return false; }
+}
 async function readWorkflow(
   prefix: string, path: string, id: number, commitSha: string, grant: RepositoryGrant, http: Http,
 ): Promise<GitHubActionSource | undefined> {

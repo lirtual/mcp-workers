@@ -1164,6 +1164,8 @@ test('GitHub Task foreach routes each child through physical Attempt; first fail
  const old=globalThis.fetch;
  globalThis.fetch=(async(input:RequestInfo|URL,init?:RequestInit)=>{
   const req=new Request(input,init),url=new URL(req.url);
+  if(url.pathname.endsWith('/actions/workflows/456'))
+   return Response.json({id:456,path:identity.workflowPath,state:'active'});
   if(url.pathname.endsWith('/git/ref/tags/task-v1'))
    return Response.json({ref:tag,object:{type:'commit',sha:identity.commitSha}});
   if(req.method==='POST'){calls++;return Response.json({workflow_run_id:42});}
@@ -1484,6 +1486,8 @@ test('emit → Task → emit: physical Task failure halts item pipeline and next
  const savedFetch=globalThis.fetch;
  globalThis.fetch=(async(input:RequestInfo|URL,init?:RequestInit)=>{
   const req=new Request(input,init),u=new URL(req.url);
+  if(u.pathname.endsWith('/actions/workflows/456'))
+   return Response.json({id:456,path:identity.workflowPath,state:'active'});
   if(u.pathname.endsWith('/git/ref/tags/task-v1'))
    return Response.json({ref:'refs/tags/task-v1',object:{type:'commit',sha:identity.commitSha}});
   if(req.method==='POST'){posts++;return Response.json({workflow_run_id:42});}
@@ -1582,6 +1586,8 @@ test('mixed MCP reads and two staged Tasks deliver signed OIDC receipts in stric
    }
    return readonlyWorker.fetch(req);
   }
+  if(path.endsWith('/actions/workflows/456'))
+   return Response.json({id:456,path:identity.workflowPath,state:'active'});
   if(path.endsWith('/git/ref/tags/task-v1'))
    return Response.json({ref:tag,object:{type:'commit',sha:identity.commitSha}});
   if(req.method==='POST'){

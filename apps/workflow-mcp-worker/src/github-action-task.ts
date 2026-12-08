@@ -11,6 +11,7 @@ import {inspectGitHubActionRun} from './github-action-run-inspection.ts';
 import {isDynamicMainAction} from './github-action-main.ts';
 import {hasRetiredGitHubFileAction} from './github-file-retirement.ts';
 import {readWorkflowGitHubExecutor,isCurrentWorkflowGitHubAction} from './workflow-github-executor.ts';
+import {isActiveGitHubActionSource} from './github-action-discovery.ts';
 
 type Outcome={status:'succeeded'|'failed'|'indeterminate';error_code?:string;output?:unknown};
 type Http=(request:Request)=>Promise<Response>;
@@ -56,6 +57,9 @@ export async function runPublishedGitHubActionTask(
  const dispatched=await step.do('github-action-dispatch-'+stepPlan.id,{
   retries:{limit:0,delay:'1 second'},timeout:'45 seconds',
  },async()=>{
+  if(!isDynamicMainAction(identity,raw.ref as string,plan.name)&&
+     !await isActiveGitHubActionSource(identity,token,http))
+   return {status:'source_missing' as const};
   const attemptId=crypto.randomUUID(),dispatchId=crypto.randomUUID();
   const ack=await registerAndDispatchGitHubAction(db,{
    runId,stepId:stepPlan.id,attemptId,dispatchId,
@@ -63,6 +67,8 @@ export async function runPublishedGitHubActionTask(
   },http);
   return {attemptId,...ack};
  });
+ if(dispatched.status==='source_missing')
+  return {status:'failed',error_code:'github_action_source_not_available'};
  if(dispatched.status==='rejected')return {status:'failed',error_code:'github_action_dispatch_rejected'};
  if(dispatched.status!=='confirmed')return {status:'indeterminate',error_code:'github_action_dispatch_unknown'};
  const attemptId=dispatched.attemptId;

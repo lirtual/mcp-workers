@@ -63,6 +63,7 @@ test('Task source-to-result: D1 reservation, dispatch ACK, signed OIDC claim and
  let claimed=false;
  const http=async(req:Request):Promise<Response>=>{
   const url=new URL(req.url);
+  if(url.pathname.endsWith('/actions/workflows/456'))return Response.json({id:456,path:action.workflowPath,state:'active'});
   if(url.pathname.endsWith('/git/ref/tags/task-v1'))
    return Response.json({ref,object:{type:'commit',sha}});
   if(req.method==='POST'){
@@ -102,12 +103,31 @@ test('Task source-to-result: D1 reservation, dispatch ACK, signed OIDC claim and
   assert.equal(fixture.db.prepare('SELECT outcome FROM runs').get()?.outcome,'running');
  }finally{fixture.db.close();}
 });
+test('removed or inactive pinned Workflow rejects an old Plan before reserving or dispatching',async()=>{
+ const f=setup();
+ const requests:string[]=[];
+ const http=async(req:Request):Promise<Response>=>{
+  const path=new URL(req.url).pathname;
+  requests.push(req.method+' '+path);
+  if(path.endsWith('/actions/workflows/456'))
+   return Response.json({message:'Not Found'},{status:404});
+  throw Error('unexpected request '+req.method+' '+path);
+ };
+ try{
+  assert.deepEqual(await runPublishedGitHubActionTask(f.env,plan,plan.steps[0],runId,f.step,http),
+   {status:'failed',error_code:'github_action_source_not_available'});
+  assert.deepEqual(requests,['GET /repos/lirtual/github-actions/actions/workflows/456']);
+  assert.equal(f.post(),0);
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM step_attempts').get()?.n,0);
+ }finally{f.db.close();}
+});
 test('native Task sleep and resumed-check errors preserve one external dispatch',async t=>{
  for(const stage of ['sleep','check'] as const){
   await t.test(stage,async()=>{
    const f=setup();
    let checks=0,sleeps=0;
    const http=async(req:Request):Promise<Response>=>{
+    if(new URL(req.url).pathname.endsWith('/actions/workflows/456'))return Response.json({id:456,path:action.workflowPath,state:'active'});
     if(req.url.includes('/git/ref/'))return Response.json({ref,object:{type:'commit',sha}});
     if(req.method==='POST'){f.recordPost();return Response.json({workflow_run_id:42});}
     checks++;
@@ -220,6 +240,7 @@ test('cancelled parent stops a dispatched Task without polling GitHub or rewriti
  },sleep:async()=>{throw Error('unexpected extra poll sleep');}} as unknown as WorkflowStep;
  const http=async(req:Request):Promise<Response>=>{
   const path=new URL(req.url).pathname;
+  if(path.endsWith('/actions/workflows/456'))return Response.json({id:456,path:action.workflowPath,state:'active'});
   if(path.endsWith('/git/ref/tags/task-v1'))
    return Response.json({ref,object:{type:'commit',sha}});
   if(req.method==='POST'){f.recordPost();return Response.json({workflow_run_id:42});}
@@ -246,6 +267,7 @@ test('cancelled parent without physical proof remains unknown after an interrupt
  },sleep:async()=>{sleeps++;throw stop;}} as unknown as WorkflowStep;
  const http=async(req:Request):Promise<Response>=>{
   const path=new URL(req.url).pathname;
+  if(path.endsWith('/actions/workflows/456'))return Response.json({id:456,path:action.workflowPath,state:'active'});
   if(path.endsWith('/git/ref/tags/task-v1'))
    return Response.json({ref,object:{type:'commit',sha}});
   if(req.method==='POST'){f.recordPost();return Response.json({workflow_run_id:42});}
@@ -265,6 +287,7 @@ test('GitHub job failing before OIDC claim reports failed without a false succes
  const fixture=setup();
  const http=async(req:Request):Promise<Response>=>{
   const path=new URL(req.url).pathname;
+  if(path.endsWith('/actions/workflows/456'))return Response.json({id:456,path:action.workflowPath,state:'active'});
   if(path.endsWith('/git/ref/tags/task-v1'))
    return Response.json({ref,object:{type:'commit',sha}});
   if(req.method==='POST'){fixture.recordPost();return Response.json({workflow_run_id:42});}
@@ -343,6 +366,7 @@ test('dynamic Task OIDC Claim and signed result bind to exact bounded child ID',
  let claimed=false;
  const http=async(req:Request):Promise<Response>=>{
   const path=new URL(req.url).pathname;
+  if(path.endsWith('/actions/workflows/456'))return Response.json({id:456,path:action.workflowPath,state:'active'});
   if(path.endsWith('/git/ref/tags/task-v1'))return Response.json({ref,object:{type:'commit',sha}});
   if(req.method==='POST'){f.recordPost();return Response.json({workflow_run_id:42});}
   const stored=f.db.prepare('SELECT attempt_id,step_id FROM step_attempts').get() as {
