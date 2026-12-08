@@ -178,7 +178,7 @@ const addedProbe=addedActions.actions.find(action=>action.action_id==='github.co
 assert.ok(addedProbe,'A newly declared URL Action must be discovered without Consumer code changes');
 assert.deepEqual(addedProbe.input_schema.required,['url']);
 const invalidProbeFiles=new Map(filesWithProbe);
-const invalidProbeYaml=probeYaml.replace(/^      capability_id:.*\\n/m,'');
+const invalidProbeYaml=probeYaml.replace('capability_id: {type: string, required: true}','');
 assert.notEqual(invalidProbeYaml,probeYaml,'Invalid-public counterexample must mutate the fixture');
 invalidProbeFiles.set(probePath,invalidProbeYaml);
 assert.throws(()=>publicGitHubActionIds(invalidProbeFiles),
