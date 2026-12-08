@@ -98,8 +98,6 @@ jobs:
       - name: Validate current trusted main without deployment credentials
         env:
           DATABASE_CONNECTIONS: ${{ inputs.worker == 'database-mcp-worker' && vars.DATABASE_CONNECTIONS || '' }}
-          WORKER_SECRETS_FILE: ${{ runner.temp }}/mcp-worker-secrets.json
-          WORKER_VARIABLES_FILE: ${{ runner.temp }}/mcp-worker-variables.txt
           EXPECTED_RELEASE_SHA: ${{ inputs.expected_release_sha }}
         shell: bash
         run: |
@@ -274,6 +272,8 @@ jobs:
         id: publish
         shell: bash
         env:
+          WORKER_SECRETS_FILE: ${{ runner.temp }}/mcp-worker-secrets.json
+          WORKER_VARIABLES_FILE: ${{ runner.temp }}/mcp-worker-variables.txt
           DATABASE_CONNECTIONS: ${{ inputs.worker == 'database-mcp-worker' && vars.DATABASE_CONNECTIONS || '' }}
           EXPECTED_RELEASE_SHA: ${{ inputs.expected_release_sha }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
