@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync,readdirSync} from 'node:fs';
 import {registerHooks} from 'node:module';
-import {cronMatchesUtc,parseUtcCron} from '../src/cron.ts';
+import {cronMatchesUtc,parseUtcCron,cronScheduledAt} from '../src/cron.ts';
 import {admitScheduledCron} from '../src/scheduled.ts';
 import {WorkflowService, StateError, type Env} from '../src/store.ts';
 import {compilePlan,PlanError} from '../src/plan.ts';
@@ -119,6 +119,28 @@ test('scheduled admission is version-pinned, minute-idempotent, and uses the exi
   assert.equal(full.capacity_skipped,1);
   assert.equal(s.dispatches,8);
   assert.equal(s.db.prepare('SELECT count(*) AS n FROM runs').get()?.n,8);
+});
+
+test('recent Run receipts distinguish actual Cron admission from manual and historical keys',async t=>{
+  const s=setup(t);
+  const scheduledAt=Math.floor(Date.now()/60000)*60000;
+  const wf=await s.service.create(JSON.stringify(emission('Daily','* * * * *')));
+  await s.service.publish(wf.workflow_id,1);
+  await admitScheduledCron(s.env,scheduledAt);
+  const manual=await s.service.start(wf.workflow_id,{},'user-supplied-key');
+  const runs=(await s.service.get(wf.workflow_id,5)).recent_runs!;
+  assert.equal(runs.length,2);
+  assert.equal(runs.find(r=>r.run_id===manual.run_id)?.cron_scheduled_at,null);
+  assert.equal(runs.find(r=>r.run_id!==manual.run_id)?.cron_scheduled_at,scheduledAt);
+  assert.equal(JSON.stringify(runs).includes('user-supplied-key'),false);
+  assert.equal(JSON.stringify(runs).includes('admission_key'),false);
+  const plain=await s.service.create(JSON.stringify(emission('Legacy')));
+  await s.service.publish(plain.workflow_id,1);
+  const old=await s.service.start(plain.workflow_id,{},'legacy-key');
+  s.db.prepare('UPDATE runs SET admission_key=? WHERE id=?').run('cron-'+(scheduledAt/60000).toString(36),old.run_id);
+  assert.equal((await s.service.get(plain.workflow_id,5)).recent_runs?.[0].cron_scheduled_at,null);
+  for(const key of [null,'manual','cron-','cron-01','cron-A','cron-zzzzzzzzzzzzzzzzzzz','cron-'+((scheduledAt/60000)+1).toString(36)])
+    assert.equal(cronScheduledAt(key,scheduledAt),null);
 });
 
 test('published-only scanning visits beyond the first 100 workflow IDs',async t=>{

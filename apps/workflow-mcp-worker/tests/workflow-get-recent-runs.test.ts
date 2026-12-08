@@ -89,13 +89,13 @@ test('workflow_get returns only the bounded, deterministic, safe D1 Run snapshot
   const response=await service.get(workflow_id,2);
   const historyReads=reads.filter(query=>/FROM runs/i.test(query.sql));
   assert.equal(historyReads.length,1);
-  assert.match(historyReads[0].sql,/WHERE workflow_id=\? ORDER BY created_at DESC,id DESC LIMIT \?/);
+  assert.match(historyReads[0].sql,/WHERE r\.workflow_id=\? ORDER BY r\.created_at DESC,r\.id DESC LIMIT \?/);
   assert.deepEqual(historyReads[0].args,[workflow_id,2]);
   assert.deepEqual(response.recent_runs,[
     {run_id:newerTieB,published_version_id:version_id,created_at:20,updated_at:21,
-      start_state:'started',recorded_outcome:'succeeded',error_code:null},
+      start_state:'started',recorded_outcome:'succeeded',error_code:null,cron_scheduled_at:null},
     {run_id:newerTieA,published_version_id:version_id,created_at:20,updated_at:21,
-      start_state:'started',recorded_outcome:'succeeded',error_code:'timeout'},
+      start_state:'started',recorded_outcome:'succeeded',error_code:'timeout',cron_scheduled_at:null},
   ]);
   assert.equal(JSON.stringify(response).includes('sensitive'),false);
   assert.equal((await service.get(workflow_id,1)).recent_runs!.length,1);
