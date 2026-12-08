@@ -1,17 +1,17 @@
 import {PRODUCTION_PORTAL_ENDPOINT,scopedPublicMcpFetch} from './mcp-public-fetch.ts';
 import {Client,StreamableHTTPClientTransport} from '@modelcontextprotocol/client';
 import {toolSchemaDigest} from './plan.ts';
-import {REVIEWED_APPEND_TOOL,REVIEWED_WRITE_TOOLS,reviewedWriteTool} from './mcp-write-contract.ts';
+import {REVIEWED_APPEND_TOOL,REVIEWED_DISPATCH_TOOL,REVIEWED_WRITE_TOOLS,reviewedWriteTool} from './mcp-write-contract.ts';
 import type {Env} from './store.ts';
 
 type PortalConfig=Pick<Env,'WORKFLOW_MCP_PORTAL_ENDPOINT'|'WORKFLOW_MCP_PORTAL_CLIENT_ID'|'WORKFLOW_MCP_PORTAL_CLIENT_SECRET'>;
 type PortalTool={
  name:string;inputSchema:unknown;outputSchema?:unknown;
- annotations?:{readOnlyHint?:boolean;destructiveHint?:boolean};
+ annotations?:{readOnlyHint?:boolean;destructiveHint?:boolean;idempotentHint?:boolean};
 };
 type PortalToolContract={
  tool:string;endpoint:string;scope:'read'|'write';input_schema:unknown;
- output_schema?:unknown;schema_digest:string;arguments:{limit:number}|{content:string}|{note_id:string;content:string};
+ output_schema?:unknown;schema_digest:string;arguments:{limit:number}|{content:string}|{note_id:string;content:string}|{repo:string;workflow:string;ref:string;inputs:Record<string,string>};
  availability:'discovered_not_executed';
 };
 type PortalDiscovery={availability:'verified_contract'|'unavailable'|'not_authorized';
@@ -67,7 +67,9 @@ export async function reviewedPortalWriteTools(tools:PortalTool[]):Promise<Porta
         input_schema:tool.inputSchema,
         ...(tool.outputSchema?{output_schema:tool.outputSchema}:{}),
         schema_digest:await toolSchemaDigest(tool.inputSchema,tool.outputSchema),
-        arguments:name===REVIEWED_APPEND_TOOL?
+        arguments:name===REVIEWED_DISPATCH_TOOL?
+          {repo:'owner/repo',workflow:'example.yml',ref:'main',inputs:{}}:
+          name===REVIEWED_APPEND_TOOL?
           {note_id:'0000000000000000',content:'Owner-reviewed append content'}:
           {content:'Owner-reviewed note content'},
         availability:'discovered_not_executed'});

@@ -4,7 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import {compilePlan,toolSchemaDigest} from '../src/plan.ts';
 import {reviewedPortalWriteTools} from '../src/portal-discovery.ts';
-import {reviewedWriteArguments,reviewedWriteTool} from '../src/mcp-write-contract.ts';
+import {REVIEWED_DISPATCH_TOOL,reviewedWriteArguments,reviewedWriteTool} from '../src/mcp-write-contract.ts';
 import {WorkflowService} from '../src/store.ts';
 import type {Env} from '../src/store.ts';
 
@@ -199,5 +199,89 @@ test('append requires its own exact immutable write grant and fresh Connection g
     await service.portalConnectionEnable();
     const next=await publish();
     assert.notEqual(next.published_version_id,version.published_version_id);
+  }finally{sqlite.close();}
+});
+
+
+// Current production Portal-synced GitHub Actions workflow_dispatch schema.
+const dispatchSchema={type:'object',properties:{
+  repo:{type:'string',minLength:3,maxLength:150},
+  workflow:{type:'string',minLength:1,maxLength:128},
+  ref:{type:'string',minLength:1,maxLength:200},
+  inputs:{type:'object',propertyNames:{type:'string'},additionalProperties:{type:'string'}},
+},required:['repo','workflow','ref'],
+'$schema':'https://json-schema.org/draft/2020-12/schema',additionalProperties:false};
+const dispatchTool={name:REVIEWED_DISPATCH_TOOL,inputSchema:dispatchSchema,
+  annotations:{readOnlyHint:false,idempotentHint:false,openWorldHint:true}};
+const dispatchArgs={repo:'ray-workspace/scrape_relay',workflow:'439099141',ref:'main',
+  inputs:{mode:'offline'}};
+const dispatchDefinition=(args:unknown=dispatchArgs)=>({version:1,name:'Reviewed dispatch',
+  triggers:[{type:'cron',schedule:'15 23 * * *'}],steps:[
+    {id:'dispatch',uses:'mcp.call',with:{endpoint,tool:REVIEWED_DISPATCH_TOOL,
+      scope:'write',input_schema:dispatchSchema,arguments:args}}]});
+
+test('reviewed GitHub dispatch admits exact Portal schema and literal bounded target and inputs',async()=>{
+  assert.equal(REVIEWED_DISPATCH_TOOL,'github-actions_workflow_dispatch');
+  assert.equal(reviewedWriteTool(dispatchTool),true);
+  assert.equal(reviewedWriteArguments(dispatchArgs,REVIEWED_DISPATCH_TOOL),true);
+  assert.equal(reviewedWriteArguments({...dispatchArgs,inputs:{mode:'better_stack_daily'}},REVIEWED_DISPATCH_TOOL),true);
+  const {inputs,...withoutInputs}=dispatchArgs;
+  assert.equal(reviewedWriteArguments(withoutInputs,REVIEWED_DISPATCH_TOOL),true);
+  for(const bad of [
+    {...dispatchArgs,repo:{ref:'inputs.repo'}},{...dispatchArgs,repo:'owner/../repo'},
+    {...dispatchArgs,workflow:'../daily-report.yml'},{...dispatchArgs,ref:'../main'},
+    {...dispatchArgs,inputs:{mode:{ref:'inputs.mode'}}},{...dispatchArgs,inputs:{ref:'inputs.dynamic'}},
+    {...dispatchArgs,inputs:{not:'literal'}},{...dispatchArgs,inputs:{mode:123}},
+    {...dispatchArgs,inputs:{mode:'x'.repeat(1001)}},{...dispatchArgs,inputs:Array(26).fill('x')},
+    {...dispatchArgs,inputs:Object.fromEntries(Array.from({length:26},(_,i)=>['key'+i,'x']))},
+    {...dispatchArgs,other:true},
+  ]){
+    assert.equal(reviewedWriteArguments(bad,REVIEWED_DISPATCH_TOOL),false);
+    await assert.rejects(()=>compilePlan(dispatchDefinition(bad)),/unreviewed_write_operation/);
+  }
+  for(const bad of [
+    {...dispatchTool,name:'github_actions_workflow_dispatch'},
+    {...dispatchTool,name:'github-actions_repository_dispatch'},
+    {...dispatchTool,annotations:{readOnlyHint:true,idempotentHint:false}},
+    {...dispatchTool,annotations:{readOnlyHint:false,idempotentHint:true}},
+    {...dispatchTool,annotations:{...dispatchTool.annotations,destructiveHint:true}},
+    {...dispatchTool,inputSchema:{...dispatchSchema,required:['repo','workflow']}},
+    {...dispatchTool,inputSchema:{...dispatchSchema,additionalProperties:true}},
+    {...dispatchTool,inputSchema:{...dispatchSchema,properties:{...dispatchSchema.properties,
+      inputs:{type:'object',additionalProperties:{type:'number'}}}}},
+  ])assert.equal(reviewedWriteTool(bad),false);
+  const discovered=await reviewedPortalWriteTools([upstream,dispatchTool]);
+  assert.deepEqual(discovered.map(x=>x.tool),['ima_create_note',REVIEWED_DISPATCH_TOOL]);
+  assert.deepEqual(discovered[1].arguments,{repo:'owner/repo',workflow:'example.yml',ref:'main',inputs:{}});
+  assert.equal(discovered[1].schema_digest,await toolSchemaDigest(dispatchSchema));
+  assert.deepEqual(await reviewedPortalWriteTools([dispatchTool,dispatchTool]),[]);
+  const {plan}=await compilePlan(dispatchDefinition());
+  assert.equal(plan.triggers?.[0].type,'cron');
+  assert.deepEqual(plan.steps[0].with.arguments,dispatchArgs);
+  await assert.rejects(()=>compilePlan({...dispatchDefinition(),steps:[
+    dispatchDefinition().steps[0],{...dispatchDefinition().steps[0],id:'again'}]}),/excessive_mcp_write_steps/);
+});
+
+test('scheduled dispatch still requires its exact write grant and owner risk acceptance',async()=>{
+  const {sqlite,service}=fixture();
+  try{
+    const draft=await service.create(JSON.stringify(dispatchDefinition()));
+    const ownGrant={endpoint,tool:REVIEWED_DISPATCH_TOOL,scope:'write' as const,
+      schema_digest:await toolSchemaDigest(dispatchSchema)};
+    const validate=await service.validateDefinition(JSON.stringify(dispatchDefinition()));
+    assert.equal(validate.valid,true);
+    assert.deepEqual((validate as {required_approvals?:unknown}).required_approvals,[ownGrant]);
+    const publish=(grants=[ownGrant],risk=true,allow=true)=>service.publish(
+      draft.workflow_id,1,grants,risk,false,[],[],[],false,[],false,allow);
+    await assert.rejects(()=>publish([{...ownGrant,tool:'ima_create_note'}]),/external_approval_required/);
+    await assert.rejects(()=>publish([ownGrant],false),/target_risk_acknowledgment_required/);
+    await assert.rejects(()=>publish([ownGrant],true,false),/mcp_write_approval_required/);
+    const version=await publish();
+    const saved=JSON.parse(String((sqlite.prepare('SELECT plan FROM workflow_versions WHERE id=?')
+      .get(version.published_version_id) as {plan:string}).plan));
+    assert.deepEqual(saved.steps[0].with.arguments,dispatchArgs);
+    assert.deepEqual(saved.mcp_approvals,[ownGrant]);
+    assert.equal(saved.mcp_write_execution_approved,true);
+    assert.equal(saved.mcp_connection_generation,0);
   }finally{sqlite.close();}
 });
