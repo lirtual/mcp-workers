@@ -1,5 +1,4 @@
 import type {Plan} from './plan.ts';
-import {isEnvsharePlan} from './envshare-transient.ts';
 import {isDropPlan} from './drop-file-contract.ts';
 import {selectedFilePlan} from './selected-file-plan.ts';
 import {cloudflareSelectedFilePlan} from './cloudflare-selected-file.ts';
@@ -61,21 +60,6 @@ export function publishedRunInterface(plan:Plan,published_version_id:string){
        extensions:['.html','.zip'],max_bytes:10*1024*1024},
      idempotency_key:'required',
      terms:'one_time_cloudflare_terms_and_privacy_acceptance_before_first_deployment',
-     unknown_result:'never_retry'};
- }
- if(isEnvsharePlan(plan)&&!plan.triggers?.length&&
-    plan.cloudflare_execution_approved===true){
-   return {...base,kind:'envshare_manual',
-     inputs:{
-       text:{type:'string',required:true,min_utf8_bytes:1,max_utf8_bytes:16384},
-       ttl_seconds:{type:'integer',required:false,default:86400,
-         minimum:60,maximum:604800},
-       max_reads:{type:'integer',required:false,default:1,minimum:1,maximum:10},
-     },
-     idempotency_key:'required',
-     result:{delivery_key:'one_time_from_initial_workflow_run_only',
-       share_url:'workflow_result_with_delivery_key_after_success',
-       recovery:'not_recoverable_from_D1'},
      unknown_result:'never_retry'};
  }
  const sessions=plan.steps.filter(s=>s.uses==='github.run'&&

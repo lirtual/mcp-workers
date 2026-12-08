@@ -25,7 +25,7 @@ test('every historical Weixin contract and compatibility alias is retired at com
 });
 
 test('non-Weixin reviewed Bark and utility catalog remains compilable',async()=>{
- for(const provider of ['bark','dub','envshare'] as const){
+ for(const provider of ['bark'] as const){
   const manifest=await cloudflareActionManifest(provider);
   assert.equal(hasRetiredWeixinAction({steps:[]}),false);
   assert.equal(isRetiredWeixinAction({uses:'action.run',with:{

@@ -1,6 +1,5 @@
 import {resolvePersistedGitHubAction,observeGitHubTaskTerminalFact} from '../apps/workflow-mcp-worker/src/github-action-attempt-inspection.ts';
 import {selectWorkflowSchemaRelease} from './workflow-release-schema-selection.mjs';
-import {isAuxiliaryBarkPair} from '../apps/workflow-mcp-worker/src/plan.ts';
 import {connectionInventory} from '../apps/database-mcp-worker/src/catalog.ts';
 import references from '../apps/database-mcp-worker/connection-references.json' with {type:'json'};
 function databaseSecretNames(raw) {
@@ -18,6 +17,28 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { remoteControlClerkIdentity, gatewayOriginFromConfig } from "./worker-release-variables.mjs";
 import { verifyWorkflowGitHubExecutor,parseVerifiedExecutorIdentity } from "./workflow-github-executor.mjs";
+
+// Audit-only recognition of immutable Runs created before Dub/EnvShare retirement.
+// This predicate proves persisted historical receipt lineage; it is never used
+// by Plan validation, admission, discovery, or execution.
+function isHistoricalDubEnvshareBarkPair(steps) {
+  if(!Array.isArray(steps)||steps.length!==2)return false;
+  const [business,notify]=steps;
+  if(business?.uses!=='action.run'||business.with?.executor!=='cloudflare'||
+     !['dub','envshare'].includes(String(business.with.provider))||
+     business.with.action!==(business.with.provider==='dub'?'dub.shorten_url':'envshare.share_text')||
+     (business.needs?.length??0)>0||business.if!==undefined||business.approval!==undefined||
+     notify?.uses!=='action.run'||notify.with?.executor!=='cloudflare'||
+     notify.with.provider!=='bark'||notify.with.action!=='bark.send_notification'||
+     notify.needs?.length!==1||notify.needs[0]!==business.id||
+     notify.if!==undefined||notify.approval!==undefined||notify.needs_policy!==undefined)return false;
+  const input=notify.with.input;
+  if(!input||typeof input!=='object'||Array.isArray(input)||
+     Object.keys(input).length!==1||!Object.hasOwn(input,'notification'))return false;
+  const note=input.notification;
+  return note!==null&&typeof note==='object'&&!Array.isArray(note)&&
+    Object.keys(note).length===1&&note.body==='Completed';
+}
 
 const WORKERS = new Set(["mcp-gateway-worker", "raindrop-mcp-worker", "ima-mcp-worker", "database-mcp-worker", "ssh-mcp-worker", "remote-control-mcp-worker", "github-actions-mcp-worker", "workflow-mcp-worker"]);
 export const REQUIRED_SECRETS = {
@@ -599,7 +620,7 @@ export function verifyWorkflowTerminalEvidence(run,native,evidence) {
           receipt(actualId)?.status==='succeeded'&&
           (download?attempt.state==='succeeded':evidence.sessions.some(s=>s.step_id===actualId&&s.state==='terminated'));
       }
-      if(isAuxiliaryBarkPair(plan.steps)&&plan.steps[1].id===step.id){
+      if(isHistoricalDubEnvshareBarkPair(plan.steps)&&plan.steps[1].id===step.id){
         const source=plan.steps[0];
         return receipt(source.id)?.status==='succeeded'&&evidence.invocations.some(i=>
           i.step_id===source.id&&i.invocation_id===invocation.source_attempt_id&&
