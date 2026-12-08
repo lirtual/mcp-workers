@@ -239,8 +239,9 @@ if(process.env.GITHUB_STEP_SUMMARY){
   '\n### Actions Provider/Consumer contract cross-check\n\n'+
   '- Provider SHA: '+providerSha+'\n'+
   '- Consumer SHA: '+consumerSha+'\n'+
-  '- Real GitHub Workflow YAML files parsed: '+workflowFiles.size+'\n'+
+  '- Real GitHub Workflow YAML files scanned: '+workflowFiles.size+'\n'+
   '- GitHub Actions compiled: '+(validatedGithubActions.join(', ')||'none')+'\n'+
   '- Cloudflare Actions discovered: '+(actualIds.join(', ')||'none')+'\n'+
-  '- Generic URL/no-output compile, add/remove, contract drift rejection and compatible Provider version update: passed\n');
+  '- Cloudflare Actions compiled: '+cloudflareActionsCompiled.join(', ')+'\n'+
+  '- Generic URL/no-output discovery, add/remove, invalid-public rejection, contract drift rejection and compatible Provider update: passed\n');
 }
