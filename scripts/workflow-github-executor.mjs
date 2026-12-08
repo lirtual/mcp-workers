@@ -33,27 +33,38 @@ function positiveId(value) {
   return Number.isSafeInteger(value) && value > 0;
 }
 
-async function request(path, token, http, endpoint) {
+async function request(path, token, http, endpoint, options={}) {
   let response;
   try {
-    response = await http(new Request(API + path, {
-      redirect: 'manual',
-      headers: {
+    const method = options.method ?? 'GET';
+    const headers = {
         accept: 'application/vnd.github+json',
         authorization: 'Bearer ' + token,
         'x-github-api-version': '2026-03-10',
         'user-agent': 'workflow-mcp-executor-release',
-      },
-    }));
+      };
+    const init = {method,redirect:'manual',headers};
+    if (options.body !== undefined) {
+      headers['content-type'] = 'application/json';
+      init.body = JSON.stringify(options.body);
+    }
+    response = await http(new Request(API + path, init));
   } catch {
     // Keep diagnostics useful without exposing request headers, tokens or
     // transport exception details from the protected release environment.
     throw Error('GitHub executor request failed: endpoint=' + endpoint +
       '; category=network_error');
   }
-  if (response.status !== 200)
+  if (response.status === 404 && options.allowNotFound === true) return null;
+  if (response.status !== 200) {
+    const category = response.status === 401 || response.status === 403
+      ? 'permission_denied'
+      : response.status === 408 || response.status === 425 ||
+        response.status === 429 || response.status >= 500
+        ? 'temporarily_unavailable' : 'http_status';
     throw Error('GitHub executor request failed: endpoint=' + endpoint +
-      '; category=http_status; status=' + response.status);
+      '; category=' + category + '; status=' + response.status);
+  }
   let body;
   try {
     const text = await response.text();
@@ -66,6 +77,77 @@ async function request(path, token, http, endpoint) {
   if (!body || typeof body !== 'object' || Array.isArray(body))
     throw Error('GitHub executor ' + endpoint + ' response invalid');
   return body;
+}
+
+/**
+ * Verify Actions:write without invoking a business Task. The existing
+ * verify-action workflow rejects malformed server-owned attempt IDs before it
+ * requests OIDC or contacts the Workflow Worker. The expected failed Run is
+ * read back to prove both dispatch and run-status access.
+ */
+export async function verifyWorkflowGitHubDispatchPermission(repository, token,
+  http=fetch, pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))) {
+  const name=validateExecutorRepository(repository);
+  const workflow=await request('/repos/'+name+'/actions/workflows/verify-action.yml',
+    token,http,'permission_probe_workflow');
+  if(!positiveId(workflow.id)||workflow.path!=='.github/workflows/verify-action.yml'||
+     workflow.state!=='active')
+    throw Error('GitHub executor safe permission probe workflow unavailable');
+  const content=await request('/repos/'+name+
+    '/contents/.github/workflows/verify-action.yml',token,http,
+    'permission_probe_workflow_contents');
+  if(content.type!=='file'||content.path!=='.github/workflows/verify-action.yml'||
+     content.encoding!=='base64'||typeof content.content!=='string')
+    throw Error('GitHub executor safe permission probe source invalid');
+  let source;
+  try { source=Buffer.from(content.content,'base64').toString('utf8'); }
+  catch { throw Error('GitHub executor safe permission probe source invalid'); }
+  const jobsOffset=source.indexOf('\njobs:\n');
+  const jobsSource=jobsOffset<0?'':source.slice(jobsOffset+6);
+  const jobIds=[...jobsSource.matchAll(/^  ([A-Za-z0-9_-]+):\s*$/gm)].map(match=>match[1]);
+  const claimStep=source.indexOf('      - name: Claim approved physical Run before any task work');
+  const capabilityGuard=source.indexOf('os.environ.get("CAPABILITY_ID") != "github.action"');
+  const reject=source.indexOf('sys.exit("Action claim configuration or server-owned identity invalid")');
+  const oidc=source.indexOf('ACTIONS_ID_TOKEN_REQUEST_URL');
+  if(!source.includes('workflow_dispatch:')||jobIds.length!==1||jobIds[0]!=='verify'||
+     claimStep<0||capabilityGuard<claimStep||reject<0||oidc<0||
+     capabilityGuard>reject||reject>oidc)
+    throw Error('GitHub executor safe permission probe no longer rejects before OIDC');
+  const result=await request('/repos/'+name+
+    '/actions/workflows/verify-action.yml/dispatches',token,http,
+    'workflow_dispatch_permission_probe',{method:'POST',body:{ref:'main',inputs:{
+      attempt_id:'00000000-0000-4000-8000-000000000001',
+      dispatch_id:'00000000-0000-4000-8000-000000000002',
+      capability_id:'permission-probe-invalid',outcome:'success',hold_seconds:'0'},
+      return_run_details:true}});
+  if(!positiveId(result.workflow_run_id))
+    throw Error('GitHub executor permission probe Run identity invalid');
+  let run;
+  for(let attempt=0;attempt<20;attempt++){
+    run=await request('/repos/'+name+'/actions/runs/'+result.workflow_run_id,
+      token,http,'workflow_run_status',{allowNotFound:true});
+    if(!run) {
+      if(attempt<19)await pause(1000);
+      continue;
+    }
+    if(run.id!==result.workflow_run_id||
+       !['queued','in_progress','completed','requested','waiting','pending'].includes(run.status))
+      throw Error('GitHub executor permission probe Run status invalid');
+    if(run.status==='completed')break;
+    if(attempt<19)await pause(1000);
+  }
+  if(run?.status!=='completed'||run.conclusion!=='failure')
+    throw Error('GitHub executor permission probe did not reject invalid Attempt');
+  const jobs=await request('/repos/'+name+'/actions/runs/'+result.workflow_run_id+
+    '/jobs?per_page=10',token,http,'workflow_run_jobs');
+  const job=Array.isArray(jobs.jobs)&&jobs.jobs.length===1?jobs.jobs[0]:undefined;
+  if(!job||job.status!=='completed'||job.conclusion!=='failure'||
+     !Array.isArray(job.steps)||job.steps[0]?.name!==
+       'Claim approved physical Run before any task work'||job.steps[0]?.conclusion!=='failure'||
+     job.steps.slice(1).some(step=>step.conclusion==='success'||step.conclusion==='failure'))
+    throw Error('GitHub executor permission probe exceeded the pre-claim rejection boundary');
+  return Object.freeze({workflowRunId:result.workflow_run_id,
+    result:'dispatch_and_status_permissions_verified',businessAttempt:'not_claimed'});
 }
 
 /** A GitHub API redirect, renamed repository, inactive CI, or private repo
@@ -82,6 +164,25 @@ export async function verifyWorkflowGitHubExecutor(repository, token, http=fetch
   if (!positiveId(ci.id) || ci.path !== '.github/workflows/ci.yml' ||
       ci.state !== 'active')
     throw Error('GitHub executor CI workflow identity mismatch');
+  const content = await request('/repos/' + name +
+    '/contents/.github/workflows/ci.yml', token, http, 'ci_workflow_contents');
+  if (content.type !== 'file' || content.path !== '.github/workflows/ci.yml')
+    throw Error('GitHub executor CI workflow contents mismatch');
+  const listed = await request('/repos/' + name +
+    '/actions/runs?per_page=1', token, http, 'workflow_run_list');
+  if (!Number.isSafeInteger(listed.total_count) || listed.total_count < 0 ||
+      !Array.isArray(listed.workflow_runs))
+    throw Error('GitHub executor workflow run list response invalid');
+  if (listed.total_count > 0) {
+    const first = listed.workflow_runs[0];
+    if (!first || !positiveId(first.id))
+      throw Error('GitHub executor workflow run identity invalid');
+    const run = await request('/repos/' + name + '/actions/runs/' + first.id,
+      token, http, 'workflow_run_status');
+    if (run.id !== first.id || !['queued','in_progress','completed',
+      'requested','waiting','pending'].includes(run.status))
+      throw Error('GitHub executor workflow run status invalid');
+  }
   return Object.freeze({repository: name, repositoryId: meta.id, ciWorkflowId: ci.id});
 }
 
@@ -91,4 +192,17 @@ if (process.argv[1]?.endsWith('/workflow-github-executor.mjs') &&
     process.argv[2]==='validate-source') {
   try { validateExecutorRepository(process.argv[3]); }
   catch { console.error('Repository-level Workflow executor source invalid'); process.exitCode=1; }
+}
+if (process.argv[1]?.endsWith('/workflow-github-executor.mjs') &&
+    process.argv[2]==='permission-probe') {
+  const repository=process.env.WORKFLOW_GITHUB_ACTION_REPOSITORY;
+  const token=process.env.WORKFLOW_GITHUB_DISPATCH_TOKEN;
+  verifyWorkflowGitHubExecutor(repository,token)
+    .then(identity=>verifyWorkflowGitHubDispatchPermission(repository,token)
+      .then(result=>({repositoryId:identity.repositoryId,ciWorkflowId:identity.ciWorkflowId,...result})))
+    .then(result=>console.log(JSON.stringify(result)))
+    .catch(error=>{
+      console.error(error.message);
+      process.exitCode=1;
+    });
 }

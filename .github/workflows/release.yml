@@ -58,6 +58,37 @@ jobs:
     with:
       worker: ${{ inputs.worker }}
 
+  verify-executor-permissions:
+    name: Verify Workflow GitHub permissions (no Worker deployment)
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+          github.actor == 'lirtual' && inputs.worker == 'workflow-mcp-worker' &&
+          inputs.operation == 'sync' && inputs.deploy_to_production == false }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - name: Verify the exact main baseline
+        env:
+          EXPECTED_RELEASE_SHA: ${{ inputs.expected_release_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" == "$(git rev-parse HEAD)" ]]
+          [[ "$GITHUB_SHA" == "$(git ls-remote origin refs/heads/main | cut -f1)" ]]
+          [[ "$EXPECTED_RELEASE_SHA" =~ ^[a-f0-9]{40}$ && "$GITHUB_SHA" == "$EXPECTED_RELEASE_SHA" ]]
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - name: Probe configured PAT dispatch and status permissions without business execution
+        env:
+          WORKFLOW_GITHUB_ACTION_REPOSITORY: ${{ vars.WORKFLOW_GITHUB_ACTION_REPOSITORY }}
+          WORKFLOW_GITHUB_DISPATCH_TOKEN: ${{ secrets.WORKFLOW_GITHUB_DISPATCH_TOKEN }}
+        run: node scripts/workflow-github-executor.mjs permission-probe
+
   deploy:
     name: Manual selected Worker release
     needs: checks
@@ -89,8 +120,6 @@ jobs:
       SELECTED_WORKER: ${{ inputs.worker }}
       RELEASE_STATE_FILE: /tmp/worker-release-state.json
       RELEASE_OPERATION: ${{ inputs.operation }}
-      WORKER_SECRETS_FILE: ${{ runner.temp }}/mcp-worker-secrets.json
-      WORKER_VARIABLES_FILE: ${{ runner.temp }}/mcp-worker-variables.txt
       CONFIRM_RETIRE_DROP_KEYS: ${{ inputs.confirm_retire_drop_keys }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -274,6 +303,8 @@ jobs:
         id: publish
         shell: bash
         env:
+          WORKER_SECRETS_FILE: ${{ runner.temp }}/mcp-worker-secrets.json
+          WORKER_VARIABLES_FILE: ${{ runner.temp }}/mcp-worker-variables.txt
           DATABASE_CONNECTIONS: ${{ inputs.worker == 'database-mcp-worker' && vars.DATABASE_CONNECTIONS || '' }}
           EXPECTED_RELEASE_SHA: ${{ inputs.expected_release_sha }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
