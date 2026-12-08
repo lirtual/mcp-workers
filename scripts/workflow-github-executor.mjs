@@ -195,10 +195,13 @@ if (process.argv[1]?.endsWith('/workflow-github-executor.mjs') &&
 }
 if (process.argv[1]?.endsWith('/workflow-github-executor.mjs') &&
     process.argv[2]==='permission-probe') {
-  verifyWorkflowGitHubDispatchPermission(process.env.WORKFLOW_GITHUB_ACTION_REPOSITORY,
-    process.env.WORKFLOW_GITHUB_DISPATCH_TOKEN).then(result=>{
-      console.log(JSON.stringify(result));
-    }).catch(error=>{
+  const repository=process.env.WORKFLOW_GITHUB_ACTION_REPOSITORY;
+  const token=process.env.WORKFLOW_GITHUB_DISPATCH_TOKEN;
+  verifyWorkflowGitHubExecutor(repository,token)
+    .then(identity=>verifyWorkflowGitHubDispatchPermission(repository,token)
+      .then(result=>({repositoryId:identity.repositoryId,ciWorkflowId:identity.ciWorkflowId,...result})))
+    .then(result=>console.log(JSON.stringify(result)))
+    .catch(error=>{
       console.error(error.message);
       process.exitCode=1;
     });
