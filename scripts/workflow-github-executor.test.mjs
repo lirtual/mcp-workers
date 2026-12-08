@@ -9,12 +9,19 @@ function httpMock(options={}) {
   const seen=[];
   const http=async(request)=>{
     seen.push(request);
-    const isCi=request.url.endsWith('/actions/workflows/ci.yml');
-    if(isCi&&options.ciNetworkError)throw Error('private transport detail');
-    if(!isCi&&options.metaNetworkError)throw Error('private transport detail');
-    const data=isCi?(options.ci??ci):(options.meta??meta);
-    const status=isCi?(options.ciStatus??options.status??200):
-      (options.metaStatus??options.status??200);
+    const url=new URL(request.url);
+    const path=url.pathname;
+    let key='meta', data=meta;
+    if(path.endsWith('/actions/workflows/ci.yml')) {key='ci';data=options.ci??ci;}
+    else if(path.endsWith('/contents/.github/workflows/ci.yml')) {
+      key='contents';data=options.contents??{type:'file',path:'.github/workflows/ci.yml',sha:'a'.repeat(40)};
+    } else if(path.endsWith('/actions/runs')) {
+      key='runs';data=options.runs??{total_count:1,workflow_runs:[{id:777,status:'completed',conclusion:'success'}]};
+    } else if(path.endsWith('/actions/runs/777')) {
+      key='run';data=options.run??{id:777,status:'completed',conclusion:'success'};
+    }
+    if(options[key+'NetworkError'])throw Error('private transport detail');
+    const status=options[key+'Status']??options.status??200;
     return new Response(JSON.stringify(data),{status});
   };
   return {http,seen};
@@ -25,7 +32,9 @@ test('one arbitrary authorized owner/repo resolves immutable name, ID and active
   const resolved=await verifyWorkflowGitHubExecutor(valid,'token',http);
   assert.deepEqual({...resolved},{repository:valid,repositoryId:meta.id,ciWorkflowId:ci.id});
   assert.deepEqual(seen.map(x=>new URL(x.url).pathname),[
-    '/repos/'+valid,'/repos/'+valid+'/actions/workflows/ci.yml']);
+    '/repos/'+valid,'/repos/'+valid+'/actions/workflows/ci.yml',
+    '/repos/'+valid+'/contents/.github/workflows/ci.yml',
+    '/repos/'+valid+'/actions/runs','/repos/'+valid+'/actions/runs/777']);
   assert.ok(seen.every(x=>x.redirect==='manual'&&x.headers.get('authorization')==='Bearer token'));
 });
 
@@ -46,6 +55,10 @@ test('repository renames, transfers, wrong defaults, and inactive or wrong CI fa
     {ci:{...ci,path:'.github/workflows/other.yml'}},
     {ci:{...ci,id:0}},
     {ci:{...ci,state:'disabled_manually'}},
+    {contents:{type:'dir',path:'.github/workflows/ci.yml'}},
+    {runs:{total_count:1,workflow_runs:[{id:0,status:'completed'}]}},
+    {run:{id:778,status:'completed'}},
+    {run:{id:777,status:'mystery'}},
   ]) {
     const {http}=httpMock(change);
     await assert.rejects(verifyWorkflowGitHubExecutor(valid,'token',http),
@@ -74,6 +87,15 @@ test('missing token, redirects, denial, network errors, and invalid API bodies f
       assert.doesNotMatch(error.message,/sensitive-token|private transport detail|different-owner/);
       return true;
     });
+  const {http:contentsDenied}=httpMock({contentsStatus:403});
+  await assert.rejects(verifyWorkflowGitHubExecutor(valid,'sensitive-token',contentsDenied),
+    /endpoint=ci_workflow_contents; category=permission_denied; status=403/);
+  const {http:runsDenied}=httpMock({runsStatus:403});
+  await assert.rejects(verifyWorkflowGitHubExecutor(valid,'sensitive-token',runsDenied),
+    /endpoint=workflow_run_list; category=permission_denied; status=403/);
+  const {http:rateLimited}=httpMock({runsStatus:429});
+  await assert.rejects(verifyWorkflowGitHubExecutor(valid,'sensitive-token',rateLimited),
+    /endpoint=workflow_run_list; category=temporarily_unavailable; status=429/);
   const {http:ciNetwork}=httpMock({ciNetworkError:true});
   await assert.rejects(verifyWorkflowGitHubExecutor(valid,'sensitive-token',ciNetwork),
     error=>{
