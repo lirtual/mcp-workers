@@ -163,6 +163,7 @@ jobs:
       else body={id:44112233,status:'completed',conclusion:'failure'};
     } else if(url.pathname.endsWith('/actions/runs/44112233/jobs'))
       body={jobs:[{id:5566,status:'completed',conclusion:'failure',steps:[
+        {name:'Set up job',status:'completed',conclusion:'success'},
         {name:'Claim approved physical Run before any task work',status:'completed',conclusion:'failure'},
         {name:'Hold bounded Task after signed Claim',status:'completed',conclusion:laterConclusion},
         {name:'Execute bounded verification Task',status:'completed',conclusion:'skipped'},
