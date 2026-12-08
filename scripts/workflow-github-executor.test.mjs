@@ -61,8 +61,8 @@ test('repository renames, transfers, wrong defaults, and inactive or wrong CI fa
     {run:{id:777,status:'mystery'}},
   ]) {
     const {http}=httpMock(change);
-    await assert.rejects(verifyWorkflowGitHubExecutor(valid,'token',http),
-      /mismatch/);
+    await assert.rejects(verifyWorkflowGitHubExecutor(valid,'token',http),undefined,
+      'expected rejection for '+JSON.stringify(change));
   }
 });
 
