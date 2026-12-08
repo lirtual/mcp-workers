@@ -420,6 +420,23 @@ test("Workflow release stages GitHub credentials, while config sync copies activ
  changedSourceMap.modules[1].content_base64=Buffer.from(
    '{"version":3,"sources":["other.ts"],"names":[],"mappings":"AAAA"}').toString('base64');
  assert.throws(()=>verifyWorkflowCandidate(previous,changedSourceMap,candidateId,sha),/candidate/);
+ const nonemptyFileSourceMap=structuredClone(candidate);
+ nonemptyFileSourceMap.modules[1].content_base64=Buffer.from(JSON.stringify({
+   ...JSON.parse(Buffer.from(modules[1].content_base64,'base64').toString('utf8')),
+   file:'unexpected.js',
+ })).toString('base64');
+ assert.throws(()=>verifyWorkflowCandidate(previous,nonemptyFileSourceMap,candidateId,sha),/candidate/,
+   'non-empty Source Map file values remain covered by integrity verification');
+ const namedSourceMap=[{...modules[1],content_base64:Buffer.from(JSON.stringify({
+   ...JSON.parse(Buffer.from(modules[1].content_base64,'base64').toString('utf8')),
+   file:'original.js',
+ })).toString('base64')}];
+ const changedNamedSourceMap=[{...namedSourceMap[0],content_base64:Buffer.from(JSON.stringify({
+   ...JSON.parse(Buffer.from(namedSourceMap[0].content_base64,'base64').toString('utf8')),
+   file:'changed.js',
+ })).toString('base64')}];
+ assert.notEqual(workflowModulesDigest(namedSourceMap),workflowModulesDigest(changedNamedSourceMap),
+   'different non-empty Source Map file values produce different integrity digests');
  for(const mutate of [
    v=>v.bindings.find(b=>b.name==='WORKFLOW_MCP_PORTAL_CLIENT_ID').text='old-client',
    v=>v.bindings.splice(1,1),

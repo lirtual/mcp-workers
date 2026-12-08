@@ -1226,7 +1226,9 @@ export function workflowModulesDigest(modules){
       // readback. It does not participate in stack mapping; keep all mapping
       // and sourcesContent fields strict while ignoring that platform field.
       const mapping=canonical(parsed);
-      delete mapping.file;
+      // The Workers Version API adds only an empty `file` field on readback.
+      // Keep any non-empty Source Map filename in the integrity digest.
+      if(mapping.file==='')delete mapping.file;
       return {name:module.name,content_type:module.content_type,
         sha256:createHash('sha256').update(JSON.stringify(mapping)).digest('hex')};
     }
