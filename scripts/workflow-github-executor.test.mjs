@@ -59,11 +59,14 @@ test('missing token, redirects, denial, network errors, and invalid API bodies f
   for(const status of [301,302,401,403,404,429,500]) {
     const {http}=httpMock({metaStatus:status});
     await assert.rejects(verifyWorkflowGitHubExecutor(valid,'sensitive-token',http),
-      new RegExp('endpoint=repository_metadata; category=http_status; status='+status));
+      new RegExp('endpoint=repository_metadata; category='+
+        ([401,403].includes(status)?'permission_denied':
+         [408,425,429].includes(status)||status>=500?'temporarily_unavailable':'http_status')+
+        '; status='+status));
   }
   const {http:ciDenied}=httpMock({ciStatus:403});
   await assert.rejects(verifyWorkflowGitHubExecutor(valid,'sensitive-token',ciDenied),
-    /endpoint=ci_workflow_metadata; category=http_status; status=403/);
+    /endpoint=ci_workflow_metadata; category=permission_denied; status=403/);
   const {http:repositoryNetwork}=httpMock({metaNetworkError:true});
   await assert.rejects(verifyWorkflowGitHubExecutor(valid,'sensitive-token',repositoryNetwork),
     error=>{
