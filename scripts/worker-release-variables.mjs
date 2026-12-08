@@ -1,3 +1,4 @@
+import { CLERK_ISSUER, CLERK_PUBLISHABLE_KEY } from "../packages/portal-auth/src/clerk-public.ts";
 import {databaseCatalogStage} from './database-catalog-stage.mjs';
 import {parseVerifiedExecutorIdentity,validateExecutorRepository} from './workflow-github-executor.mjs';
 // Only explicitly supported GitHub Variables may override non-secret Worker vars.
@@ -62,18 +63,12 @@ export function gatewayOriginFromConfig(config) {
   return "https://" + host;
 }
 
-// RCA and Gateway share the already approved public Clerk identity source.
-export function remoteControlClerkIdentity(env) {
-  const key=env.CLERK_PILOT_PUBLISHABLE_KEY, owner=env.CLERK_PILOT_OWNER_USER_ID;
-  let validKey=false;
-  try {
-    validKey=typeof key==="string" && /^pk_live_[A-Za-z0-9+/=]+$/.test(key) &&
-      atob(key.slice("pk_live_".length))==="clerk.lirtual.dpdns.org$";
-  } catch {}
-  if(!validKey || typeof owner!=="string" || !/^user_[A-Za-z0-9]+$/.test(owner) ||
-      env.CLERK_PILOT_ISSUER!=="https://clerk.lirtual.dpdns.org")
-    throw Error("RCA shared Clerk public identity missing or invalid");
-  return {CLERK_PUBLISHABLE_KEY:key,CLERK_OWNER_USER_ID:owner};
+// Owner identity remains a Repository Variable, not part of public configuration.
+export function releaseClerkIdentity(env) {
+  const owner = env.CLERK_OWNER_USER_ID;
+  if (typeof owner !== "string" || !/^user_[A-Za-z0-9]+$/.test(owner))
+    throw Error("Shared Clerk Owner User ID missing or invalid");
+  return { CLERK_PUBLISHABLE_KEY, CLERK_OWNER_USER_ID: owner };
 }
 
 export function collectWorkerVars(worker, env, options = {}) {
@@ -81,21 +76,18 @@ export function collectWorkerVars(worker, env, options = {}) {
   if (!allowed) throw new Error("Unsupported Worker release target");
   const variables = [];
   if (worker === "mcp-gateway-worker") {
-    const values = [env.CLERK_PILOT_PUBLISHABLE_KEY, env.CLERK_PILOT_OWNER_USER_ID, env.CLERK_PILOT_ISSUER, env.MCP_GATEWAY_PORTAL_CLIENT_ID];
+    const { CLERK_OWNER_USER_ID } = releaseClerkIdentity(env);
+    const clientId = env.MCP_GATEWAY_PORTAL_CLIENT_ID;
     const origin = gatewayOriginFromConfig(options.config);
-    if (values.some(v => typeof v !== "string" || !v.trim() || v.trim() !== v || /[\r\n]/.test(v)) ||
-      !/^pk_live_[A-Za-z0-9_]+$/.test(values[0]) ||
-      !/^user_[A-Za-z0-9]+$/.test(values[1]) ||
-      values[2] !== "https://clerk.lirtual.dpdns.org") {
-      throw Error("Gateway Clerk identity, Access client ID or Custom Domain missing or invalid");
-    }
+    if (typeof clientId !== "string" || !clientId.trim() || clientId.trim() !== clientId || /[\r\n]/.test(clientId))
+      throw Error("Gateway Portal Access client ID missing or invalid");
     variables.push(
-      "CLERK_PUBLISHABLE_KEY:" + values[0],
-      "CLERK_OWNER_USER_ID:" + values[1],
-      "CLERK_ISSUER:" + values[2],
+      "CLERK_PUBLISHABLE_KEY:" + CLERK_PUBLISHABLE_KEY,
+      "CLERK_OWNER_USER_ID:" + CLERK_OWNER_USER_ID,
+      "CLERK_ISSUER:" + CLERK_ISSUER,
       "GATEWAY_ORIGIN:" + origin,
       "PORTAL_MCP_URL:https://mcp-portal.lirtual.dpdns.org/mcp",
-      "CF_ACCESS_CLIENT_ID:" + values[3],
+      "CF_ACCESS_CLIENT_ID:" + clientId,
     );
   }
   if (worker === "remote-control-mcp-worker" && env.RCA_PERMANENT_IDLE_DAYS != null && env.RCA_PERMANENT_IDLE_DAYS !== "") {
@@ -127,7 +119,7 @@ export function collectWorkerVars(worker, env, options = {}) {
   if (worker === "remote-control-mcp-worker") {
     const origin=remoteControlInstallOrigin(options.config);
     variables.push("REMOTE_CONTROL_INSTALL_ORIGIN:" + origin);
-    for(const [name,value] of Object.entries(remoteControlClerkIdentity(env))) variables.push(name+":"+value);
+    for(const [name,value] of Object.entries(releaseClerkIdentity(env))) variables.push(name+":"+value);
   }
   if (worker === 'database-mcp-worker') {
     // Validate with only reviewed named inputs; output retains unresolved Secret tokens.

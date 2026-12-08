@@ -127,9 +127,8 @@ test("Raindrop bootstrap excludes obsolete Clerk pilot Secret", () => {
   }), normal);
 
   const release = readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
-  assert.doesNotMatch(release, /CLERK_PILOT_RESOURCE:/);
-  for (const name of ["CLERK_SECRET_KEY", "CLERK_PILOT_PUBLISHABLE_KEY",
-    "CLERK_PILOT_OWNER_USER_ID", "CLERK_PILOT_ISSUER"]) {
+  assert.doesNotMatch(release, /CLERK_PILOT_[A-Z_]+:/);
+  for (const name of ["CLERK_SECRET_KEY", "CLERK_OWNER_USER_ID"]) {
     assert.match(release, new RegExp(name + ": .*inputs\\.worker == 'mcp-gateway-worker'"));
     assert.doesNotMatch(release, new RegExp(name + ": .*raindrop-mcp-worker"));
   }

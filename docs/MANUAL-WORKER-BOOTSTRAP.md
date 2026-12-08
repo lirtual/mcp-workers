@@ -26,10 +26,10 @@
 | `raindrop-mcp-worker` | `RAINDROP_ACCESS_TOKEN` | 无必填 |
 | `transcript-mcp-worker` | 无（共享 `MCP_ACCESS_TOKEN`） | 无 |
 | `ssh-mcp-worker` | `SSH_ENCRYPTION_KEY` | 无 |
-| `remote-control-mcp-worker` | 无额外 Secret | 复用 `CLERK_PILOT_PUBLISHABLE_KEY`、`CLERK_PILOT_OWNER_USER_ID`、`CLERK_PILOT_ISSUER`；可选 `RCA_PERMANENT_IDLE_DAYS` |
+| `remote-control-mcp-worker` | 无额外 Secret | 复用 `CLERK_OWNER_USER_ID`；可选 `RCA_PERMANENT_IDLE_DAYS` |
 | `github-actions-mcp-worker` | `ACTIONS_GITHUB_DISPATCH_TOKENS` | 无 |
 | `workflow-mcp-worker` | `WORKFLOW_MCP_PORTAL_CLIENT_SECRET`、`WORKFLOW_GITHUB_DISPATCH_TOKEN` | `WORKFLOW_MCP_PORTAL_CLIENT_ID`、`WORKFLOW_GITHUB_ACTION_REPOSITORY` |
-| `mcp-gateway-worker` | `CLERK_SECRET_KEY`、`MCP_GATEWAY_PORTAL_CLIENT_SECRET`（不使用共享 `MCP_ACCESS_TOKEN`） | `MCP_GATEWAY_PORTAL_CLIENT_ID`；Gateway 身份仍读取历史命名的 `CLERK_PILOT_*` GitHub Variables（不是 Raindrop 试点运行时绑定） |
+| `mcp-gateway-worker` | `CLERK_SECRET_KEY`、`MCP_GATEWAY_PORTAL_CLIENT_SECRET`（不使用共享 `MCP_ACCESS_TOKEN`） | `MCP_GATEWAY_PORTAL_CLIENT_ID`；与 RCA 共用 `CLERK_OWNER_USER_ID` |
 
 ## 二、配置维护边界
 
@@ -68,3 +68,5 @@ Production 原绑定和 GitHub 来源 Secret 仍存在并受保护，
 ### Spec #878 Gateway 受控手动发布
 
 `mcp-gateway-worker` 只能在 `main` 上由 Owner 手动使用 `Release Worker` 发布。仓库级 Secret `MCP_GATEWAY_PORTAL_CLIENT_SECRET` 在暂存时映射为运行时 `CF_ACCESS_CLIENT_SECRET`；Client ID 和现有 Clerk Resource 身份来自仓库级 Variables，运行时 `GATEWAY_ORIGIN` 从当前唯一 Wrangler Custom Domain（`mcp.lirtual.dpdns.org`） 派生。Gateway 与 Workflow 使用各自独立的 Service Token Client ID/Secret，Access 侧共用包含两枚 Token Include 规则的 `MCP Gateway Service Auth` 可复用 Policy；不复用机器凭据。发布代码不能代替对特定 Portal 上游、Access Policy 和 Clerk Resource 的逐项授权及 E2E 验收；生产变更仍须另行授权并按实际回读确认。
+
+Clerk 公共配置来源和旧版本恢复前置条件见 [运行时配置](./runtime-configuration.md)。

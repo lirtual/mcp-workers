@@ -1,8 +1,9 @@
 import { createRemoteJWKSet, customFetch, jwtVerify } from "jose";
+import { CLERK_ACCOUNT_PORTAL, CLERK_ISSUER } from "@mcp-workers/portal-auth/clerk-public";
 
 export const pairingOrigin = "https://rca.lirtual.dpdns.org";
 export const clerkOwnerOrigin = pairingOrigin;
-export const clerkIssuer = "https://clerk.lirtual.dpdns.org";
+export const clerkIssuer = CLERK_ISSUER;
 export const clerkBrowserSdk = clerkIssuer + "/npm/@clerk/clerk-js@6.46.3/dist/clerk.browser.js";
 // Clerk Protect/Device Intelligence sources, shared by the Owner pages using ClerkJS.
 // https://clerk.com/docs/guides/secure/best-practices/csp-headers
@@ -15,7 +16,7 @@ export const clerkWorkerSources = "'self' blob:";
 
 /** Callers supply a fixed application route, not a browser-controlled return URL. */
 export function clerkOwnerSignInUrl(path: string): string {
-  return "https://accounts.lirtual.dpdns.org/sign-in?redirect_url=" + encodeURIComponent(clerkOwnerOrigin + path);
+  return CLERK_ACCOUNT_PORTAL + "/sign-in?redirect_url=" + encodeURIComponent(clerkOwnerOrigin + path);
 }
 const jwks = createRemoteJWKSet(new URL(clerkIssuer + "/.well-known/jwks.json"), {
   [customFetch]: (input, init) => fetch(input, {...init, redirect:"manual"}),

@@ -5,11 +5,10 @@ import { collectWorkerVars as originalCollectWorkerVars, remoteControlInstallOri
 
 const externalRepository = "alternate-owner/private-actions";
 const externalIdentity = {repository:externalRepository,repositoryId:8090,ciWorkflowId:9010};
-const rcaClerk={CLERK_PILOT_PUBLISHABLE_KEY:"pk_live_"+Buffer.from("clerk.lirtual.dpdns.org$").toString("base64"),
-  CLERK_PILOT_OWNER_USER_ID:"user_fixture",CLERK_PILOT_ISSUER:"https://clerk.lirtual.dpdns.org"};
+const rcaClerk={CLERK_OWNER_USER_ID:"user_fixture"};
 const rcaBase=["REMOTE_CONTROL_INSTALL_ORIGIN:https://rca.lirtual.dpdns.org",
-  "CLERK_PUBLISHABLE_KEY:"+rcaClerk.CLERK_PILOT_PUBLISHABLE_KEY,
-  "CLERK_OWNER_USER_ID:"+rcaClerk.CLERK_PILOT_OWNER_USER_ID];
+  "CLERK_PUBLISHABLE_KEY:pk_live_Y2xlcmsubGlydHVhbC5kcGRucy5vcmck",
+  "CLERK_OWNER_USER_ID:"+rcaClerk.CLERK_OWNER_USER_ID];
 function collectWorkerVars(worker, env={}, options={}) {
   if(worker==="remote-control-mcp-worker") return originalCollectWorkerVars(worker,{...rcaClerk,...env},options);
   if (worker !== "workflow-mcp-worker") return originalCollectWorkerVars(worker,env,options);
@@ -202,9 +201,7 @@ test("Raindrop release excludes legacy direct-Clerk pilot Variables", () => {
 
 test('Gateway release derives its origin and identity from existing configuration', () => {
   const env = {
-    CLERK_PILOT_ISSUER: 'https://clerk.lirtual.dpdns.org',
-    CLERK_PILOT_OWNER_USER_ID: 'user_AbCd1234',
-    CLERK_PILOT_PUBLISHABLE_KEY: 'pk_live_Y2xlcmsubGlydHVhbC5kcGRucy5vcmck',
+    CLERK_OWNER_USER_ID: 'user_AbCd1234',
     MCP_GATEWAY_PORTAL_CLIENT_ID: 'gateway-client-id',
   };
   const config = JSON.parse(readFileSync(new URL('../apps/mcp-gateway-worker/wrangler.jsonc', import.meta.url), 'utf8'));
@@ -234,12 +231,21 @@ test('Gateway release derives its origin and identity from existing configuratio
   }
   assert.throws(() => originalCollectWorkerVars('mcp-gateway-worker', { ...env, MCP_GATEWAY_PORTAL_CLIENT_ID: '' }, { config }), /Gateway/);
   assert.throws(() => originalCollectWorkerVars('mcp-gateway-worker', env, { config: {} }), /Gateway/);
+  const stalePilot = {
+    CLERK_PILOT_PUBLISHABLE_KEY: 'pk_live_stale',
+    CLERK_PILOT_ISSUER: 'https://other.example',
+    CLERK_PILOT_OWNER_USER_ID: 'user_stale',
+  };
+  assert.deepEqual(originalCollectWorkerVars('mcp-gateway-worker', { ...env, ...stalePilot }, { config }),
+    originalCollectWorkerVars('mcp-gateway-worker', env, { config }));
+  assert.throws(() => originalCollectWorkerVars('mcp-gateway-worker',
+    { ...stalePilot, MCP_GATEWAY_PORTAL_CLIENT_ID: env.MCP_GATEWAY_PORTAL_CLIENT_ID }, { config }), /Clerk Owner User ID/);
 });
 
 
 test("RCA release reuses only the existing Clerk public identity, never management secrets",()=>{
   assert.deepEqual(originalCollectWorkerVars("remote-control-mcp-worker",{...rcaClerk,CLERK_SECRET_KEY:"not-staged"},{config:remoteConfig}),rcaBase);
-  for(const env of [{},{...rcaClerk,CLERK_PILOT_ISSUER:"https://other.example"},{...rcaClerk,CLERK_PILOT_OWNER_USER_ID:"invalid"},{...rcaClerk,CLERK_PILOT_PUBLISHABLE_KEY:"pk_live_YWJj"}])
-    assert.throws(()=>originalCollectWorkerVars("remote-control-mcp-worker",env,{config:remoteConfig}),/Clerk public identity/);
+  for(const env of [{},{CLERK_OWNER_USER_ID:"invalid"},{CLERK_PILOT_OWNER_USER_ID:"user_legacy"}])
+    assert.throws(()=>originalCollectWorkerVars("remote-control-mcp-worker",env,{config:remoteConfig}),/Clerk Owner User ID/);
   assert.deepEqual(originalCollectWorkerVars("ssh-mcp-worker",rcaClerk),[]);
 });
