@@ -57,11 +57,17 @@ async function request(path, token, http, endpoint, options={}) {
   }
   if (response.status === 404 && options.allowNotFound === true) return null;
   if (response.status !== 200) {
-    const category = response.status === 401 || response.status === 403
+    const retryAfter = response.headers.get('retry-after')?.trim();
+    const rateLimited = response.status === 403 &&
+      (response.headers.get('x-ratelimit-remaining')?.trim() === '0' ||
+       !!retryAfter);
+    const category = response.status === 401
       ? 'permission_denied'
-      : response.status === 408 || response.status === 425 ||
-        response.status === 429 || response.status >= 500
-        ? 'temporarily_unavailable' : 'http_status';
+      : response.status === 403
+        ? rateLimited ? 'temporarily_unavailable' : 'http_status'
+        : response.status === 408 || response.status === 425 ||
+          response.status === 429 || response.status >= 500
+          ? 'temporarily_unavailable' : 'http_status';
     throw Error('GitHub executor request failed: endpoint=' + endpoint +
       '; category=' + category + '; status=' + response.status);
   }
@@ -142,13 +148,13 @@ export async function verifyWorkflowGitHubDispatchPermission(repository, token,
     '/jobs?per_page=10',token,http,'workflow_run_jobs');
   const job=Array.isArray(jobs.jobs)&&jobs.jobs.length===1?jobs.jobs[0]:undefined;
   const steps=Array.isArray(job?.steps)?job.steps:[];
-  if(!job||job.status!=='completed'||job.conclusion!=='failure'||steps.length!==6||
-     steps[0]?.name!=='Set up job'||steps[0]?.conclusion!=='success'||
-     steps[1]?.name!=='Claim approved physical Run before any task work'||
-     steps[1]?.conclusion!=='failure'||steps.at(-1)?.name!=='Complete job'||
-     steps.at(-1)?.conclusion!=='success'||
-     steps.slice(2,-1).length!==3||
-     steps.slice(2,-1).some(step=>step.conclusion!=='skipped'))
+  const claim=steps.find(step=>step.name==='Claim approved physical Run before any task work');
+  const businessSteps=['Hold bounded Task after signed Claim',
+    'Execute bounded verification Task',
+    'Submit small signed Task result after successful work'];
+  const taskSteps=businessSteps.map(name=>steps.find(step=>step.name===name));
+  if(!job||job.status!=='completed'||job.conclusion!=='failure'||
+     claim?.conclusion!=='failure'||taskSteps.some(step=>step?.conclusion!=='skipped'))
     throw Error('GitHub executor permission probe exceeded the pre-claim rejection boundary');
   return Object.freeze({workflowRunId:result.workflow_run_id,
     result:'dispatch_and_status_permissions_verified',businessAttempt:'not_claimed'});

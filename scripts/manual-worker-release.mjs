@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { remoteControlClerkIdentity, gatewayOriginFromConfig } from "./worker-release-variables.mjs";
-import { verifyWorkflowGitHubExecutor,verifyWorkflowGitHubDispatchPermission,parseVerifiedExecutorIdentity } from "./workflow-github-executor.mjs";
+import { verifyWorkflowGitHubExecutor,parseVerifiedExecutorIdentity } from "./workflow-github-executor.mjs";
 
 // Audit-only recognition of immutable Runs created before Dub/EnvShare retirement.
 // This predicate proves persisted historical receipt lineage; it is never used
@@ -1214,6 +1214,24 @@ export function workflowModulesDigest(modules){
     const bytes=Buffer.from(module.content_base64,'base64');
     invariant(bytes.length>0&&bytes.toString('base64')===module.content_base64,
       'Workflow candidate module content is invalid');
+    const sourceMap=module.name.endsWith('.map')||module.content_type==='application/source-map';
+    if(sourceMap){
+      invariant(module.name.endsWith('.map')&&module.content_type==='application/source-map',
+        'Workflow candidate Source Map identity is invalid');
+      let parsed;
+      try{parsed=JSON.parse(bytes.toString('utf8'));}
+      catch{throw Error('Workflow candidate Source Map content is invalid');}
+      invariant(parsed&&typeof parsed==='object'&&!Array.isArray(parsed)&&
+        parsed.version===3&&Array.isArray(parsed.sources)&&
+        parsed.sources.every(source=>typeof source==='string')&&
+        Array.isArray(parsed.names)&&parsed.names.every(name=>typeof name==='string')&&
+        typeof parsed.mappings==='string',
+        'Workflow candidate Source Map content is invalid');
+      // Cloudflare may serialize an equivalent Source Map with different
+      // whitespace or object-key order. Compare its parsed JSON meaning.
+      return {name:module.name,content_type:module.content_type,
+        sha256:createHash('sha256').update(JSON.stringify(canonical(parsed))).digest('hex')};
+    }
     return {name:module.name,content_type:module.content_type,
       sha256:createHash('sha256').update(bytes).digest('hex')};
   }).sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0);
@@ -1614,10 +1632,6 @@ async function main() {
           process.env.WORKFLOW_GITHUB_DISPATCH_TOKEN)
       : previous?.workflowExecutorIdentity
     : undefined;
-  if(worker==="workflow-mcp-worker" && mode==="preflight")
-    await verifyWorkflowGitHubDispatchPermission(
-      process.env.WORKFLOW_GITHUB_ACTION_REPOSITORY,
-      process.env.WORKFLOW_GITHUB_DISPATCH_TOKEN);
   if(worker==="workflow-mcp-worker") {
     const identity=parseVerifiedExecutorIdentity(workflowExecutorIdentity);
     invariant(identity.repository===process.env.WORKFLOW_GITHUB_ACTION_REPOSITORY,

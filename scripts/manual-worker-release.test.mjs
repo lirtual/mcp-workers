@@ -370,7 +370,9 @@ test("Workflow release stages GitHub credentials, while config sync copies activ
    publish.indexOf('candidate-activate workflow-mcp-worker'));
  const activeId='2b22ecb6-d67a-4ff2-83c6-828d92017ccf';
  const candidateId='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',sha='a'.repeat(40);
- const modules=[{name:'index.js',content_type:'application/javascript+module',content_base64:'YQ=='}];
+ const modules=[{name:'index.js',content_type:'application/javascript+module',content_base64:'YQ=='},
+  {name:'index.js.map',content_type:'application/source-map',content_base64:Buffer.from(
+    '{"version":3,"sources":["index.ts"],"names":[],"mappings":"AAAA"}').toString('base64')}];
  const secrets={MCP_ACCESS_TOKEN:'new-portal',WORKFLOW_MCP_PORTAL_CLIENT_SECRET:'new-client',
    WORKFLOW_GITHUB_DISPATCH_TOKEN:'new-verified-credential'};
  const variables={WORKFLOW_MCP_PORTAL_CLIENT_ID:'client-id',
@@ -401,6 +403,16 @@ test("Workflow release stages GitHub credentials, while config sync copies activ
  const previous={desiredWorkflowConfigDigest:reviewedWorkflowConfigDigest(body),
    desiredWorkflowModuleDigest:workflowModulesDigest(modules)};
  assert.equal(verifyWorkflowCandidate(previous,candidate,candidateId,sha),true);
+ const serializedSourceMap=Buffer.from(JSON.stringify({mappings:'AAAA',names:[],
+   sources:['index.ts'],version:3},null,2)).toString('base64');
+ const equivalentCandidate=structuredClone(candidate);
+ equivalentCandidate.modules[1].content_base64=serializedSourceMap;
+ assert.equal(verifyWorkflowCandidate(previous,equivalentCandidate,candidateId,sha),true,
+   'Cloudflare JSON serialization differences preserve Source Map meaning');
+ const changedSourceMap=structuredClone(candidate);
+ changedSourceMap.modules[1].content_base64=Buffer.from(
+   '{"version":3,"sources":["other.ts"],"names":[],"mappings":"AAAA"}').toString('base64');
+ assert.throws(()=>verifyWorkflowCandidate(previous,changedSourceMap,candidateId,sha),/candidate/);
  for(const mutate of [
    v=>v.bindings.find(b=>b.name==='WORKFLOW_MCP_PORTAL_CLIENT_ID').text='old-client',
    v=>v.bindings.splice(1,1),
@@ -409,6 +421,7 @@ test("Workflow release stages GitHub credentials, while config sync copies activ
    v=>v.modules[0].content_base64='Yg==',
    v=>v.modules[0].content_type='application/source-map',
    v=>v.modules[0].name='renamed.js',
+   v=>v.modules[1].content_type='application/javascript+module',
    v=>v.modules.push(structuredClone(v.modules[0])),
    v=>v.annotations['workers/tag']='wrong',v=>v.id='wrong',
  ]){
