@@ -9,6 +9,6 @@ Independent application contexts:
 - [Remote Control MCP](docs/remote-control/CONTEXT.md): signed per-device relay, local files/Shell and Agent-owned sessions; native Agent source lives in `apps/remote-control-mcp-worker/agent`.
 - [SSH MCP](apps/ssh-mcp-worker/CONTEXT.md): scoped remote command execution.
 - [Workflow MCP](apps/workflow-mcp-worker/README.md): orchestration, published grants and durable admission.
-- [Cloudflare Actions](https://github.com/lirtual/cloudflare-actions/tree/main/apps/actions-worker): reviewed private Action Provider.
+- [Actions Provider](https://github.com/lirtual/github-actions/tree/main/apps/actions-worker): reviewed private Action Provider source; the deployed Worker and manifest source identity remain `cloudflare-actions` / `lirtual/cloudflare-actions`.
 
 Contexts own their own credentials and release lifecycle. Shared Portal authentication does not authorize business effects.

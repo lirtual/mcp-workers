@@ -7,7 +7,8 @@
     "test": "node --experimental-strip-types --test tests/*.test.ts",
     "typecheck": "tsc --noEmit",
     "check": "pnpm run typecheck && pnpm test && pnpm run deploy:dry-run",
-    "deploy:dry-run": "wrangler deploy --dry-run --outdir .build/workflow"
+    "deploy:dry-run": "wrangler deploy --dry-run --outdir .build/workflow",
+    "test:provider-catalog": "node --experimental-strip-types tests/spec184-provider-catalog.mjs"
   },
   "dependencies": {
     "@mcp-workers/portal-auth": "workspace:*",

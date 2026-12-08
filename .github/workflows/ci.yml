@@ -154,6 +154,22 @@ jobs:
         if: needs.scope.outputs.apps != '' || needs.scope.outputs.remote_control_changed == 'true'
         run: pnpm install --frozen-lockfile --ignore-scripts
 
+      - name: Checkout current Actions Provider source
+        if: contains(needs.scope.outputs.apps, 'workflow-mcp-worker')
+        uses: actions/checkout@v4
+        with:
+          repository: lirtual/github-actions
+          ref: main
+          path: actions-provider
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Validate actual Actions Provider contracts through Workflow Consumer
+        if: contains(needs.scope.outputs.apps, 'workflow-mcp-worker')
+        env:
+          ACTIONS_PROVIDER_ROOT: ${{ github.workspace }}/actions-provider
+        run: pnpm --filter workflow-mcp-worker run test:provider-catalog
+
       - name: Verify Linux x64 Agent build tools and contracts on PR
         if: github.event_name == 'pull_request' && needs.scope.outputs.rust_core_changed == 'true'
         run: |
