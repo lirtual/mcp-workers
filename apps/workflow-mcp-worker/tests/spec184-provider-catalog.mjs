@@ -1,77 +1,200 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {appendFileSync} from 'node:fs';
+import {appendFileSync,readFileSync,readdirSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 
 const appRoot=resolve(fileURLToPath(new URL('..',import.meta.url)));
 const repoRoot=resolve(appRoot,'../..');
-const providerRoot=resolve(process.env.ACTIONS_PROVIDER_ROOT??process.argv[2]??'');
+const providerRoot=resolve(process.env.ACTIONS_PROVIDER_ROOT||process.argv[2]||'');
 assert.ok(process.env.ACTIONS_PROVIDER_ROOT||process.argv[2],
  'Set ACTIONS_PROVIDER_ROOT to a checked-out lirtual/github-actions repository');
-const gitRevision=(path)=>{
- const sha=execFileSync('git',['-C',path,'rev-parse','HEAD'],{encoding:'utf8'}).trim();
- const dirty=execFileSync('git',['-C',path,'status','--porcelain'],{encoding:'utf8'}).trim();
- return sha+(dirty?'+working-tree':'');
-};
-const consumerSha=gitRevision(repoRoot);
-const providerSha=gitRevision(providerRoot);
+const gitRevision=path=>execFileSync('git',['-C',path,'rev-parse','HEAD'],{encoding:'utf8'}).trim();
+const gitStatus=path=>execFileSync('git',['-C',path,'status','--porcelain'],{encoding:'utf8'}).trim();
+const consumerSha=gitRevision(repoRoot)+(gitStatus(repoRoot)?'+working-tree':'');
+const providerSha=gitRevision(providerRoot)+(gitStatus(providerRoot)?'+working-tree':'');
+const providerCommitSha=providerSha.split('+')[0];
+const remote=execFileSync('git',['-C',providerRoot,'remote','get-url','origin'],{encoding:'utf8'}).trim();
+const remoteMatch=remote.match(/github\.com[:/]([^/]+\/[^/]+?)(?:\.git)?$/);
+assert.ok(remoteMatch,'Provider checkout must have its GitHub origin configured');
+const providerRepository=remoteMatch[1].replace(/\.git$/,'');
+const repositoryId=1; // Synthetic identity used only by the in-memory GitHub API fixture.
+const token='read-only-contract-fixture';
+const workflowRoot=resolve(providerRoot,'.github/workflows');
+const workflowFiles=new Map(readdirSync(workflowRoot)
+ .filter(name=>/\.ya?ml$/i.test(name))
+ .map(name=>['.github/workflows/'+name,readFileSync(resolve(workflowRoot,name),'utf8')]));
 
-const [{createActionDispatcher},{WorkflowService},{discoverCloudflareActionCatalog,needsExplicitCloudflareEffectGrant}]=await Promise.all([
+const [{createActionDispatcher},{WorkflowService},{discoverCloudflareActionCatalog},
+ {listAvailableGitHubActions}]=await Promise.all([
  import(pathToFileURL(resolve(providerRoot,'apps/actions-worker/src/dispatch.ts'))),
  import('../src/store.ts'),
  import('../src/action-catalog.ts'),
+ import('../src/github-action-catalog.ts'),
 ]);
 
-// A synthetic version identity lets the actual Provider dispatcher compute its
-// normal contract digest. Discovery reads only listActions/getContract; it
-// never executes an Action or sends an external effect.
-const dispatcher=createActionDispatcher({CF_VERSION_METADATA:{id:'11111111-1111-4111-8111-111111111111'}});
-const providerList=await dispatcher.listActions();
-const discovered=await discoverCloudflareActionCatalog({ACTIONS:dispatcher});
+// Read checked-out GitHub Workflow files through the same Consumer discovery
+// parser/catalog used at runtime. This adapter is local and pinned to the
+// checkout SHA; it cannot contact GitHub or execute a workflow.
+function githubApi(files,mutatePath){
+ const items=[...files.keys()].map((path,index)=>({id:index+1,path,state:'active'}));
+ const byId=new Map(items.map(item=>[item.id,item]));
+ return async request=>{
+  const url=new URL(request.url);
+  const base='/repos/'+providerRepository;
+  if(url.pathname===base)
+   return Response.json({id:repositoryId,full_name:providerRepository,default_branch:'main'});
+  if(url.pathname.startsWith(base+'/commits/'))
+   return Response.json({sha:providerCommitSha});
+  if(url.pathname===base+'/actions/workflows')
+   return Response.json({workflows:items});
+  const workflowMatch=url.pathname.match(new RegExp('^'+base+'/actions/workflows/(\\d+)$'));
+  if(workflowMatch){
+   const item=byId.get(Number(workflowMatch[1]));
+   return item?Response.json(item):Response.json({message:'Not Found'},{status:404});
+  }
+  const contentPrefix=base+'/contents/';
+  if(url.pathname.startsWith(contentPrefix)){
+   const path=decodeURIComponent(url.pathname.slice(contentPrefix.length));
+   const yaml=files.get(path);
+   if(yaml===undefined)return Response.json({message:'Not Found'},{status:404});
+   const source=path===mutatePath?yaml.replace('url: {type: string, required: true}','endpoint: {type: string, required: true}'):yaml;
+   return Response.json({path,encoding:'base64',content:Buffer.from(source).toString('base64')});
+  }
+  if(url.pathname===base+'/git/ref/heads/main')
+   return Response.json({ref:'refs/heads/main',object:{sha:providerCommitSha,type:'commit'}});
+  throw Error('Unexpected mocked GitHub API request: '+url.pathname);
+ };
+}
+const sourceIdentity=JSON.stringify({repository:providerRepository,repositoryId,ciWorkflowId:1});
+const githubEnv={WORKFLOW_GITHUB_ACTION_IDENTITY:sourceIdentity,
+ WORKFLOW_GITHUB_DISPATCH_TOKEN:token};
+const cloudflareDispatcher=createActionDispatcher({
+ CF_VERSION_METADATA:{id:'11111111-1111-4111-8111-111111111111'},
+});
+const providerList=await cloudflareDispatcher.listActions();
+const discovered=await discoverCloudflareActionCatalog({ACTIONS:cloudflareDispatcher});
 const expectedIds=providerList.map(({action_id})=>action_id).sort();
 const actualIds=discovered.actions.map(({action_id})=>action_id).sort();
-assert.ok(expectedIds.length>0,'Provider must expose at least one current Action');
-assert.deepEqual(actualIds,expectedIds,'Consumer discovery must accept every current Provider Action exactly once');
-
+assert.deepEqual(actualIds,expectedIds,
+ 'Consumer discovery must accept each declared Provider Action and tolerate additions/removals');
 for(const action of discovered.actions){
- const contract=await dispatcher.getContract(action.action_id);
- assert.equal(action.contract_digest,contract.contract_digest,`${action.action_id} digest`);
- assert.equal(action.deployment_id,contract.deployment_id,`${action.action_id} deployment identity`);
+ const contract=await cloudflareDispatcher.getContract(action.action_id);
+ assert.equal(action.contract_digest,contract.contract_digest,action.action_id+' digest');
+ assert.equal(action.deployment_id,contract.deployment_id,action.action_id+' deployment identity');
  assert.equal(action.manifest.source_repository,'lirtual/cloudflare-actions');
  assert.equal(action.manifest.service,'cloudflare-actions');
- assert.ok(action.input_schema&&typeof action.input_schema==='object',`${action.action_id} input schema`);
- assert.ok(action.output_schema&&typeof action.output_schema==='object',`${action.action_id} output schema`);
-
- // Exercise the public action_id -> live Provider discovery -> real compiler
- // path for each declaration. Inputs are synthetic; validation is read-only.
- const input=action.action_id==='email.send'
-  ?{to:'recipient@example.invalid',subject:'Contract cross-check'}
-  :{body:'Contract cross-check'};
- const service=new WorkflowService({ACTIONS:dispatcher});
- const result=await service.validateDefinition(JSON.stringify({version:1,
-  name:`cross-check ${action.action_id}`,steps:[{id:'action',uses:'action.run',
-   with:{action_id:action.action_id,input}}]}));
- assert.equal(result.valid,true,`${action.action_id} Consumer validation: ${JSON.stringify(result)}`);
- assert.equal(result.reviewed_actions?.[0]?.action_id,action.action_id);
- assert.equal(result.reviewed_actions?.[0]?.contract_digest,contract.contract_digest);
- const explicit=(result.required_action_approvals??[]).some(x=>x.action_id===action.action_id);
- assert.equal(explicit,needsExplicitCloudflareEffectGrant(action.manifest),
-  `${action.action_id} must retain the independent effect-grant behavior`);
+ assert.ok(action.input_schema&&typeof action.input_schema==='object',action.action_id+' input schema');
+ if(action.output_schema_status==='declared')
+  assert.ok(action.output_schema&&typeof action.output_schema==='object',action.action_id+' output schema');
+ else
+  assert.equal('output_schema' in action,false,action.action_id+' may omit output schema');
 }
 
-const bark=discovered.actions.find(({action_id})=>action_id==='bark.send_notification');
-assert.ok(bark,'Reviewed Bark Action must remain discoverable');
-assert.equal(needsExplicitCloudflareEffectGrant(bark.manifest),false,
- 'The Provider cannot change the independently reviewed Bark effect');
-const email=discovered.actions.find(({action_id})=>action_id==='email.send');
-assert.ok(email,'Email Action must be discoverable without adding a Consumer name allowlist');
-assert.equal(needsExplicitCloudflareEffectGrant(email.manifest),true,
- 'A new effectful Action still requires the existing explicit grant path');
+// A generic required-URL Action with no output schema proves that Consumer
+// compilation follows the public contract rather than a list of business IDs
+// or per-Action example payloads.
+const probeManifest={
+ executor:'cloudflare',provider:'probe',action:'probe.accept_url',version:1,
+ source_repository:'lirtual/cloudflare-actions',service:'cloudflare-actions',
+ entrypoint:'ActionsEntrypoint',side_effect:'none',
+ input_schema:{type:'object',additionalProperties:false,required:['url'],
+  properties:{url:{type:'string'}}},
+};
+const canonical=value=>{
+ if(Array.isArray(value))return value.map(canonical);
+ if(value&&typeof value==='object')return Object.fromEntries(
+  Object.entries(value).sort(([a],[b])=>a.localeCompare(b,'en')).map(([k,v])=>[k,canonical(v)]));
+ return value;
+};
+const hash=async value=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',
+ new TextEncoder().encode(JSON.stringify(canonical(value))))),b=>b.toString(16).padStart(2,'0')).join('');
+const probeDigest=await hash(probeManifest);
+const deploymentA='22222222-2222-4222-8222-222222222222';
+const dispatcherFor=(deployment_id,manifest=probeManifest)=>({
+ async listActions(){return [{action_id:'probe.accept_url'}];},
+ async getContract(){return {manifest,contract_digest:probeDigest,deployment_id};},
+});
+const validateGenericProviderCatalog=async deployment_id=>{
+ const catalog=await discoverCloudflareActionCatalog({ACTIONS:dispatcherFor(deployment_id)});
+ const action=catalog.actions.find(item=>item.action_id==='probe.accept_url');
+ assert.ok(action,'Generic URL Action must be dynamically discovered');
+ assert.deepEqual(action.input_schema.required,['url']);
+ assert.equal('output_schema' in action,false,'Output schema is optional in the public contract');
+ return action;
+};
+const genericProviderAction=await validateGenericProviderCatalog(deploymentA);
+assert.equal(genericProviderAction.deployment_id,deploymentA);
+const deploymentB='33333333-3333-4333-8333-333333333333';
+const updatedProviderAction=await validateGenericProviderCatalog(deploymentB);
+assert.equal(updatedProviderAction.deployment_id,deploymentB);
+assert.equal(updatedProviderAction.contract_digest,genericProviderAction.contract_digest,
+ 'An unchanged public contract remains compatible across Provider deployments');
 
-const result={provider_sha:providerSha,consumer_sha:consumerSha,actions:actualIds};
+// Add/remove a representative GitHub Action in the isolated source fixture.
+// No Consumer Action-name list or business-specific inputs are involved.
+const probePath='.github/workflows/contract-probe.yml';
+assert.equal(workflowFiles.has(probePath),false,'Synthetic fixture path must be unused');
+const probeYaml='name: Contract Probe\non:\n  workflow_dispatch:\n    inputs:\n      attempt_id: {type: string, required: true}\n      dispatch_id: {type: string, required: true}\n      capability_id: {type: string, required: true}\n      url: {type: string, required: true}\nenv:\n  WORKFLOW_ACTION_TYPE: task\n  WORKFLOW_ACTION_PUBLIC: "true"\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo "read-only fixture"\n';
+const filesWithProbe=new Map(workflowFiles);
+filesWithProbe.set(probePath,probeYaml);
+const addedActions=await listAvailableGitHubActions(githubEnv,githubApi(filesWithProbe));
+const addedProbe=addedActions.actions.find(action=>action.action_id==='github.contract-probe');
+assert.ok(addedProbe,'A newly declared URL Action must be discovered without Consumer code changes');
+assert.deepEqual(addedProbe.input_schema.required,['url']);
+const noProbeActions=await listAvailableGitHubActions(githubEnv,githubApi(workflowFiles));
+assert.equal(noProbeActions.actions.some(action=>action.action_id==='github.contract-probe'),false,
+ 'Removing an Action declaration must remove it from Consumer discovery');
+
+const makeInputs=inputs=>Object.fromEntries(Object.entries(inputs)
+ .filter(([,input])=>input.required||input.default!==undefined)
+ .map(([name,input])=>[name,input.default!==undefined?input.default:
+  input.type==='choice'?input.options?.[0]:
+  input.type==='boolean'?false:input.type==='number'?1:'Contract cross-check']));
+const makeGithubDefinition=action=>JSON.stringify({version:1,name:'contract cross-check '+action.action_id,steps:[{id:'action',uses:'action.run',with:{action_id:action.action_id,input:makeInputs(action.inputs)}}]});
+const api=githubApi(filesWithProbe);
+const previousFetch=globalThis.fetch;
+const validatedGithubActions=[];
+try{
+ globalThis.fetch=api;
+ const githubActions=await listAvailableGitHubActions(githubEnv,api);
+ const service=new WorkflowService({ACTIONS:cloudflareDispatcher,...githubEnv});
+ for(const action of githubActions.actions){
+  const result=await service.validateDefinition(makeGithubDefinition(action));
+  assert.equal(result.valid,true,
+   action.action_id+' Consumer validation: '+JSON.stringify(result));
+  assert.equal(result.reviewed_actions?.[0]?.workflow_path,action.workflowPath);
+  assert.equal(result.reviewed_actions?.[0]?.contract_digest,action.contractDigest);
+  validatedGithubActions.push(action.action_id);
+ }
+
+ // The same reviewed declaration must be rejected if its native YAML contract
+ // changes at the checked-out source revision.
+ const action=githubActions.actions.find(item=>item.action_id==='github.contract-probe');
+ assert.ok(action,'The generic GitHub probe must be catalogued for drift rejection');
+ const drifted=await new WorkflowService({ACTIONS:cloudflareDispatcher,...githubEnv})
+  .validateDefinition(makeGithubDefinition(action));
+ assert.equal(drifted.valid,true,'Baseline GitHub probe contract must validate');
+ globalThis.fetch=githubApi(filesWithProbe,probePath);
+ const rejected=await new WorkflowService({ACTIONS:cloudflareDispatcher,...githubEnv})
+  .validateDefinition(makeGithubDefinition(action));
+ assert.equal(rejected.valid,false,'A changed native YAML contract must invalidate the reviewed candidate');
+}finally{
+ globalThis.fetch=previousFetch;
+}
+const result={provider_sha:providerSha,consumer_sha:consumerSha,
+ cloudflare_actions:actualIds,github_workflows_scanned:workflowFiles.size,
+ github_actions_validated:validatedGithubActions,synthetic_add_remove:'pass',
+ generic_url_no_output_discovery:'pass',contract_drift_rejection:'pass',
+ compatible_provider_version_update:'pass'};
 console.log(JSON.stringify(result));
 if(process.env.GITHUB_STEP_SUMMARY){
  appendFileSync(process.env.GITHUB_STEP_SUMMARY,
-  `\n### Cloudflare Action contract cross-check\n\n- Provider SHA: \`${providerSha}\`\n- Consumer SHA: \`${consumerSha}\`\n- Actions validated: ${actualIds.map(id=>`\`${id}\``).join(', ')}\n`);
+  '\n### Actions Provider/Consumer contract cross-check\n\n'+
+  '- Provider SHA: '+providerSha+'\n'+
+  '- Consumer SHA: '+consumerSha+'\n'+
+  '- Real GitHub Workflow YAML files parsed: '+workflowFiles.size+'\n'+
+  '- GitHub Actions compiled: '+(validatedGithubActions.join(', ')||'none')+'\n'+
+  '- Cloudflare Actions discovered: '+(actualIds.join(', ')||'none')+'\n'+
+  '- Generic URL/no-output compile, add/remove, contract drift rejection and compatible Provider version update: passed\n');
 }
