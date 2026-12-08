@@ -385,7 +385,6 @@ export class WorkflowService {
         ...(required_approvals.length?{required_approvals,
           ...(required_approvals.some(x=>x.scope==='write')?{requires_mcp_write_execution_approval:true}:{})}:{}),
         ...(required_http_operations.length?{required_http_operations,requires_http_execution_approval:true}:{}),
-        ...(reviewedGitHubSteps(plan).length?{requires_heavy_execution_approval:true}:{}),
         ...(plan.saga?{saga:{on:plan.saga.on,compensations:plan.steps.filter(s=>s.compensate).map(s=>({step_id:s.id,kind:s.compensate!.kind,source:'approved_github_session'})),acid_rollback:false},requires_saga_compensation_approval:true}:{})};
     }catch(error){
       if(!(error instanceof PlanError))throw error;
@@ -483,7 +482,8 @@ export class WorkflowService {
     const reviewedActions=await this.checkedGitHubActions(plan);
     const children=await this.checkedChildWorkflows(plan,workflow_id);
     if(selfApproved){
-      approved_actions=reviewedActions;
+      // The public Action approval list must remain caller-supplied so the
+      // exact comparison below rejects missing, duplicate, extra or stale grants.
       approved_children=children;
       approve_heavy_execution=reviewedActions.length>0;
     }

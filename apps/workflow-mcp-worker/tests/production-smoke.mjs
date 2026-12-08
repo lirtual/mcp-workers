@@ -258,23 +258,34 @@ async function runS3Smoke() {
   const outstanding=sql("SELECT count(*) AS n FROM runs WHERE outcome NOT IN ('succeeded','failed','cancelled')");
   assert.equal(outstanding[0]?.n,0,'Production has nonterminal Runs: GitHub smoke aborted');
   await client.connect(transport);
+  const catalog=await tool('workflow_action_list',{});
+  const candidates=catalog.actions.filter(a=>
+    a.action_id==='github.verify-action' && a.name==='Verify Workflow Action' &&
+    a.type==='task' && a.availability==='available');
+  assert.equal(candidates.length,1,'Expected one available reviewed GitHub Task');
+  const found=candidates[0];
+  assert.deepEqual(found.input_schema.properties.outcome.enum,['success','failure']);
   const definition={version:1,name:'workflow-github-production-smoke-'+label,steps:[
-    {id:'heavy',uses:'github.run',with:{capability:'github.workflow.check'}},
-    {id:'emit',needs:['heavy'],uses:'result.emit',
-      with:{data:{ref:'steps.heavy.output'}}},
+    {id:'verify',uses:'action.run',with:{
+      action_id:found.action_id,input:{outcome:'success'},
+    }},
+    {id:'emit',needs:['verify'],uses:'result.emit',with:{data:'verified'}},
   ]};
   const draft=await tool('workflow_create',{definition:JSON.stringify(definition)});
   workflowId=draft.workflow_id;
   assert.match(workflowId,uuid);
   const checked=await tool('workflow_validate',{workflow_id:workflowId,revision:1});
   assert.equal(checked.valid,true);
-  assert.equal(checked.requires_heavy_execution_approval,true);
+  const approvals=checked.required_action_approvals;
+  assert.deepEqual(checked.reviewed_actions,approvals);
+  assert.equal(approvals.length,1);
+  assert.equal(approvals[0].action_id,found.action_id);
   const denied=await client.callTool({name:'workflow_publish',arguments:{
     workflow_id:workflowId,expected_revision:1,
   }});
-  assert.equal(denied.isError,true,'Unapproved GitHub Publish must be rejected');
+  assert.equal(denied.isError,true,'Missing exact Action approval must be rejected');
   const approved=await tool('workflow_publish',{
-    workflow_id:workflowId,expected_revision:1,approve_heavy_execution:true,
+    workflow_id:workflowId,expected_revision:1,approved_actions:approvals,
   });
   assert.ok(approved.published_version_id);
   const opts={workflow_id:workflowId,inputs:{},idempotency_key:'github-prod-smoke-'+label};
@@ -293,20 +304,17 @@ async function runS3Smoke() {
     if(terminal.has(outcome.status)||outcome.status==='indeterminate')break;
     await new Promise(r=>setTimeout(r,1200));
   }
-  assert.equal(outcome?.status,'succeeded','GitHub business outcome not succeeded');
+  assert.equal(outcome?.status,'succeeded','GitHub Action Task did not succeed');
   assert.equal(outcome.steps.length,2);
   assert.ok(outcome.steps.every(s=>s.status==='succeeded'));
-  assert.equal(outcome.result?.task,'github.workflow.check');
-  assert.equal(outcome.result?.status,'passed');
-  assert.equal(outcome.result?.repository,'lirtual/mcp-workers');
-  assert.equal(outcome.result?.ref,'refs/heads/main');
+  assert.equal(outcome.result,'verified');
   const attempt=sql('SELECT candidate_run_id,candidate_run_attempt FROM step_attempts WHERE run_id='+quotedId(runId));
   assert.equal(attempt.length,1,'Expected one durable GitHub Attempt');
   assert.ok(Number.isSafeInteger(attempt[0].candidate_run_id)&&attempt[0].candidate_run_id>0);
   assert.equal(attempt[0].candidate_run_attempt,1);
   const receipts=sql('SELECT count(*) AS n FROM callback_receipts WHERE attempt_id IN (SELECT attempt_id FROM step_attempts WHERE run_id='+quotedId(runId)+')');
   assert.equal(receipts[0]?.n,1,'Expected one durable callback');
-  const url='https://api.github.com/repos/lirtual/mcp-workers/actions/runs/'+attempt[0].candidate_run_id;
+  const url='https://api.github.com/repos/'+approvals[0].repository+'/actions/runs/'+attempt[0].candidate_run_id;
   for(let i=0;i<70;i++){
     const response=await fetch(url,{headers:{
       accept:'application/vnd.github+json',authorization:'Bearer '+credential,
@@ -314,6 +322,8 @@ async function runS3Smoke() {
     },redirect:'manual',signal:AbortSignal.timeout(12000)});
     assert.equal(response.status,200,'GitHub physical job state unavailable');
     const run=await response.json();
+    assert.equal(run.head_sha,approvals[0].commit_sha,'Physical Task SHA changed');
+    assert.equal(run.repository?.id,approvals[0].repository_id,'Physical repository identity changed');
     if(run.status==='completed'){
       assert.equal(run.conclusion,'success','Physical GitHub Job did not succeed');
       githubPhysicalCompleted=true;break;
@@ -321,7 +331,7 @@ async function runS3Smoke() {
     await new Promise(r=>setTimeout(r,1000));
   }
   assert.equal(githubPhysicalCompleted,true,'Physical GitHub Job not completed');
-  console.log('GITHUB_PRODUCTION_SMOKE_OK: one CI verification, OIDC callback, physical Job complete');
+  console.log('GITHUB_PRODUCTION_SMOKE_OK: unified action.run, exact approval, OIDC callback, physical Job complete');
 }
 
 async function runActionTaskSmoke() {
@@ -339,19 +349,14 @@ async function runActionTaskSmoke() {
   const catalog=await tool('workflow_action_list',{});
   assert.ok(Array.isArray(catalog.actions),'Action catalog unavailable');
   const candidates=catalog.actions.filter(a=>
-    a.workflowPath==='.github/workflows/verify-action.yml' &&
-    a.name==='Verify Workflow Action' && a.type==='task' &&
-    a.action_id?.startsWith('github.') && a.availability==='available');
-  assert.equal(candidates.length,1,'Expected one reviewed, main-pinned Verify Task');
+    a.action_id==='github.verify-action' && a.name==='Verify Workflow Action' &&
+    a.type==='task' && a.availability==='available');
+  assert.equal(candidates.length,1,'Expected one available reviewed GitHub Task');
   const found=candidates[0];
-  assert.deepEqual(found.inputs.outcome.options,['success','failure']);
-  const reviewed={repository:found.repository,repositoryId:found.repositoryId,
-    workflowId:found.workflowId,workflowPath:found.workflowPath,
-    commitSha:found.commitSha,type:found.type,contractDigest:found.contractDigest};
-  assert.equal(found.ref,'refs/heads/main','Task must use reviewed current main');
-  const action={...reviewed,ref:found.ref,inputs:{outcome:'success'}};
-  // This acceptance client uses only the Workflow MCP's advertised contracts,
-  // not local copies of Portal tool schemas or GitHub version identities.
+  assert.deepEqual(found.input_schema.properties.outcome.enum,['success','failure']);
+  const action={action_id:found.action_id,input:{outcome:'success'}};
+  // Catalog consumers see the shared contract; native identity is returned
+  // only in the exact approval candidate produced by Validate.
   const portal=await tool('workflow_action_list',{source:'portal'});
   assert.equal(portal.read.availability,'verified_contract',
     'Trusted Portal read tool was not accessible');
@@ -369,9 +374,9 @@ async function runActionTaskSmoke() {
         template:{steps:[
           {id:'prepare',uses:'result.emit',with:{data:{ref:'item.value'}}},
           {...readStep,id:'inspect'},
-          {id:'verify',uses:'github.run',
+          {id:'verify',uses:'action.run',
             if:{ne:[{ref:'steps.prepare.output'},'skip']},
-            with:{capability:'github.action',action}},
+            with:{action_id:action.action_id,input:action.input}},
           {id:'finish',uses:'result.emit',
             with:{data:{ref:'steps.verify.output'}}},
         ]}},
@@ -393,17 +398,22 @@ async function runActionTaskSmoke() {
   assert.match(workflowId,uuid);
   const checked=await tool('workflow_validate',{workflow_id:workflowId,revision:1});
   assert.equal(checked.valid,true,'Reviewed Action validation must pass');
-  assert.deepEqual(checked.reviewed_actions,[reviewed]);
+  const githubApproval=checked.required_action_approvals.find(x=>
+    x.executor==='github' && x.action_id===found.action_id);
+  assert.ok(githubApproval,'Exact current GitHub approval candidate missing');
+  assert.deepEqual(checked.reviewed_actions,[githubApproval]);
+  assert.deepEqual(checked.required_action_approvals,[githubApproval]);
   assert.deepEqual(checked.required_approvals,[{endpoint:read.endpoint,tool:read.tool,
     scope:'read',schema_digest:read.schema_digest}]);
   const denied=await client.callTool({name:'workflow_publish',arguments:{
-    workflow_id:workflowId,expected_revision:1,approve_heavy_execution:true,
+    workflow_id:workflowId,expected_revision:1,
+    approved_operations:checked.required_approvals,accept_target_risks:true,
   }});
   assert.equal(denied.isError,true,'Action Publish without exact reviewed grant must fail');
   const published=await tool('workflow_publish',{
     workflow_id:workflowId,expected_revision:1,
     approved_operations:checked.required_approvals,accept_target_risks:true,
-    approved_actions:checked.reviewed_actions,approve_heavy_execution:true,
+    approved_actions:checked.required_action_approvals,
   });
   assert.ok(published.published_version_id);
   // Exact pinned type/choice contract must be embedded in the durable Plan,
@@ -449,7 +459,7 @@ async function runActionTaskSmoke() {
     assert.equal(attempt.owner_run_id,attempt.candidate_run_id);
     assert.equal(attempt.owner_run_attempt,1);
     assert.equal(attempt.state,'succeeded');
-    const url='https://api.github.com/repos/'+found.repository+'/actions/runs/'+attempt.candidate_run_id;
+    const url='https://api.github.com/repos/'+githubApproval.repository+'/actions/runs/'+attempt.candidate_run_id;
     let terminalPhysical=false;
     for(let i=0;i<60;i++){
       const response=await fetch(url,{headers:{
@@ -458,8 +468,8 @@ async function runActionTaskSmoke() {
       },redirect:'manual',signal:AbortSignal.timeout(12000)});
       assert.equal(response.status,200,'Pinned physical Action Run not readable');
       const physical=await response.json();
-      assert.equal(physical.head_sha,reviewed.commitSha,'Physical code SHA changed');
-      assert.equal(physical.repository?.id,reviewed.repositoryId,'Physical repository mismatch');
+      assert.equal(physical.head_sha,githubApproval.commit_sha,'Physical code SHA changed');
+      assert.equal(physical.repository?.id,githubApproval.repository_id,'Physical repository mismatch');
       if(physical.status==='completed'){
         assert.equal(physical.conclusion,'success','Physical Action Task failed');
         terminalPhysical=true;break;

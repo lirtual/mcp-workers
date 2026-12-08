@@ -150,7 +150,7 @@ test('Portal-authenticated MCP -> validate -> approve -> Publish -> Run -> Resul
       const output=await client.callTool({name,arguments:args});
       const first=output.content[0];
       if(!first || first.type!=='text')throw Error('unexpected_tool_content');
-      const value=JSON.parse(first.text);
+      let value:any;try{value=JSON.parse(first.text);}catch{throw Error(name+' returned non-JSON: '+first.text);}
       if(error){
         assert.equal(output.isError,true,name+' must reject');
         assert.equal(value.error,error);
@@ -182,6 +182,7 @@ test('Portal-authenticated MCP -> validate -> approve -> Publish -> Run -> Resul
     assert.ok(listSql);
     assert.doesNotMatch(listSql,/SELECT \*|\bdraft\b/);
     const portalFetch=globalThis.fetch;
+    let githubPublish:any; let exactApproval:any;
     const repo='lirtual/github-actions';
     const names=['ubuntu','windows','chrome','code-server','openlist','report'];
     env.WORKFLOW_GITHUB_ACTION_IDENTITY=JSON.stringify({repository:repo,repositoryId:1430925009,ciWorkflowId:901});
@@ -189,8 +190,10 @@ test('Portal-authenticated MCP -> validate -> approve -> Publish -> Run -> Resul
     globalThis.fetch=(async(input:RequestInfo|URL)=>{
       const path=new URL(input instanceof Request?input.url:String(input)).pathname;
       if(path===`/repos/${repo}`)return Response.json({id:1430925009,full_name:repo,default_branch:'main'});
-      if(path.endsWith('/commits/main'))return Response.json({sha:'a'.repeat(40)});
+      if(path.endsWith('/git/ref/heads/main'))return Response.json({ref:'refs/heads/main',object:{sha:'a'.repeat(40),type:'commit'}});
+      if(path.endsWith('/commits/main')||path.endsWith('/commits/'+'a'.repeat(40)))return Response.json({sha:'a'.repeat(40)});
       if(path.endsWith('/actions/workflows'))return Response.json({workflows:names.map((n,i)=>({id:810+i,path:'.github/workflows/'+n+'.yml',state:'active'}))});
+      if(path.endsWith('/actions/workflows/815'))return Response.json({id:815,path:'.github/workflows/report.yml',state:'active'});
       const n=names.find(n=>path.endsWith('/'+n+'.yml'));
       if(!n)throw Error('unexpected fixture request');
       const session=n!=='report';
@@ -218,6 +221,31 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
       assert.deepEqual(sessions.actions.map((a:any)=>a.action_id),['github.chrome','github.code-server','github.openlist','github.ubuntu','github.windows']);
       assert.deepEqual((await call('workflow_action_list',{query:'task'})).actions,[all.actions.find((a:any)=>a.action_id==='github.report')]);
       assert.equal(all.actions.length,6);
+
+      const githubDefinition={version:1,name:'Exact GitHub approval fixture',steps:[{
+        id:'report',uses:'action.run',with:{action_id:'github.report',input:{}},
+      }]};
+      const githubDraft=await call('workflow_create',{definition:JSON.stringify(githubDefinition)});
+      const githubCheck=await call('workflow_validate',{
+        workflow_id:githubDraft.workflow_id,revision:1,
+      });
+      assert.equal(githubCheck.valid,true,JSON.stringify(githubCheck));
+      assert.equal(Object.hasOwn(githubCheck,'requires_heavy_execution_approval'),false);
+      assert.deepEqual(githubCheck.reviewed_actions,githubCheck.required_action_approvals);
+      assert.equal(githubCheck.required_action_approvals.length,1);
+      exactApproval=githubCheck.required_action_approvals[0];
+      githubPublish={workflow_id:githubDraft.workflow_id,expected_revision:1};
+      const versionsBeforeInvalidApprovals=(sqlite.prepare('SELECT count(*) AS n FROM workflow_versions').get() as {n:number}).n;
+      for(const [label,approved_actions] of [
+        ['missing',[]],
+        ['duplicate',[exactApproval,exactApproval]],
+        ['extra',[exactApproval,{...exactApproval,workflow_id:816}]],
+        ['stale',[{...exactApproval,commit_sha:'b'.repeat(40)}]],
+      ] as const){
+        try{await call('workflow_publish',{...githubPublish,approved_actions},'github_action_approval_required');}catch(error){throw Error(label+': '+String(error));}
+      }
+      assert.equal(sqlite.prepare('SELECT count(*) AS n FROM workflow_versions').get()?.n,versionsBeforeInvalidApprovals,
+        'Invalid GitHub approvals must not create a Published Version');
     }finally{
       globalThis.fetch=portalFetch;
       delete env.WORKFLOW_GITHUB_ACTION_IDENTITY;
@@ -262,7 +290,7 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
     assert.equal(revokedCatalog.write.availability,'revoked');
     assert.equal(internetCalls,beforeRevocation,'revoked discovery cannot contact Portal');
     await call('workflow_connection_enable',{});
-    assert.equal((sqlite.prepare('SELECT count(*) AS n FROM workflows').get() as {n:number}).n,countBefore);
+    assert.equal((sqlite.prepare('SELECT count(*) AS n FROM workflows').get() as {n:number}).n,countBefore+1);
     const portalDiscoveryCalls=internetCalls;
     const inline=await call('workflow_validate',{definition:JSON.stringify(definition)});
     assert.equal(inline.valid,true);
@@ -281,7 +309,7 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
     });
     assert.equal(mixed.valid,false);
     assert.equal(mixed.issues[0].code,'invalid_validate_target');
-    assert.equal((sqlite.prepare('SELECT count(*) AS n FROM workflows').get() as {n:number}).n,countBefore);
+    assert.equal((sqlite.prepare('SELECT count(*) AS n FROM workflows').get() as {n:number}).n,countBefore+1);
     assert.equal(internetCalls,portalDiscoveryCalls);
     const created=await call('workflow_create',{definition:JSON.stringify(definition)});
     const preview=await call('workflow_validate',{workflow_id:created.workflow_id,revision:1});

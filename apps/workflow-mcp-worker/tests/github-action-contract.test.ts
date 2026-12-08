@@ -107,14 +107,14 @@ test('declared GitHub output fields change only the reviewed business contract a
  }
 });
 
-test('ordinary none-output Tasks are routable without a filename allowlist',()=>{
+test('ordinary none-output Tasks are routable while retired Drop stays closed',()=>{
  const task=parseGitHubAction(valid
   .replace('  WORKFLOW_ACTION_TYPE: session',
    '  WORKFLOW_ACTION_TYPE: task\n  WORKFLOW_ACTION_OUTPUT_KIND: none')
   .replace('    timeout-minutes: 360','    timeout-minutes: 15'));
  assert.equal(task.type,'task');
  assert.equal(task.outputKind,'none');
- assert.equal(reviewedGitHubOutputSource('.github/workflows/drop.yml',task),true);
+ assert.equal(reviewedGitHubOutputSource('.github/workflows/drop.yml',task),false);
  assert.equal(reviewedGitHubOutputSource('.github/workflows/download.yml',task),true);
  assert.equal(reviewedGitHubOutputSource('.github/workflows/ubuntu.yml',task),true);
  assert.equal(reviewedGitHubOutputSource('.github/workflows/unreviewed.yml',task),true);
