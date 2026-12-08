@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {validateExecutorRepository,verifyWorkflowGitHubExecutor} from './workflow-github-executor.mjs';
+import {validateExecutorRepository,verifyWorkflowGitHubExecutor,verifyWorkflowGitHubDispatchPermission} from './workflow-github-executor.mjs';
 
 const valid = 'different-owner/private-actions';
 const meta = {full_name:valid,id:1800090011,default_branch:'main'};
@@ -119,4 +119,76 @@ test('protected release preserves a separate environment-free Repository source 
   assert.match(ci,/validate-source "\$SOURCE_REPOSITORY"/);
   assert.match(release,/CANONICAL_WORKFLOW_EXECUTOR_REPOSITORY: \$\{\{ inputs\.operation == 'sync' && vars\.WORKFLOW_GITHUB_ACTION_REPOSITORY \|\| needs\.checks\.outputs\.canonical_workflow_executor_repository \}\}/);
   assert.match(validation,/CANONICAL_WORKFLOW_EXECUTOR_REPOSITORY ===/);
+});
+
+
+test('dispatch permission probe requests a run ID and verifies pre-claim failure',async()=>{
+  const repository='different-owner/private-actions';
+  const source=`name: Verify Workflow Action
+on:
+  workflow_dispatch:
+jobs:
+  verify:
+    steps:
+      - name: Claim approved physical Run before any task work
+        run: |
+          sys.exit("Action claim configuration or server-owned identity invalid")
+          endpoint = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL", "")
+`;
+  const requests=[];
+  let firstStatusRead=true;
+  const http=async request=>{
+    const url=new URL(request.url);
+    requests.push(request);
+    let body,status=200;
+    if(url.pathname.endsWith('/actions/workflows/verify-action.yml'))
+      body={id:998877,path:'.github/workflows/verify-action.yml',state:'active'};
+    else if(url.pathname.endsWith('/contents/.github/workflows/verify-action.yml'))
+      body={type:'file',path:'.github/workflows/verify-action.yml',encoding:'base64',
+        content:Buffer.from(source).toString('base64')};
+    else if(url.pathname.endsWith('/dispatches'))
+      body={workflow_run_id:44112233,run_url:'https://api.github.com/run/44112233'};
+    else if(url.pathname.endsWith('/actions/runs/44112233')&&
+        !url.pathname.endsWith('/jobs')) {
+      if(firstStatusRead){firstStatusRead=false;status=404;body={message:'Not Found'};}
+      else body={id:44112233,status:'completed',conclusion:'failure'};
+    } else if(url.pathname.endsWith('/actions/runs/44112233/jobs'))
+      body={jobs:[{id:5566,status:'completed',conclusion:'failure',steps:[
+        {name:'Claim approved physical Run before any task work',status:'completed',conclusion:'failure'},
+        {name:'Hold bounded Task after signed Claim',status:'completed',conclusion:'skipped'},
+        {name:'Execute bounded verification Task',status:'completed',conclusion:'skipped'},
+        {name:'Submit small signed Task result after successful work',status:'completed',conclusion:'skipped'}]}]};
+    else throw Error('unexpected request '+url.pathname);
+    return new Response(JSON.stringify(body),{status});
+  };
+  const pauses=[];
+  const result=await verifyWorkflowGitHubDispatchPermission(repository,'token',http,
+    async ms=>pauses.push(ms));
+  assert.deepEqual(result,{workflowRunId:44112233,
+    result:'dispatch_and_status_permissions_verified',businessAttempt:'not_claimed'});
+  const dispatch=requests.find(request=>new URL(request.url).pathname.endsWith('/dispatches'));
+  assert.equal(dispatch.method,'POST');
+  const body=JSON.parse(await dispatch.clone().text());
+  assert.equal(body.return_run_details,true);
+  assert.equal(body.ref,'main');
+  assert.equal(body.inputs.attempt_id,'permission-probe-invalid');
+  assert.ok(requests.every(request=>request.headers.get('authorization')==='Bearer token'));
+  assert.equal(requests.filter(request=>new URL(request.url).pathname.endsWith('/dispatches')).length,1);
+  assert.deepEqual(pauses,[1000]);
+});
+
+test('dispatch permission probe refuses changed sentinel before creating a Run',async()=>{
+  const repository='different-owner/private-actions';
+  const source='on:\\n  workflow_dispatch:\\njobs:\\n  verify:\\n    steps:\\n      - run: echo not the verified sentinel\\n';
+  const http=async request=>{
+    const url=new URL(request.url);
+    if(url.pathname.endsWith('/actions/workflows/verify-action.yml'))
+      return new Response(JSON.stringify({id:998877,path:'.github/workflows/verify-action.yml',state:'active'}));
+    if(url.pathname.endsWith('/contents/.github/workflows/verify-action.yml'))
+      return new Response(JSON.stringify({type:'file',path:'.github/workflows/verify-action.yml',
+        encoding:'base64',content:Buffer.from(source).toString('base64')}));
+    throw Error('dispatch must not occur before safe source validation');
+  };
+  await assert.rejects(verifyWorkflowGitHubDispatchPermission(repository,'token',http),
+    /no longer rejects before OIDC/);
 });
