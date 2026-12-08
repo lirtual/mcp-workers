@@ -883,7 +883,15 @@ if(!Array.isArray(spec.on)||spec.on.length<1||spec.on.length>2||
 if(withData.executor!==manifest.executor||withData.provider!==manifest.provider||
          withData.action!==manifest.action||withData.contract_digest!==manifest.contract_digest)
         throw new PlanError('cloudflare_action_not_reviewed',stepPath+'/with');
-      const input=object(withData.input,'invalid_cloudflare_input');
+      let input=object(withData.input,'invalid_cloudflare_input');
+      // Ordinary public Bark input follows its discovered Provider schema.
+      // Compile to the existing immutable notification envelope; signed Session
+      // and Download notification envelopes retain their separate checks below.
+      if(trustedManifests[String(s.id)] && manifest.provider==='bark' && !Object.hasOwn(input,'notification')){
+        validateJsonActionInput(manifest.input_schema,input,stepPath+'/with/input',true,manifest.max_input_bytes);
+        input={notification:input};
+        withData.input=input;
+      }
       if(trustedManifests[String(s.id)] && manifest.provider!=='bark'){
         validateJsonActionInput(manifest.input_schema,input,stepPath+'/with/input',true,manifest.max_input_bytes);
       }else if(manifest.provider==='bark'){

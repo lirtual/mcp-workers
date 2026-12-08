@@ -525,8 +525,10 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
     const bark=await cloudflareActionManifest('bark');
     const deployment='44444444-4444-4444-8444-444444444444';
     let barkSends=0;
+    const {contract_digest:barkDigest,...barkManifest}=bark;
     env.ACTIONS={
-      getContract:async(_action_id:string)=>({deployment_id:deployment,contract_digest:bark.contract_digest}),
+      listActions:async()=>[{action_id:'bark.send_notification'}],
+      getContract:async(_action_id:string)=>({deployment_id:deployment,contract_digest:barkDigest,manifest:barkManifest}),
       execute:async()=>{barkSends++;throw Error('must_not_send');},
     } as any;
     const barkDefinition={version:1,name:'Reviewed Bark publish boundary',steps:[
@@ -539,7 +541,25 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
     ]};
     const checked=await call('workflow_validate',{definition:JSON.stringify(barkDefinition)});
     assert.equal(checked.valid,true);
-    const draft=await call('workflow_create',{definition:JSON.stringify(barkDefinition)});
+    const barkCatalog=await call('workflow_action_list',{query:'bark.send_notification'});
+    assert.equal(barkCatalog.actions.length,1);
+    assert.deepEqual(barkCatalog.actions[0].input_schema,barkManifest.input_schema);
+    const publicBarkDefinition=(input:Record<string,unknown>)=>({
+      version:1,name:'Public Bark publish boundary',steps:[{
+        id:'notify',uses:'action.run',with:{action_id:barkCatalog.actions[0].action_id,input},
+      }],
+    });
+    for(const invalid of [{title:'Missing body'},{body:42},{body:'Done',unknown:true},
+      {body:'Done',notification:{body:'Duplicate'}},{body:'Done',session_step_id:'source'}]){
+      const rejected=await call('workflow_validate',{definition:JSON.stringify(publicBarkDefinition(invalid))});
+      assert.equal(rejected.valid,false,JSON.stringify(rejected));
+    }
+    const ordinaryInput={body:'Done',title:'Notification'};
+    const publicDefinition=publicBarkDefinition(ordinaryInput);
+    const publicChecked=await call('workflow_validate',{definition:JSON.stringify(publicDefinition)});
+    assert.equal(publicChecked.valid,true,JSON.stringify(publicChecked));
+    assert.equal(publicChecked.required_action_approvals,undefined,'audited Bark effect remains auto-granted');
+    const draft=await call('workflow_create',{definition:JSON.stringify(publicDefinition)});
     const target={workflow_id:draft.workflow_id,expected_revision:1};
     const barkGrant={executor:'cloudflare',provider:'bark',action_id:'bark.send_notification',
       contract_digest:bark.contract_digest,deployment_id:deployment};
@@ -556,6 +576,7 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
     const frozen=JSON.parse((sqlite.prepare('SELECT plan FROM workflow_versions WHERE id=?')
       .get(barkPublished.published_version_id) as {plan:string}).plan);
     assert.deepEqual(frozen.cloudflare_action_approvals,[barkGrantInternal]);
+    assert.deepEqual(frozen.steps[0].with.input,{notification:ordinaryInput});
     assert.equal(barkSends,0,'Publish must never send a notification');
 
 
