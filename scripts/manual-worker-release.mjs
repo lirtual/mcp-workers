@@ -1201,6 +1201,24 @@ export function verifyWorkflowUnchangedDeclaration(sourceConfig,version,readSour
 export function configurationDigest(version){
   return createHash('sha256').update(JSON.stringify(canonical(workflowVersionConfig(version)))).digest('hex');
 }
+export function workflowModulesDigest(modules){
+  invariant(Array.isArray(modules)&&modules.length>0&&modules.length<=16,
+    'Workflow candidate modules unavailable');
+  const names=new Set();
+  const digests=modules.map(module=>{
+    invariant(typeof module?.name==='string'&&module.name.length>0&&
+      typeof module.content_type==='string'&&module.content_type.length>0&&
+      typeof module.content_base64==='string'&&module.content_base64.length>0&&
+      !names.has(module.name),'Workflow candidate module is missing or duplicated');
+    names.add(module.name);
+    const bytes=Buffer.from(module.content_base64,'base64');
+    invariant(bytes.length>0&&bytes.toString('base64')===module.content_base64,
+      'Workflow candidate module content is invalid');
+    return {name:module.name,content_type:module.content_type,
+      sha256:createHash('sha256').update(bytes).digest('hex')};
+  }).sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0);
+  return createHash('sha256').update(JSON.stringify(digests)).digest('hex');
+}
 /** Use the *staged GitHub values* for the candidate; a previous active
  * Version supplies immutable resource bindings and explicitly retained retired
  * Secrets only, never stale managed credentials.
@@ -1268,6 +1286,8 @@ export function verifyWorkflowCandidate(previous,version,expectedId,sourceSha){
     'Workflow candidate version or source SHA mismatch');
   invariant(configurationDigest(version)===previous.desiredWorkflowConfigDigest,
     'Workflow candidate differs from staged GitHub configuration');
+  invariant(workflowModulesDigest(version?.modules)===previous.desiredWorkflowModuleDigest,
+    'Workflow candidate code modules differ from staged source');
   return true;
 }
 async function workflowVersionAPI(account,token,path,body){
@@ -1556,12 +1576,14 @@ async function main() {
         retireDropSecrets:process.env.CONFIRM_RETIRE_DROP_KEYS==='true'
       });
       const desiredWorkflowConfigDigest=reviewedWorkflowConfigDigest(body);
+      const desiredWorkflowModuleDigest=workflowModulesDigest(modules);
       // No live config or source activation until an exact candidate readback.
       const created=await workflowVersionAPI(account,token,'workers/'+id+'/versions?deploy=false',body);
       invariant(/^[a-f0-9-]{36}$/i.test(created?.id??'')&&created.id!==previous.version_id,
         'Workflow candidate upload outcome Unknown');
       await writeFile(statePath,JSON.stringify({...previous,
-        desiredWorkflowConfigDigest,candidateSource,configurationSync,candidateId:created.id,
+        desiredWorkflowConfigDigest,desiredWorkflowModuleDigest,candidateSource,
+        configurationSync,candidateId:created.id,
         preservedRetiredSecrets:body.bindings.filter(b=>b.type==='inherit').map(b=>b.name)}),{mode:0o600});
       console.log(created.id);
       return;
@@ -1570,7 +1592,7 @@ async function main() {
     invariant(/^[a-f0-9-]{36}$/i.test(candidate??'')&&candidate!==previous.version_id&&
       candidate===previous.candidateId&&configurationSync===previous.configurationSync,
       'Invalid Workflow candidate version or operation');
-    const version=await readNativeVersion(account,token,id,candidate);
+    const version=await readNativeVersion(account,token,id,candidate,true);
     verifyWorkflowCandidate(previous,version,candidate,previous.candidateSource);
     if(!configurationSync)verifyWorkflowUnchangedDeclaration(sourceConfig,version);
     await verifyActiveBaseline(account,worker,token,previous);
