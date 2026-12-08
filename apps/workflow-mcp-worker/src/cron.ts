@@ -52,3 +52,17 @@ export function cronMatchesUtc(schedule:string,scheduledTime:number):boolean {
   // Conventional Cron semantics: when both day fields are restricted, either matches.
   return day.wildcard ? dow : weekday.wildcard ? dom : dom||dow;
 }
+
+/** A positive Cron-origin receipt, derived from the reserved admission key.
+ * The caller must verify that the pinned Plan contains a Cron trigger.
+ * Non-Cron and malformed keys do not establish scheduled provenance.
+ */
+export function cronScheduledAt(key:string|null,createdAt:number):number|null {
+  if(typeof key!=='string')return null;
+  const match=/^cron-([0-9a-z]+)$/.exec(key);
+  if(!match)return null;
+  const minute=Number.parseInt(match[1],36),scheduledAt=minute*60000;
+  if(!Number.isSafeInteger(scheduledAt)||scheduledAt<0||minute.toString(36)!==match[1]||
+     !Number.isFinite(new Date(scheduledAt).getTime())||scheduledAt>createdAt)return null;
+  return scheduledAt;
+}

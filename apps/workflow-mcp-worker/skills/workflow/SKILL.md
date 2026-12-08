@@ -14,7 +14,7 @@ This Skill documents static routing and DSL usage, not live contracts, credentia
 | Run an existing Published Workflow with a known ID and known inputs | `workflow_run` → `workflow_result`; only use `workflow_status` when unsettled |
 | Unknown Workflow ID | `workflow_list({query:"known name or ID"})` → choose exact ID |
 | Unknown Published input contract | `workflow_get` → `published_run_interface`; never infer from editable Draft |
-| Inspect a particular Workflow | `workflow_get` |
+| Inspect a particular Workflow | `workflow_get`; use `recent_runs_limit` to read bounded history; match non-null `cron_scheduled_at` (UTC epoch milliseconds) to the exact planned minute for natural Cron acceptance, then check `workflow_result` |
 | Author or edit | This Skill → discovery only for external Actions → `workflow_validate({definition})` → `workflow_create` or `workflow_update` |
 | Publish | `workflow_get` → `workflow_validate` → explicit target-risk permission → `workflow_publish` |
 | Diagnose or cancel | `workflow_result` / `workflow_status` → `workflow_cancel` if explicitly required |

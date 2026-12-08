@@ -1,4 +1,5 @@
 import {asciiLower} from './discovery-query.ts';
+import {cronScheduledAt} from './cron.ts';
 import {resolvePublicActionDefinition} from './public-action-definition.ts';
 import {needsExplicitCloudflareEffectGrant} from './action-catalog.ts';
 import {requestGitHubActionCancellation} from './github-action-cancel.ts';
@@ -117,7 +118,8 @@ type VersionRow={id:string;plan:string;digest:string};
 type RunRow={id:string;parent_run_id:string|null;workflow_id:string;version_id:string;instance_id:string;request_digest:string;start_state:string;outcome:string;result:string|null;error_code:string|null;inputs:string;created_at:number;updated_at:number;native_complete_seen_at:number|null;execution_terminal_proof:string|null};
 const workflowView=(row:WorkflowRow)=>({workflow_id:row.id,name:row.name,draft_revision:row.draft_revision,definition:row.draft,published_version_id:row.active_version_id,state:row.state});
 type RecentRunSnapshot={run_id:string;published_version_id:string;created_at:number;
-  updated_at:number;start_state:string;recorded_outcome:string;error_code:string|null};
+  updated_at:number;start_state:string;recorded_outcome:string;error_code:string|null;
+  cron_scheduled_at:number|null};
 type WorkflowGetResponse=ReturnType<typeof workflowView>&{
   published_run_interface:ReturnType<typeof publishedRunInterface>|null;
   recent_runs?:RecentRunSnapshot[];
@@ -199,16 +201,19 @@ export class WorkflowService {
         published_run_interface:publishedRunInterface(plan,row.active_version_id)};
     }
     if(recent_runs_limit===undefined)return response;
-    const recentRuns=await this.db.prepare(`SELECT id,version_id,created_at,updated_at,
-      start_state,outcome,error_code FROM runs
-      WHERE workflow_id=? ORDER BY created_at DESC,id DESC LIMIT ?`)
+    const recentRuns=await this.db.prepare(`SELECT r.id,r.version_id,r.created_at,r.updated_at,
+      r.start_state,r.outcome,r.error_code,r.admission_key,
+      CASE WHEN json_valid(v.plan) THEN json_extract(v.plan,'$.triggers[0].type') ELSE NULL END AS trigger_type
+      FROM runs r LEFT JOIN workflow_versions v ON v.id=r.version_id AND v.workflow_id=r.workflow_id
+      WHERE r.workflow_id=? ORDER BY r.created_at DESC,r.id DESC LIMIT ?`)
       .bind(workflow_id,recent_runs_limit)
       .all<{id:string;version_id:string;created_at:number;updated_at:number;
-        start_state:string;outcome:string;error_code:string|null}>();
+        start_state:string;outcome:string;error_code:string|null;admission_key:string|null;trigger_type:string|null}>();
     return {...response,recent_runs:recentRuns.results.map(run=>({
       run_id:run.id,published_version_id:run.version_id,created_at:run.created_at,
       updated_at:run.updated_at,start_state:run.start_state,
       recorded_outcome:run.outcome,error_code:run.error_code,
+      cron_scheduled_at:run.trigger_type==='cron'?cronScheduledAt(run.admission_key,run.created_at):null,
     }))};
   }
   private async row(id:string){const row=await this.db.prepare('SELECT * FROM workflows WHERE id=? AND deleted_at IS NULL').bind(id).first<WorkflowRow>();if(!row)throw new StateError('workflow_not_found');return row;}
