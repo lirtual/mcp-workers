@@ -9,7 +9,7 @@ const source='https://www.youtube.com/watch?v=UF8uR6Z6KLc';
 const keywords=['topic','absent'];
 const token='fixture-mcp-token';
 const originalFetch=globalThis.fetch;
-type Options={total?:number;noTracks?:boolean;changed?:boolean;http?:number;network?:boolean;broken?:boolean};
+type Options={total?:number;noTracks?:boolean;changed?:boolean;http?:number;network?:boolean;broken?:boolean;responseLang?:string};
 function fixture(opts: Options={}) {
   const requests:string[]=[];
   const send:typeof fetch=async (input,init)=>{
@@ -24,7 +24,7 @@ function fixture(opts: Options={}) {
       return Response.json({}, {headers:{'set-cookie':'vsub_session=anonymous; HttpOnly'}});
     assert.equal(headers.get('cookie'),'vsub_session=anonymous');
     if (u.pathname==='/api/jobs'){
-      assert.deepEqual(JSON.parse(String(init?.body)),{url:source,langs:['en'],use_cache:true});
+      assert.deepEqual(JSON.parse(String(init?.body)),{url:source,langs:['zh','en'],use_cache:true});
       return Response.json({status:'done',job_id:'job',video_key:'key'});
     }
     if (u.pathname==='/api/videos/key')
@@ -33,12 +33,12 @@ function fixture(opts: Options={}) {
     const b=JSON.parse(String(init?.body));
     assert.equal(b.video_key,'key');
     assert.deepEqual(b.keywords,keywords);
-    assert.equal(b.lang,'en');
+    assert.equal(b.lang,'');
     assert.equal(b.context,1);
     const total=opts.total??58, offset=Number(b.offset),limit=Number(b.limit);
     const all=Array.from({length:total},(_,i)=>({keyword:'topic',start:i*10,end:i*10+1,text:(opts.changed&&i===24?'modified':'topic match '+i),context:'context '+i}));
     return Response.json({total,has_more:opts.broken?true:offset+limit<total,
-      lang:'en-eEY6OEpapPo',matched:['topic'],missing:['absent'],
+      lang:opts.responseLang??'en-eEY6OEpapPo',matched:['topic'],missing:['absent'],
       hits:all.slice(offset,offset+limit)});
   };
   return {requests,send,api:new VidleafClient(send)};
@@ -58,7 +58,7 @@ test('MCP advertises two read-only tools and rejects invalid search arguments',a
   assert.equal((await rpc('tools/list',{},'wrong')).status,401);
   assert.deepEqual(listing.body.result.tools.map((t:{name:string})=>t.name),['get_transcript','search_transcript']);
   const search=listing.body.result.tools[1];
-  assert.deepEqual(Object.keys(search.inputSchema.properties).sort(),['cursor','keywords','language','source']);
+  assert.deepEqual(Object.keys(search.inputSchema.properties).sort(),['cursor','keywords','source']);
   assert.deepEqual(search.inputSchema.required.sort(),['keywords','source']);
   assert.equal(search.annotations.readOnlyHint,true);
   for (const args of [{source,keywords:[]},{source,keywords:['']},{source,keywords:Array(11).fill('x')},
@@ -71,7 +71,7 @@ test('MCP search result maps hits, missing phrases and no plaintext vendor IDs',
   const f=fixture({total:3});
   globalThis.fetch=f.send;
   try {
-    const value=await rpc('tools/call',{name:'search_transcript',arguments:{source,keywords,language:'en'}});
+    const value=await rpc('tools/call',{name:'search_transcript',arguments:{source,keywords}});
     assert.equal(value.status,200); assert.notEqual(value.body.result.isError,true);
     const result=JSON.parse(value.body.result.content[0].text);
     assert.equal(result.status,'ready');assert.equal(result.total_hits,3);
@@ -88,38 +88,47 @@ test('MCP search result maps hits, missing phrases and no plaintext vendor IDs',
 test('search pagination survives fresh anonymous clients and rejects changed cursor',async()=>{
   let cursor:string|undefined;const starts:number[]=[];
   for(let i=0;i<3;i++){
-    const x=await searchTranscript({source,keywords,language:'en',cursor},fixture().api);
+    const x=await searchTranscript({source,keywords,cursor},fixture().api);
     assert.equal(x.status,'ready');assert.ok(Array.isArray(x.hits));
     starts.push(...x.hits.map(h=>h.start!));
     cursor=x.next_cursor;
   }
   assert.equal(cursor,undefined);
   assert.deepEqual(starts,Array.from({length:58},(_,i)=>i*10));
-  const first=await searchTranscript({source,keywords,language:'en'},fixture().api);
+  const first=await searchTranscript({source,keywords},fixture().api);
   assert.ok(first.next_cursor);
-  await assert.rejects(searchTranscript({source,keywords:['different'],language:'en',cursor:first.next_cursor},fixture().api),/cursor/);
-  await assert.rejects(searchTranscript({source,keywords,language:'en',cursor:'invalid'},fixture().api),/cursor/);
-  await assert.rejects(searchTranscript({source,keywords,language:'en',cursor:first.next_cursor},fixture({changed:true}).api),/cursor/);
+  await assert.rejects(searchTranscript({source,keywords:['different'],cursor:first.next_cursor},fixture().api),/cursor/);
+  await assert.rejects(searchTranscript({source,keywords,cursor:'invalid'},fixture().api),/cursor/);
+  await assert.rejects(searchTranscript({source,keywords,cursor:first.next_cursor},fixture({changed:true}).api),/cursor/);
+  await assert.rejects(searchTranscript({source,keywords,cursor:first.next_cursor},
+    fixture({responseLang:'ai-zh'}).api),/cursor/);
 });
+test('default track language is reported, not user-selected',async()=>{
+  const en=await searchTranscript({source,keywords},fixture().api);
+  assert.equal(en.language,'en');
+  const zh=await searchTranscript({source,keywords},fixture({responseLang:'ai-zh'}).api);
+  assert.equal(zh.language,'zh');
+});
+
 test('no matches are ready/empty, no tracks request manual action but never ASR',async()=>{
-  const empty=await searchTranscript({source,keywords,language:'en'},fixture({total:0}).api);
+  const empty=await searchTranscript({source,keywords},fixture({total:0}).api);
   assert.equal(empty.status,'ready');assert.equal(empty.total_hits,0);assert.deepEqual(empty.hits,[]);
   const f=fixture({noTracks:true});
-  const noTracks=await searchTranscript({source,keywords,language:'en'},f.api);
+  const noTracks=await searchTranscript({source,keywords},f.api);
   assert.equal(noTracks.status,'action_required');
   assert.match(noTracks.action_url!,/^https:\/\/vidleaf\.app\/open\?/);
   assert.equal(f.requests.includes('/api/search'),false);
 });
 test('HTTP errors, network faults and inconsistent pagination are tool errors',async()=>{
   for(const http of [302,400,403,429,500])
-    await assert.rejects(searchTranscript({source,keywords,language:'en'},fixture({http}).api),/Upstream/);
-  await assert.rejects(searchTranscript({source,keywords,language:'en'},fixture({network:true}).api),/Upstream/);
-  await assert.rejects(searchTranscript({source,keywords,language:'en'},fixture({total:0,broken:true}).api),/pagination/);
+    await assert.rejects(searchTranscript({source,keywords},fixture({http}).api),/Upstream/);
+  await assert.rejects(searchTranscript({source,keywords},fixture({network:true}).api),/Upstream/);
+  await assert.rejects(searchTranscript({source,keywords},fixture({total:0,broken:true}).api),/pagination/);
 });
 test('processing does not silently claim no captions',async()=>{
   const f=fixture(),api=f.api;
   api.resolve=async()=>({status:'processing'});
-  const r=await searchTranscript({source,keywords,language:'en'},api);
+  const r=await searchTranscript({source,keywords},api);
   assert.equal(r.status,'processing');assert.deepEqual(r.hits,[]);
 });
 

@@ -11,7 +11,7 @@ test('Portal checks both tool schemas before modifying any mapping', () => {
   const read={name:'get_transcript',inputSchema:{
     type:'object',properties:{source:{},language:{},cursor:{}},required:['source']}};
   const search={name:'search_transcript',annotations:{readOnlyHint:true},inputSchema:{
-    type:'object',properties:{source:{},keywords:{},language:{},cursor:{}},required:['source','keywords']}};
+    type:'object',properties:{source:{},keywords:{},cursor:{}},required:['source','keywords']}};
   assert.doesNotThrow(()=>target.verifyTools([read,search]));
   assert.doesNotThrow(()=>target.verifyTools([search,read]));
   for (const tools of [
