@@ -107,7 +107,8 @@ export async function verifyWorkflowGitHubDispatchPermission(repository, token,
   const capabilityGuard=source.indexOf('os.environ.get("CAPABILITY_ID") != "github.action"');
   const reject=source.indexOf('sys.exit("Action claim configuration or server-owned identity invalid")');
   const oidc=source.indexOf('ACTIONS_ID_TOKEN_REQUEST_URL');
-  if(!source.includes('workflow_dispatch:')||capabilityGuard<0||reject<0||oidc<0||
+  if(!source.includes('workflow_dispatch:')||jobIds.length!==1||jobIds[0]!=='verify'||
+     claimStep<0||capabilityGuard<claimStep||reject<0||oidc<0||
      capabilityGuard>reject||reject>oidc)
     throw Error('GitHub executor safe permission probe no longer rejects before OIDC');
   const result=await request('/repos/'+name+
