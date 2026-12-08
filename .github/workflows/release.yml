@@ -89,8 +89,6 @@ jobs:
       SELECTED_WORKER: ${{ inputs.worker }}
       RELEASE_STATE_FILE: /tmp/worker-release-state.json
       RELEASE_OPERATION: ${{ inputs.operation }}
-      WORKER_SECRETS_FILE: ${{ runner.temp }}/mcp-worker-secrets.json
-      WORKER_VARIABLES_FILE: ${{ runner.temp }}/mcp-worker-variables.txt
       CONFIRM_RETIRE_DROP_KEYS: ${{ inputs.confirm_retire_drop_keys }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -100,6 +98,8 @@ jobs:
       - name: Validate current trusted main without deployment credentials
         env:
           DATABASE_CONNECTIONS: ${{ inputs.worker == 'database-mcp-worker' && vars.DATABASE_CONNECTIONS || '' }}
+          WORKER_SECRETS_FILE: ${{ runner.temp }}/mcp-worker-secrets.json
+          WORKER_VARIABLES_FILE: ${{ runner.temp }}/mcp-worker-variables.txt
           EXPECTED_RELEASE_SHA: ${{ inputs.expected_release_sha }}
         shell: bash
         run: |
