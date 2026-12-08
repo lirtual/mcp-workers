@@ -107,6 +107,9 @@ jobs:
       - name: Verify release and read-only dispatch gates
         run: node scripts/verify-workflow-dispatch-gates.mjs
 
+      - name: Validate GitHub Workflow definitions and expressions
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 .github/workflows/*.yml
+
       - name: Verify static workflow references, release Worker fixtures and executor diagnostics
         run: node --test scripts/verify-workflow-dispatch-gates.test.mjs scripts/workflow-github-executor.test.mjs
 
