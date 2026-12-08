@@ -1320,11 +1320,14 @@ test('#1046 source-bound Bark closure requires exact persisted lineage and compl
  assert.deepEqual(verifyWorkflowTerminalEvidence(run,native,downloadE),native);
  assert.throws(()=>verifyWorkflowTerminalEvidence(run,native,{...downloadE,attempts:[{...downloadAttempt,step_id:'source'}]}),/terminal evidence/);
  const business={id:'source',uses:'action.run',with:{executor:'cloudflare',provider:'dub',action:'dub.shorten_url',contract_digest:digest}};
- const paired={...e,plan:{id:'v',plan:{...e.plan.plan,steps:[business,{...notify,with:{...notify.with,input:{notification:{body:'Completed'}}}}],
+ const historicalPair={...e,plan:{id:'v',plan:{...e.plan.plan,steps:[business,
+   {...notify,with:{...notify.with,input:{notification:{body:'Completed'}}}}],
   cloudflare_action_approvals:[grant,{...grant,provider:'dub',action:'dub.shorten_url'}]}},
-  attempts:[],sessions:[],invocations:[{...inv,step_id:'source',invocation_id:'p',source_attempt_id:'p'},{...inv,source_attempt_id:'p'}]};
- assert.deepEqual(verifyWorkflowTerminalEvidence(run,native,paired),native);
- assert.throws(()=>verifyWorkflowTerminalEvidence(run,native,{...paired,invocations:[{...paired.invocations[0],source_attempt_id:'n'},paired.invocations[1]]}),/terminal evidence/);
+  attempts:[],sessions:[],invocations:[{...inv,step_id:'source',invocation_id:'p',source_attempt_id:'p'},
+    {...inv,source_attempt_id:'p'}]};
+ assert.deepEqual(verifyWorkflowTerminalEvidence(run,native,historicalPair),native);
+ assert.throws(()=>verifyWorkflowTerminalEvidence(run,native,{...historicalPair,
+  invocations:[{...historicalPair.invocations[0],source_attempt_id:'n'},historicalPair.invocations[1]]}),/terminal evidence/);
  const cancelled={...e,cloudflareCancellations:[{run_id:'r',step_id:'notify',created_at:20}]};
  assert.deepEqual(verifyWorkflowTerminalEvidence(run,native,cancelled),native);
  const noDispatch={...e,steps:[steps[0]],invocations:[],cloudflareCancellations:[{run_id:'r',step_id:'notify',created_at:20}]};
