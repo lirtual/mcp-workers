@@ -145,6 +145,13 @@ jobs:
 `;
   const requests=[];
   let firstStatusRead=true;
+  let probeSteps=[
+    {name:'Set up job',status:'completed',conclusion:'success'},
+    {name:'Claim approved physical Run before any task work',status:'completed',conclusion:'failure'},
+    {name:'Hold bounded Task after signed Claim',status:'completed',conclusion:'skipped'},
+    {name:'Execute bounded verification Task',status:'completed',conclusion:'skipped'},
+    {name:'Submit small signed Task result after successful work',status:'completed',conclusion:'skipped'},
+    {name:'Complete job',status:'completed',conclusion:'success'}];
   const http=async request=>{
     const url=new URL(request.url);
     requests.push(request);
@@ -161,11 +168,7 @@ jobs:
       if(firstStatusRead){firstStatusRead=false;status=404;body={message:'Not Found'};}
       else body={id:44112233,status:'completed',conclusion:'failure'};
     } else if(url.pathname.endsWith('/actions/runs/44112233/jobs'))
-      body={jobs:[{id:5566,status:'completed',conclusion:'failure',steps:[
-        {name:'Claim approved physical Run before any task work',status:'completed',conclusion:'failure'},
-        {name:'Hold bounded Task after signed Claim',status:'completed',conclusion:'skipped'},
-        {name:'Execute bounded verification Task',status:'completed',conclusion:'skipped'},
-        {name:'Submit small signed Task result after successful work',status:'completed',conclusion:'skipped'}]}]};
+      body={jobs:[{id:5566,status:'completed',conclusion:'failure',steps:probeSteps}]};
     else throw Error('unexpected request '+url.pathname);
     return new Response(JSON.stringify(body),{status});
   };
@@ -184,6 +187,10 @@ jobs:
   assert.ok(requests.every(request=>request.headers.get('authorization')==='Bearer token'));
   assert.equal(requests.filter(request=>new URL(request.url).pathname.endsWith('/dispatches')).length,1);
   assert.deepEqual(pauses,[1000]);
+
+  probeSteps[2]={...probeSteps[2],conclusion:'success'};
+  await assert.rejects(verifyWorkflowGitHubDispatchPermission(repository,'token',http,
+    async()=>{}),/exceeded the pre-claim rejection boundary/);
 });
 
 test('dispatch permission probe refuses changed sentinel before creating a Run',async()=>{
