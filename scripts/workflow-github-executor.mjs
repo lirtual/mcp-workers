@@ -88,6 +88,25 @@ export async function verifyWorkflowGitHubExecutor(repository, token, http=fetch
   if (!positiveId(ci.id) || ci.path !== '.github/workflows/ci.yml' ||
       ci.state !== 'active')
     throw Error('GitHub executor CI workflow identity mismatch');
+  const content = await request('/repos/' + name +
+    '/contents/.github/workflows/ci.yml', token, http, 'ci_workflow_contents');
+  if (content.type !== 'file' || content.path !== '.github/workflows/ci.yml')
+    throw Error('GitHub executor CI workflow contents mismatch');
+  const listed = await request('/repos/' + name +
+    '/actions/runs?per_page=1', token, http, 'workflow_run_list');
+  if (!Number.isSafeInteger(listed.total_count) || listed.total_count < 0 ||
+      !Array.isArray(listed.workflow_runs))
+    throw Error('GitHub executor workflow run list response invalid');
+  if (listed.total_count > 0) {
+    const first = listed.workflow_runs[0];
+    if (!first || !positiveId(first.id))
+      throw Error('GitHub executor workflow run identity invalid');
+    const run = await request('/repos/' + name + '/actions/runs/' + first.id,
+      token, http, 'workflow_run_status');
+    if (run.id !== first.id || !['queued','in_progress','completed',
+      'requested','waiting','pending'].includes(run.status))
+      throw Error('GitHub executor workflow run status invalid');
+  }
   return Object.freeze({repository: name, repositoryId: meta.id, ciWorkflowId: ci.id});
 }
 
