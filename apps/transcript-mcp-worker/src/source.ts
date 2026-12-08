@@ -34,7 +34,6 @@ function deepSource(id: string, tail: string): string {
   const direct = params.getAll('p');
   const awaken = params.getAll('h5awaken');
   const part = direct.length === 1 ? validPart(direct[0]!) : awaken.length === 1 ? awakenedPart(awaken[0]!) : undefined;
-  if ((direct.length || awaken.length) && part === undefined) throw Error('Invalid Bilibili part in mobile share. Provide the video link with its part number.');
   const query = new URLSearchParams();
   if (part && part > 1) query.set('p',String(part));
   const t = params.get('t') ?? '', progress = params.get('start_progress') ?? '';

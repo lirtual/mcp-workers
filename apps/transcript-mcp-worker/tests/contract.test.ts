@@ -111,6 +111,8 @@ test('pending result is not an error or action_required after the poll budget',a
 test('Bilibili mobile h5awaken shares preserve the selected part and timestamp',()=>{
   const expected='https://www.bilibili.com/video/BV1GJ411x7h7?p=4&t=65';
   const target='https://www.bilibili.com/video/BV1GJ411x7h7?p=4';
+  const defaultPart=btoa(JSON.stringify({open_app_url:'https://www.bilibili.com/video/BV1GJ411x7h7'}));
+  assert.equal(normalizeSource('bilibili://video/BV1GJ411x7h7?h5awaken='+encodeURIComponent(defaultPart)),'https://www.bilibili.com/video/BV1GJ411x7h7');
   const encoded=btoa(new URLSearchParams({open_app_url:target}).toString());
   const jsonEncoded=btoa(JSON.stringify({open_app_url:target})).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
   for(const awaken of [encoded,jsonEncoded]) assert.equal(normalizeSource('bilibili://video/BV1GJ411x7h7?h5awaken='+encodeURIComponent(awaken)+'&start_progress=65000'),expected);
