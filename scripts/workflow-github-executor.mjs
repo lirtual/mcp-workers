@@ -55,6 +55,7 @@ async function request(path, token, http, endpoint, options={}) {
     throw Error('GitHub executor request failed: endpoint=' + endpoint +
       '; category=network_error');
   }
+  if (response.status === 404 && options.allowNotFound === true) return null;
   if (response.status !== 200) {
     const category = response.status === 401 || response.status === 403
       ? 'permission_denied'
@@ -109,13 +110,18 @@ export async function verifyWorkflowGitHubDispatchPermission(repository, token,
     '/actions/workflows/verify-action.yml/dispatches',token,http,
     'workflow_dispatch_permission_probe',{method:'POST',body:{ref:'main',inputs:{
       attempt_id:'permission-probe-invalid',dispatch_id:'permission-probe-invalid',
-      capability_id:'github.action',outcome:'success',hold_seconds:'0'}}});
+      capability_id:'github.action',outcome:'success',hold_seconds:'0'},
+      return_run_details:true}});
   if(!positiveId(result.workflow_run_id))
     throw Error('GitHub executor permission probe Run identity invalid');
   let run;
   for(let attempt=0;attempt<20;attempt++){
     run=await request('/repos/'+name+'/actions/runs/'+result.workflow_run_id,
-      token,http,'workflow_run_status');
+      token,http,'workflow_run_status',{allowNotFound:true});
+    if(!run) {
+      if(attempt<19)await pause(1000);
+      continue;
+    }
     if(run.id!==result.workflow_run_id||
        !['queued','in_progress','completed','requested','waiting','pending'].includes(run.status))
       throw Error('GitHub executor permission probe Run status invalid');
