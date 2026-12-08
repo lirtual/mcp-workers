@@ -140,11 +140,11 @@ test('Portal-authenticated MCP -> validate -> approve -> Publish -> Run -> Resul
     assert.equal(listed.tools.some(x=>x.name==='workflow_approval'),false);
     const publisher=listed.tools.find(x=>x.name==='workflow_publish')!;
     const publishSchema=(publisher.inputSchema as any).properties;
-    for(const retired of ['approved_actions',
-      'approved_children','approve_cloudflare_execution','approve_heavy_execution'])
+    for(const retired of ['approved_cloudflare_actions','approve_cloudflare_execution',
+      'approve_heavy_execution','approved_children'])
       assert.equal(Object.hasOwn(publishSchema,retired),false,retired);
     assert.ok(publishSchema.approved_operations,'external MCP targets keep independent grants');
-    assert.ok(publishSchema.approved_cloudflare_actions,'new Cloudflare effects require exact grants');
+    assert.ok(publishSchema.approved_actions,'both executors use one exact approval list');
 
     async function call(name:string,args:Record<string,unknown>,error?:string):Promise<any>{
       const output=await client.callTool({name,arguments:args});
@@ -460,19 +460,21 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
     assert.equal(checked.valid,true);
     const draft=await call('workflow_create',{definition:JSON.stringify(barkDefinition)});
     const target={workflow_id:draft.workflow_id,expected_revision:1};
-    const barkGrant={executor:'cloudflare',provider:'bark',action:'bark.send_notification',
+    const barkGrant={executor:'cloudflare',provider:'bark',action_id:'bark.send_notification',
+      contract_digest:bark.contract_digest,deployment_id:deployment};
+    const barkGrantInternal={executor:'cloudflare',provider:'bark',action:'bark.send_notification',
       contract_digest:bark.contract_digest,deployment_id:deployment};
     // Caller cannot invent or widen Action grants by submitting the retired fields.
     const forged=await client.callTool({name:'workflow_publish',arguments:{
-      ...target,approve_cloudflare_execution:true,approved_cloudflare_actions:[barkGrant],
+      ...target,approved_cloudflare_actions:[barkGrantInternal],
     }});
-    assert.equal(forged.isError,true,'retired manual-grant parameters are rejected');
+    assert.equal(forged.isError,true,'executor-specific approval fields are rejected');
     assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM workflow_versions').get()?.n,2);
-    await call('workflow_publish',{...target,approved_cloudflare_actions:[barkGrant]},'cloudflare_action_explicit_authorization_required');
+    await call('workflow_publish',{...target,approved_actions:[barkGrant]},'cloudflare_action_explicit_authorization_required');
     const barkPublished=await call('workflow_publish',target);
     const frozen=JSON.parse((sqlite.prepare('SELECT plan FROM workflow_versions WHERE id=?')
       .get(barkPublished.published_version_id) as {plan:string}).plan);
-    assert.deepEqual(frozen.cloudflare_action_approvals,[barkGrant]);
+    assert.deepEqual(frozen.cloudflare_action_approvals,[barkGrantInternal]);
     assert.equal(barkSends,0,'Publish must never send a notification');
 
 
@@ -547,7 +549,7 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
     ]};
     const validated=await call('workflow_validate',{definition:JSON.stringify(jsonDefinition)});
     assert.equal(validated.valid,true,JSON.stringify(validated));
-    assert.equal(validated.required_cloudflare_actions,undefined,'read-only effects require no caller grant');
+    assert.equal(validated.required_action_approvals,undefined,'read-only effects require no caller grant');
     const jsonDraft=await call('workflow_create',{definition:JSON.stringify(jsonDefinition)});
     const jsonPublished=await call('workflow_publish',{
       workflow_id:jsonDraft.workflow_id,expected_revision:1,
@@ -597,6 +599,8 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
     const privilegedValidation=await call('workflow_validate',{definition:privilegedDefinition});
     const explicitGrant={executor:'cloudflare',provider:'json',action:'json.privileged',
       contract_digest:privilegedDigest,deployment_id:jsonDeployment};
+    const explicitApproval={executor:'cloudflare',provider:'json',action_id:'json.privileged',
+      contract_digest:privilegedDigest,deployment_id:jsonDeployment};
     assert.equal(privilegedValidation.valid,true);
     const privilegedDraft=await call('workflow_create',{definition:privilegedDefinition});
     const denied=await client.callTool({name:'workflow_publish',arguments:{
@@ -609,24 +613,24 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
     assert.equal((sqlite.prepare('SELECT COUNT(*) AS n FROM workflow_versions WHERE workflow_id=?')
       .get(privilegedDraft.workflow_id) as {n:number}).n,0);
     const targetExplicit={workflow_id:privilegedDraft.workflow_id,expected_revision:1};
-    for(const grants of [[],[{...explicitGrant,contract_digest:'0'.repeat(64)}],
-      [{...explicitGrant,action:'json.other'}],[{...explicitGrant,provider:'other'}],
-      [{...explicitGrant,deployment_id:'33333333-3333-4333-8333-333333333333'}],
-      [explicitGrant,explicitGrant],[explicitGrant,barkGrant]]){
-      await call('workflow_publish',{...targetExplicit,approved_cloudflare_actions:grants},
+    for(const grants of [[],[{...explicitApproval,contract_digest:'0'.repeat(64)}],
+      [{...explicitApproval,action_id:'json.other'}],[{...explicitApproval,provider:'other'}],
+      [{...explicitApproval,deployment_id:'33333333-3333-4333-8333-333333333333'}],
+      [explicitApproval,explicitApproval],[explicitApproval,barkGrant]]){
+      await call('workflow_publish',{...targetExplicit,approved_actions:grants},
         'cloudflare_action_explicit_authorization_required');
     }
     liveDeployment='33333333-3333-4333-8333-333333333333';
-    await call('workflow_publish',{...targetExplicit,approved_cloudflare_actions:[explicitGrant]},
+    await call('workflow_publish',{...targetExplicit,approved_actions:[explicitApproval]},
       'cloudflare_action_explicit_authorization_required');
     liveDeployment=jsonDeployment;
     assert.equal((sqlite.prepare('SELECT COUNT(*) AS n FROM workflow_versions WHERE workflow_id=?')
       .get(privilegedDraft.workflow_id) as {n:number}).n,0);
     assert.equal(privilegedCalls,0);
     const explicitPublished=await call('workflow_publish',{
-      ...targetExplicit,approved_cloudflare_actions:[explicitGrant],
+      ...targetExplicit,approved_actions:[explicitApproval],
     });
-    assert.deepEqual(privilegedValidation.required_cloudflare_actions,[explicitGrant]);
+    assert.deepEqual(privilegedValidation.required_action_approvals,[explicitApproval]);
     const explicitPlan=JSON.parse((sqlite.prepare('SELECT plan FROM workflow_versions WHERE id=?')
       .get(explicitPublished.published_version_id) as {plan:string}).plan);
     assert.deepEqual(explicitPlan.cloudflare_action_approvals,[explicitGrant]);

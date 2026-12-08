@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { currentExecutorRepository, listAvailableGitHubActions } from '../src/github-action-catalog.ts';
+import {listUnifiedActions} from '../src/action-catalog.ts';
 
 const approved = {repository:'lirtual/github-actions',repositoryId:123,commitSha:'a'.repeat(40)};
 test('no approved repositories means zero actions, without requiring a token', async () => {
@@ -48,7 +49,7 @@ test('catalog exposes one current main candidate and never resolves a Tag',async
  assert.match(action.contractDigest,/^[0-9a-f]{64}$/);
  assert.equal(action.workflowId,100);
  assert.equal(action.type,'task');
- assert.equal(action.availability,'publishable_after_owner_approval');
+ assert.equal(action.availability,'available');
  assert.equal(action.output_schema_status,'not_declared');
  assert.equal('output_schema' in action,false);
  assert.equal(requests.some(s=>s.includes('/tags')),false);
@@ -71,4 +72,23 @@ test('only explicitly declared trusted main Actions are visible',async()=>{
  });
  assert.equal(differentRepo.actions.length,1);
  assert.equal(differentRepo.actions[0].repository,'other/actions');
+});
+
+
+test('public GitHub Action uses the same contract fields without executor identity leakage',async t=>{
+ const previous=globalThis.fetch;
+ globalThis.fetch=githubMock([]) as typeof fetch;
+ t.after(()=>{globalThis.fetch=previous;});
+ const found=await listUnifiedActions(discoveryEnv);
+ assert.equal(found.actions.length,1);
+ const action=found.actions[0]!;
+ assert.equal(action.action_id,'github.task');
+ assert.equal(action.executor,'github');
+ assert.equal(action.type,'task');
+ assert.equal(action.output_schema_status,'not_declared');
+ assert.equal(action.availability,'available');
+ assert.deepEqual(action.input_schema,{type:'object',additionalProperties:false,properties:{},required:[]});
+ for(const field of ['inputs','repository','repositoryId','workflowId','workflowPath','commitSha','contractDigest','ref','can_publish'])
+  assert.equal(field in action,false,field);
+ assert.match(action.contract_digest,/^[a-f0-9]{64}$/);
 });

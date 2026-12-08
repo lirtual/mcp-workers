@@ -26,6 +26,7 @@ import {cloudflareSelectedFilePlan} from './cloudflare-selected-file.ts';
 import {hasRetiredGitHubFileAction} from './github-file-retirement.ts';
 import {recordRuntimeApproval} from './runtime-approval.ts';
 import {portalAuthorization,changePortalAuthorization} from './portal-authorization.ts';
+import type {ActionApproval,CloudflareActionApproval,GitHubActionApproval} from './action-contract.ts';
 function draftName(definition:string):string {
   if(!definition || new TextEncoder().encode(definition).byteLength>32768)throw new StateError('definition_too_large');
   try {
@@ -337,7 +338,7 @@ export class WorkflowService {
     try {
       const resolved=await resolvePublicActionDefinition(definition,this.env);
       const {digest,plan}=await compilePublicPlan(resolved.definition,resolved.manifests);
-      const reviewed_actions=await this.checkedGitHubActions(plan);
+      const reviewedGitHubActions=await this.checkedGitHubActions(plan);
       const reviewedCloudflare=await Promise.all(plan.steps.filter(s=>s.uses==='action.run')
         .map(async s=>{
           const bark=s.with.provider==='bark';
@@ -352,8 +353,18 @@ export class WorkflowService {
             contract_digest:manifest.contract_digest,
             deployment_id:reviewedActionDeployment(live,manifest.contract_digest)}};
         }));
-      const reviewed_cloudflare_actions=reviewedCloudflare.map(x=>x.grant);
-      const required_cloudflare_actions=reviewedCloudflare.filter(x=>x.explicit).map(x=>x.grant);
+      const githubApprovals:GitHubActionApproval[]=reviewedGitHubActions.map(action=>({
+        executor:'github',repository:action.repository,repository_id:action.repositoryId,
+        workflow_id:action.workflowId,workflow_path:action.workflowPath,
+        commit_sha:action.commitSha,type:action.type,contract_digest:action.contractDigest}));
+      const cloudflareApprovals:CloudflareActionApproval[]=reviewedCloudflare.map(({grant})=>({
+        executor:'cloudflare',action_id:grant.action,provider:grant.provider,
+        contract_digest:grant.contract_digest,deployment_id:grant.deployment_id}));
+      const reviewed_actions:ActionApproval[]=[...githubApprovals,...cloudflareApprovals];
+      const required_action_approvals:ActionApproval[]=[...githubApprovals,
+        ...reviewedCloudflare.filter(x=>x.explicit).map(({grant})=>({
+          executor:'cloudflare' as const,action_id:grant.action,provider:grant.provider,
+          contract_digest:grant.contract_digest,deployment_id:grant.deployment_id}))];
       const required_children=await this.checkedChildWorkflows(plan);
       const required_approvals=[...new Map(approvedMcpSteps(plan).map(s=>{
         const grant:ReadonlyOperation={endpoint:s.with.endpoint as string,tool:s.with.tool as string,
@@ -366,12 +377,11 @@ export class WorkflowService {
       return {valid:true,digest,steps:plan.steps.length,issues:[],
         ...(required_children.length?{required_children}:{}),
         ...(plan.steps.some(s=>s.approval?.required)?{approval_gates:plan.steps.filter(s=>s.approval?.required).map(s=>({step_id:s.id,when:'before_dispatch',binding:['run_id','step_id','published_version_id'],timeout_seconds:600}))}:{}),
-        contract_validation:required_http_operations.length?'http_target_pinned_unverified':reviewed_cloudflare_actions.length?
+        contract_validation:required_http_operations.length?'http_target_pinned_unverified':reviewedCloudflare.length?
           'cloudflare_contract_pinned_provider_unverified':required_approvals.length?
           'mcp_schema_pinned_live_call_unverified':'compiler_and_github_revision_verified',
         ...(reviewed_actions.length?{reviewed_actions}:{}),
-        ...(reviewed_cloudflare_actions.length?{reviewed_cloudflare_actions,requires_cloudflare_execution_approval:true}:{}),
-        ...(required_cloudflare_actions.length?{required_cloudflare_actions}:{}),
+        ...(required_action_approvals.length?{required_action_approvals}:{}),
         ...(required_approvals.length?{required_approvals,
           ...(required_approvals.some(x=>x.scope==='write')?{requires_mcp_write_execution_approval:true}:{})}:{}),
         ...(required_http_operations.length?{required_http_operations,requires_http_execution_approval:true}:{}),
@@ -439,7 +449,7 @@ export class WorkflowService {
   async publishReviewed(workflow_id:string,expected_revision:number,options:{
     approved_operations?:ReadonlyOperation[];accept_target_risks?:boolean;
     approved_http_operations?:HttpOperation[];approve_http_execution?:boolean;
-    approved_cloudflare_actions?:NonNullable<Plan['cloudflare_action_approvals']>;
+    approved_actions?:ActionApproval[];
     approve_mcp_write_execution?:boolean;approve_saga_compensation?:boolean;
   }={}){
     assertId(workflow_id);
@@ -447,9 +457,17 @@ export class WorkflowService {
     if(row.draft_revision!==expected_revision)throw new StateError('revision_conflict');
     // One catalog read. Do not validate() first: that scans GitHub, and
     // publish() would scan it again in the same request.
+    const approved=options.approved_actions??[];
+    const approvedGithub:ReviewedGitHubAction[]=approved.filter((x):x is GitHubActionApproval=>x.executor==='github').map(x=>({
+      repository:x.repository,repositoryId:x.repository_id,workflowId:x.workflow_id,
+      workflowPath:x.workflow_path,commitSha:x.commit_sha,type:x.type,contractDigest:x.contract_digest}));
+    const approvedCloudflare:NonNullable<Plan['cloudflare_action_approvals']>=approved
+      .filter((x):x is CloudflareActionApproval=>x.executor==='cloudflare').map(x=>({
+        executor:'cloudflare',provider:x.provider,action:x.action_id,
+        contract_digest:x.contract_digest,deployment_id:x.deployment_id??''}));
     return this.publish(workflow_id,expected_revision,
       options.approved_operations??[],options.accept_target_risks===true,
-      false,[],[],options.approved_cloudflare_actions??[],false,options.approved_http_operations??[],
+      false,approvedGithub,[],approvedCloudflare,false,options.approved_http_operations??[],
       options.approve_http_execution===true,options.approve_mcp_write_execution===true,
       options.approve_saga_compensation===true,true);
   }

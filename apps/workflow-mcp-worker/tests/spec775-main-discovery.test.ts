@@ -32,7 +32,9 @@ test('new declared Task appears once at current main; undeclared maintenance rem
  assert.equal(found.actions[0].workflowPath,publicPath);
  assert.equal(found.actions[0].ref,DYNAMIC_MAIN_REF);
  assert.equal(found.actions[0].commitSha,sha);
- assert.equal(found.actions[0].can_publish,true);
+ assert.equal(found.actions[0].availability,'available');
+ assert.equal(found.actions[0].executor,'github');
+ assert.ok(found.actions[0].input_schema);
  assert.equal(requests.filter(path=>path.endsWith('/tags')).length,0);
 });
 

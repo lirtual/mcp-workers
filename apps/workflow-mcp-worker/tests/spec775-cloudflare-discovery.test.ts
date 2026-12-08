@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {discoverCloudflareActionCatalog} from '../src/action-catalog.ts';
+import {discoverCloudflareActionCatalog,listUnifiedActions} from '../src/action-catalog.ts';
 import {canonical} from '../src/cloudflare-action-contract.ts';
 const deployment='11111111-1111-4111-8111-111111111111';
 const other='22222222-2222-4222-8222-222222222222';
@@ -74,4 +74,22 @@ test('retired Litterbox is omitted even before older Provider production cutover
  } as any});
  assert.deepEqual(found.actions.map(a=>a.action_id),['json.report']);
  assert.equal(retiredContractReads,0);
+});
+
+
+test('public Cloudflare Action uses the shared contract and reserves github routing',async()=>{
+ const found=await listUnifiedActions({ACTIONS:binding(report) as any});
+ assert.deepEqual(found.actions[0],{
+  action_id:'json.report',executor:'cloudflare',type:'task',name:'json.report',
+  description:'none',input_schema:report.input_schema,output_schema:report.output_schema,
+  output_schema_status:'declared',side_effect:'none',contract_digest:await digest(report),
+  availability:'available',
+ });
+ assert.equal('provider' in found.actions[0]!,false);
+ assert.equal('deployment_id' in found.actions[0]!,false);
+ const routed={...report,provider:'github',action:'github.task'};
+ await assert.rejects(()=>discoverCloudflareActionCatalog({ACTIONS:{
+  listActions:async()=>[{action_id:'github.task'}],
+  getContract:async()=>({manifest:routed,deployment_id:deployment,contract_digest:await digest(routed)}),
+ } as any}),/cloudflare_action_catalog_untrusted/);
 });

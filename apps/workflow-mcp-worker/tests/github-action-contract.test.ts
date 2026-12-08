@@ -107,17 +107,18 @@ test('declared GitHub output fields change only the reviewed business contract a
  }
 });
 
-test('reviewed Drop task is discoverable without opening arbitrary none-output tasks',()=>{
+test('ordinary none-output Tasks are routable without a filename allowlist',()=>{
  const task=parseGitHubAction(valid
   .replace('  WORKFLOW_ACTION_TYPE: session',
    '  WORKFLOW_ACTION_TYPE: task\n  WORKFLOW_ACTION_OUTPUT_KIND: none')
   .replace('    timeout-minutes: 360','    timeout-minutes: 15'));
  assert.equal(task.type,'task');
  assert.equal(task.outputKind,'none');
- assert.equal(reviewedGitHubOutputSource('.github/workflows/drop.yml',task),false);
+ assert.equal(reviewedGitHubOutputSource('.github/workflows/drop.yml',task),true);
  assert.equal(reviewedGitHubOutputSource('.github/workflows/download.yml',task),true);
- assert.equal(reviewedGitHubOutputSource('.github/workflows/ubuntu.yml',task),false);
- assert.equal(reviewedGitHubOutputSource('.github/workflows/unreviewed.yml',task),false);
+ assert.equal(reviewedGitHubOutputSource('.github/workflows/ubuntu.yml',task),true);
+ assert.equal(reviewedGitHubOutputSource('.github/workflows/unreviewed.yml',task),true);
+ assert.equal(reviewedGitHubOutputSource('.github/workflows/new-task.yml',task),true);
 });
 
 test('retired GitHub encrypted-locator declaration is rejected before discovery',()=>{
@@ -160,4 +161,11 @@ test('generic Action references preserve the source-reviewed web Session output 
   await assert.rejects(validateStaticOutputReferences(steps(field),{report:manifest},{launch:web}),
    /unknown_output_field/);
  }
+});
+
+
+test('dispatchable input names match declaration parsing',()=>{
+ const withField=(name:string)=>valid.replace('      mode:',`      ${name}:\n        type: string\n        required: false\n      mode:`);
+ for(const name of ['file-name','_filename'])assert.throws(()=>parseGitHubAction(withField(name)));
+ for(const name of ['file_name','filename'])assert.equal(Object.hasOwn(parseGitHubAction(withField(name)).inputs,name),true);
 });

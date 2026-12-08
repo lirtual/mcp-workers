@@ -341,7 +341,7 @@ async function runActionTaskSmoke() {
   const candidates=catalog.actions.filter(a=>
     a.workflowPath==='.github/workflows/verify-action.yml' &&
     a.name==='Verify Workflow Action' && a.type==='task' &&
-    a.ref==='refs/heads/main' && a.can_publish===true);
+    a.action_id?.startsWith('github.') && a.availability==='available');
   assert.equal(candidates.length,1,'Expected one reviewed, main-pinned Verify Task');
   const found=candidates[0];
   assert.deepEqual(found.inputs.outcome.options,['success','failure']);
