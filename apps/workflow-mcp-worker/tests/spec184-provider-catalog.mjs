@@ -112,7 +112,7 @@ for(const action of discovered.actions){
 }
 
 // A generic required-URL Action with no output schema proves that Consumer
-// compilation follows the public contract rather than a list of business IDs
+// discovery follows the public contract rather than a list of business IDs
 // or per-Action example payloads.
 const probeManifest={
  executor:'cloudflare',provider:'probe',action:'probe.accept_url',version:1,
@@ -154,16 +154,15 @@ assert.equal(updatedProviderAction.contract_digest,genericProviderAction.contrac
 const publicGitHubActionIds=files=>{
  const ids=[];
  for(const [path,source] of files){
-  if(!/^\\s*WORKFLOW_ACTION_PUBLIC:\\s*['"]?true['"]?\\s*(?:#.*)?$/m.test(source))continue;
+  if(!/^\s*WORKFLOW_ACTION_PUBLIC:\s*['"]?true['"]?\s*(?:#.*)?$/m.test(source))continue;
   let contract;
   try{contract=parseGitHubAction(source);}
   catch(error){throw Error(path+': '+String(error?.message??error));}
   assert.equal(contract.publicMain,true,path+' public marker must be accepted');
-  ids.push('github.'+path.split('/').at(-1).replace(/\\.ya?ml$/,''));
+  ids.push('github.'+path.split('/').at(-1).replace(/\.ya?ml$/,''));
  }
  return ids.sort();
 };
-const parseYaml=(await import('yaml')).parse;
 // Add/remove a representative GitHub Action in the isolated source fixture.
 // No Consumer Action-name list or business-specific inputs are involved.
 const probePath='.github/workflows/contract-probe.yml';
@@ -179,8 +178,7 @@ const addedProbe=addedActions.actions.find(action=>action.action_id==='github.co
 assert.ok(addedProbe,'A newly declared URL Action must be discovered without Consumer code changes');
 assert.deepEqual(addedProbe.input_schema.required,['url']);
 const invalidProbeFiles=new Map(filesWithProbe);
-const invalidProbeYaml=probeYaml.replace(
- 'capability_id: {type: string, required: true}\\n','');
+const invalidProbeYaml=probeYaml.replace(/^      capability_id:.*\\n/m,'');
 assert.notEqual(invalidProbeYaml,probeYaml,'Invalid-public counterexample must mutate the fixture');
 invalidProbeFiles.set(probePath,invalidProbeYaml);
 assert.throws(()=>publicGitHubActionIds(invalidProbeFiles),
