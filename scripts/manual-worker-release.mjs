@@ -1227,10 +1227,13 @@ export function workflowModulesDigest(modules){
         Array.isArray(parsed.names)&&parsed.names.every(name=>typeof name==='string')&&
         typeof parsed.mappings==='string',
         'Workflow candidate Source Map content is invalid');
-      // Cloudflare may serialize an equivalent Source Map with different
-      // whitespace or object-key order. Compare its parsed JSON meaning.
+      // Cloudflare adds file: "" to a Wrangler-produced map on Version API
+      // readback. It does not participate in stack mapping; keep all mapping
+      // and sourcesContent fields strict while ignoring that platform field.
+      const mapping=canonical(parsed);
+      delete mapping.file;
       return {name:module.name,content_type:module.content_type,
-        sha256:createHash('sha256').update(JSON.stringify(canonical(parsed))).digest('hex')};
+        sha256:createHash('sha256').update(JSON.stringify(mapping)).digest('hex')};
     }
     return {name:module.name,content_type:module.content_type,
       sha256:createHash('sha256').update(bytes).digest('hex')};
