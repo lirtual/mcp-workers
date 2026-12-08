@@ -9,9 +9,13 @@ function httpMock(options={}) {
   const seen=[];
   const http=async(request)=>{
     seen.push(request);
-    const data=request.url.endsWith('/actions/workflows/ci.yml')
-      ? (options.ci??ci) : (options.meta??meta);
-    return new Response(JSON.stringify(data),{status:options.status??200});
+    const isCi=request.url.endsWith('/actions/workflows/ci.yml');
+    if(isCi&&options.ciNetworkError)throw Error('private transport detail');
+    if(!isCi&&options.metaNetworkError)throw Error('private transport detail');
+    const data=isCi?(options.ci??ci):(options.meta??meta);
+    const status=isCi?(options.ciStatus??options.status??200):
+      (options.metaStatus??options.status??200);
+    return new Response(JSON.stringify(data),{status});
   };
   return {http,seen};
 }
@@ -49,20 +53,35 @@ test('repository renames, transfers, wrong defaults, and inactive or wrong CI fa
   }
 });
 
-test('missing token, redirects, denial, errors, and invalid API bodies fail closed',async()=>{
+test('missing token, redirects, denial, network errors, and invalid API bodies fail closed',async()=>{
   await assert.rejects(verifyWorkflowGitHubExecutor(valid,''),
     /TOKEN/);
-  for(const status of [301,302,401,403,404,500]) {
-    const {http}=httpMock({status});
-    await assert.rejects(verifyWorkflowGitHubExecutor(valid,'token',http),
-      /unavailable/);
+  for(const status of [301,302,401,403,404,429,500]) {
+    const {http}=httpMock({metaStatus:status});
+    await assert.rejects(verifyWorkflowGitHubExecutor(valid,'sensitive-token',http),
+      new RegExp('endpoint=repository_metadata; category=http_status; status='+status));
   }
+  const {http:ciDenied}=httpMock({ciStatus:403});
+  await assert.rejects(verifyWorkflowGitHubExecutor(valid,'sensitive-token',ciDenied),
+    /endpoint=ci_workflow_metadata; category=http_status; status=403/);
+  const {http:repositoryNetwork}=httpMock({metaNetworkError:true});
+  await assert.rejects(verifyWorkflowGitHubExecutor(valid,'sensitive-token',repositoryNetwork),
+    error=>{
+      assert.match(error.message,/endpoint=repository_metadata; category=network_error/);
+      assert.doesNotMatch(error.message,/sensitive-token|private transport detail|different-owner/);
+      return true;
+    });
+  const {http:ciNetwork}=httpMock({ciNetworkError:true});
+  await assert.rejects(verifyWorkflowGitHubExecutor(valid,'sensitive-token',ciNetwork),
+    error=>{
+      assert.match(error.message,/endpoint=ci_workflow_metadata; category=network_error/);
+      assert.doesNotMatch(error.message,/sensitive-token|private transport detail|different-owner/);
+      return true;
+    });
   await assert.rejects(verifyWorkflowGitHubExecutor(valid,'token',
-    async()=>{throw Error('network');}),/unavailable/);
+    async()=>new Response('not-json')),/response invalid/);
   await assert.rejects(verifyWorkflowGitHubExecutor(valid,'token',
-    async()=>new Response('not-json')),/invalid/);
-  await assert.rejects(verifyWorkflowGitHubExecutor(valid,'token',
-    async()=>new Response('x'.repeat(70_000))),/invalid/);
+    async()=>new Response('x'.repeat(70_000))),/response invalid/);
 });
 
 
