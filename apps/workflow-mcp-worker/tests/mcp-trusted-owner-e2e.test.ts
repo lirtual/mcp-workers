@@ -791,3 +791,13 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
       assert.equal((await call('workflow_get',{workflow_id:githubPublish.workflow_id}))
         .published_version_id,githubPublished.published_version_id,
       'deleting a current source does not erase Published Plan or history');
+    }finally{
+      globalThis.fetch=fetchBeforePositivePublish;
+      delete env.WORKFLOW_GITHUB_ACTION_IDENTITY;
+      delete env.WORKFLOW_GITHUB_DISPATCH_TOKEN;
+      delete env.WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE;
+    }
+  }finally{
+    await client.close();
+  }
+});
