@@ -132,7 +132,9 @@ jobs:
     steps:
       - name: Claim approved physical Run before any task work
         run: |
-          or os.environ.get("CAPABILITY_ID") != "github.action"):
+          if (
+              os.environ.get("CAPABILITY_ID") != "github.action"
+          ):
               sys.exit("Action claim configuration or server-owned identity invalid")
           endpoint = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL", "")
 `;
