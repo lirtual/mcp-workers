@@ -11,7 +11,7 @@ const workflowId='11111111-1111-4111-8111-111111111111';
 const runId='22222222-2222-4222-8222-222222222222';
 const portal='https://mcp-portal.lirtual.dpdns.org/mcp';
 const definition={version:1,name:'Reviewed MCP read',steps:[
- {id:'read',uses:'mcp.call',with:{endpoint:portal,tool:'ima_list_notebooks',scope:'read',
+ {id:'read',uses:'mcp.call',with:{endpoint:portal,tool:'catalog_lookup',scope:'read',
   arguments:{limit:1},input_schema:{type:'object',properties:{limit:{type:'integer'}}}}},
 ]};
 function fixture(){
@@ -55,7 +55,7 @@ test('published MCP grants pin generation; revoke fences new effect and same-Dra
    VALUES(?,?,?,1,'draft',1,1)`).run(workflowId,'MCP',JSON.stringify(definition));
   const {plan}=await compilePlan(definition);
   const s=plan.steps[0]!;
-  const grants=[{endpoint:portal,tool:'ima_list_notebooks',scope:'read' as const,
+  const grants=[{endpoint:portal,tool:'catalog_lookup',scope:'read' as const,
    schema_digest:String(s.with.schema_digest)}];
   const first=await service.publish(workflowId,1,grants,true);
   const firstPlan=JSON.parse(String(sqlite.prepare('SELECT plan FROM workflow_versions WHERE id=?').get(first.published_version_id)?.plan));

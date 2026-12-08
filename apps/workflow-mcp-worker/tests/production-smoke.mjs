@@ -5,8 +5,6 @@ import { execFileSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-import { scopedPublicMcpFetch, PRODUCTION_PORTAL_ENDPOINT } from '../src/mcp-public-fetch.ts';
-import { toolSchemaDigest } from '../src/plan.ts';
 import {workflowReleaseProof,workflowReleaseIO} from '../../../scripts/manual-worker-release.mjs';
 
 const token = process.env.MCP_ACCESS_TOKEN;
@@ -164,92 +162,18 @@ async function runSmoke() {
   console.log('Verified Run ID:', runId);
 }
 async function runS2Smoke() {
-  // The exact production Portal and tool/schema must be explicitly approved.
-  const pair = { clientId:process.env.WORKFLOW_MCP_PORTAL_CLIENT_ID,
-    clientSecret:process.env.WORKFLOW_MCP_PORTAL_CLIENT_SECRET };
-  assert.ok(pair.clientId && pair.clientSecret, 'Production Portal secrets missing');
-  // This path invokes only a pinned, approved read-only Portal tool.
-  // Historical indeterminate external effects are preserved for reconciliation,
-  // but must not block an unrelated isolated read-only acceptance forever.
-  // Still reject every currently active Run before creating test records.
-  const active = sql("SELECT count(*) AS n FROM runs WHERE outcome IN ('queued','running')");
-  assert.equal(active[0]?.n,0,'Production has active Runs: smoke aborted before writes');
-  const portal = new Client({name:'workflow-mcp-production-contract',version:'0.1.0'});
-  const portalTransport = new StreamableHTTPClientTransport(new URL(PRODUCTION_PORTAL_ENDPOINT),{
-    fetch:scopedPublicMcpFetch(PRODUCTION_PORTAL_ENDPOINT,fetch,pair,PRODUCTION_PORTAL_ENDPOINT),
-  });
-  let candidate;
-  try{
-    await portal.connect(portalTransport);
-    candidate=(await portal.listTools()).tools.find(t=>t.name==='ima_list_notebooks');
-    assert.ok(candidate?.annotations?.readOnlyHint===true &&
-      candidate.annotations?.destructiveHint!==true,'IMA read-only tool unavailable');
-  }finally{await portal.close().catch(()=>{});}
+  // Verify the authenticated Portal discovery path without calling or writing
+  // through any external business Worker.
   await client.connect(transport);
-  const definition={version:1,name:'workflow-mcp-production-smoke-'+label,
-    steps:[
-      {id:'read',uses:'mcp.call',with:{
-        endpoint:PRODUCTION_PORTAL_ENDPOINT,tool:'ima_list_notebooks',
-        scope:'read',arguments:{limit:1},input_schema:candidate.inputSchema,
-        ...(candidate.outputSchema?{output_schema:candidate.outputSchema}:{})
-      }},
-      // Reuse the same reviewed Portal grant; each item runs a pure
-      // prepare Step followed by a real read-only MCP call consuming its
-      // previously checkpointed result. No new test worker or endpoint.
-      {id:'each',flow:'foreach',items:{ref:'inputs.limits'},max_items:2,
-        template:{steps:[
-          {id:'prepare',uses:'result.emit',with:{data:{ref:'item.value'}}},
-          {id:'list',uses:'mcp.call',with:{
-            endpoint:PRODUCTION_PORTAL_ENDPOINT,tool:'ima_list_notebooks',
-            scope:'read',arguments:{limit:{ref:'steps.prepare.output'}},
-            input_schema:candidate.inputSchema,
-            ...(candidate.outputSchema?{output_schema:candidate.outputSchema}:{})
-          }},
-        ]}},
-      {id:'emit',needs:['read','each'],uses:'result.emit',
-        with:{data:{direct:{ref:'steps.read.output'},mapped:{ref:'steps.each.output'}}}},
-    ]};
-  const draft=await tool('workflow_create',{definition:JSON.stringify(definition)});
-  workflowId=draft.workflow_id;
-  assert.match(workflowId,uuid);
-  const checked=await tool('workflow_validate',{workflow_id:workflowId,revision:1});
-  assert.equal(checked.valid,true);
-  assert.deepEqual(checked.required_approvals,[{
-    endpoint:PRODUCTION_PORTAL_ENDPOINT,tool:'ima_list_notebooks',scope:'read',
-    schema_digest:await toolSchemaDigest(candidate.inputSchema,candidate.outputSchema),
-  }]);
-  const publish=await tool('workflow_publish',{workflow_id:workflowId,expected_revision:1,
-    approved_operations:checked.required_approvals,accept_target_risks:true});
-  assert.ok(publish.published_version_id);
-  const opts={workflow_id:workflowId,inputs:{limits:[1,1]},
-    idempotency_key:'mcp-prod-smoke-'+label};
-  const started=await tool('workflow_run',opts);
-  runId=started.run_id;
-  assert.match(runId,uuid);
-  assert.equal((await tool('workflow_run',opts)).run_id,runId);
-  let outcome;
-  for(let i=0;i<90;i++){
-    // Read-only result requests may time out; never retry workflow_run.
-    try{outcome=await tool('workflow_result',{run_id:runId});}
-    catch(error){
-      if(!/Request timed out/i.test(String(error))||i>=89)throw error;
-      await new Promise(r=>setTimeout(r,1500));
-      continue;
-    }
-    if(terminal.has(outcome.status)||outcome.status==='indeterminate')break;
-    await new Promise(r=>setTimeout(r,1000));
-  }
-  assert.equal(outcome?.status,'succeeded','Production MCP Workflow did not finish successfully');
-  assert.equal(outcome.steps.length,7);
-  assert.ok(outcome.steps.every(s=>s.status==='succeeded'));
-  assert.ok(Array.isArray(outcome.result?.direct?.content),'No static read-only MCP result');
-  assert.equal(outcome.result?.mapped?.length,2,'Bounded Foreach result missing');
-  assert.ok(outcome.result.mapped.every(x=>Array.isArray(x?.content)),
-    'One dynamic MCP child result missing');
-  for(const id of ['each','each_0_prepare','each_0_list','each_1_prepare','each_1_list','read','emit'])
-    assert.equal(outcome.steps.find(s=>s.step_id===id)?.status,'succeeded',id);
-  console.log('MULTI_MCP_FOREACH_PRODUCTION_OK: pinned Portal + per-item prepare result + read-only MCP, native arg checkpoints, published grant and scoped cleanup');
-  console.log('MCP_PRODUCTION_SMOKE_OK: pinned Portal + static and bounded dynamic read-only MCP + published Workflow + replay + scoped cleanup');
+  const portal = await tool('workflow_action_list',{source:'portal'});
+  assert.equal(portal.source,'portal_mcp');
+  assert.equal(portal.read.availability,'not_authorized');
+  assert.deepEqual(portal.read.tools,[]);
+  assert.equal(portal.write.availability,'verified_contract');
+  assert.deepEqual(portal.write.tools.map(item=>item.tool),['github-actions_workflow_dispatch']);
+  assert.equal(JSON.stringify(portal).includes('ima_'),false,
+    'Retired IMA operations must not be discoverable');
+  console.log('PORTAL_DISCOVERY_SMOKE_OK: authenticated current catalog, reviewed dispatch only, no external tool execution');
 }
 
 async function runGitHubActionContractSmoke(workflowName) {

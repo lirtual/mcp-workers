@@ -7,7 +7,6 @@ const fixtures = {
   "transcript-mcp-worker": { MCP_ACCESS_TOKEN: "portal" },
   "raindrop-mcp-worker": { MCP_ACCESS_TOKEN: "portal", RAINDROP_ACCESS_TOKEN: "raindrop" },
   "mcp-gateway-worker": { CLERK_SECRET_KEY: "clerk-test", MCP_GATEWAY_PORTAL_CLIENT_SECRET: "gateway-test" },
-  "ima-mcp-worker": { MCP_ACCESS_TOKEN: "portal", IMA_API_KEY: "ima-key" },
   "database-mcp-worker": { MCP_ACCESS_TOKEN: "portal", DATABASE_CONNECTIONS: "{}" },
   "ssh-mcp-worker": { MCP_ACCESS_TOKEN: "portal", SSH_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString("base64") },
   "remote-control-mcp-worker": { MCP_ACCESS_TOKEN: "portal" },

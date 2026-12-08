@@ -79,7 +79,7 @@ test('Portal-authenticated MCP -> validate -> approve -> Publish -> Run -> Resul
     WORKFLOW:{async create(){nativeStarts++;},async get(){nativeStatusReads++;return {async status(){return {status:'running'};}};}},
   } as unknown as Env;
   let internetCalls=0,toolCalls=0;
-  let portalListing:'reviewed'|'read_duplicate'|'write_drift'|'write_only'='reviewed';
+  let portalListing:'reviewed'|'read_duplicate'|'write_drift'|'write_only'|'write_duplicate'='reviewed';
   const previousFetch=globalThis.fetch;
   globalThis.fetch=(async(input:RequestInfo|URL,init?:RequestInit)=>{
     const request=new Request(input,init);
@@ -101,19 +101,23 @@ test('Portal-authenticated MCP -> validate -> approve -> Publish -> Run -> Resul
       jsonrpc:'2.0',id:rpc.id,result:{tools:[{name:'echo',inputSchema:INPUT_SCHEMA,
         annotations:{readOnlyHint:true,destructiveHint:false}}]},
     };
-    const read={name:'ima_list_notebooks',
+    const read={name:'removed_read_tool',
       inputSchema:{type:'object',properties:{limit:{type:'integer'}},required:[]},
       annotations:{readOnlyHint:true,destructiveHint:false}};
-    const write={name:'ima_create_note',
-      inputSchema:{type:'object',properties:{content:{type:'string',minLength:1}},required:['content']},
-      annotations:{readOnlyHint:false,destructiveHint:false}};
+    const write={name:'github-actions_workflow_dispatch',inputSchema:{type:'object',properties:{
+      repo:{type:'string',minLength:3,maxLength:150},workflow:{type:'string',minLength:1,maxLength:128},
+      ref:{type:'string',minLength:1,maxLength:200},
+      inputs:{type:'object',propertyNames:{type:'string'},additionalProperties:{type:'string'}}},
+      required:['repo','workflow','ref'],additionalProperties:false},
+      annotations:{readOnlyHint:false,idempotentHint:false,destructiveHint:false}};
     const untrusted={name:'admin_delete_everything',inputSchema:{type:'object',
       properties:{}},annotations:{readOnlyHint:true,destructiveHint:false}};
     if(body.result?.tools){
       body.result.tools.push(...(portalListing==='write_only'?[]:[read]),
         ...(portalListing==='read_duplicate'?[structuredClone(read)]:[]),
         portalListing==='write_drift'?{...write,inputSchema:{
-          ...write.inputSchema,properties:{content:{type:'string'}}}}:write,
+          ...write.inputSchema,properties:{repo:{type:'string'}}}}:write,
+        ...(portalListing==='write_duplicate'?[structuredClone(write)]:[]),
         untrusted);
     }
     return new Response(JSON.stringify(body),{status:200,headers:{'content-type':'application/json'}});
@@ -306,18 +310,19 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
     }
     const portal=await call('workflow_action_list',{source:'portal'});
     assert.equal(portal.source,'portal_mcp');
-    assert.equal(portal.read.availability,'verified_contract');
+    assert.equal(portal.read.availability,'not_authorized');
     assert.equal(portal.write.availability,'verified_contract');
-    assert.deepEqual(portal.read.tools.map((x:any)=>x.tool),['ima_list_notebooks']);
-    assert.deepEqual(portal.write.tools.map((x:any)=>x.tool),['ima_create_note']);
-    for(const scoped of [...portal.read.tools,...portal.write.tools]){
+    assert.deepEqual(portal.read.tools,[]);
+    assert.deepEqual(portal.write.tools.map((x:any)=>x.tool),['github-actions_workflow_dispatch']);
+    assert.equal(portal.write.tools[0].tool,'github-actions_workflow_dispatch');
+    for(const scoped of portal.write.tools){
       assert.equal(scoped.endpoint,TRUSTED);
       assert.match(scoped.schema_digest,/^[a-f0-9]{64}$/);
       assert.equal(scoped.availability,'discovered_not_executed');
     }
     assert.equal(JSON.stringify(portal).includes(PORTAL_SECRET),false);
     assert.equal(JSON.stringify(portal).includes('admin_delete_everything'),false);
-    const readSearch=await call('workflow_action_list',{source:'portal',query:'  LIST_NOTEBOOKS  '});
+    const readSearch=await call('workflow_action_list',{source:'portal',query:'removed_read_tool'});
     assert.deepEqual(readSearch,{...portal,write:{...portal.write,tools:[]}});
     const noPortalMatch=await call('workflow_action_list',{source:'portal',query:'admin_delete_everything'});
     assert.deepEqual(noPortalMatch,{...portal,read:{...portal.read,tools:[]},write:{...portal.write,tools:[]}});
@@ -325,13 +330,12 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
     const onlyWrite=await call('workflow_action_list',{source:'portal'});
     assert.equal(onlyWrite.read.availability,'not_authorized');
     assert.equal(onlyWrite.write.availability,'verified_contract');
-    portalListing='read_duplicate';
-    const duplicate=await call('workflow_action_list',{source:'portal',query:'create_note'});
-    assert.equal(duplicate.read.availability,'not_authorized');
-    assert.equal(duplicate.write.availability,'verified_contract');
+    portalListing='write_duplicate';
+    const duplicate=await call('workflow_action_list',{source:'portal'});
+    assert.equal(duplicate.write.availability,'not_authorized');
     portalListing='write_drift';
-    const drifted=await call('workflow_action_list',{source:'portal',query:'list_notebooks'});
-    assert.equal(drifted.read.availability,'verified_contract');
+    const drifted=await call('workflow_action_list',{source:'portal'});
+    assert.equal(drifted.read.availability,'not_authorized');
     assert.equal(drifted.write.availability,'not_authorized');
     portalListing='reviewed';
     assert.equal(toolCalls,0,'discovery must not execute Portal tools');

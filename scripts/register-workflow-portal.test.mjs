@@ -7,7 +7,7 @@ import {
 } from './register-workflow-portal.mjs';
 
 const host='https://workflow.lirtual.dpdns.org/mcp';
-const oldServers=['sentry','apifox','ima','kdocs','database',
+const oldServers=['sentry','apifox','legacy-notes','kdocs','database',
   'remote-control','ssh','github-actions','raindrop','git-guardian','browser'];
 const entry=(name)=>({
   server_id:name,on_behalf:false,default_disabled:false,
@@ -61,7 +61,7 @@ test('never accepts a renamed/replaced Portal or incomplete inventory',()=>{
     p=>{p.name='One-MCP';},
     p=>{p.name='not MCP';},
     p=>{p.servers=[];},
-    p=>{p.servers[1].server_id='ima';},
+    p=>{p.servers[1].server_id='invalid id';},
   ]){
     const p=portal();mutation(p);
     assert.throws(()=>buildPortalUpdate(p),/portal_/);
