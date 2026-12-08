@@ -19,7 +19,6 @@ const INTEGER_LIMITS = Object.freeze({
 export const WORKER_VARIABLES = Object.freeze({
   "mcp-gateway-worker": [],
   "raindrop-mcp-worker": ["RAINDROP_RATE_LIMIT_MAX_RETRIES"],
-  "ima-mcp-worker": ["IMA_CLIENT_ID", "IMA_BASE_URL"],
   "database-mcp-worker": [
     "DATABASE_MAX_ROWS", "DATABASE_MAX_RESULT_BYTES", "DATABASE_MAX_SCHEMA_BYTES", "DATABASE_QUERY_TIMEOUT_MS",
     "DATABASE_MAX_WRITE_AFFECTED_ROWS",
@@ -131,13 +130,13 @@ export function collectWorkerVars(worker, env, options = {}) {
   }
   for (const name of allowed) {
     const value = env[name];
-    if ((name === "IMA_CLIENT_ID" || name === "WORKFLOW_MCP_PORTAL_CLIENT_ID") &&
+    if (name === "WORKFLOW_MCP_PORTAL_CLIENT_ID" &&
         (typeof value !== "string" || value.trim().length === 0)) {
       throw new Error("Missing or empty required Worker Variable: " + name);
     }
     if (value == null || value === "") continue;
     if (typeof value !== "string") throw new Error("Invalid Worker Variable: " + name);
-    if ((name === "IMA_CLIENT_ID" || name === "WORKFLOW_MCP_PORTAL_CLIENT_ID") &&
+    if (name === "WORKFLOW_MCP_PORTAL_CLIENT_ID" &&
         (value.length > 512 || value.trim() !== value ||
           /[\u0000-\u001f\u007f\s]/.test(value))) {
       throw new Error("Invalid Worker Variable: " + name);
@@ -148,13 +147,6 @@ export function collectWorkerVars(worker, env, options = {}) {
           !Number.isSafeInteger(Number(value)) ||
           Number(value) < min || Number(value) > max) {
         throw new Error("Invalid numeric Worker Variable: " + name);
-      }
-    } else if (name === "IMA_BASE_URL") {
-      let parsed;
-      try { parsed = new URL(value); } catch { throw new Error("Invalid IMA_BASE_URL"); }
-      if (parsed.protocol !== "https:" || parsed.username || parsed.password ||
-          parsed.hash || value.length > 1024 || /[\r\n]/.test(value)) {
-        throw new Error("Invalid IMA_BASE_URL");
       }
     }
     variables.push(name + ":" + value);

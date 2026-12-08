@@ -95,7 +95,7 @@ test('MCP field errors include stable paths while inline validation stays D1-fre
   const base={version:1,name:'Read',steps:[{
     id:'read',uses:'mcp.call',with:{
       endpoint:'https://mcp-portal.lirtual.dpdns.org/mcp',
-      tool:'ima_list_notebooks',scope:'read',arguments:{limit:1},
+      tool:'catalog_lookup',scope:'read',arguments:{limit:1},
       input_schema:{type:'object',properties:{limit:{type:'number'}}},
     },
   }]};
@@ -205,7 +205,7 @@ test('untrusted MCP declared output and runtime inputs cannot be claimed as stat
  const service=new WorkflowService({DB:{prepare(){throw Error('no D1 access');}}} as unknown as Env);
  const definition={version:1,name:'Unknown outputs',steps:[
    {id:'call',uses:'mcp.call',with:{endpoint:'https://mcp-portal.lirtual.dpdns.org/mcp',
-     tool:'ima_list_notebooks',scope:'read',arguments:{},input_schema:{type:'object'},
+     tool:'catalog_lookup',scope:'read',arguments:{},input_schema:{type:'object'},
      output_schema:{type:'object',additionalProperties:false,properties:{known:{type:'string'}}}}},
    {id:'done',uses:'result.emit',needs:['call'],with:{data:{ref:'steps.call.output.other'}}},
  ]};

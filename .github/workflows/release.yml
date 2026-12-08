@@ -10,7 +10,6 @@ on:
         options:
           - mcp-gateway-worker
           - database-mcp-worker
-          - ima-mcp-worker
           - transcript-mcp-worker
           - raindrop-mcp-worker
           - ssh-mcp-worker
@@ -98,7 +97,6 @@ jobs:
           (inputs.operation == 'sync' || (needs.checks.result == 'success' &&
           needs.checks.outputs.release_ready == 'true')) && (inputs.worker == 'raindrop-mcp-worker' ||
            inputs.worker == 'mcp-gateway-worker' ||
-           inputs.worker == 'ima-mcp-worker' ||
            inputs.worker == 'transcript-mcp-worker' ||
            inputs.worker == 'database-mcp-worker' ||
            inputs.worker == 'ssh-mcp-worker' ||
@@ -188,7 +186,6 @@ jobs:
           RAINDROP_ACCESS_TOKEN: ${{ inputs.worker == 'raindrop-mcp-worker' && secrets.RAINDROP_ACCESS_TOKEN || '' }}
           CLERK_SECRET_KEY: ${{ inputs.worker == 'mcp-gateway-worker' && secrets.CLERK_SECRET_KEY || '' }}
           MCP_GATEWAY_PORTAL_CLIENT_SECRET: ${{ inputs.worker == 'mcp-gateway-worker' && secrets.MCP_GATEWAY_PORTAL_CLIENT_SECRET || '' }}
-          IMA_API_KEY: ${{ inputs.worker == 'ima-mcp-worker' && secrets.IMA_API_KEY || '' }}
           SSH_ENCRYPTION_KEY: ${{ inputs.worker == 'ssh-mcp-worker' && secrets.SSH_ENCRYPTION_KEY || '' }}
           ACTIONS_GITHUB_DISPATCH_TOKENS: ${{ inputs.worker == 'github-actions-mcp-worker' && secrets.ACTIONS_GITHUB_DISPATCH_TOKENS || '' }}
           DATABASE_CONNECTIONS: ${{ inputs.worker == 'database-mcp-worker' && vars.DATABASE_CONNECTIONS || '' }}
@@ -207,8 +204,6 @@ jobs:
           RCA_PERMANENT_IDLE_DAYS: ${{ inputs.worker == 'remote-control-mcp-worker' && vars.RCA_PERMANENT_IDLE_DAYS || '' }}
           RAINDROP_RATE_LIMIT_MAX_RETRIES: ${{ vars.RAINDROP_RATE_LIMIT_MAX_RETRIES }}
           CLERK_OWNER_USER_ID: ${{ (inputs.worker == 'mcp-gateway-worker' || inputs.worker == 'remote-control-mcp-worker') && vars.CLERK_OWNER_USER_ID || '' }}
-          IMA_BASE_URL: ${{ vars.IMA_BASE_URL }}
-          IMA_CLIENT_ID: ${{ vars.IMA_CLIENT_ID }}
           WORKFLOW_MCP_PORTAL_CLIENT_ID: ${{ inputs.worker == 'workflow-mcp-worker' && vars.WORKFLOW_MCP_PORTAL_CLIENT_ID || '' }}
           WORKFLOW_GITHUB_ACTION_REPOSITORY: ${{ inputs.worker == 'workflow-mcp-worker' && vars.WORKFLOW_GITHUB_ACTION_REPOSITORY || '' }}
           MCP_GATEWAY_PORTAL_CLIENT_ID: ${{ inputs.worker == 'mcp-gateway-worker' && vars.MCP_GATEWAY_PORTAL_CLIENT_ID || '' }}
@@ -307,7 +302,7 @@ jobs:
           [[ "$EXPECTED_RELEASE_SHA" =~ ^[a-f0-9]{40}$ ]]
           [[ "$GITHUB_SHA" == "$EXPECTED_RELEASE_SHA" ]]
           case "$SELECTED_WORKER" in
-            mcp-gateway-worker|raindrop-mcp-worker|ima-mcp-worker|transcript-mcp-worker|database-mcp-worker|ssh-mcp-worker|remote-control-mcp-worker|github-actions-mcp-worker|workflow-mcp-worker) ;;
+            mcp-gateway-worker|raindrop-mcp-worker|transcript-mcp-worker|database-mcp-worker|ssh-mcp-worker|remote-control-mcp-worker|github-actions-mcp-worker|workflow-mcp-worker) ;;
             *) echo "Invalid Worker target" >&2; exit 1 ;;
           esac
           log="$(mktemp)"
@@ -394,7 +389,7 @@ jobs:
         run: node scripts/verify-database-hyperdrive.mjs
 
       - name: Check existing public health endpoint
-        if: inputs.worker == 'ima-mcp-worker' || inputs.worker == 'raindrop-mcp-worker' || inputs.worker == 'workflow-mcp-worker' || inputs.worker == 'transcript-mcp-worker'
+        if: inputs.worker == 'raindrop-mcp-worker' || inputs.worker == 'workflow-mcp-worker' || inputs.worker == 'transcript-mcp-worker'
         shell: bash
         env:
           FIRST_DEPLOY: ${{ steps.preflight.outputs.bootstrap }}
@@ -423,7 +418,7 @@ jobs:
             const fs = require("node:fs");
             const body = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
             const worker = process.argv[2];
-            if (!body || (worker === "workflow-mcp-worker" ? (body.ok !== true || body.scope !== "workflow" || body.service !== "workflow-mcp-worker" || body.execution_terminal_proof_schema !== 23) : worker === "ima-mcp-worker" ? body.ok !== true : body.status !== "healthy")) process.exit(1);
+            if (!body || (worker === "workflow-mcp-worker" ? (body.ok !== true || body.scope !== "workflow" || body.service !== "workflow-mcp-worker" || body.execution_terminal_proof_schema !== 23) : body.status !== "healthy")) process.exit(1);
           ' "$response" "$SELECTED_WORKER" || { echo "Health check failed (invalid response)" >&2; exit 1; }
           echo "Existing health endpoint verified (HTTP 200)"
 

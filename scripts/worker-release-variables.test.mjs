@@ -57,7 +57,7 @@ test("select only Worker-specific overrides; empty means source default", () => 
   assert.deepEqual(collectWorkerVars("raindrop-mcp-worker",
     { DATABASE_MAX_ROWS: "400", RAINDROP_RATE_LIMIT_MAX_RETRIES: "2" }), ["RAINDROP_RATE_LIMIT_MAX_RETRIES:2"]);
   assert.deepEqual(collectWorkerVars("database-mcp-worker",
-    dbVars({ DATABASE_MAX_ROWS: "500", DATABASE_MAX_RESULT_BYTES: "", IMA_BASE_URL: "https://other.example" })), [...dbOutput,"DATABASE_MAX_ROWS:500"]);
+    dbVars({ DATABASE_MAX_ROWS: "500", DATABASE_MAX_RESULT_BYTES: "" })), [...dbOutput,"DATABASE_MAX_ROWS:500"]);
   assert.deepEqual(collectWorkerVars("database-mcp-worker", dbVars()), dbOutput);
 });
 
@@ -69,25 +69,8 @@ test("reject multiline, excessive, or negative numeric configuration before Wran
   assert.throws(() => collectWorkerVars("database-mcp-worker", dbVars({ DATABASE_QUERY_TIMEOUT_MS: "60001" })), /DATABASE_QUERY_TIMEOUT_MS/);
 });
 
-test("IMA URL must be HTTPS and cannot contain userinfo, hashes or newlines", () => {
-  assert.deepEqual(collectWorkerVars("ima-mcp-worker", { IMA_CLIENT_ID: "ima-client-123", IMA_BASE_URL: "https://ima.example.com/api" }),
-    ["IMA_CLIENT_ID:ima-client-123", "IMA_BASE_URL:https://ima.example.com/api"]);
-  for (const value of ["http://ima.example.com", "https://user:pass@ima.example.com",
-    "https://ima.example.com/#frag", "https://ima.example.com/\nX"]) {
-    assert.throws(() => collectWorkerVars("ima-mcp-worker", { IMA_CLIENT_ID: "ima-client-123", IMA_BASE_URL: value }), /IMA_BASE_URL/);
-  }
-});
-
-test("IMA IMA_CLIENT_ID must be present as a non-secret GitHub Variable", () => {
-  assert.deepEqual(collectWorkerVars("ima-mcp-worker", { IMA_CLIENT_ID: "123456789" }),
-    ["IMA_CLIENT_ID:123456789"]);
-  for (const value of [undefined, "", " ", "\n", "\t", "a\nb", "a b", "a\u0000b", "a".repeat(513)]) {
-    const env = value === undefined ? {} : { IMA_CLIENT_ID: value };
-    assert.throws(() => collectWorkerVars("ima-mcp-worker", env), /IMA_CLIENT_ID/);
-  }
-  // Old GitHub Secrets must never satisfy the new required plain-text variable.
-  assert.throws(() => collectWorkerVars("ima-mcp-worker",
-    { IMA_API_KEY: "secret", IMA_BASE_URL: "https://ima.qq.com" }), /IMA_CLIENT_ID/);
+test("retired IMA is no longer a Worker release target", () => {
+  assert.throws(() => collectWorkerVars("ima-mcp-worker", {}), /Unsupported Worker release target/);
 });
 
 

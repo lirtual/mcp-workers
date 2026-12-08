@@ -8,12 +8,12 @@ export function portalPlan(portal) {
   assert.equal(portal?.id, PORTAL_ID, 'portal_identity_drift');
   assert.equal(portal?.name, PORTAL_NAME, 'portal_identity_drift');
   assert.equal(portal?.hostname, PORTAL_HOSTNAME, 'portal_identity_drift');
-  assert.ok(Array.isArray(portal.servers) && portal.servers.length >= 9,
+  assert.ok(Array.isArray(portal.servers) && portal.servers.length >= 8,
     'portal_existing_servers_missing');
   const servers = portal.servers.map(portalServerMapping);
   const ids = servers.map(x => x.server_id);
   assert.equal(new Set(ids).size, ids.length, 'portal_duplicate_server');
-  for (const id of ['workflow', 'database', 'ima', 'raindrop'])
+  for (const id of ['workflow', 'database', 'raindrop'])
     assert.ok(ids.includes(id), 'portal_existing_servers_missing');
   return { name: portal.name, hostname: portal.hostname,
     ...(typeof portal.description === 'string' ? { description: portal.description } : {}),

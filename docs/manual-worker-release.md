@@ -12,13 +12,13 @@
 - Repository 提供 `CLOUDFLARE_API_TOKEN`、共享 `MCP_ACCESS_TOKEN` 以及 `CLOUDFLARE_ACCOUNT_ID`；各 Worker 的现行额外输入见 [配置指南](./MANUAL-WORKER-BOOTSTRAP.md)。秘密值不得出现在代码、日志或 PR 中。
 - 发布前检查当前 `main` SHA，校验 Cloudflare 状态及 Worker 是否存在；首次发布还须满足对应 Worker 的专项前置检查；不能将不存在的 Worker 当作部署许可。
 - 受管 Worker 的普通发布均从 Repository 重新暂存选中目标的 GitHub Secrets/Variables；非 Workflow Worker 仍通过 `wrangler deploy --secrets-file` 同步被选 Worker 的全部必需 GitHub Secrets；缺失或空值则拒绝发布，不再静默沿用现网旧值。其他 Worker、`edgessh` 不受该次发布影响。
-- 受管 Worker 使用 `keep_vars: false`；运行时普通 Variables 仅来自 Wrangler 配置默认值及选中 Worker 的 Repository Variable 白名单覆盖，不再保留 Dashboard 临时配置。凭据必须使用 Secret，不以 Variable 传递；IMA 的 `IMA_CLIENT_ID` 和 Workflow 的 `WORKFLOW_MCP_PORTAL_CLIENT_ID` 是明确允许的非秘密标识符 Variable。
+- 受管 Worker 使用 `keep_vars: false`；运行时普通 Variables 仅来自 Wrangler 配置默认值及选中 Worker 的 Repository Variable 白名单覆盖，不再保留 Dashboard 临时配置。凭据必须使用 Secret，不以 Variable 传递；Workflow 的 `WORKFLOW_MCP_PORTAL_CLIENT_ID` 是明确允许的非秘密标识符 Variable。
 
 ## 手动入口
 
 - `CI`：Push / PR 自动检查，不接受手动发布参数；`Release Worker`：选择 Worker、填写审核过的完整 `expected_release_sha` 并明确勾选 `deploy_to_production`，在 main 上，operation=release 通过代码 CI 后发布，operation=sync 仅同步配置而不受新代码 CI 阻断。当前仅 Workflow 支持独立同步实际活跃代码，其他 Worker 明确拒绝 sync。
 - Workflow 的普通发布预检只读核验 GitHub 执行器身份与仓库访问；真实派发权限探针仅通过 `deploy_to_production=false` 的独立验证入口执行。探针要求 Claim 步骤唯一且失败、三个业务步骤唯一且全部跳过；允许 GitHub Runner 的 `Set up job` / `Complete job` 系统步骤，未知或重复业务步骤会拒绝。
-- `Workflow Acceptance`：手动选择唯一的 `test_type`。`portal-readonly` 仅执行正式 Portal MCP 认证、`tools/list` 和只读 `workflow_list`，不读取 IMA 笔记及其他业务数据；使用规范 Variable `WORKFLOW_MCP_PORTAL_CLIENT_ID` 和规范 GitHub Secret `WORKFLOW_MCP_PORTAL_CLIENT_SECRET` 作为客户端输入（不修改 Settings、不可当作解密 E2E）；`production-*` 会创建并清理随机测试记录，其中 GitHub 类型还会触发真实 GitHub Job；`github-action-result-cloud` 使用隔离 D1；`portal-register` **会修改正式 Portal 配置**，与 Worker 部署相互独立，必须额外勾选 `confirm_portal_write`；普通验收保持此选项关闭。
+- `Workflow Acceptance`：手动选择唯一的 `test_type`。`portal-readonly` 仅执行正式 Portal MCP 认证、`tools/list` 和只读 `workflow_list`，不读取其他业务数据；使用规范 Variable `WORKFLOW_MCP_PORTAL_CLIENT_ID` 和规范 GitHub Secret `WORKFLOW_MCP_PORTAL_CLIENT_SECRET` 作为客户端输入（不修改 Settings、不可当作解密 E2E）；`production-*` 会创建并清理随机测试记录，其中 GitHub 类型还会触发真实 GitHub Job；`github-action-result-cloud` 使用隔离 D1；`portal-register` **会修改正式 Portal 配置**，与 Worker 部署相互独立，必须额外勾选 `confirm_portal_write`；普通验收保持此选项关闭。
 
 ## Workflow 当前生产资源
 
@@ -34,12 +34,12 @@
 
 - 发布返回的确切 Version ID 与 Cloudflare 100% 活跃 Version ID 必须一致；更新时还需验证是新部署。
 - 验证该 Worker 必需的 Secret 名称、Durable Objects、限流、Service Binding、观测配置及源码兼容标识。不打印原始 Wrangler 失败日志或敏感内容。
-- 对 IMA、Raindrop 等已有健康检查接口复核响应；未经授权请求必须被拒绝（HTTP 401/403），然后再由用户在原 MCP Portal 完成受认证的 `initialize`、`tools/list` 和安全只读操作。
+- 对仍受管 Worker 的健康检查接口复核响应；未经授权请求必须被拒绝（HTTP 401/403），然后再由用户在原 MCP Portal 完成受认证的 `initialize`、`tools/list` 和安全只读操作。
 - 发布失败不得自动重置 Durable Objects、重放不确定的远程操作、批量发布其他 Worker 或修改原 `edgessh`。
 - SSH 使用既有 EdgeSSH D1 的只读应用访问和自己的 `SSH_OPERATIONS` Durable Object，并以相同的 `SSH_ENCRYPTION_KEY` 解密选定主机记录；它不是数据库级只读权限。现行方案不使用已退役的 `EDGE_SSH_BROKER` Service Binding，不重建数据库，也不擅自轮换已有密钥。
 - Remote Control 严格维持独立 SQLite `DeviceCoordinator`（不能复用 Preview DO、不能使用 VPC 和 v1/v2 运行模式开关）；不将既有的配对、身份或回执验收默认为新环境测试。
 
-正常版本回退需重新审核代码并人工发布，不要在不确定性操作发生后盲目重试或擦除状态。MCP_ACCESS_TOKEN 来自 GitHub Repository Secret；选中 Worker 的普通发布会重新同步相应 Secret，Workflow 配置同步可独立实现授权轮换。修改 Repository Secret 不会自动部署全部 Worker；需要协调逐个手动发布与 Portal 客户端凭据切换，尤其共享的 `MCP_ACCESS_TOKEN` 和 SSH 的 `SSH_ENCRYPTION_KEY`（EdgeSSH 与 SSH MCP 需与既有加密记录对应并分别验收），以及 GitHub Actions MCP 的 `ACTIONS_GITHUB_DISPATCH_TOKENS`。发布前确认 GitHub 中的 IMA 等凭据已与现网有效值一致，否则会覆盖现有生效 Secret。IMA 的 `IMA_CLIENT_ID` 改由必填 Repository Variable 提供，`IMA_API_KEY` 仍保密。当前 IMA 生产绑定已是 `IMA_CLIENT_ID` 的 `plain_text`，正常发布仍须通过绑定读回，不能把失败当成迁移完成。
+正常版本回退需重新审核代码并人工发布，不要在不确定性操作发生后盲目重试或擦除状态。MCP_ACCESS_TOKEN 来自 GitHub Repository Secret；选中 Worker 的普通发布会重新同步相应 Secret，Workflow 配置同步可独立实现授权轮换。修改 Repository Secret 不会自动部署全部 Worker；需要协调逐个手动发布与 Portal 客户端凭据切换，尤其共享的 `MCP_ACCESS_TOKEN` 和 SSH 的 `SSH_ENCRYPTION_KEY`（EdgeSSH 与 SSH MCP 需与既有加密记录对应并分别验收），以及 GitHub Actions MCP 的 `ACTIONS_GITHUB_DISPATCH_TOKENS`。IMA 已按 #1215 完成源码、生产 Worker、Portal/Access 注册、空 DO namespace 及专属仓库配置退役；Owner 已确认删除专属 Clerk OAuth Resource。已删除 Worker 不支持原地版本回退，恢复需独立授权重建。
 
 独立 Browser MCP 已按 [#1096](https://github.com/lirtual/mcp-workers/issues/1096) 退役，不再提供独立发布入口。
 

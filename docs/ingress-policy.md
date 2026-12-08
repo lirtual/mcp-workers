@@ -6,7 +6,6 @@ Maintained ingress owners:
 
 - `database-mcp-worker`: authenticated database operations with independent database permissions.
 - `github-actions-mcp-worker`: authenticated GitHub API operations, not GitHub job authorization.
-- `ima-mcp-worker`: authenticated knowledge/notes operations.
 - `raindrop-mcp-worker`: authenticated bookmarks operations.
 - `transcript-mcp-worker`: authenticated public video subtitle reads; no automatic transcription.
 - `remote-control-mcp-worker`: authenticated owner routing and device grant checks; public native installers do not approve devices.

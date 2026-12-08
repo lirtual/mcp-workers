@@ -40,11 +40,10 @@ function isHistoricalDubEnvshareBarkPair(steps) {
     Object.keys(note).length===1&&note.body==='Completed';
 }
 
-const WORKERS = new Set(["mcp-gateway-worker", "raindrop-mcp-worker", "ima-mcp-worker", "database-mcp-worker", "ssh-mcp-worker", "transcript-mcp-worker", "remote-control-mcp-worker", "github-actions-mcp-worker", "workflow-mcp-worker"]);
+const WORKERS = new Set(["mcp-gateway-worker", "raindrop-mcp-worker", "database-mcp-worker", "ssh-mcp-worker", "transcript-mcp-worker", "remote-control-mcp-worker", "github-actions-mcp-worker", "workflow-mcp-worker"]);
 export const REQUIRED_SECRETS = {
   "mcp-gateway-worker": ["CLERK_SECRET_KEY", "CF_ACCESS_CLIENT_SECRET"],
   "raindrop-mcp-worker": ["MCP_ACCESS_TOKEN", "RAINDROP_ACCESS_TOKEN"],
-  "ima-mcp-worker": ["MCP_ACCESS_TOKEN", "IMA_API_KEY"],
   "database-mcp-worker": ["MCP_ACCESS_TOKEN"],
   "ssh-mcp-worker": ["MCP_ACCESS_TOKEN", "SSH_ENCRYPTION_KEY"],
   "transcript-mcp-worker": ["MCP_ACCESS_TOKEN"],
@@ -80,7 +79,6 @@ export function expectedDatabaseLimits(sourceConfig, env) {
 const WORKER_ENTRIES = {
   "mcp-gateway-worker": "src/worker.ts",
   "raindrop-mcp-worker": "src/worker.ts",
-  "ima-mcp-worker": "src/index.ts",
   "database-mcp-worker": "src/index.ts",
   "ssh-mcp-worker": "src/index.ts",
   "transcript-mcp-worker": "src/index.ts",
@@ -281,25 +279,6 @@ export function verifyBindings(worker, settings, secrets, options = {}) {
     invariant(secretNames.has("ACTIONS_GITHUB_DISPATCH_TOKENS") && !!find("ACTIONS_GITHUB_DISPATCH_TOKENS", "secret_text"),
       "GitHub Actions ACTIONS_GITHUB_DISPATCH_TOKENS Secret binding missing");
   }
-  if (worker === "ima-mcp-worker") {
-    // During preflight, existing CLIENT_ID Variable may still be present.
-    // The selected Worker release stages Repository IMA_CLIENT_ID on publish.
-    // Readback MUST confirm the new name and type, with no old binding.
-    if (options.mode !== "preflight") {
-      const clientId = find("IMA_CLIENT_ID", "plain_text");
-      invariant(bindings.filter(x => x.name === "IMA_CLIENT_ID").length === 1 &&
-        !bindings.some(x => x.name === "CLIENT_ID") && !secretNames.has("CLIENT_ID"),
-        "IMA legacy CLIENT_ID binding must be absent after release");
-      invariant(typeof clientId?.text === "string" && clientId.text.trim().length > 0,
-        "IMA_CLIENT_ID must be a nonempty plain-text Variable after release");
-      invariant(!find("IMA_CLIENT_ID", "secret_text") && !secretNames.has("IMA_CLIENT_ID"),
-        "IMA legacy IMA_CLIENT_ID Secret still present after release");
-    }
-    const durable = find("IMA_IMAGE_REFRESH_SHARD", "durable_object_namespace");
-    invariant(durable?.class_name === "ImaImageRefreshShard", "IMA Durable Object missing or class drift");
-    invariant(settings.observability?.traces?.enabled === true, "IMA tracing drift");
-    invariant(!bindings.some((x) => x.name === "R2_BUCKET"), "Legacy IMA R2 Worker binding remains");
-  }
   if (worker === "database-mcp-worker") {
     if (options.mode === 'preflight' && find('DB','d1'))
       invariant((find('DB','d1').id || find('DB','d1').database_id)==='cbfe6a05-4979-4e6a-9cc2-4f6468586e4a',
@@ -390,9 +369,7 @@ export function verifyBindings(worker, settings, secrets, options = {}) {
   }
   const allowed = new Set(worker === "workflow-mcp-worker"
     ? (options.mode === "preflight" ? ["DB", "WORKFLOW", "WORKFLOW_LEGACY", "WEIXIN_ACTION_PROVIDER", "BARK_ACTION_PROVIDER", "ACTIONS"] : ["DB", "WORKFLOW", "ACTIONS"]) :
-    worker === "ima-mcp-worker"
-    ? ["IMA_IMAGE_REFRESH_SHARD"]
-    : worker === "database-mcp-worker"
+    worker === "database-mcp-worker"
       ? ["RATE_LIMITER", ...(options.mode === "preflight" ? ["SETUP_RATE_LIMITER", "DB"] : []), ...((options.sourceConfig?.hyperdrive ?? []).map(x => x.binding))]
       : worker === "ssh-mcp-worker" ? (options.mode === "preflight" ? ["EDGE_SSH_BROKER", "EDGE_SSH_DB", "SSH_OPERATIONS"] : ["EDGE_SSH_DB", "SSH_OPERATIONS"])
       : worker === "remote-control-mcp-worker"
@@ -1036,15 +1013,6 @@ export function readConfiguration(worker, content, reviewedManifest) {
   }
   invariant(REQUIRED_SECRETS[worker].every((s) => conf.secrets?.required?.includes(s)),
     "Source required Secret names changed unexpectedly");
-  if (worker === "ima-mcp-worker") {
-    invariant(!conf.secrets?.required?.includes("IMA_CLIENT_ID"),
-      "IMA IMA_CLIENT_ID must be provided as a Variable, not a Secret");
-    invariant(conf.durable_objects?.bindings?.some((b) =>
-      b.name === "IMA_IMAGE_REFRESH_SHARD" && b.class_name === "ImaImageRefreshShard") &&
-      conf.exports?.ImaImageRefreshShard?.storage === "sqlite", "IMA SQLite Durable Object must remain");
-    invariant(!conf.r2_buckets?.length, "Obsolete IMA R2 Worker binding still declared");
-    invariant(conf.observability?.traces?.enabled === true, "IMA production tracing must be declared");
-  }
   if (worker === "database-mcp-worker") {
     invariant(conf.ratelimits?.some((b) => b.name === "RATE_LIMITER" &&
       String(b.namespace_id) === "1001" && Number(b.simple?.limit) === 120 &&
@@ -1372,9 +1340,6 @@ async function current(account, worker, token, options) {
     invariant(scriptSettings?.observability?.logs?.invocation_logs ===
       (worker === "remote-control-mcp-worker" ? false : true),
       "Script-level Invocation Logs drift");
-  }
-  if (worker === "ima-mcp-worker") {
-    invariant(scriptSettings?.observability?.traces?.enabled === true, "IMA script tracing drift");
   }
   return {
     ...activeVersion(deployments),

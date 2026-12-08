@@ -1,7 +1,0 @@
-# Local development only. Copy to .dev.vars; never commit actual credentials.
-IMA_CLIENT_ID=
-IMA_API_KEY=
-MCP_ACCESS_TOKEN=
-
-# IMA file export and public temporary uploads are retired.
-# No R2 storage binding or download domain is required.

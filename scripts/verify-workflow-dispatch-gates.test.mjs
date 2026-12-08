@@ -32,7 +32,6 @@ test('canonical SSH GitHub Secret inputs are scoped, single-source and reject le
 test('Repository-scoped Secret staging rejects any unscoped selected-Worker input', () => {
   for (const [name,worker] of [
     ['RAINDROP_ACCESS_TOKEN','raindrop-mcp-worker'],
-    ['IMA_API_KEY','ima-mcp-worker'],
     ['ACTIONS_GITHUB_DISPATCH_TOKENS','github-actions-mcp-worker'],
   ]) {
     const scoped = name + ': ' + '$' +
@@ -121,14 +120,10 @@ test('a local workflow reference cannot traverse out of the workflow directory',
 
 test('release documentation contracts reject wrong Worker and Secret/Variable drift', () => {
   const docs = {
-    imaContext: '`IMA_CLIENT_ID` 是 GitHub Repository Variable；`IMA_API_KEY` 是 GitHub Repository Secret。',
     raindropReadme: 'Production uses Release Worker.',
     githubActionsReadme: 'inputs={"worker":"github-actions-mcp-worker","expected_release_sha":"<reviewed-main-sha>","deploy_to_production":"true"}',
   };
   assert.doesNotThrow(() => verifyDocumentationContracts(docs));
-  assert.throws(() => verifyDocumentationContracts({
-    ...docs, imaContext: '`IMA_CLIENT_ID` and `IMA_API_KEY` are 单用户 Worker Secrets。',
-  }), /IMA Client ID must be documented as a Variable/);
   assert.throws(() => verifyDocumentationContracts({
     ...docs, raindropReadme: docs.raindropReadme + '\\nwrangler secret put RAINDROP_ACCESS_TOKEN',
   }), /Raindrop must not recommend direct production secret writes/);

@@ -13,14 +13,13 @@ Spec #392 生产 Workflow 发布的单记录历史例外：仅对 2026-10-26 的
 - Wrangler defines non-secret settings, Cloudflare bindings and required Secret names; never commit secret values.
 - The GitHub Repository provides Secret CLOUDFLARE_API_TOKEN, the default MCP_ACCESS_TOKEN and Variable CLOUDFLARE_ACCOUNT_ID. No GitHub Environment overrides remain. Binding names do not establish whether deployed token values match.
 - The post-#849 release contract uses a single GitHub **Repository** source for all selected Workers, without job Environments. Only an independently authorized, `main`-only, manual **Release Worker** run publishes production. Editing a GitHub Secret alone does not rotate live credentials.
-- The seven maintained business MCP Workers require `MCP_ACCESS_TOKEN`; the independent `mcp-gateway-worker` instead uses Clerk OAuth and a dedicated Cloudflare Access service identity. `IMA_CLIENT_ID` and `WORKFLOW_MCP_PORTAL_CLIENT_ID` are required **plain-text Variables**, not Secrets.
+- The seven maintained business MCP Workers require `MCP_ACCESS_TOKEN`; the independent `mcp-gateway-worker` instead uses Clerk OAuth and a dedicated Cloudflare Access service identity. `WORKFLOW_MCP_PORTAL_CLIENT_ID` is a required **plain-text Variable**, not a Secret.
 
 ## Worker-scoped configuration
 
 | Worker | Additional Repository Secrets | Repository Variables |
 | --- | --- | --- |
 | `database-mcp-worker` | Referenced independent `DATABASE_B2B_PASSWORD` / `DATABASE_SCRAPE_RELAY_PASSWORD` Secrets | `DATABASE_CONNECTIONS`, referenced `DB_HOST`, optional `DATABASE_*` SQL limits |
-| `ima-mcp-worker` | `IMA_API_KEY` | `IMA_CLIENT_ID`、`IMA_BASE_URL` |
 | `raindrop-mcp-worker` | `RAINDROP_ACCESS_TOKEN` | `RAINDROP_RATE_LIMIT_MAX_RETRIES` |
 | `transcript-mcp-worker` | 无（共享 `MCP_ACCESS_TOKEN`） | 无 |
 | `ssh-mcp-worker` | `SSH_ENCRYPTION_KEY`（GitHub/运行时同名） | 无 |
@@ -33,10 +32,10 @@ Spec #392 生产 Workflow 发布的单记录历史例外：仅对 2026-10-26 的
 
 Database source follows Spec #760: flat `DATABASE_CONNECTIONS`, named Direct Secrets and native Hyperdrive bindings, with no runtime D1/Setup dependency. The Owner explicitly chose #760 over conflicting Database requirements in #733. Existing production/rollback resources remain until separate authorization. See the [Database configuration and cutover contract](../apps/database-mcp-worker/README.md).
 
-Notes: IMA base URL, Raindrop retry count, and Database SQL limits are optional. IMA `IMA_CLIENT_ID` and Workflow `WORKFLOW_MCP_PORTAL_CLIENT_ID` are required. Spec #834 additionally requires exactly one **Repository-level** `WORKFLOW_GITHUB_ACTION_REPOSITORY=owner/repo` (never a Workflow Environment override). The existing protected Release resolves its immutable numeric Repository ID and active `ci.yml` Workflow ID using `WORKFLOW_GITHUB_DISPATCH_TOKEN`, then stages only the verified `WORKFLOW_GITHUB_ACTION_IDENTITY` runtime binding. Historical `WORKFLOW_GITHUB_ACTION_APPROVED_REPOSITORIES` survives only in audit evidence: it is no longer a GitHub Environment Variable or active Worker binding, and is not a release source.
+Notes: Raindrop retry count and Database SQL limits are optional. Workflow `WORKFLOW_MCP_PORTAL_CLIENT_ID` is required. Spec #834 additionally requires exactly one **Repository-level** `WORKFLOW_GITHUB_ACTION_REPOSITORY=owner/repo` (never a Workflow Environment override). The existing protected Release resolves its immutable numeric Repository ID and active `ci.yml` Workflow ID using `WORKFLOW_GITHUB_DISPATCH_TOKEN`, then stages only the verified `WORKFLOW_GITHUB_ACTION_IDENTITY` runtime binding. Historical `WORKFLOW_GITHUB_ACTION_APPROVED_REPOSITORIES` survives only in audit evidence: it is no longer a GitHub Environment Variable or active Worker binding, and is not a release source.
 
 
-For the pre-#774 Workflow runtime, `WORKFLOW_SESSION_RUNTIME_DATA_KEY` was a canonical 32-byte Base64-encoded AES-GCM key. Historical Version 142 still retains its versioned binding but is no longer active. Version 143 was published on 2026-11-07 and subsequent versions do not require that key. Its GitHub source has been deleted after #774 cleanup. SSH's `SSH_ENCRYPTION_KEY` must match the real EdgeSSH key protecting existing D1 records; the retired `SSH_BROKER_TOKEN` is not a release requirement. The legacy IMA DO binding must not be deleted during documentation maintenance. Other pinned variables (e.g. Workflow Portal endpoint and Remote Control installation origin) come from scripts or Wrangler, not arbitrary GitHub Environment input.
+For the pre-#774 Workflow runtime, `WORKFLOW_SESSION_RUNTIME_DATA_KEY` was a canonical 32-byte Base64-encoded AES-GCM key. Historical Version 142 still retains its versioned binding but is no longer active. Version 143 was published on 2026-11-07 and subsequent versions do not require that key. Its GitHub source has been deleted after #774 cleanup. SSH's `SSH_ENCRYPTION_KEY` must match the real EdgeSSH key protecting existing D1 records; the retired `SSH_BROKER_TOKEN` is not a release requirement. IMA was retired under #1215: source, production Worker, Portal/Access registrations, empty legacy DO namespace, and dedicated repository configuration were removed. The Owner confirmed removal of the dedicated Clerk OAuth Resource. Shared credentials and upstream IMA data are unchanged. Other pinned variables (e.g. Workflow Portal endpoint and Remote Control installation origin) come from scripts or Wrangler, not arbitrary GitHub Environment input.
 
 See [bootstrap guide](./MANUAL-WORKER-BOOTSTRAP.md) and [token rotation runbook](./mcp-shared-token-runbook.md).
 

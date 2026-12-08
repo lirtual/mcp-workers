@@ -33,3 +33,7 @@ The earlier Remote Control MCP proposal added GitHub OAuth, OAuth provider route
 A separate GitHub OAuth login, an OAuth provider Worker or a combined OAuth+MCP Worker with OAuth KV is unnecessary for the chosen Portal-bound personal deployment.
 
 This ADR approves the **design choice only**, not implementation, secrets creation, Portal registration, production deployment or granting remote Shell execution.
+
+## Current status (Spec #1214)
+
+IMA has since been retired from maintained source and production under #1215. Its Portal/Access registrations, Worker, empty Durable Object namespace, and dedicated repository configuration were removed; the Owner confirmed removal of its dedicated Clerk OAuth Resource. The historical credential-separation decision above remains applicable to the retained Workers.

@@ -5,11 +5,10 @@ Independent application contexts:
 - [GitHub Actions MCP](apps/github-actions-mcp-worker/CONTEXT.md): reviewed GitHub Actions administration.
 - [Database MCP](apps/database-mcp-worker/README.md): database connections and SQL boundaries.
 - [Transcript MCP](apps/transcript-mcp-worker/README.md): public video captions and stateless continuation.
-- [IMA MCP](apps/ima-mcp-worker/CONTEXT.md): notes and knowledge.
 - [Raindrop MCP](apps/raindrop-mcp-worker/CONTEXT.md): bookmarks and collections.
 - [Remote Control MCP](docs/remote-control/CONTEXT.md): signed per-device relay, local files/Shell and Agent-owned sessions; native Agent source lives in `apps/remote-control-mcp-worker/agent`.
 - [SSH MCP](apps/ssh-mcp-worker/CONTEXT.md): scoped remote command execution.
 - [Workflow MCP](apps/workflow-mcp-worker/README.md): orchestration, published grants and durable admission.
-- [Cloudflare Actions](https://github.com/lirtual/cloudflare-actions/tree/main/apps/actions-worker): reviewed private Action Provider.
+- [Actions Provider](https://github.com/lirtual/github-actions/tree/main/apps/actions-worker): reviewed private Action Provider source; the deployed Worker and manifest source identity remain `cloudflare-actions` / `lirtual/cloudflare-actions`.
 
 Contexts own their own credentials and release lifecycle. Shared Portal authentication does not authorize business effects.
