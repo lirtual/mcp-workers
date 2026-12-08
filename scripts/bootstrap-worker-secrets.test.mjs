@@ -72,13 +72,6 @@ test("Workflow release always stages the dedicated Portal and GitHub credentials
 });
 
 
-test("retired Workflow Drop RSA inputs are ignored by the selected-Worker Secret stage",()=>{
- const normal=fixtures["workflow-mcp-worker"];
- const withRetired={...normal,WORKFLOW_GITHUB_DROP_PUBLIC_KEY:"retired",
-   WORKFLOW_GITHUB_DROP_RECEIPT_PRIVATE_KEY:"retired"};
- assert.deepEqual(collectBootstrapSecrets("workflow-mcp-worker",withRetired),normal);
-});
-
 test("Workflow bootstrap stages only canonical runtime keys; missing mapped inputs fail closed", () => {
   const worker = "workflow-mcp-worker";
   const canonical = fixtures[worker];
