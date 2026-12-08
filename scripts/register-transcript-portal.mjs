@@ -18,7 +18,7 @@ export const transcriptPortalTarget = {
       ['cursor','language','source'], 'transcript_portal_read_input_drift');
     assert.deepEqual(read?.inputSchema?.required, ['source'], 'transcript_portal_read_required_drift');
     assert.deepEqual(Object.keys(search?.inputSchema?.properties ?? {}).sort(),
-      ['cursor','keywords','language','source'], 'transcript_portal_search_input_drift');
+      ['cursor','keywords','source'], 'transcript_portal_search_input_drift');
     assert.deepEqual(search?.inputSchema?.required?.slice().sort(),
       ['keywords','source'], 'transcript_portal_search_required_drift');
     assert.equal(search?.annotations?.readOnlyHint,true,'transcript_portal_search_readonly_drift');

@@ -52,15 +52,15 @@ try {
     assert.equal(result.status,'ready','transcript_search_not_ready');
     return result;
   }
-  const query=await find({source,language:'en',keywords:['connect the dots']});
+  const query=await find({source,keywords:['connect the dots']});
   assert.ok(query.total_hits>0 && query.hits.some(h=>h.start>0),'transcript_search_no_timestamped_hit');
   console.log('TRANSCRIPT_PORTAL_YOUTUBE_SEARCH_PASS');
-  const missing=await find({source,language:'en',keywords:['phrase-that-cannot-be-in-the-captions-9487']});
+  const missing=await find({source,keywords:['phrase-that-cannot-be-in-the-captions-9487']});
   assert.equal(missing.total_hits,0,'transcript_search_missing_phrase_false_positive');
   assert.deepEqual(missing.hits,[],'transcript_search_missing_phrase_hits');
   console.log('TRANSCRIPT_PORTAL_NO_MATCH_PASS');
   const long=await find({source:'https://www.bilibili.com/video/BV1cQYYzYEDX',
-    language:'zh',keywords:['因为我觉得此刻']});
+    keywords:['因为我觉得此刻']});
   assert.ok(long.total_hits>0 && long.hits.some(h=>h.start>3000),
     'transcript_search_long_video_timestamp_missing');
   console.log('TRANSCRIPT_PORTAL_BILIBILI_LONG_SEARCH_PASS');

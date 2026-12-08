@@ -9,7 +9,7 @@ export function buildMcpServer() {
     try { return {content:[{type:'text',text:JSON.stringify(await getTranscript(input))}]}; }
     catch (error) { return {isError:true,content:[{type:'text',text:error instanceof Error ? error.message : 'Subtitle retrieval failed. Retry later.'}]}; }
   });
-  server.registerTool('search_transcript', {description:'Find exact phrases or keywords in existing public-video captions and return timestamped matches with brief context. Use get_transcript for full reading or semantic summarization.',inputSchema:z.object({source:z.string().min(1).max(8192),keywords:z.array(z.string().trim().min(1).max(80)).min(1).max(10),language:z.string().trim().min(1).max(64).optional(),cursor:z.string().min(1).max(4096).optional()}),annotations:{readOnlyHint:true,openWorldHint:true}}, async input => {
+  server.registerTool('search_transcript', {description:'Find exact phrases or keywords in existing public-video captions and return timestamped matches with brief context. Use get_transcript for full reading or semantic summarization.',inputSchema:z.object({source:z.string().min(1).max(8192),keywords:z.array(z.string().trim().min(1).max(80)).min(1).max(10),cursor:z.string().min(1).max(4096).optional()}),annotations:{readOnlyHint:true,openWorldHint:true}}, async input => {
     try { return {content:[{type:'text',text:JSON.stringify(await searchTranscript(input))}]}; }
     catch (error) { return {isError:true,content:[{type:'text',text:error instanceof Error ? error.message : 'Subtitle search failed. Retry later.'}]}; }
   });
