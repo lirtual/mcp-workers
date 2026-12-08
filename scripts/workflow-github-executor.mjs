@@ -102,15 +102,18 @@ export async function verifyWorkflowGitHubDispatchPermission(repository, token,
   let source;
   try { source=Buffer.from(content.content,'base64').toString('utf8'); }
   catch { throw Error('GitHub executor safe permission probe source invalid'); }
+  const capabilityGuard=source.indexOf('os.environ.get("CAPABILITY_ID") != "github.action"');
   const reject=source.indexOf('sys.exit("Action claim configuration or server-owned identity invalid")');
   const oidc=source.indexOf('ACTIONS_ID_TOKEN_REQUEST_URL');
-  if(!source.includes('workflow_dispatch:')||reject<0||oidc<0||reject>oidc)
+  if(!source.includes('workflow_dispatch:')||capabilityGuard<0||reject<0||oidc<0||
+     capabilityGuard>reject||reject>oidc)
     throw Error('GitHub executor safe permission probe no longer rejects before OIDC');
   const result=await request('/repos/'+name+
     '/actions/workflows/verify-action.yml/dispatches',token,http,
     'workflow_dispatch_permission_probe',{method:'POST',body:{ref:'main',inputs:{
-      attempt_id:'permission-probe-invalid',dispatch_id:'permission-probe-invalid',
-      capability_id:'github.action',outcome:'success',hold_seconds:'0'},
+      attempt_id:'00000000-0000-4000-8000-000000000001',
+      dispatch_id:'00000000-0000-4000-8000-000000000002',
+      capability_id:'permission-probe-invalid',outcome:'success',hold_seconds:'0'},
       return_run_details:true}});
   if(!positiveId(result.workflow_run_id))
     throw Error('GitHub executor permission probe Run identity invalid');
