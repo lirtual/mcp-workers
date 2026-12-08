@@ -182,7 +182,7 @@ const invalidProbeYaml=probeYaml.replace('capability_id: {type: string, required
 assert.notEqual(invalidProbeYaml,probeYaml,'Invalid-public counterexample must mutate the fixture');
 invalidProbeFiles.set(probePath,invalidProbeYaml);
 assert.throws(()=>publicGitHubActionIds(invalidProbeFiles),
- /contract-probe\\.yml: github_action_missing_identity_inputs/,
+ /contract-probe\.yml: github_action_missing_identity_inputs/,
  'A malformed public declaration must fail CI even when runtime discovery skips it');
 const noProbeActions=await listAvailableGitHubActions(githubEnv,githubApi(workflowFiles));
 assert.equal(noProbeActions.actions.some(action=>action.action_id==='github.contract-probe'),false,
