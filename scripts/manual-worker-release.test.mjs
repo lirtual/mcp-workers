@@ -409,6 +409,13 @@ test("Workflow release stages GitHub credentials, while config sync copies activ
  equivalentCandidate.modules[1].content_base64=serializedSourceMap;
  assert.equal(verifyWorkflowCandidate(previous,equivalentCandidate,candidateId,sha),true,
    'Cloudflare JSON serialization differences preserve Source Map meaning');
+ const cloudflareReadback=structuredClone(candidate);
+ cloudflareReadback.modules[1].content_base64=Buffer.from(JSON.stringify({
+   ...JSON.parse(Buffer.from(modules[1].content_base64,'base64').toString('utf8')),
+   file:'',
+ })).toString('base64');
+ assert.equal(verifyWorkflowCandidate(previous,cloudflareReadback,candidateId,sha),true,
+   'Cloudflare Version API file field does not change Source Map mapping');
  const changedSourceMap=structuredClone(candidate);
  changedSourceMap.modules[1].content_base64=Buffer.from(
    '{"version":3,"sources":["other.ts"],"names":[],"mappings":"AAAA"}').toString('base64');
