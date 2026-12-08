@@ -19,8 +19,8 @@ type Http=(request:Request)=>Promise<Response>;
 
 async function describeSource(source:GitHubActionSource){
   const reviewed=await reviewedGitHubAction(source);
-  const name=source.workflowPath.split('/').at(-1)!.replace(/\.ya?ml$/,'');
-  const action_id='github.'+name;
+  const name=source.contract.name;
+  const action_id='github.'+source.workflowPath.split('/').at(-1)!.replace(/\.ya?ml$/,'');
   if(!GITHUB_ACTION_ID.test(action_id))throw Error('github_action_id_invalid');
   return {...reviewed,name,inputs:source.contract.inputs,
     action_id,executor:'github' as const,type:source.contract.type,
