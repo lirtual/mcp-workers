@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { remoteControlClerkIdentity, gatewayOriginFromConfig } from "./worker-release-variables.mjs";
-import { verifyWorkflowGitHubExecutor,parseVerifiedExecutorIdentity } from "./workflow-github-executor.mjs";
+import { verifyWorkflowGitHubExecutor,verifyWorkflowGitHubDispatchPermission,parseVerifiedExecutorIdentity } from "./workflow-github-executor.mjs";
 
 // Audit-only recognition of immutable Runs created before Dub/EnvShare retirement.
 // This predicate proves persisted historical receipt lineage; it is never used
@@ -1592,6 +1592,10 @@ async function main() {
           process.env.WORKFLOW_GITHUB_DISPATCH_TOKEN)
       : previous?.workflowExecutorIdentity
     : undefined;
+  if(worker==="workflow-mcp-worker" && mode==="preflight")
+    await verifyWorkflowGitHubDispatchPermission(
+      process.env.WORKFLOW_GITHUB_ACTION_REPOSITORY,
+      process.env.WORKFLOW_GITHUB_DISPATCH_TOKEN);
   if(worker==="workflow-mcp-worker") {
     const identity=parseVerifiedExecutorIdentity(workflowExecutorIdentity);
     invariant(identity.repository===process.env.WORKFLOW_GITHUB_ACTION_REPOSITORY,
