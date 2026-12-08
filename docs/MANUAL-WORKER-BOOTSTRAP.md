@@ -24,6 +24,7 @@
 | `database-mcp-worker` | `DATABASE_B2B_PASSWORD`、`DATABASE_SCRAPE_RELAY_PASSWORD` | `DATABASE_CONNECTIONS` |
 | `ima-mcp-worker` | `IMA_API_KEY` | `IMA_CLIENT_ID` |
 | `raindrop-mcp-worker` | `RAINDROP_ACCESS_TOKEN` | 无必填 |
+| `transcript-mcp-worker` | 无（共享 `MCP_ACCESS_TOKEN`） | 无 |
 | `ssh-mcp-worker` | `SSH_ENCRYPTION_KEY` | 无 |
 | `remote-control-mcp-worker` | 无额外 Secret | 复用 `CLERK_PILOT_PUBLISHABLE_KEY`、`CLERK_PILOT_OWNER_USER_ID`、`CLERK_PILOT_ISSUER`；可选 `RCA_PERMANENT_IDLE_DAYS` |
 | `github-actions-mcp-worker` | `ACTIONS_GITHUB_DISPATCH_TOKENS` | 无 |

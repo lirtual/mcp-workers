@@ -321,3 +321,8 @@ test('unknown main predecessor validates all native paths; selected Worker relea
   assert.deepEqual(manual.apps,['remote-control-mcp-worker']);
   for(const key of ['rustCoreChanged','rustCoreFull','nativeCandidateRequired','legacyCandidateRequired']) assert.equal(manual[key],false,key);
 });
+
+test('Transcript source selects only Transcript and is a valid manual release target', () => {
+  assert.deepEqual(selectAffectedApps(['apps/transcript-mcp-worker/src/index.ts']), ['transcript-mcp-worker']);
+  assert.ok(RELEASE_WORKERS.includes('transcript-mcp-worker'));
+});

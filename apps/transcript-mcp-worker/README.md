@@ -1,0 +1,7 @@
+# Transcript MCP Worker
+
+Read existing public video subtitles via one authenticated, stateless MCP tool, get_transcript. Input: source, optional language and cursor. Output: status, source_url, optional metadata, segments, optional next_cursor or action_url. Reuse exactly the same source and language for continuation; a changed track or invalid cursor requires restarting. ready provides subtitles, processing requires a later read, action_required requires manual external confirmation. HTTP/network/track failures are MCP tool errors. No automatic paid transcription, persisted captions, platform login or extra providers.
+
+The internal Vidleaf HTTP client is scoped to its public caption endpoints; only an ephemeral anonymous cookie is forwarded. The Portal bearer is never forwarded. Supported input families: YouTube, Bilibili, TikTok, Vimeo, Facebook, Douyin, Xiaohongshu and X. Availability depends on public access and existing captions; do not infer support from URL parsing alone. Verify current upstream terms and actual Workers runtime access before production activation.
+
+Run pnpm --filter transcript-mcp-worker check for typecheck, tests and dry-run. First production publication and Portal registration require explicit Owner authorization; use the existing manual GitHub Actions release workflow with the selected Worker and shared MCP_ACCESS_TOKEN. No extra credentials or runtime configuration.

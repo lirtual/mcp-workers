@@ -4,6 +4,7 @@ Independent application contexts:
 
 - [GitHub Actions MCP](apps/github-actions-mcp-worker/CONTEXT.md): reviewed GitHub Actions administration.
 - [Database MCP](apps/database-mcp-worker/README.md): database connections and SQL boundaries.
+- [Transcript MCP](apps/transcript-mcp-worker/README.md): public video captions and stateless continuation.
 - [IMA MCP](apps/ima-mcp-worker/CONTEXT.md): notes and knowledge.
 - [Raindrop MCP](apps/raindrop-mcp-worker/CONTEXT.md): bookmarks and collections.
 - [Remote Control MCP](docs/remote-control/CONTEXT.md): signed per-device relay, local files/Shell and Agent-owned sessions; native Agent source lives in `apps/remote-control-mcp-worker/agent`.

@@ -7,6 +7,7 @@ The seven maintained business MCP Workers use runtime Secret **name** `MCP_ACCES
 | `database-mcp-worker` | `MCP_ACCESS_TOKEN` | Independent Secrets referenced by `DATABASE_CONNECTIONS` (see Database README) |
 | `ima-mcp-worker` | `MCP_ACCESS_TOKEN` | `IMA_API_KEY` |
 | `raindrop-mcp-worker` | `MCP_ACCESS_TOKEN` | `RAINDROP_ACCESS_TOKEN` |
+| `transcript-mcp-worker` | `MCP_ACCESS_TOKEN` | 无 |
 | `ssh-mcp-worker` | `MCP_ACCESS_TOKEN` | `SSH_ENCRYPTION_KEY` |
 | `remote-control-mcp-worker` | `MCP_ACCESS_TOKEN` | 无 |
 | `github-actions-mcp-worker` | `MCP_ACCESS_TOKEN` | `ACTIONS_GITHUB_DISPATCH_TOKENS` |

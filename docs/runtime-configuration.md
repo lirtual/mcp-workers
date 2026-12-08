@@ -22,6 +22,7 @@ Spec #392 生产 Workflow 发布的单记录历史例外：仅对 2026-10-26 的
 | `database-mcp-worker` | Referenced independent `DATABASE_B2B_PASSWORD` / `DATABASE_SCRAPE_RELAY_PASSWORD` Secrets | `DATABASE_CONNECTIONS`, referenced `DB_HOST`, optional `DATABASE_*` SQL limits |
 | `ima-mcp-worker` | `IMA_API_KEY` | `IMA_CLIENT_ID`、`IMA_BASE_URL` |
 | `raindrop-mcp-worker` | `RAINDROP_ACCESS_TOKEN` | `RAINDROP_RATE_LIMIT_MAX_RETRIES` |
+| `transcript-mcp-worker` | 无（共享 `MCP_ACCESS_TOKEN`） | 无 |
 | `ssh-mcp-worker` | `SSH_ENCRYPTION_KEY`（GitHub/运行时同名） | 无 |
 | `remote-control-mcp-worker` | 无 | 复用 `CLERK_PILOT_PUBLISHABLE_KEY`、`CLERK_PILOT_OWNER_USER_ID`、`CLERK_PILOT_ISSUER`；可选 `RCA_PERMANENT_IDLE_DAYS` |
 | `github-actions-mcp-worker` | `ACTIONS_GITHUB_DISPATCH_TOKENS` | 无 |

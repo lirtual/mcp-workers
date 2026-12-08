@@ -11,6 +11,7 @@ export const APPLICATIONS = [
   'raindrop-mcp-worker',
   'remote-control-mcp-worker',
   'ssh-mcp-worker',
+  'transcript-mcp-worker',
   'workflow-mcp-worker',
 ];
 
