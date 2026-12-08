@@ -13,7 +13,7 @@
 | Repository Variable | `CLOUDFLARE_ACCOUNT_ID`、`DATABASE_CONNECTIONS`、`WORKFLOW_GITHUB_ACTION_REPOSITORY`、`WORKFLOW_MCP_PORTAL_CLIENT_ID` |
 | Repository Secret | `CLOUDFLARE_API_TOKEN`、`DATABASE_B2B_PASSWORD`、`DATABASE_SCRAPE_RELAY_PASSWORD`、`MCP_ACCESS_TOKEN`、`ACTIONS_GITHUB_DISPATCH_TOKENS`、`RAINDROP_ACCESS_TOKEN`、`SSH_ENCRYPTION_KEY`、`WORKFLOW_GITHUB_DISPATCH_TOKEN`、`WORKFLOW_MCP_PORTAL_CLIENT_SECRET` |
 
-当前有效配置由源码白名单及各 Worker 契约确定；#849 初始迁移清单不能作为后续配置数量上限。GitHub Environments 为 0。Workflow Client ID 是非秘密输入；原值迁移证据保留在 #849，不得擅自轮换或替换现有凭据。IMA 已从当前源码和发布入口退役；生产 Worker、Portal 映射及 Durable Object 仍保留，须按 #1215 单独核实和授权清理。
+当前有效配置由源码白名单及各 Worker 契约确定；#849 初始迁移清单不能作为后续配置数量上限。GitHub Environments 为 0。Workflow Client ID 是非秘密输入；原值迁移证据保留在 #849，不得擅自轮换或替换现有凭据。IMA 已按 #1215 退役：源码、发布入口、生产 Worker、Portal/Access 注册、空 DO namespace 和专属仓库配置均已删除；Owner 已确认删除专属 Clerk OAuth Resource。共享凭据及上游数据保留。
 
 `DATABASE_CONNECTIONS` 是现行 Database 连接清单；引用的密码依旧是独立 GitHub Repository Secrets，Hyperdrive 在 Cloudflare 原生管理，不能恢复旧 D1 Setup 方案。`WORKFLOW_GITHUB_ACTION_REPOSITORY` 指向受控目标仓库，旧批准列表不再是配置源。
 
