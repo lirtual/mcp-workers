@@ -60,12 +60,12 @@ export function buildPortalUpdate(portal,server){
   assert.equal(portal?.id,PORTAL_ID,'portal_identity_drift');
   assert.equal(portal?.hostname,PORTAL_HOSTNAME,'portal_identity_drift');
   assert.equal(portal?.name,PORTAL_NAME,'portal_identity_drift');
-  assert.ok(Array.isArray(portal.servers) && portal.servers.length>=9,
+  assert.ok(Array.isArray(portal.servers) && portal.servers.length>=8,
     'portal_existing_servers_missing');
   const preserved=portal.servers.map(portalServerMapping);
   const ids=preserved.map(x=>x.server_id);
   assert.equal(new Set(ids).size,ids.length,'portal_duplicate_server');
-  assert.ok(ids.includes('ima')&&ids.includes('database')&&ids.includes('raindrop'),
+  assert.ok(ids.includes('database')&&ids.includes('raindrop'),
     'portal_existing_servers_missing');
   const duplicate=ids.includes('workflow');
   const servers=duplicate?preserved:[...preserved,{server_id:'workflow',

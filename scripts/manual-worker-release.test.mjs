@@ -112,38 +112,8 @@ test("Active-version readback requires exactly one 100 percent version", () => {
   ] }] }), /unambiguous/);
 });
 
-test("IMA accepts old CLIENT_ID Variable in preflight and requires new Variable after release", () => {
-  const worker = "ima-mcp-worker";
-  const names = ["MCP_ACCESS_TOKEN", "IMA_API_KEY"];
-  const secrets = names.map(name => ({ name }));
-  const durable = { name: "IMA_IMAGE_REFRESH_SHARD", type: "durable_object_namespace", class_name: "ImaImageRefreshShard" };
-  const observability = { enabled: true, logs: { invocation_logs: true }, traces: { enabled: true } };
-  const old = { bindings: [...names.map(name => ({ name, type: "secret_text" })),
-    { name: "CLIENT_ID", type: "plain_text", text: "existing-client-id" }, durable], observability };
-  assert.equal(verifyBindings(worker, old, secrets, { mode: "preflight" }), true);
-  assert.throws(() => verifyBindings(worker, old, secrets, { mode: "readback" }), /IMA legacy CLIENT_ID|IMA_CLIENT_ID.*Variable/);
-  const settings = { bindings: [...names.map(name => ({ name, type: "secret_text" })),
-    { name: "IMA_CLIENT_ID", type: "plain_text", text: "ima-client-id" }, durable], observability };
-  assert.equal(verifyBindings(worker, settings, secrets, { mode: "readback" }), true);
-  assert.throws(() => verifyBindings(worker, { ...settings,
-    bindings: settings.bindings.filter(x => x.name !== "IMA_CLIENT_ID") }, secrets, { mode: "readback" }), /IMA_CLIENT_ID.*Variable|IMA legacy CLIENT_ID/);
-  assert.throws(() => verifyBindings(worker, { ...settings,
-    bindings: settings.bindings.map(x => x.name === "IMA_CLIENT_ID" ? { ...x, text: " " } : x) },
-    secrets, { mode: "readback" }), /IMA_CLIENT_ID.*Variable|IMA legacy CLIENT_ID/);
-  assert.throws(() => verifyBindings(worker, settings,
-    [...secrets, { name: "IMA_CLIENT_ID" }], { mode: "readback" }), /legacy IMA_CLIENT_ID Secret|Unexpected runtime Secret/);
-  assert.throws(() => verifyBindings(worker, { ...settings, bindings: [
-    ...settings.bindings, { name: "CLIENT_ID", type: "plain_text", text: "legacy" },
-  ] }, secrets, { mode: "readback" }), /legacy CLIENT_ID/);
-
-  assert.throws(() => verifyBindings(worker, { ...settings, bindings: [
-    ...settings.bindings, { name: "R2_BUCKET", type: "r2_bucket" },
-  ] }, secrets, { mode: "preflight" }), /Legacy IMA R2/);
-  assert.throws(() => verifyBindings(worker, { ...settings, bindings:
-    settings.bindings.filter(x => x.name !== "IMA_IMAGE_REFRESH_SHARD") }, secrets), /Durable Object/);
-  assert.throws(() => verifyBindings(worker, { ...settings, observability: {
-    enabled: true, logs: { invocation_logs: true },
-  } }, secrets), /tracing drift/);
+test("retired IMA is rejected by release preflight", () => {
+  assert.throws(() => verifyBindings("ima-mcp-worker", {}, []), /Release target not enabled/);
 });
 
 test("Remote production requires its local DeviceCoordinator and rejects legacy bindings", () => {
@@ -317,7 +287,7 @@ test("manual release scope stages the pinned Agent only for Remote Control", () 
     }
   }
   for (const worker of ["remote-control-mcp-worker", "database-mcp-worker",
-    "ima-mcp-worker", "raindrop-mcp-worker", "ssh-mcp-worker", "github-actions-mcp-worker"]) {
+    "raindrop-mcp-worker", "ssh-mcp-worker", "github-actions-mcp-worker"]) {
     const values = runManual(worker);
     assert.match(values, new RegExp("^apps=" + worker + "$", "m"));
     assert.match(values, new RegExp("^remote_control_changed=" +
@@ -498,7 +468,6 @@ test("Repository-scoped jobs never bind an Environment and staging limits app Se
   assert.ok(secretStep);
   for (const [name,worker] of [
     ["RAINDROP_ACCESS_TOKEN","raindrop-mcp-worker"],
-    ["IMA_API_KEY","ima-mcp-worker"],
     ["ACTIONS_GITHUB_DISPATCH_TOKENS","github-actions-mcp-worker"],
       ]) {
     const expression = `          ${name}: ` + '$' +
@@ -517,7 +486,7 @@ test("manual release always syncs selected Worker Secrets from GitHub and never 
   const secretStep = workflow.slice(secretStart, variableStart);
   assert.doesNotMatch(secretStep,/if: inputs.worker != 'workflow-mcp-worker'/,
     "Workflow and other Workers must stage GitHub Secrets");
-  for (const name of ["MCP_ACCESS_TOKEN", "RAINDROP_ACCESS_TOKEN", "IMA_API_KEY",
+  for (const name of ["MCP_ACCESS_TOKEN", "RAINDROP_ACCESS_TOKEN",
     "DATABASE_B2B_PASSWORD", "DATABASE_SCRAPE_RELAY_PASSWORD", "ACTIONS_GITHUB_DISPATCH_TOKENS"]) {
     assert.ok(secretStep.includes("secrets." + name), "GitHub must provide " + name);
   }
@@ -531,12 +500,8 @@ test("manual release always syncs selected Worker Secrets from GitHub and never 
   assert.equal(secretStep.includes('DATABASE_KEY_ID'),false,'retired D1 key is not staged');
   assert.equal(secretStep.includes("secrets.DATABASE_CONFIG"), false,
     "releases must never restage the retired whole-catalog Secret");
-  assert.equal(secretStep.includes("secrets.IMA_CLIENT_ID"), false,
-    "IMA_CLIENT_ID must not be staged as a Secret");
   const variableStep = workflow.slice(variableStart,
     workflow.indexOf("      - name: Recheck current main inside acquired release lock", variableStart));
-  assert.ok(variableStep.includes("vars.IMA_CLIENT_ID"),
-    "IMA_CLIENT_ID must be provided by the GitHub Repository Variable");
   const deployStart = workflow.indexOf("      - name: Publish exactly selected Worker");
   const deployEnd = workflow.indexOf("      - name: Remove temporary deployment configuration", deployStart);
   assert.ok(deployStart > 0 && deployEnd > deployStart);
@@ -553,7 +518,7 @@ test("manual release always syncs selected Worker Secrets from GitHub and never 
 });
 
 test("Wrangler never preserves unmanaged dashboard Variables on any selected Worker", () => {
-  for (const worker of ["raindrop-mcp-worker", "ima-mcp-worker", "database-mcp-worker",
+  for (const worker of ["raindrop-mcp-worker", "database-mcp-worker",
     "ssh-mcp-worker", "remote-control-mcp-worker", "github-actions-mcp-worker"]) {
     const file = readFileSync(new URL("../apps/" + worker + "/wrangler.jsonc", import.meta.url), "utf8");
     assert.match(file, /"keep_vars": false/, worker);
@@ -860,15 +825,8 @@ test("worker release documentation stays aligned with the selected-Worker contra
   const actions = readFileSync(new URL("../apps/github-actions-mcp-worker/README.md", import.meta.url), "utf8");
   assert.match(actions, /"worker":"github-actions-mcp-worker","expected_release_sha":"<reviewed-main-sha>","deploy_to_production":"true"/);
   assert.doesNotMatch(actions, /"worker":"remote-control-mcp-worker"/);
-  const imaConfig = JSON.parse(readFileSync(new URL("../apps/ima-mcp-worker/wrangler.jsonc", import.meta.url), "utf8"));
-  assert.ok(!imaConfig.secrets.required.includes("IMA_CLIENT_ID"));
-  for (const path of ["../apps/ima-mcp-worker/README.md",
-    "../apps/ima-mcp-worker/DEPLOY_CLOUDFLARE.md", "../apps/ima-mcp-worker/docs/mcp-portal.md"]) {
-    const doc = readFileSync(new URL(path, import.meta.url), "utf8");
-    assert.match(doc, /IMA_CLIENT_ID/);
-    assert.match(doc, /Variable/);
-    assert.doesNotMatch(doc, /Worker Secrets:.*IMA_CLIENT_ID/);
-  }
+  const releaseWorkflow = readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
+  assert.doesNotMatch(releaseWorkflow, /ima-mcp-worker|IMA_API_KEY|IMA_CLIENT_ID|IMA_BASE_URL/);
   const ingress = readFileSync(new URL("../docs/ingress-policy.md", import.meta.url), "utf8");
   for (const worker of ["workflow-mcp-worker"])
     assert.match(ingress, new RegExp(worker));

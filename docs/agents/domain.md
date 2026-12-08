@@ -30,7 +30,7 @@ Multi-context repo (presence of `CONTEXT-MAP.md` at the root):
 ├── CONTEXT-MAP.md
 ├── docs/adr/                          ← system-wide decisions
 └── apps/
-    ├── ima-mcp-worker/
+    ├── database-mcp-worker/
     │   ├── CONTEXT.md
     │   └── docs/adr/                  ← context-specific decisions
     └── raindrop-mcp-worker/

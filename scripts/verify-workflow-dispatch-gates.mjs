@@ -59,7 +59,6 @@ export function verifyReleaseWorkers(source, expectedWorkers) {
   // Only the selected Worker's nonshared credential reaches the staging process.
   for (const [name, worker] of [
     ['RAINDROP_ACCESS_TOKEN', 'raindrop-mcp-worker'],
-    ['IMA_API_KEY', 'ima-mcp-worker'],
     ['ACTIONS_GITHUB_DISPATCH_TOKENS', 'github-actions-mcp-worker'],
   ]) {
     const scoped = '          ' + name + ': ' + String.fromCharCode(36) +
@@ -170,11 +169,11 @@ for (const marker of [
   'Verify exact active version and required production bindings',
   'Check unauthenticated MCP surface without credentials',
 ]) assert.ok(deploy.content.includes(marker), 'Missing release safeguard: ' + marker);
-for (const key of ['WORKFLOW_GITHUB_DISPATCH_TOKEN','IMA_API_KEY','ACTIONS_GITHUB_DISPATCH_TOKENS']) {
+for (const key of ['WORKFLOW_GITHUB_DISPATCH_TOKEN','ACTIONS_GITHUB_DISPATCH_TOKENS']) {
   assert.ok(deploy.content.includes(key + ': ' + dollar) && deploy.content.includes('secrets.' + key),
     'Missing selected release Secret ' + key);
 }
-for (const key of ['IMA_CLIENT_ID', 'WORKFLOW_MCP_PORTAL_CLIENT_ID']) {
+for (const key of ['WORKFLOW_MCP_PORTAL_CLIENT_ID']) {
   assert.ok(deploy.content.includes(key + ': ' + dollar) && deploy.content.includes('vars.' + key),
     'Missing selected release Variable ' + key);
 }
@@ -231,10 +230,7 @@ for (const src of [ci, release, acceptance])
   assert.doesNotMatch(src, /wip\/workflow-mcp-public-readonly|wip\/workflow-github-executor/);
 // Narrow operator-documentation contracts: prevent unsafe release examples and
 // credential-type regressions without introducing a general Markdown linter.
-export function verifyDocumentationContracts({ imaContext, raindropReadme, githubActionsReadme }) {
-  assert.match(imaContext, /`IMA_CLIENT_ID`[^\n]*Variable/, 'IMA Client ID must be documented as a Variable');
-  assert.match(imaContext, /`IMA_API_KEY`[^\n]*Secret/, 'IMA API key must be documented as a Secret');
-  assert.doesNotMatch(imaContext, /单用户 Worker Secrets/, 'IMA Client ID must not be documented as a Secret');
+export function verifyDocumentationContracts({ raindropReadme, githubActionsReadme }) {
   assert.match(raindropReadme, /Release Worker/, 'Raindrop must use the selected-Worker release');
   assert.doesNotMatch(raindropReadme, /wrangler\s+secret\s+put/, 'Raindrop must not recommend direct production secret writes');
   assert.match(githubActionsReadme, /inputs=\{"worker":"github-actions-mcp-worker","expected_release_sha":"<reviewed-main-sha>","deploy_to_production":"true"\}/,
@@ -242,7 +238,6 @@ export function verifyDocumentationContracts({ imaContext, raindropReadme, githu
 }
 
 verifyDocumentationContracts({
-  imaContext: readFileSync(new URL('../apps/ima-mcp-worker/CONTEXT.md', import.meta.url), 'utf8'),
   raindropReadme: readFileSync(new URL('../apps/raindrop-mcp-worker/README.md', import.meta.url), 'utf8'),
   githubActionsReadme: readFileSync(new URL('../apps/github-actions-mcp-worker/README.md', import.meta.url), 'utf8'),
 });

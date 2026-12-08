@@ -165,5 +165,5 @@ test('Workflow-only Portal probe reads exclusively workflow_list after authentic
   assert.equal(source.match(/client\.callTool\(/g)?.length,1,'only one Portal tool may be called');
   assert.match(source, /client\.callTool\(\{name:workflow\.name,arguments:\{\}\}\)/);
   assert.match(source, /if\(result\.isError\) throw new Error\('workflow_readonly_tool_error'\)/);
-  assert.doesNotMatch(source,/list_notebooks|IMA_READONLY|APPROVABLE_IMA|toolSchemaDigest|workflow_run|workflow_publish/);
+  assert.doesNotMatch(source,/toolSchemaDigest|workflow_run|workflow_publish/);
 });
