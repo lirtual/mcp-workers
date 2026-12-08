@@ -3,6 +3,7 @@ import type {Env} from './store.ts';
 import {discoverCloudflareActionCatalog} from './action-catalog.ts';
 import {listAvailableGitHubActions} from './github-action-catalog.ts';
 import {PlanError} from './plan.ts';
+import {CLOUDFLARE_ACTION_ID,GITHUB_ACTION_ID} from './action-contract.ts';
 
 const record=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
 export async function resolvePublicActionDefinition(definition:string,env:Pick<Env,
@@ -37,6 +38,8 @@ export async function resolvePublicActionDefinition(definition:string,env:Pick<E
  for(const {step,nested} of generic){
    const withData=step.with as Record<string,unknown>;
    const actionId=withData.action_id as string;
+   if(!GITHUB_ACTION_ID.test(actionId)&&!CLOUDFLARE_ACTION_ID.test(actionId))
+     throw new PlanError('action_id_invalid','/steps');
    if(Object.keys(withData).some(k=>!['action_id','input'].includes(k))||!record(withData.input))
      throw new PlanError('invalid_action_input','/steps');
    if(actionId.startsWith('github.')){

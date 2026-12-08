@@ -16,6 +16,21 @@ export type DiscoveredAction = {
   outputSchema?: Record<string,unknown>;
 };
 
+/** Derive the shared public JSON Schema from native workflow_dispatch inputs. */
+export function githubActionInputSchema(inputs:Record<string,ActionInput>):Record<string,unknown>{
+  const properties:Record<string,Record<string,unknown>>={};
+  const required:string[]=[];
+  for(const [name,input] of Object.entries(inputs)){
+    const property:Record<string,unknown>={type:input.type==='choice'?'string':input.type};
+    if(input.type==='choice'&&input.options)property.enum=input.options;
+    if(input.description!==undefined)property.description=input.description;
+    if(input.default!==undefined)property.default=input.default;
+    properties[name]=property;
+    if(input.required&&input.default===undefined)required.push(name);
+  }
+  return {type:'object',additionalProperties:false,properties,required};
+}
+
 const outputLeaf=(type:string)=>({type});
 const sessionOutput=(properties:Record<string,unknown>)=>({
  type:'object',additionalProperties:false,required:['session'],properties:{
@@ -83,7 +98,7 @@ export function parseGitHubAction(yaml: string): DiscoveredAction {
   if([...RESERVED].some(name=>!Object.hasOwn(declared,name))) fail('missing_identity_inputs');
   const inputs: Record<string, ActionInput> = {};
   for (const [name, raw] of Object.entries(declared)) {
-    if (!/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(name)) fail('reserved_input');
+    if (!/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(name)) fail('reserved_input');
     if (RESERVED.has(name.toLowerCase())) {
       if (name!==name.toLowerCase() || !record(raw) ||
           raw.type!=='string' || raw.required!==true ||

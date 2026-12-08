@@ -21,7 +21,7 @@ const definition=(input:unknown)=>JSON.stringify({version:1,name:'report',steps:
 test('single action_id compiles to reviewed Cloudflare JSON Action and persists contract',async()=>{
  const result=await service.validateDefinition(definition({message:'hello'}));
  assert.equal(result.valid,true,JSON.stringify(result));
- assert.equal('reviewed_cloudflare_actions' in result ? result.reviewed_cloudflare_actions?.[0]?.action : undefined,'json.report');
+ assert.equal((result as {reviewed_actions?:Array<{action_id:string}>}).reviewed_actions?.[0]?.action_id,'json.report');
 });
 test('a new side effect compiles from the Provider contract without a Consumer name',async()=>{
  const marked={...manifest,action:'json.mark',side_effect:'record_audited_marker'};
@@ -34,7 +34,7 @@ test('a new side effect compiles from the Provider contract without a Consumer n
   id:'mark',uses:'action.run',with:{action_id:'json.mark',input:{message:'hello'}},
  }]}));
  assert.equal(result.valid,true,JSON.stringify(result));
- assert.equal('reviewed_cloudflare_actions' in result?result.reviewed_cloudflare_actions?.[0]?.action:undefined,'json.mark');
+ assert.equal((result as {reviewed_actions?:Array<{action_id:string}>}).reviewed_actions?.[0]?.action_id,'json.mark');
 });
 test('generic input rejects extra fields and missing required fields before Publish',async()=>{
  for(const input of [{message:'ok',secret:'unreviewed'},{wrong:'missing'},

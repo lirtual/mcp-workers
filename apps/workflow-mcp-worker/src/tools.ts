@@ -21,12 +21,17 @@ const chatGptFileDescriptor=z.object({
 }).strict();
 const readonlyOperation=z.object({endpoint:z.string().url(),tool:z.string().min(1).max(128),scope:z.enum(['read','write']),schema_digest:z.string().regex(/^[0-9a-f]{64}$/)}).strict();
 const approvedHttpOperation=z.object({url:z.string().url(),method:z.enum(['GET','HEAD','POST'])}).strict();
+const approvedGitHubAction=z.object({executor:z.literal('github'),
+ repository:z.string().min(1).max(200),repository_id:z.number().int().positive(),
+ workflow_id:z.number().int().positive(),workflow_path:z.string().min(1).max(255),
+ commit_sha:z.string().regex(/^[a-f0-9]{40}$/i),type:z.enum(['task','session']),
+ contract_digest:z.string().regex(/^[a-f0-9]{64}$/i)}).strict();
 const approvedCloudflareAction=z.object({executor:z.literal('cloudflare'),
+ action_id:z.string().min(1).max(128).regex(/^(?!github\.)[a-z][a-z0-9_.-]*$/),
  provider:z.string().min(1).max(64).regex(/^[a-z][a-z0-9_-]*$/),
- action:z.string().min(1).max(128).regex(/^[a-z][a-z0-9_.-]*$/),
  contract_digest:z.string().regex(/^[a-f0-9]{64}$/),deployment_id:z.string().uuid()}).strict();
+const approvedAction=z.discriminatedUnion('executor',[approvedGitHubAction,approvedCloudflareAction]);
 const reviewedChild=z.object({workflow_id:z.string().uuid(),version_id:z.string().uuid(),digest:z.string().regex(/^[0-9a-f]{64}$/)}).strict();
-const reviewedAction=z.object({repository:z.string(),repositoryId:z.number().int().positive(),workflowId:z.number().int().positive(),workflowPath:z.string(),commitSha:z.string().regex(/^[a-f0-9]{40}$/i),type:z.enum(['task','session']),contractDigest:z.string().regex(/^[a-f0-9]{64}$/i)}).strict();
 const write={readOnlyHint:false,idempotentHint:false,openWorldHint:false};
 const read={readOnlyHint:true,idempotentHint:true,openWorldHint:false};
 // These queries may reconcile an already admitted Run, mutate D1 and resume
@@ -70,10 +75,10 @@ export function buildMcpServer(env:Env){
  server.registerTool('workflow_create',{description:'Create a Draft YAML/JSON Workflow without executing it.',inputSchema:z.object({definition:z.string().min(3).max(32768)}).strict(),annotations:write},async({definition})=>safe(()=>service.create(definition)));
  server.registerTool('workflow_update',{description:'Update an editable Draft using its expected revision.',inputSchema:z.object({workflow_id:id,expected_revision:revision,definition:z.string().min(3).max(32768)}).strict(),annotations:write},async({workflow_id,expected_revision,definition})=>safe(()=>service.update(workflow_id,expected_revision,definition)));
  server.registerTool('workflow_validate',{description:'Validate either an existing Draft (workflow_id plus revision) or an inline YAML/JSON definition. Returns structured issues and required Publish approvals. Inline validation never creates a Draft, publishes, dispatches or writes D1.',inputSchema:z.object({workflow_id:id.optional(),revision:revision.optional(),definition:z.string().min(3).max(32768).optional()}).strict(),annotations:externalRead},async input=>safe(()=>validateWorkflowTarget(service,input)));
- server.registerTool('workflow_publish',{description:'Publish a validated immutable Workflow using the current trusted Action catalog. Action identities and minimum grants are derived and rechecked internally for reviewed existing effects and read-only Actions; new Cloudflare write effects require independently Owner-approved exact approved_cloudflare_actions matching workflow_validate.required_cloudflare_actions, even if a Provider manifest marks them reviewed. Do not supply automatic grants or use discovery as approval. External MCP and HTTP targets require exact approved_operations/approved_http_operations, target-risk acceptance, and independent write/HTTP approval. Saga compensation requires separate approval. This authenticated API action never substitutes for explicit permission to affect production data, secrets or protected resources.',inputSchema:z.object({
+ server.registerTool('workflow_publish',{description:'Publish a validated immutable Workflow using the current trusted Action catalog. Action identities and minimum grants are derived and rechecked internally; submit only the exact approved_actions listed by workflow_validate.required_action_approvals. Do not supply automatic grants or use discovery as approval. External MCP and HTTP targets require exact approved_operations/approved_http_operations, target-risk acceptance, and independent write/HTTP approval. Saga compensation requires separate approval. This authenticated API action never substitutes for explicit permission to affect production data, secrets or protected resources.',inputSchema:z.object({
    workflow_id:id,expected_revision:revision,
    approved_operations:z.array(readonlyOperation).max(32).optional(),
-   approved_cloudflare_actions:z.array(approvedCloudflareAction).max(32).optional(),
+   approved_actions:z.array(approvedAction).max(32).optional(),
    accept_target_risks:z.literal(true).optional(),
    approved_http_operations:z.array(approvedHttpOperation).max(32).optional(),
    approve_http_execution:z.literal(true).optional(),

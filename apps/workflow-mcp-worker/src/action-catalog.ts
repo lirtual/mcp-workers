@@ -2,9 +2,10 @@ import type {Env} from './store.ts';
 import {jsonActionInputBudget} from './action-input-schema.ts';
 import {canonical} from './cloudflare-action-contract.ts';
 import {listAvailableGitHubActions} from './github-action-catalog.ts';
+import {githubActionInputSchema} from './github-action-contract.ts';
 import {reviewedCloudflareFilePolicy} from './cloudflare-selected-file.ts';
+import {CLOUDFLARE_ACTION_ID, type PublicActionContract} from './action-contract.ts';
 
-const ACTION=/^[a-z][a-z0-9_-]{0,31}\.[a-z][a-z0-9_-]{0,63}$/;
 const DEPLOYMENT=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const AUDITED_EFFECTS:Record<string,string>={
  'bark.send_notification':'send_to_configured_owner_only',
@@ -41,7 +42,7 @@ function inspectedManifest(actionId:string,raw:unknown){
  if(!record(raw)||raw.executor!=='cloudflare'||raw.source_repository!=='lirtual/cloudflare-actions'||
     raw.service!=='cloudflare-actions'||raw.entrypoint!=='ActionsEntrypoint'||
     raw.action!==actionId||typeof raw.provider!=='string'||
-    !ACTION.test(actionId)||!actionId.startsWith(raw.provider+'.')||
+    !CLOUDFLARE_ACTION_ID.test(actionId)||!actionId.startsWith(raw.provider+'.')||
     !Number.isSafeInteger(raw.version)||Number(raw.version)<1||
     (raw.auto_grant_reviewed!==undefined&&typeof raw.auto_grant_reviewed!=='boolean')||
     typeof raw.side_effect!=='string'||!EFFECT.test(raw.side_effect)||
@@ -71,14 +72,15 @@ export async function discoverCloudflareActionCatalog(env:Pick<Env,'ACTIONS'>){
  try{found=await env.ACTIONS.listActions();}catch{throw Error('cloudflare_provider_unavailable');}
  if(!Array.isArray(found)||found.length>32)reject();
  const actions:Array<{action_id:string;executor:'cloudflare';provider:string;name:string;
-  description:string;input_schema:unknown;output_schema?:unknown;max_input_bytes?:number;error_codes?:string[];
-  selected_file?:unknown;contract_digest:string;
-  deployment_id:string;availability:'supported_with_grant';manifest:Record<string,unknown>;}>=[];
+  type:'task';description:string;input_schema:Record<string,unknown>;output_schema?:Record<string,unknown>;
+  output_schema_status:'declared'|'not_declared';side_effect:string;max_input_bytes?:number;error_codes?:string[];
+  selected_file?:unknown;contract_digest:string;deployment_id:string;availability:'available';
+  manifest:Record<string,unknown>;}>=[];
  const seen=new Set<string>();let deployment:string|undefined;
  for(const item of found){
   // Retired action may still appear in an older live Provider inventory.
   if(record(item)&&item.action_id==='litterbox.upload_file')continue;
-  if(!record(item)||typeof item.action_id!=='string'||!ACTION.test(item.action_id)||
+  if(!record(item)||typeof item.action_id!=='string'||!CLOUDFLARE_ACTION_ID.test(item.action_id)||
     seen.has(item.action_id)||item.action_id.startsWith('weixin.'))reject();
   seen.add(item.action_id);
   let info:Awaited<ReturnType<NonNullable<Env['ACTIONS']>['getContract']>>;
@@ -91,14 +93,16 @@ export async function discoverCloudflareActionCatalog(env:Pick<Env,'ACTIONS'>){
   deployment=info.deployment_id;
   actions.push({action_id:item.action_id,executor:'cloudflare',
     provider:String(manifest.provider),name:String(manifest.name??item.action_id),
-    description:String(manifest.description??manifest.side_effect),
-    input_schema:manifest.input_schema,
+    type:'task',description:String(manifest.description??manifest.side_effect),
+    input_schema:manifest.input_schema as Record<string,unknown>,
     ...(manifest.error_codes===undefined?{}:{error_codes:manifest.error_codes as string[]}),
     ...(manifest.max_input_bytes===undefined?{}:{max_input_bytes:Number(manifest.max_input_bytes)}),
-    ...(manifest.output_schema===undefined?{}:{output_schema:manifest.output_schema}),
+    ...(manifest.output_schema===undefined?{}:{output_schema:manifest.output_schema as Record<string,unknown>}),
+    output_schema_status:manifest.output_schema===undefined?'not_declared':'declared',
+    side_effect:String(manifest.side_effect),
     ...(manifest.selected_file===undefined?{}:{selected_file:manifest.selected_file}),
     contract_digest:info.contract_digest,deployment_id:info.deployment_id,
-    availability:'supported_with_grant',manifest});
+    availability:'available',manifest});
  }
  return {actions};
 }
@@ -108,10 +112,13 @@ export async function listUnifiedActions(env:Pick<Env,
  'ACTIONS'|'WORKFLOW_GITHUB_ACTION_IDENTITY'|'WORKFLOW_GITHUB_DISPATCH_TOKEN'>){
  const github=await listAvailableGitHubActions(env);
  const cloudflare=env.ACTIONS?await discoverCloudflareActionCatalog(env):{actions:[]};
- const actions=[...github.actions.map(action=>({
-   ...action,action_id:'github.'+action.workflowPath.split('/').at(-1)!.replace(/\.ya?ml$/,''),
-   executor:'github' as const,
- })),...cloudflare.actions.map(({manifest,...publicFields})=>publicFields)];
+ const actions:PublicActionContract[]=[...github.actions.map(action=>({
+   action_id:action.action_id,executor:'github' as const,type:action.type,name:action.name,
+   input_schema:action.input_schema,
+   output_schema_status:action.output_schema_status,
+   ...(action.output_schema===undefined?{}:{output_schema:action.output_schema}),
+   contract_digest:action.contractDigest,availability:'available' as const,
+ })),...cloudflare.actions.map(({manifest,provider,deployment_id,...publicFields})=>publicFields)];
  if(new Set(actions.map(a=>a.action_id)).size!==actions.length)throw Error('action_id_collision');
  return {actions};
 }
