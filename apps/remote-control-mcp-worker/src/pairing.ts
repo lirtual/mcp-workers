@@ -9,7 +9,7 @@ const MAX_REGISTRATIONS_PER_MINUTE = 12;
 const MAX_LOOKUPS_PER_MINUTE = 30;
 const MAX_APPROVALS_PER_MINUTE = 8;
 const te = new TextEncoder();
-import { issueSessionChallenge, authorizeSession, acceptAuthenticatedSocket, handleIdleSocketMessage, handleDeviceInfoMessage, listApprovedDevices, deviceIsAuthorized, listLiveGrants, TEMPORARY_GRANT_MS, PERMANENT_IDLE_MS, parsePermanentIdleMs, recordVerifiedSocketClose, grantCurrent, revokedSessionAttemptKey, type DeviceRecord, type SessionCheck } from "./session.ts";
+import { issueSessionChallenge, authorizeSession, acceptAuthenticatedSocket, handleIdleSocketMessage, handleDeviceInfoMessage, listApprovedDevices, deviceIsAuthorized, listLiveGrants, TEMPORARY_GRANT_MS, PERMANENT_IDLE_MS, recordVerifiedSocketClose, grantCurrent, revokedSessionAttemptKey, type DeviceRecord, type SessionCheck } from "./session.ts";
 import { sessionAllowedByWorkflow, type WorkflowSessionAuthorization } from "./session-workflow-authorization.ts";
 import {issueOwnerIntentChallenge,commitOwnerIntent} from './owner-intent.ts';
 import { SecureInputCoordinator } from "./secure-input-coordinator.ts";
@@ -725,8 +725,8 @@ export class OwnerCoordinator {
     try { socket.close(1011, "connection unavailable"); } catch { /* Already disconnected. */ }
   }
 
-  constructor(state: DurableObjectState, env?: { WORKFLOW_SESSION_AUTHORIZATION?: WorkflowSessionAuthorization; RCA_PERMANENT_IDLE_DAYS?: string }) {
-    this.idleMs = parsePermanentIdleMs(env?.RCA_PERMANENT_IDLE_DAYS);
+  constructor(state: DurableObjectState, env?: { WORKFLOW_SESSION_AUTHORIZATION?: WorkflowSessionAuthorization }) {
+    this.idleMs = PERMANENT_IDLE_MS;
     this.state = state;
     this.env = env;
     this.sessionCheck = sessionAllowedByWorkflow(env?.WORKFLOW_SESSION_AUTHORIZATION);

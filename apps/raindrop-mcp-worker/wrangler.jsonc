@@ -15,8 +15,5 @@
   },
   "secrets": {
     "required": ["MCP_ACCESS_TOKEN", "RAINDROP_ACCESS_TOKEN"]
-  },
-  "vars": {
-    "RAINDROP_RATE_LIMIT_MAX_RETRIES": "3"
   }
 }

@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { newEnrollment } from './fixtures/device-protocol.ts';
 import { signedSessionProof } from './fixtures/device-protocol.ts';
 import { OwnerCoordinator } from "../src/pairing.ts";
-import { issueSessionChallenge, authorizeSocketSession, deviceIsAuthorized, parsePermanentIdleMs, handleIdleSocketMessage } from '../src/session.ts';
+import { issueSessionChallenge, authorizeSocketSession, deviceIsAuthorized, PERMANENT_IDLE_MS, handleIdleSocketMessage } from '../src/session.ts';
 
 const DAY = 86_400_000;
 
@@ -57,15 +57,8 @@ test('legacy offline grant migrates once, signed online reset cancels deadline, 
 });
 
 
-test('RCA server validates idle setting and corrupt durable grants fail closed', () => {
-  assert.equal(parsePermanentIdleMs(undefined), 14 * DAY);
-  assert.equal(parsePermanentIdleMs(''), 14 * DAY);
-  assert.equal(parsePermanentIdleMs('1'), DAY);
-  assert.equal(parsePermanentIdleMs('90'), 90 * DAY);
-  for (const invalid of ['0','91','01',' 7','7.5','-1','1e2',1,null]) {
-    assert.throws(() => parsePermanentIdleMs(invalid), /RCA_PERMANENT_IDLE_DAYS/);
-  }
-  assert.throws(() => new OwnerCoordinator({} as DurableObjectState, {RCA_PERMANENT_IDLE_DAYS:'91'}), /RCA_PERMANENT_IDLE_DAYS/);
+test('RCA uses a fixed fourteen-day window and corrupt durable grants fail closed', () => {
+  assert.equal(PERMANENT_IDLE_MS, 14 * DAY);
   const now = Date.now();
   const normal = {device_id:randomUUID(),name:'bad-checkpoint',public_key:'x',fingerprint:'f',approved_at:now,revoked:false as const,grant_type:'permanent' as const};
   for (const corrupt of [
@@ -75,9 +68,9 @@ test('RCA server validates idle setting and corrupt durable grants fail closed',
   ]) assert.equal(deviceIsAuthorized({...normal,...corrupt} as never,now),false);
 });
 
-test('configured migration window is frozen for an already-offline grant', async () => {
+test('historical persisted deadline is preserved under the fixed source window', async () => {
   const now = Date.now(),id = randomUUID();
-  const rows = new Map<string,unknown>([['device:'+id,{device_id:id,name:'old',public_key:'key',revoked:false}]]);
+  const rows = new Map<string,unknown>([['device:'+id,{device_id:id,name:'old',public_key:'key',revoked:false,idle_expires_at:now+DAY,idle_window_ms:DAY}]]);
   const storage = {
     get: async <T>(k:string) => rows.get(k) as T,
     put: async (k:string,v:unknown) => {rows.set(k,v)},
@@ -86,12 +79,12 @@ test('configured migration window is frozen for an already-offline grant', async
   };
   const state = {storage,getWebSockets:()=>[]} as unknown as DurableObjectState;
   const list = (owner:OwnerCoordinator) => owner.fetch(new Request('https://owner.test/devices',{method:'POST',headers:{'content-type':'application/json'},body:'{}'}));
-  const oneDay = new OwnerCoordinator(state,{RCA_PERMANENT_IDLE_DAYS:'1'});
-  const data = await (await list(oneDay)).json() as Array<{idle_expires_at:number}>;
-  assert.ok(data[0]!.idle_expires_at >= now + DAY && data[0]!.idle_expires_at <= now + DAY + 100);
-  const twoWeeks = new OwnerCoordinator(state,{RCA_PERMANENT_IDLE_DAYS:'14'});
-  const same = await (await list(twoWeeks)).json() as Array<{idle_expires_at:number}>;
-  assert.equal(same[0]!.idle_expires_at,data[0]!.idle_expires_at,'release variable change cannot silently extend a durable deadline');
+  const current = new OwnerCoordinator(state);
+  const data = await (await list(current)).json() as Array<{idle_expires_at:number}>;
+  assert.equal(data[0]!.idle_expires_at, now + DAY, 'fixed source window cannot extend an existing persisted deadline');
+  const restarted = new OwnerCoordinator(state);
+  const same = await (await list(restarted)).json() as Array<{idle_expires_at:number}>;
+  assert.equal(same[0]!.idle_expires_at, data[0]!.idle_expires_at);
 });
 
 

@@ -1,5 +1,5 @@
 import { renderPage } from "@mcp-workers/ui";
-import { clerkOwnerConfigured,clerkOwnerOrigin,clerkOwnerSignInUrl,clerkBrowserSdk,clerkScriptSources,clerkConnectSources,clerkFrameSources,clerkWorkerSources,verifyClerkOwner,type ClerkOwnerConfig } from "./clerk-owner-session.ts";
+import { clerkOwnerConfigured,clerkOwnerOrigin,clerkIssuer,clerkOwnerSignInUrl,clerkBrowserSdk,clerkScriptSources,clerkConnectSources,clerkFrameSources,clerkWorkerSources,verifyClerkOwner,type ClerkOwnerConfig } from "./clerk-owner-session.ts";
 import { parseWebSessionStart,parseWebSessionRedeem } from "./web-session-code.ts";
 
 const base="/web-session",issue=base+"/issue",redeem=base+"/redeem";
@@ -61,7 +61,7 @@ if(!stopped){
  return new Response(html,{headers:{...headers,"content-type":"text/html; charset=utf-8",
  "content-security-policy":"default-src 'none'; script-src 'nonce-"+nonce+"' "+clerkScriptSources+
  "; connect-src 'self' "+clerkConnectSources+"; worker-src "+clerkWorkerSources+"; frame-src "+clerkFrameSources+
- "; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://clerk.lirtual.dpdns.org; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"}});
+ "; style-src 'self' 'unsafe-inline'; img-src 'self' data: "+clerkIssuer+"; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"}});
 }
 
 export async function handleWebSessionBrowser(request:Request,config:ClerkOwnerConfig,

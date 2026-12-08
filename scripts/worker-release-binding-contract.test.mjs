@@ -80,13 +80,13 @@ test('unaffected Worker retains historical extra Secret readback compatibility',
     {bindings:names.map(secret),observability:obs},names.map(name=>({name})),{mode:'readback'}),true);
 });
 
-test('Database source defaults and environment overrides resolve before preflight', async () => {
+test('Database expected release limits are source-owned and reject malformed source values', async () => {
   const {expectedDatabaseLimits} = await import('./manual-worker-release.mjs');
   const source={vars:Object.fromEntries(Object.values(limits))};
-  assert.deepEqual(expectedDatabaseLimits(source,{}),Object.fromEntries(Object.values(limits)));
-  assert.equal(expectedDatabaseLimits(source,{DATABASE_MAX_ROWS:'75'}).DATABASE_MAX_ROWS,'75');
+  assert.deepEqual(expectedDatabaseLimits(source),Object.fromEntries(Object.values(limits)));
+  assert.deepEqual(expectedDatabaseLimits(source,{DATABASE_MAX_ROWS:'75'}),source.vars);
   for (const invalid of ['0','-1','5001',' 75 ','bad'])
-    assert.throws(()=>expectedDatabaseLimits(source,{DATABASE_MAX_ROWS:invalid}),/Invalid Database limit/);
+    assert.throws(()=>expectedDatabaseLimits({vars:{...source.vars,DATABASE_MAX_ROWS:invalid}}),/Invalid Database limit/);
 });
 
 test('ordinary SSH readback rejects retired runtime Secrets',()=>{

@@ -34,10 +34,9 @@ timestamp, stale `last_connected_at`, open WSS, or client time for
 online proof. Reuse the existing 15-minute signed probe with bounded
 durable checkpoints instead of new high-frequency writes or timers.
 
-Use one optional reviewed repository-level GitHub Actions Variable
-`RCA_PERMANENT_IDLE_DAYS` on the RCA release path (unset/empty = 14, strictly 1–90
-decimal integer days); malformed nonempty values fail closed. Existing
-absolute deadlines are not retroactively changed by configuration.
+The original optional Repository override is retired by #1216. The source-owned
+permanent idle window is fourteen days; existing persisted absolute deadlines
+are not retroactively changed.
 Existing ON-online grants remain valid; legacy offline grants get one
 migration-time full interval without re-reading stale timestamps.
 Legacy Agents can remain online, but only compatible, explicitly

@@ -15,7 +15,7 @@ import {readOnlyPrepare} from "./actions-cutover-prepare.mjs";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { remoteControlClerkIdentity, gatewayOriginFromConfig } from "./worker-release-variables.mjs";
+import { releaseClerkIdentity, gatewayOriginFromConfig } from "./worker-release-variables.mjs";
 import { verifyWorkflowGitHubExecutor,parseVerifiedExecutorIdentity } from "./workflow-github-executor.mjs";
 
 // Audit-only recognition of immutable Runs created before Dub/EnvShare retirement.
@@ -66,11 +66,10 @@ function validDatabaseLimit(value, max) {
     Number.isSafeInteger(Number(value)) && Number(value) <= max;
 }
 
-// Only the effective selected-Worker variable inputs, never secret bytes.
-export function expectedDatabaseLimits(sourceConfig, env) {
+// Database limits are source-owned Wrangler values, not Repository overrides.
+export function expectedDatabaseLimits(sourceConfig) {
   return Object.fromEntries(Object.values(DATABASE_LIMIT_MIGRATION).map(([name, , max]) => {
-    const override = env[name];
-    const raw = override == null || override === "" ? String(sourceConfig?.vars?.[name] ?? "") : override;
+    const raw = String(sourceConfig?.vars?.[name] ?? "");
     invariant(validDatabaseLimit(raw, max), "Invalid Database limit release input: " + name);
     return [name, raw];
   }));
@@ -1606,13 +1605,13 @@ async function main() {
       databaseConnections: worker === "database-mcp-worker" ? process.env.DATABASE_CONNECTIONS : undefined,
       databaseVariables: {DB_HOST:process.env.DB_HOST},
       expectedDatabaseLimits: worker === "database-mcp-worker"
-        ? expectedDatabaseLimits(sourceConfig, process.env) : undefined,
+        ? expectedDatabaseLimits(sourceConfig) : undefined,
       expectedWorkflowPortalClientId: worker === "workflow-mcp-worker"
         ? process.env.WORKFLOW_MCP_PORTAL_CLIENT_ID : undefined,
       expectedWorkflowIdentity: workflowExecutorIdentity,
       workflowExecutorBaseline: previous?.workflowExecutorBaseline,
       expectedRcaClerkIdentity: worker==="remote-control-mcp-worker" && mode==="readback"
-        ? remoteControlClerkIdentity(process.env) : undefined,
+        ? releaseClerkIdentity(process.env) : undefined,
     });
     // Compare active deployments inside the existing bounded retry loop.
     // Keep identity and binding drift failures fatal.
