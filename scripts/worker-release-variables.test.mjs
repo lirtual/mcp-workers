@@ -46,27 +46,31 @@ test("each Worker owns an explicit non-secret variable allowlist", () => {
   assert.deepEqual(WORKER_VARIABLES["ssh-mcp-worker"], []);
   assert.deepEqual(WORKER_VARIABLES["workflow-mcp-worker"], ["WORKFLOW_MCP_PORTAL_CLIENT_ID"]);
   assert.deepEqual(collectWorkerVars("workflow-mcp-worker",{ACTIONS_GITHUB_DISPATCH_TOKENS:"ignored", WORKFLOW_MCP_PORTAL_CLIENT_ID:"test-id"}).length,4);
-  assert.deepEqual(WORKER_VARIABLES["remote-control-mcp-worker"], ["RCA_PERMANENT_IDLE_DAYS"]);
+  assert.deepEqual(WORKER_VARIABLES["remote-control-mcp-worker"], []);
   assert.deepEqual(collectWorkerVars("remote-control-mcp-worker",
     { DATABASE_MAX_ROWS: "100", REMOTE_CONTROL_V2_ONLY: "false", REMOTE_CONTROL_INSTALL_ORIGIN: "https://evil.example" }, { config: remoteConfig }),
     rcaBase);
   assert.throws(() => collectWorkerVars("not-a-worker", {}), /Unsupported/);
 });
 
-test("select only Worker-specific overrides; empty means source default", () => {
-  assert.deepEqual(collectWorkerVars("raindrop-mcp-worker",
-    { DATABASE_MAX_ROWS: "400", RAINDROP_RATE_LIMIT_MAX_RETRIES: "2" }), ["RAINDROP_RATE_LIMIT_MAX_RETRIES:2"]);
-  assert.deepEqual(collectWorkerVars("database-mcp-worker",
-    dbVars({ DATABASE_MAX_ROWS: "500", DATABASE_MAX_RESULT_BYTES: "" })), [...dbOutput,"DATABASE_MAX_ROWS:500"]);
+test("fixed source configuration cannot be overridden by stale Repository inputs", () => {
+  assert.deepEqual(collectWorkerVars("raindrop-mcp-worker", {
+    RAINDROP_RATE_LIMIT_MAX_RETRIES: "2",
+  }), []);
+  assert.deepEqual(collectWorkerVars("database-mcp-worker", dbVars({
+    DATABASE_MAX_ROWS: "75", DATABASE_MAX_RESULT_BYTES: "1",
+    DATABASE_MAX_SCHEMA_BYTES: "1", DATABASE_QUERY_TIMEOUT_MS: "60000",
+    DATABASE_MAX_WRITE_AFFECTED_ROWS: "100",
+  })), dbOutput);
   assert.deepEqual(collectWorkerVars("database-mcp-worker", dbVars()), dbOutput);
-});
-
-test("reject multiline, excessive, or negative numeric configuration before Wrangler", () => {
-  for (const value of ["-1", "5001", "1\nSECRET=oops", "NaN", "01", "0.5", "9999999999999999"]) {
-    assert.throws(() => collectWorkerVars("database-mcp-worker", dbVars({ DATABASE_MAX_ROWS: value })), /DATABASE_MAX_ROWS/);
-  }
-  assert.deepEqual(collectWorkerVars("database-mcp-worker", dbVars({ DATABASE_QUERY_TIMEOUT_MS: "60000" })), [...dbOutput,"DATABASE_QUERY_TIMEOUT_MS:60000"]);
-  assert.throws(() => collectWorkerVars("database-mcp-worker", dbVars({ DATABASE_QUERY_TIMEOUT_MS: "60001" })), /DATABASE_QUERY_TIMEOUT_MS/);
+  assert.deepEqual(collectWorkerVars("remote-control-mcp-worker", {
+    RCA_PERMANENT_IDLE_DAYS: "90",
+  }, {config: remoteConfig}), rcaBase);
+  const release=readFileSync(new URL('../.github/workflows/release.yml', import.meta.url),'utf8');
+  for (const name of ["RAINDROP_RATE_LIMIT_MAX_RETRIES","RCA_PERMANENT_IDLE_DAYS",
+    "DATABASE_MAX_ROWS","DATABASE_MAX_RESULT_BYTES","DATABASE_MAX_SCHEMA_BYTES",
+    "DATABASE_QUERY_TIMEOUT_MS","DATABASE_MAX_WRITE_AFFECTED_ROWS"])
+    assert.ok(!release.includes("vars."+name), name+" must not be a Repository release source");
 });
 
 test("retired IMA is no longer a Worker release target", () => {
@@ -150,25 +154,6 @@ test("Workflow release never injects a deployment UUID from GitHub Variables",()
 
 
 
-test('RCA idle release duration is selected-worker scoped, validated and never permissive', () => {
-  const expected = rcaBase;
-  assert.deepEqual(collectWorkerVars('remote-control-mcp-worker', {}, { config: remoteConfig }), expected);
-  for (const days of ['1','7','14','30','90']) {
-    assert.deepEqual(collectWorkerVars('remote-control-mcp-worker', { RCA_PERMANENT_IDLE_DAYS: days }, { config: remoteConfig }),
-      [...expected, 'RCA_PERMANENT_IDLE_DAYS:' + days]);
-    assert.deepEqual(collectWorkerVars('ssh-mcp-worker', { RCA_PERMANENT_IDLE_DAYS: days }), []);
-  }
-  for (const days of ['0','91','-1','2.5',' 7','07','7 ','Infinity','x','999999999999999999999']) {
-    assert.throws(() => collectWorkerVars('remote-control-mcp-worker', { RCA_PERMANENT_IDLE_DAYS: days }, { config: remoteConfig }), /RCA_PERMANENT_IDLE_DAYS/);
-  }
-});
-
-
-test('Database retains prefixed limits while removing Setup Access variables', () => {
-  assert.deepEqual(collectWorkerVars('database-mcp-worker',dbVars({DATABASE_MAX_ROWS:'35'})),
-    ['DATABASE_CONNECTIONS:{}','DATABASE_MAX_ROWS:35']);
-});
-
 test("Raindrop release excludes legacy direct-Clerk pilot Variables", () => {
   const stale = {
     CLERK_PILOT_PUBLISHABLE_KEY: "pk_test_syntheticExample",
@@ -179,7 +164,7 @@ test("Raindrop release excludes legacy direct-Clerk pilot Variables", () => {
   assert.deepEqual(collectWorkerVars("raindrop-mcp-worker", stale), []);
   assert.deepEqual(collectWorkerVars("raindrop-mcp-worker", {
     ...stale, RAINDROP_RATE_LIMIT_MAX_RETRIES: "2",
-  }), ["RAINDROP_RATE_LIMIT_MAX_RETRIES:2"]);
+  }), []);
 });
 
 test('Gateway release derives its origin and identity from existing configuration', () => {

@@ -31,13 +31,6 @@ export interface DeviceRecord {
 }
 export const TEMPORARY_GRANT_MS = 86_400_000;
 export const PERMANENT_IDLE_MS = 14 * TEMPORARY_GRANT_MS;
-export function parsePermanentIdleMs(raw: unknown): number {
-  if (raw === undefined || raw === '') return PERMANENT_IDLE_MS;
-  if (typeof raw !== 'string' || !/^(?:[1-9]|[1-8][0-9]|90)$/.test(raw)) {
-    throw new Error('Invalid RCA_PERMANENT_IDLE_DAYS');
-  }
-  return Number(raw) * TEMPORARY_GRANT_MS;
-}
 const VERIFIED_ONLINE_LEASE_MS = 16 * 60_000;
 const permanent = (d: DeviceRecord) => d.grant_type === undefined || d.grant_type === "permanent";
 /** Never derive an indefinite grant from socket.OPEN or last_auth_check_at. */

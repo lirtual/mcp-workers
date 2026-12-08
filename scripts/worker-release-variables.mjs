@@ -7,25 +7,13 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const INTEGER_LIMITS = Object.freeze({
-  RAINDROP_RATE_LIMIT_MAX_RETRIES: [0, 10],
-  DATABASE_MAX_ROWS: [1, 5000],
-  DATABASE_MAX_RESULT_BYTES: [1, 8388608],
-  DATABASE_MAX_SCHEMA_BYTES: [1, 4194304],
-  DATABASE_QUERY_TIMEOUT_MS: [1, 60000],
-  DATABASE_MAX_WRITE_AFFECTED_ROWS: [1, 100],
-});
-
 export const WORKER_VARIABLES = Object.freeze({
   "mcp-gateway-worker": [],
-  "raindrop-mcp-worker": ["RAINDROP_RATE_LIMIT_MAX_RETRIES"],
-  "database-mcp-worker": [
-    "DATABASE_MAX_ROWS", "DATABASE_MAX_RESULT_BYTES", "DATABASE_MAX_SCHEMA_BYTES", "DATABASE_QUERY_TIMEOUT_MS",
-    "DATABASE_MAX_WRITE_AFFECTED_ROWS",
-  ],
+  "raindrop-mcp-worker": [],
+  "database-mcp-worker": [],
   "ssh-mcp-worker": [],
   "transcript-mcp-worker": [],
-  "remote-control-mcp-worker": ["RCA_PERMANENT_IDLE_DAYS"],
+  "remote-control-mcp-worker": [],
   "github-actions-mcp-worker": [],
   "workflow-mcp-worker": ["WORKFLOW_MCP_PORTAL_CLIENT_ID"],
 });
@@ -89,12 +77,6 @@ export function collectWorkerVars(worker, env, options = {}) {
       "CF_ACCESS_CLIENT_ID:" + clientId,
     );
   }
-  if (worker === "remote-control-mcp-worker" && env.RCA_PERMANENT_IDLE_DAYS != null && env.RCA_PERMANENT_IDLE_DAYS !== "") {
-    if (typeof env.RCA_PERMANENT_IDLE_DAYS !== "string" ||
-        !/^(?:[1-9]|[1-8][0-9]|90)$/.test(env.RCA_PERMANENT_IDLE_DAYS)) {
-      throw Error("Invalid RCA_PERMANENT_IDLE_DAYS: expected decimal integer 1..90");
-    }
-  }
   if (worker === "workflow-mcp-worker") {
     variables.push(
       "WORKFLOW_MCP_PORTAL_ENDPOINT:https://mcp-portal.lirtual.dpdns.org/mcp",
@@ -140,14 +122,6 @@ export function collectWorkerVars(worker, env, options = {}) {
         (value.length > 512 || value.trim() !== value ||
           /[\u0000-\u001f\u007f\s]/.test(value))) {
       throw new Error("Invalid Worker Variable: " + name);
-    }
-    if (Object.hasOwn(INTEGER_LIMITS, name)) {
-      const [min, max] = INTEGER_LIMITS[name];
-      if (!/^(0|[1-9][0-9]*)$/.test(value) ||
-          !Number.isSafeInteger(Number(value)) ||
-          Number(value) < min || Number(value) > max) {
-        throw new Error("Invalid numeric Worker Variable: " + name);
-      }
     }
     variables.push(name + ":" + value);
   }

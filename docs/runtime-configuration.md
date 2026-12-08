@@ -19,11 +19,11 @@ Spec #392 生产 Workflow 发布的单记录历史例外：仅对 2026-10-26 的
 
 | Worker | Additional Repository Secrets | Repository Variables |
 | --- | --- | --- |
-| `database-mcp-worker` | Referenced independent `DATABASE_B2B_PASSWORD` / `DATABASE_SCRAPE_RELAY_PASSWORD` Secrets | `DATABASE_CONNECTIONS`, referenced `DB_HOST`, optional `DATABASE_*` SQL limits |
-| `raindrop-mcp-worker` | `RAINDROP_ACCESS_TOKEN` | `RAINDROP_RATE_LIMIT_MAX_RETRIES` |
+| `database-mcp-worker` | Referenced independent `DATABASE_B2B_PASSWORD` / `DATABASE_SCRAPE_RELAY_PASSWORD` Secrets | `DATABASE_CONNECTIONS`, referenced `DB_HOST` (only when used) |
+| `raindrop-mcp-worker` | `RAINDROP_ACCESS_TOKEN` | 无 |
 | `transcript-mcp-worker` | 无（共享 `MCP_ACCESS_TOKEN`） | 无 |
 | `ssh-mcp-worker` | `SSH_ENCRYPTION_KEY`（GitHub/运行时同名） | 无 |
-| `remote-control-mcp-worker` | 无 | 复用 `CLERK_OWNER_USER_ID`；可选 `RCA_PERMANENT_IDLE_DAYS` |
+| `remote-control-mcp-worker` | 无 | 复用 `CLERK_OWNER_USER_ID` |
 | `github-actions-mcp-worker` | `ACTIONS_GITHUB_DISPATCH_TOKENS` | 无 |
 | `workflow-mcp-worker` | `WORKFLOW_MCP_PORTAL_CLIENT_SECRET`、`WORKFLOW_GITHUB_DISPATCH_TOKEN`；`SESSION_RUNTIME_DATA_KEY` 已按 #774 清理，不再是现行发布来源 | `WORKFLOW_MCP_PORTAL_CLIENT_ID`（Repository）、`WORKFLOW_GITHUB_ACTION_REPOSITORY`（Repository） |
 | `mcp-gateway-worker` | `CLERK_SECRET_KEY`、`MCP_GATEWAY_PORTAL_CLIENT_SECRET`（运行时 `CF_ACCESS_CLIENT_SECRET`） | `MCP_GATEWAY_PORTAL_CLIENT_ID`、`CLERK_OWNER_USER_ID`（Gateway 与 RCA 发布复用） |
@@ -32,7 +32,7 @@ Spec #392 生产 Workflow 发布的单记录历史例外：仅对 2026-10-26 的
 
 Database source follows Spec #760: flat `DATABASE_CONNECTIONS`, named Direct Secrets and native Hyperdrive bindings, with no runtime D1/Setup dependency. The Owner explicitly chose #760 over conflicting Database requirements in #733. Existing production/rollback resources remain until separate authorization. See the [Database configuration and cutover contract](../apps/database-mcp-worker/README.md).
 
-Notes: Raindrop retry count and Database SQL limits are optional. Workflow `WORKFLOW_MCP_PORTAL_CLIENT_ID` is required. Spec #834 additionally requires exactly one **Repository-level** `WORKFLOW_GITHUB_ACTION_REPOSITORY=owner/repo` (never a Workflow Environment override). The existing protected Release resolves its immutable numeric Repository ID and active `ci.yml` Workflow ID using `WORKFLOW_GITHUB_DISPATCH_TOKEN`, then stages only the verified `WORKFLOW_GITHUB_ACTION_IDENTITY` runtime binding. Historical `WORKFLOW_GITHUB_ACTION_APPROVED_REPOSITORIES` survives only in audit evidence: it is no longer a GitHub Environment Variable or active Worker binding, and is not a release source.
+Database SQL limits are source-owned Wrangler values; Raindrop reads retry at most three times and RCA permanent idle expiry is fourteen days, both source-owned. These are no longer Repository Variable overrides. Workflow `WORKFLOW_MCP_PORTAL_CLIENT_ID` is required. Spec #834 additionally requires exactly one **Repository-level** `WORKFLOW_GITHUB_ACTION_REPOSITORY=owner/repo` (never a Workflow Environment override). The existing protected Release resolves its immutable numeric Repository ID and active `ci.yml` Workflow ID using `WORKFLOW_GITHUB_DISPATCH_TOKEN`, then stages only the verified `WORKFLOW_GITHUB_ACTION_IDENTITY` runtime binding. Historical `WORKFLOW_GITHUB_ACTION_APPROVED_REPOSITORIES` survives only in audit evidence: it is no longer a GitHub Environment Variable or active Worker binding, and is not a release source.
 
 
 For the pre-#774 Workflow runtime, `WORKFLOW_SESSION_RUNTIME_DATA_KEY` was a canonical 32-byte Base64-encoded AES-GCM key. Historical Version 142 still retains its versioned binding but is no longer active. Version 143 was published on 2026-11-07 and subsequent versions do not require that key. Its GitHub source has been deleted after #774 cleanup. SSH's `SSH_ENCRYPTION_KEY` must match the real EdgeSSH key protecting existing D1 records; the retired `SSH_BROKER_TOKEN` is not a release requirement. IMA was retired under #1215: source, production Worker, Portal/Access registrations, empty legacy DO namespace, and dedicated repository configuration were removed. The Owner confirmed removal of the dedicated Clerk OAuth Resource. Shared credentials and upstream IMA data are unchanged. Other pinned variables (e.g. Workflow Portal endpoint and Remote Control installation origin) come from scripts or Wrangler, not arbitrary GitHub Environment input.
