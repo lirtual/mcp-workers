@@ -45,7 +45,9 @@ test('Portal-authenticated MCP -> validate -> approve -> Publish -> Run -> Resul
   for(const name of ['0001_s1.sql','0014_workflow_deletion.sql','0016_portal_connection_revocation.sql','0017_http_connection_auth.sql','0002_native_complete_seen.sql','0011_awaited_child_capacity.sql',
      '0013_cloudflare_action_invocations.sql','0018_cloudflare_action_migration_fence.sql'])
     sqlite.exec(readFileSync(new URL('../migrations/'+name,import.meta.url),'utf8'));
-  for(const name of ['0003_s3_attempt_claim.sql','0007_session_executions.sql','0009_fixed_sessions.sql'])
+  for(const name of ['0003_s3_attempt_claim.sql','0004_s3_callback_receipts.sql',
+    '0006_action_attempt_capabilities.sql','0007_session_executions.sql',
+    '0009_fixed_sessions.sql','0020_github_action_main_sha.sql'])
     sqlite.exec(readFileSync(new URL('../migrations/'+name,import.meta.url),'utf8'));
   let listSql:string|undefined;
   let beforeAdmissionInsert:(()=>void)|undefined;
@@ -184,16 +186,29 @@ test('Portal-authenticated MCP -> validate -> approve -> Publish -> Run -> Resul
     const portalFetch=globalThis.fetch;
     let githubPublish:any; let exactApproval:any; let githubFetch:typeof fetch;
     const repo='lirtual/github-actions';
-    const names=['ubuntu','windows','chrome','code-server','openlist','report'];
+    let names=['ubuntu','windows','chrome','code-server','openlist','report'];
+    let githubDispatchCalls=0,githubCatalogLookups=0;
     env.WORKFLOW_GITHUB_ACTION_IDENTITY=JSON.stringify({repository:repo,repositoryId:1430925009,ciWorkflowId:901});
     env.WORKFLOW_GITHUB_DISPATCH_TOKEN='fixture-token';
     globalThis.fetch=(async(input:RequestInfo|URL)=>{
-      const path=new URL(input instanceof Request?input.url:String(input)).pathname;
+      const request=input instanceof Request?input:new Request(input);
+      const path=new URL(request.url).pathname;
       if(path===`/repos/${repo}`)return Response.json({id:1430925009,full_name:repo,default_branch:'main'});
       if(path.endsWith('/git/ref/heads/main'))return Response.json({ref:'refs/heads/main',object:{sha:'a'.repeat(40),type:'commit'}});
       if(path.endsWith('/commits/main')||path.endsWith('/commits/'+'a'.repeat(40)))return Response.json({sha:'a'.repeat(40)});
-      if(path.endsWith('/actions/workflows'))return Response.json({workflows:names.map((n,i)=>({id:810+i,path:'.github/workflows/'+n+'.yml',state:'active'}))});
-      if(path.endsWith('/actions/workflows/815'))return Response.json({id:815,path:'.github/workflows/report.yml',state:'active'});
+      if(path.endsWith('/actions/workflows')){
+        githubCatalogLookups++;
+        return Response.json({workflows:names.map((n,i)=>({id:810+i,path:'.github/workflows/'+n+'.yml',state:'active'}))});
+      }
+      if(path.endsWith('/actions/workflows/815')){
+        return names.includes('report')
+          ?Response.json({id:815,path:'.github/workflows/report.yml',state:'active'})
+          :Response.json({message:'Not Found'},{status:404});
+      }
+      if(request.method==='POST'&&path.endsWith('/dispatches')){
+        githubDispatchCalls++;
+        return new Response(null,{status:204});
+      }
       const n=names.find(n=>path.endsWith('/'+n+'.yml'));
       if(!n)throw Error('unexpected fixture request');
       const session=n!=='report';
@@ -525,11 +540,11 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
       new TextEncoder().encode(JSON.stringify(canonical(jsonManifest))));
     const jsonDigest=Array.from(new Uint8Array(jsonHash),b=>b.toString(16).padStart(2,'0')).join('');
     const jsonDeployment='55555555-5555-4555-8555-555555555555';
-    let jsonCalls=0;
+    let jsonCalls=0,jsonReportAvailable=true;
     env.ACTIONS={
-      listActions:async()=>[{action_id:'json.report'}],
-      getContract:async()=>({manifest:jsonManifest,contract_digest:jsonDigest,
-        deployment_id:jsonDeployment}),
+      listActions:async()=>jsonReportAvailable?[{action_id:'json.report'}]:[],
+      getContract:async()=>jsonReportAvailable?({manifest:jsonManifest,contract_digest:jsonDigest,
+        deployment_id:jsonDeployment}):null,
       execute:async(action_id:string,invocation:any)=>{
         assert.equal(action_id,'json.report');
         assert.equal(invocation.message,'report-body');
@@ -602,6 +617,22 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
     assert.equal(jsonCalls,1);
     assert.equal((sqlite.prepare('SELECT count(*) AS n FROM cloudflare_action_invocations WHERE run_id=?')
       .get(jsonRun.run_id) as {n:number}).n,1);
+    jsonReportAvailable=false;
+    assert.deepEqual(await call('workflow_action_list',{}),{actions:[]});
+    const removedJsonRun=await call('workflow_run',{workflow_id:jsonDraft.workflow_id,
+      inputs:{message:'report-body'}});
+    await new WorkflowOrchestrator({} as ExecutionContext,env).run({
+      payload:{run_id:removedJsonRun.run_id},
+    } as WorkflowEvent<{run_id:string}>, {
+      do:async(_name:unknown,_options:unknown,fn:()=>Promise<unknown>)=>fn(),
+    } as unknown as WorkflowStep);
+    const removedJsonResult=await call('workflow_result',{run_id:removedJsonRun.run_id});
+    assert.equal(removedJsonResult.status,'failed',JSON.stringify(removedJsonResult));
+    assert.equal(removedJsonResult.steps.find((step:any)=>step.step_id==='report').error_code,
+      'cloudflare_provider_identity_mismatch',JSON.stringify(removedJsonResult));
+    assert.equal((sqlite.prepare('SELECT count(*) AS n FROM cloudflare_action_invocations WHERE run_id=?')
+      .get(removedJsonRun.run_id) as {n:number}).n,0,'removed Provider source cannot reserve or execute');
+    assert.equal(jsonCalls,1,'removed Provider source cannot be invoked');
 
     // A reviewed Provider may describe a new write Action, but cannot grant
     // itself permission to perform that write through the public Publish API.
@@ -694,14 +725,34 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
       globalThis.fetch=githubFetch;
       env.WORKFLOW_GITHUB_ACTION_IDENTITY=JSON.stringify({repository:repo,repositoryId:1430925009,ciWorkflowId:901});
       env.WORKFLOW_GITHUB_DISPATCH_TOKEN='fixture-token';
+      env.WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE='workflow-github-action';
       const githubPublished=await call('workflow_publish',{
         ...githubPublish,approved_actions:[exactApproval],
       });
       assert.ok(githubPublished.published_version_id);
+      const oldPlanRun=await call('workflow_run',{workflow_id:githubPublish.workflow_id});
+      names=names.filter(name=>name!=='report');
+      assert.equal((await call('workflow_action_list',{})).actions.some(
+        (action:any)=>action.action_id==='github.report'),false);
+      const lookupsBeforeRun=githubCatalogLookups;
+      const removedOrchestrator=new WorkflowOrchestrator({} as ExecutionContext,env);
+      await removedOrchestrator.run({payload:{run_id:oldPlanRun.run_id}} as WorkflowEvent<{run_id:string}>,{
+        do:async(_name:unknown,_options:unknown,fn:()=>Promise<unknown>)=>fn(),
+      } as unknown as WorkflowStep);
+      const removedResult=await call('workflow_result',{run_id:oldPlanRun.run_id});
+      assert.ok(githubCatalogLookups>lookupsBeforeRun,'old Plan must revalidate its current source before dispatch');
+      assert.equal(removedResult.status,'failed',JSON.stringify(removedResult));
+      assert.equal(removedResult.steps.find((step:any)=>step.step_id==='report').error_code,
+        'github_action_dispatch_rejected',JSON.stringify(removedResult));
+      assert.equal(githubDispatchCalls,0,'removed source must be rejected before dispatch');
+      assert.equal((await call('workflow_get',{workflow_id:githubPublish.workflow_id}))
+        .published_version_id,githubPublished.published_version_id,
+      'deleting a current source does not erase Published Plan or history');
     }finally{
       globalThis.fetch=fetchBeforePositivePublish;
       delete env.WORKFLOW_GITHUB_ACTION_IDENTITY;
       delete env.WORKFLOW_GITHUB_DISPATCH_TOKEN;
+      delete env.WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE;
     }
   }finally{
     await client.close();
