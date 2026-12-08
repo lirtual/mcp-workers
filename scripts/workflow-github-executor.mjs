@@ -33,7 +33,7 @@ function positiveId(value) {
   return Number.isSafeInteger(value) && value > 0;
 }
 
-async function request(path, token, http) {
+async function request(path, token, http, endpoint) {
   let response;
   try {
     response = await http(new Request(API + path, {
@@ -46,9 +46,14 @@ async function request(path, token, http) {
       },
     }));
   } catch {
-    throw Error('GitHub executor identity unavailable');
+    // Keep diagnostics useful without exposing request headers, tokens or
+    // transport exception details from the protected release environment.
+    throw Error('GitHub executor request failed: endpoint=' + endpoint +
+      '; category=network_error');
   }
-  if (response.status !== 200) throw Error('GitHub executor identity unavailable');
+  if (response.status !== 200)
+    throw Error('GitHub executor request failed: endpoint=' + endpoint +
+      '; category=http_status; status=' + response.status);
   let body;
   try {
     const text = await response.text();
@@ -56,10 +61,10 @@ async function request(path, token, http) {
       throw Error('oversized');
     body = JSON.parse(text);
   } catch {
-    throw Error('GitHub executor identity response invalid');
+    throw Error('GitHub executor ' + endpoint + ' response invalid');
   }
   if (!body || typeof body !== 'object' || Array.isArray(body))
-    throw Error('GitHub executor identity response invalid');
+    throw Error('GitHub executor ' + endpoint + ' response invalid');
   return body;
 }
 
@@ -69,11 +74,11 @@ export async function verifyWorkflowGitHubExecutor(repository, token, http=fetch
   const name = validateExecutorRepository(repository);
   if (typeof token !== 'string' || !token.trim() || token.length > 8192)
     throw Error('WORKFLOW_GITHUB_DISPATCH_TOKEN unavailable');
-  const meta = await request('/repos/' + name, token, http);
+  const meta = await request('/repos/' + name, token, http, 'repository_metadata');
   if (meta.full_name !== name || !positiveId(meta.id) ||
       meta.default_branch !== 'main')
     throw Error('GitHub executor name, ID or default branch mismatch');
-  const ci = await request('/repos/' + name + '/actions/workflows/ci.yml', token, http);
+  const ci = await request('/repos/' + name + '/actions/workflows/ci.yml', token, http, 'ci_workflow_metadata');
   if (!positiveId(ci.id) || ci.path !== '.github/workflows/ci.yml' ||
       ci.state !== 'active')
     throw Error('GitHub executor CI workflow identity mismatch');
