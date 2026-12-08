@@ -51,7 +51,7 @@ export function normalizeSource(input: string): string {
   const links = input.match(/https?:\/\/[A-Za-z0-9\-._~:/?#@!$&'*+,;=%]+/gi) ?? [];
   for (const link of links) { const url = publicUrl(link.replace(/[.,;:!?']+$/,'')); if (url) return url; }
   if (!links.length) {
-    for (const match of input.matchAll(/(?:^|\s)((?:[\w-]+\.)+[a-z]{2,}\/[A-Za-z0-9\-._~:/?#@!$&'*+,;=%]+)/gi)) {
+    for (const match of input.matchAll(/(?<![A-Za-z0-9_@:/\\?=#%.-])((?:[\w-]+\.)+[a-z]{2,}\/[A-Za-z0-9\-._~:/?#@!$&'*+,;=%]+)/gi)) {
       const url = publicUrl('https://'+match[1]!.replace(/[.,;:!?']+$/,'')); if (url) return url;
     }
     const id = /(?:^|[^\w])(BV[\da-z]{10}|av[1-9]\d{0,19})(?:[?&]p=([1-9]\d{0,3}))?(?!\w)/i.exec(input);

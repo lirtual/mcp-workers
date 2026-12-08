@@ -124,3 +124,13 @@ test('share text adjacent to a URL does not become part of the video address',()
   assert.equal(normalizeSource('分享：'+url+'?p=4视频'),url+'?p=4');
   assert.equal(normalizeSource('分享 www.bilibili.com/video/BV1GJ411x7h7视频'),url);
 });
+
+test('bare video domains adjacent to Chinese share text retain the URL boundary',()=>{
+  for (const url of ['b23.tv/example','vm.tiktok.com/example','v.douyin.com/example','xhslink.com/a/example']) {
+    assert.equal(normalizeSource('看看'+url+'视频'),'https://'+url);
+    assert.equal(normalizeSource(url),'https://'+url);
+  }
+  for (const text of ['看看notb23.tv/example','看看evil.b23.tv/example','看看example.com/b23.tv/example','看看user@b23.tv/example']) {
+    assert.throws(()=>normalizeSource(text));
+  }
+});
