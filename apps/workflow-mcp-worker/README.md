@@ -32,6 +32,20 @@ Use `recorded_state` for the Session lifecycle (including verified termination);
 Ready is not a live connectivity check. Inspect the authorized device through
 Remote Control when its current connection or capability matters.
 
+### Owner Ubuntu Session page
+
+The same-origin Owner page at `https://workflow.lirtual.dpdns.org/` reads the
+currently Published fixed Ubuntu Plan and existing Workflow/Session records.
+It can start or reuse that exact Published Version, show held slots and signed
+Ready Tailnet SSH details, and match the physical RCA device by its exact
+Session attempt and GitHub Run identity. It does not create Session state or
+grant general Shell/MCP access. Chrome open/status/close use the fixed Runner
+helper through a private RCA service binding. Stop requests use the existing
+normal activity-check, freeze, drain and Profile-save path; the page never
+force-cancels a Runner. Workflow Run admission, recorded Session state and
+RCA device connectivity remain distinct, with refresh required after an
+unknown result.
+
 ### Retired Litterbox Action
 
 Litterbox has no current Published Workflow consumer. The Consumer no longer admits, publishes or executes Litterbox uploads; historical Plan, Run, invocation and receipt records remain in D1 for audit, including unknown outcomes. GitHub Drop/encrypted-locator file admission and callbacks are retired along with Litterbox. Current selected-file input uses only the independently reviewed Cloudflare in-memory path; preserve historical Run/Attempt/receipt records. Do not replay historical retired actions. Production Provider retirement is tracked separately in Spec #1175 and requires exact deployment verification; this source change does not delete Cloudflare resources, credentials or persisted data.

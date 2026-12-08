@@ -15,7 +15,7 @@ export const WORKER_VARIABLES = Object.freeze({
   "transcript-mcp-worker": [],
   "remote-control-mcp-worker": [],
   "github-actions-mcp-worker": [],
-  "workflow-mcp-worker": ["WORKFLOW_MCP_PORTAL_CLIENT_ID"],
+  "workflow-mcp-worker": ["WORKFLOW_MCP_PORTAL_CLIENT_ID", "CLERK_OWNER_USER_ID"],
 });
 
 // The Wrangler Custom Domain is the one authoritative installation origin.
@@ -78,6 +78,7 @@ export function collectWorkerVars(worker, env, options = {}) {
     );
   }
   if (worker === "workflow-mcp-worker") {
+    releaseClerkIdentity(env);
     variables.push(
       "WORKFLOW_MCP_PORTAL_ENDPOINT:https://mcp-portal.lirtual.dpdns.org/mcp",
       "WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:workflow-github-action"

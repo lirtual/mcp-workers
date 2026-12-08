@@ -9,12 +9,77 @@ import { clerkOwnerConfigured, clerkOwnerOrigin } from "./clerk-owner-session.ts
 import type { ClerkOwnerConfig } from "./clerk-owner-session.ts";
 import { OwnerCoordinator } from "./pairing.ts";
 import { BUILTIN_TOOLS, BUILTIN_NAMES, callBuiltinTool } from "./builtin-mcp.ts";
+import { WorkerEntrypoint } from 'cloudflare:workers';
 export class DeviceCoordinator extends OwnerCoordinator {}
 
 type WorkerEnv = Env & ClerkOwnerConfig & {
   DEVICE_COORDINATOR?: DurableObjectNamespace;
   REMOTE_CONTROL_INSTALL_ORIGIN?: string;
 };
+
+/** Narrow private adapter used only by the Workflow Owner page. It exposes
+ * fixed Ubuntu Session controls, never arbitrary MCP or Shell forwarding. */
+export class WorkflowOwnerControl extends WorkerEntrypoint<WorkerEnv> {
+  private coordinator() {
+    const ns=this.env.DEVICE_COORDINATOR;
+    return ns?ns.get(ns.idFromName('single-owner-v2')):null;
+  }
+  async listDevices():Promise<unknown>{
+    const owner=this.coordinator();
+    if(!owner)return null;
+    const response=await owner.fetch('https://device.internal/devices',{method:'POST',
+      headers:{'content-type':'application/json'},body:'{}'});
+    if(!response.ok)return null;
+    return response.json();
+  }
+  private async target(input:{device_id:string;attempt_id:string;run_id:number;run_attempt:number}){
+    if(!/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(input.device_id)||
+       !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(input.attempt_id)||
+       !Number.isSafeInteger(input.run_id)||input.run_id<1||
+       !Number.isSafeInteger(input.run_attempt)||input.run_attempt<1)return null;
+    const devices=await this.listDevices();
+    if(!Array.isArray(devices))return null;
+    const found=devices.filter((device:any)=>device?.device_id===input.device_id&&
+      device.grant_type==='session'&&device.status==='online'&&
+      device.session_attempt_id===input.attempt_id&&device.session_run_id===input.run_id&&
+      device.session_run_attempt===input.run_attempt&&device.capability_hints?.shell==='reported_enabled');
+    return found.length===1?input.device_id:null;
+  }
+  async startSessionCommand(input:{device_id:string;attempt_id:string;run_id:number;run_attempt:number;
+    action:string;request_id:string;operation_id:string}):Promise<unknown>{
+    const actions=new Set(['browser-open','browser-status','browser-close','request-stop','stop-status']);
+    if(!input||!actions.has(input.action)||!/^[-A-Za-z0-9_]{1,64}$/.test(input.request_id)||
+       !/^[-A-Za-z0-9_]{1,128}$/.test(input.operation_id))return {status:'bad_request'};
+    const device_id=await this.target(input);
+    if(!device_id)return {status:'offline_or_unverified'};
+    const suffix=input.action==='request-stop'||input.action==='stop-status'?' '+input.request_id:'';
+    const command='python3 "$RUNNER_TEMP/session-rca/browser-gui-tools/session_idle.py" '+input.action+suffix;
+    const owner=this.coordinator();
+    if(!owner)return {status:'unavailable'};
+    const response=await owner.fetch('https://device.internal/operation',{method:'POST',
+      headers:{'content-type':'application/json'},body:JSON.stringify({device_id,tool:'start_process',
+        operation_id:input.operation_id,arguments:{operation_id:input.operation_id,command,timeout_ms:1000}})});
+    if(!response.ok)return {status:'timeout_unknown',operation_id:input.operation_id};
+    return response.json();
+  }
+  async readSessionCommand(input:{device_id:string;attempt_id:string;run_id:number;run_attempt:number;
+    session_id:string}):Promise<unknown>{
+    if(!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(input?.session_id??''))return {status:'bad_request'};
+    const device_id=await this.target(input);
+    if(!device_id)return {status:'offline_or_unverified'};
+    const owner=this.coordinator();
+    if(!owner)return {status:'unavailable'};
+    const response=await owner.fetch('https://device.internal/read',{method:'POST',
+      headers:{'content-type':'application/json'},body:JSON.stringify({device_id,tool:'read_process_output',
+        arguments:{session_id:input.session_id,offset:0,length:4096}})});
+    if(!response.ok)return {status:'unavailable'};
+    const result=await response.json() as {status?:unknown;text?:unknown;next_offset?:unknown;eof?:unknown};
+    return {status:result.status==='completed'?'completed':'unknown',
+      ...(typeof result.text==='string'?{text:result.text.slice(0,4096)}:{}),
+      ...(Number.isSafeInteger(result.next_offset)?{next_offset:result.next_offset}:{}),
+      ...(typeof result.eof==='boolean'?{eof:result.eof}:{})};
+  }
+}
 function pairedDeviceWorkerConfigured(env: Env): boolean {
   return Boolean((env as WorkerEnv).DEVICE_COORDINATOR);
 }

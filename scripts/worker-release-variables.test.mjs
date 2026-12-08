@@ -13,7 +13,7 @@ function collectWorkerVars(worker, env={}, options={}) {
   if(worker==="remote-control-mcp-worker") return originalCollectWorkerVars(worker,{...rcaClerk,...env},options);
   if (worker !== "workflow-mcp-worker") return originalCollectWorkerVars(worker,env,options);
   return originalCollectWorkerVars(worker,{
-    WORKFLOW_GITHUB_ACTION_REPOSITORY:externalRepository,...env
+    CLERK_OWNER_USER_ID:"user_fixture",WORKFLOW_GITHUB_ACTION_REPOSITORY:externalRepository,...env
   },{workflowExecutorIdentity:externalIdentity,...options});
 }
 
@@ -44,8 +44,8 @@ test("Remote Control installer origin comes only from its configured Custom Doma
 
 test("each Worker owns an explicit non-secret variable allowlist", () => {
   assert.deepEqual(WORKER_VARIABLES["ssh-mcp-worker"], []);
-  assert.deepEqual(WORKER_VARIABLES["workflow-mcp-worker"], ["WORKFLOW_MCP_PORTAL_CLIENT_ID"]);
-  assert.deepEqual(collectWorkerVars("workflow-mcp-worker",{ACTIONS_GITHUB_DISPATCH_TOKENS:"ignored", WORKFLOW_MCP_PORTAL_CLIENT_ID:"test-id"}).length,4);
+  assert.deepEqual(WORKER_VARIABLES["workflow-mcp-worker"], ["WORKFLOW_MCP_PORTAL_CLIENT_ID", "CLERK_OWNER_USER_ID"]);
+  assert.deepEqual(collectWorkerVars("workflow-mcp-worker",{ACTIONS_GITHUB_DISPATCH_TOKENS:"ignored", WORKFLOW_MCP_PORTAL_CLIENT_ID:"test-id"}).length,5);
   assert.deepEqual(WORKER_VARIABLES["remote-control-mcp-worker"], []);
   assert.deepEqual(collectWorkerVars("remote-control-mcp-worker",
     { DATABASE_MAX_ROWS: "100", REMOTE_CONTROL_V2_ONLY: "false", REMOTE_CONTROL_INSTALL_ORIGIN: "https://evil.example" }, { config: remoteConfig }),
@@ -97,14 +97,15 @@ test("Workflow has pinned MCP Portal and GitHub Action OIDC identity without rol
     "WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:workflow-github-action",
     "WORKFLOW_GITHUB_ACTION_IDENTITY:"+JSON.stringify(externalIdentity),
     "WORKFLOW_MCP_PORTAL_CLIENT_ID:test-id",
+    "CLERK_OWNER_USER_ID:user_fixture",
   ]);
   assert.deepEqual(collectWorkerVars("workflow-mcp-worker",{WORKFLOW_MCP_PORTAL_CLIENT_ID:"test-id"}),fixed);
 });
 
 
 test("Workflow Portal Client ID is a required validated Variable, never staged as Secret",()=>{
-  assert.deepEqual(collectWorkerVars("workflow-mcp-worker",{WORKFLOW_MCP_PORTAL_CLIENT_ID:"example-client"}).at(-1),
-    "WORKFLOW_MCP_PORTAL_CLIENT_ID:example-client");
+  assert.ok(collectWorkerVars("workflow-mcp-worker",{WORKFLOW_MCP_PORTAL_CLIENT_ID:"example-client"}).includes(
+    "WORKFLOW_MCP_PORTAL_CLIENT_ID:example-client"));
   for(const value of [undefined,"", " ","a b","x\nsecret","x".repeat(513)]){
     const env=value===undefined?{}:{WORKFLOW_MCP_PORTAL_CLIENT_ID:value};
     assert.throws(()=>collectWorkerVars("workflow-mcp-worker",env),/WORKFLOW_MCP_PORTAL_CLIENT_ID/);
@@ -114,7 +115,7 @@ test("Workflow Portal Client ID is a required validated Variable, never staged a
 test("Workflow executor has one release-verified repository identity, not a JSON allowlist",()=>{
   const accepted=collectWorkerVars("workflow-mcp-worker",{WORKFLOW_MCP_PORTAL_CLIENT_ID:"test-id"});
   assert.ok(accepted.includes("WORKFLOW_GITHUB_ACTION_IDENTITY:"+JSON.stringify(externalIdentity)));
-  assert.equal(accepted.length,4);
+  assert.equal(accepted.length,5);
   for(const bad of ["x", "x/y/z", " [\"x/y\"]", "lirtual/github-actions"]){
     assert.throws(()=>collectWorkerVars("workflow-mcp-worker",{
       WORKFLOW_MCP_PORTAL_CLIENT_ID:"test-id",WORKFLOW_GITHUB_ACTION_REPOSITORY:bad
@@ -125,7 +126,7 @@ test("Workflow executor has one release-verified repository identity, not a JSON
     WORKFLOW_GITHUB_ACTION_APPROVED_REPOSITORIES:"[]",
   }),/Obsolete/);
   assert.throws(()=>originalCollectWorkerVars("workflow-mcp-worker",{
-    WORKFLOW_MCP_PORTAL_CLIENT_ID:"test-id"
+    CLERK_OWNER_USER_ID:"user_fixture",WORKFLOW_MCP_PORTAL_CLIENT_ID:"test-id"
   },{workflowExecutorIdentity:externalIdentity}),/WORKFLOW_GITHUB_ACTION_REPOSITORY/);
   assert.throws(()=>collectWorkerVars("workflow-mcp-worker",{
     WORKFLOW_MCP_PORTAL_CLIENT_ID:"test-id"

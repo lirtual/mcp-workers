@@ -346,6 +346,7 @@ test("Workflow release stages GitHub credentials, while config sync copies activ
  const secrets={MCP_ACCESS_TOKEN:'new-portal',WORKFLOW_MCP_PORTAL_CLIENT_SECRET:'new-client',
    WORKFLOW_GITHUB_DISPATCH_TOKEN:'new-verified-credential'};
  const variables={WORKFLOW_MCP_PORTAL_CLIENT_ID:'client-id',
+   CLERK_OWNER_USER_ID:'user_fixture',
    WORKFLOW_MCP_PORTAL_ENDPOINT:'https://mcp-portal.lirtual.dpdns.org/mcp',
    WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:'workflow-github-action',
    WORKFLOW_GITHUB_ACTION_IDENTITY:'{"repository":"autoactions/github-actions","repositoryId":3,"ciWorkflowId":5}'};
@@ -359,11 +360,18 @@ test("Workflow release stages GitHub credentials, while config sync copies activ
    {name:'WORKFLOW',type:'workflow',workflow_name:'orchestrator',class_name:'Runner'}],
    compatibility_date:'2026-09-10',compatibility_flags:[],usage_model:'standard',
    limits:{cpu_ms:50},placement:{mode:'smart'},cache_options:{enabled:false}};
- const body=pinnedWorkflowVersionBody(version,modules,sha,{secrets,variables});
+ const sourceConfig={services:[
+   {binding:'ACTIONS',service:'actions',entrypoint:'Entrypoint'},
+   {binding:'REMOTE_CONTROL_OWNER',service:'remote-control-mcp-worker',entrypoint:'WorkflowOwnerControl'},
+ ]};
+ const body=pinnedWorkflowVersionBody(version,modules,sha,{secrets,variables},sourceConfig);
  assert.equal(body.bindings.find(b=>b.name==='WORKFLOW_GITHUB_DISPATCH_TOKEN').text,
    secrets.WORKFLOW_GITHUB_DISPATCH_TOKEN);
  assert.deepEqual(body.bindings.find(b=>b.name==='DB'),version.bindings.find(b=>b.name==='DB'));
  assert.equal(body.bindings.find(b=>b.name==='WORKFLOW_MCP_PORTAL_CLIENT_ID').text,'client-id');
+ assert.equal(body.bindings.find(b=>b.name==='CLERK_OWNER_USER_ID').text,'user_fixture');
+ assert.deepEqual(body.bindings.find(b=>b.name==='REMOTE_CONTROL_OWNER'),
+   {name:'REMOTE_CONTROL_OWNER',type:'service',service:'remote-control-mcp-worker',entrypoint:'WorkflowOwnerControl'});
  assert.equal(body.modules,modules);
  assert.equal(body.usage_model,'standard');
  assert.ok(!('id' in body)&&!('env' in body));
@@ -648,6 +656,8 @@ test("Workflow readback verifies one integrated runtime, GitHub Action audience 
     {name:"DB",type:"d1",id:"a4a477cd-6339-478c-ab7c-f7d87bb0d772"},
     {name:"WORKFLOW",type:"workflow",workflow_name:"workflow-mcp-orchestrator",class_name:"WorkflowOrchestrator"},
     {name:"ACTIONS",type:"service",service:"cloudflare-actions",entrypoint:"ActionsEntrypoint"},
+    {name:"REMOTE_CONTROL_OWNER",type:"service",service:"remote-control-mcp-worker",entrypoint:"WorkflowOwnerControl"},
+    {name:"CLERK_OWNER_USER_ID",type:"plain_text",text:"user_fixture"},
     {name:"WORKFLOW_MCP_PORTAL_ENDPOINT",type:"plain_text",text:"https://mcp-portal.lirtual.dpdns.org/mcp"},
     {name:"WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE",type:"plain_text",text:"workflow-github-action"},
   ];
@@ -721,7 +731,7 @@ test("Workflow canonical GitHub Secrets/Variables are staged, not inherited",()=
    release.indexOf("      - name: Pin the reviewed unified Actions Worker"));
  for(const name of ['WORKFLOW_GITHUB_DISPATCH_TOKEN','WORKFLOW_MCP_PORTAL_CLIENT_SECRET'])
    assert.ok(stage.includes('secrets.'+name));
- for(const name of ['WORKFLOW_MCP_PORTAL_CLIENT_ID','WORKFLOW_GITHUB_ACTION_REPOSITORY'])
+ for(const name of ['WORKFLOW_MCP_PORTAL_CLIENT_ID','CLERK_OWNER_USER_ID','WORKFLOW_GITHUB_ACTION_REPOSITORY'])
    assert.ok(stage.includes('vars.'+name));
  assert.doesNotMatch(stage,/if: inputs.worker != 'workflow-mcp-worker'/);
  assert.doesNotMatch(stage,/secrets.SESSION_RUNTIME_DATA_KEY|vars.MCP_PORTAL_CLIENT_ID/);
@@ -736,6 +746,8 @@ test("Workflow release pins the exact Portal and rejects target drift",()=>{
     {name:"DB",type:"d1",id:"a4a477cd-6339-478c-ab7c-f7d87bb0d772"},
     {name:"WORKFLOW",type:"workflow",workflow_name:"workflow-mcp-orchestrator",class_name:"WorkflowOrchestrator"},
     {name:"ACTIONS",type:"service",service:"cloudflare-actions",entrypoint:"ActionsEntrypoint"},
+    {name:"REMOTE_CONTROL_OWNER",type:"service",service:"remote-control-mcp-worker",entrypoint:"WorkflowOwnerControl"},
+    {name:"CLERK_OWNER_USER_ID",type:"plain_text",text:"user_fixture"},
     {name:"WORKFLOW_MCP_PORTAL_ENDPOINT",type:"plain_text",text:"https://mcp-portal.lirtual.dpdns.org/mcp"},
     {name:"WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE",type:"plain_text",text:"workflow-github-action"},
   ];
@@ -762,6 +774,8 @@ test("Workflow production readback rejects retired fixed executor pins",()=>{
     {name:"DB",type:"d1",id:"a4a477cd-6339-478c-ab7c-f7d87bb0d772"},
     {name:"WORKFLOW",type:"workflow",workflow_name:"workflow-mcp-orchestrator",class_name:"WorkflowOrchestrator"},
     {name:"ACTIONS",type:"service",service:"cloudflare-actions",entrypoint:"ActionsEntrypoint"},
+    {name:"REMOTE_CONTROL_OWNER",type:"service",service:"remote-control-mcp-worker",entrypoint:"WorkflowOwnerControl"},
+    {name:"CLERK_OWNER_USER_ID",type:"plain_text",text:"user_fixture"},
     {name:"WORKFLOW_MCP_PORTAL_ENDPOINT",type:"plain_text",text:"https://mcp-portal.lirtual.dpdns.org/mcp"},
     {name:"WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE",type:"plain_text",text:"workflow-github-action"},
   ];
@@ -894,6 +908,8 @@ test('Workflow ordinary readback rejects retired Secret bindings', () => {
     {name:'DB',type:'d1',id:'a4a477cd-6339-478c-ab7c-f7d87bb0d772'},
     {name:'WORKFLOW',type:'workflow',workflow_name:'workflow-mcp-orchestrator',class_name:'WorkflowOrchestrator'},
     {name:'ACTIONS',type:'service',service:'cloudflare-actions',entrypoint:'ActionsEntrypoint'},
+    {name:'REMOTE_CONTROL_OWNER',type:'service',service:'remote-control-mcp-worker',entrypoint:'WorkflowOwnerControl'},
+    {name:'CLERK_OWNER_USER_ID',type:'plain_text',text:'user_fixture'},
     {name:'WORKFLOW_MCP_PORTAL_ENDPOINT',type:'plain_text',text:'https://mcp-portal.lirtual.dpdns.org/mcp'},
     {name:'WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE',type:'plain_text',text:'workflow-github-action'}];
   const wrap=x=>({bindings:x,observability:{enabled:true,logs:{invocation_logs:true}}});
@@ -948,6 +964,8 @@ test('Workflow intentional executor migration preserves old baseline but require
     {name:'DB',type:'d1',id:'a4a477cd-6339-478c-ab7c-f7d87bb0d772'},
     {name:'WORKFLOW',type:'workflow',workflow_name:'workflow-mcp-orchestrator',class_name:'WorkflowOrchestrator'},
     {name:'ACTIONS',type:'service',service:'cloudflare-actions',entrypoint:'ActionsEntrypoint'},
+    {name:'REMOTE_CONTROL_OWNER',type:'service',service:'remote-control-mcp-worker',entrypoint:'WorkflowOwnerControl'},
+    {name:'CLERK_OWNER_USER_ID',type:'plain_text',text:'user_fixture'},
     {name:'WORKFLOW_MCP_PORTAL_ENDPOINT',type:'plain_text',text:'https://mcp-portal.lirtual.dpdns.org/mcp'},
     {name:'WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE',type:'plain_text',text:'workflow-github-action'}];
   const legacy={name:'WORKFLOW_GITHUB_ACTION_APPROVED_REPOSITORIES',type:'plain_text',text:grants};

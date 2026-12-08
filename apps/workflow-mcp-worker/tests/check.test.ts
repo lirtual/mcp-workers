@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
-test('check invokes typecheck, tests and the existing dry-run exactly once',t=>{
+test('check runs shared UI checks, Workflow typecheck, tests and the existing dry-run exactly once',t=>{
   const scripts=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8')).scripts;
   const dir=mkdtempSync(join(tmpdir(),'workflow-check-'));
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
@@ -14,5 +14,6 @@ test('check invokes typecheck, tests and the existing dry-run exactly once',t=>{
   writeFileSync(join(dir,'pnpm'),`#!${process.execPath}\nrequire('node:fs').appendFileSync(${JSON.stringify(log)},process.argv.slice(2).join(' ')+'\\n');\n`,{mode:0o755});
   const child=spawnSync('/bin/sh',['-c',scripts.check],{env:{PATH:dir},encoding:'utf8'});
   assert.equal(child.status,0,child.stderr);
-  assert.deepEqual(readFileSync(log,'utf8').trim().split('\n'),['run typecheck','test','run deploy:dry-run']);
+  assert.deepEqual(readFileSync(log,'utf8').trim().split('\n'),[
+    '--filter @mcp-workers/ui check','run typecheck','test','run deploy:dry-run']);
 });

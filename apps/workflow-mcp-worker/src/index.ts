@@ -12,6 +12,7 @@ import {handleGithubEvent} from './github-event.ts';
 import { handleGithubActionClaimRequest } from './github-action-ingress.ts';
 import {handleGithubActionPublicConfig} from './github-action-public-config.ts';
 import type { Env } from './store.ts';
+import { handleOwnerUi, isOwnerUiPath } from './owner-ui.ts';
 export { WorkflowOrchestrator };
 const error=(status:number,code:string)=>Response.json({error:code},{status,headers:{'cache-control':'no-store',...(status===401?{'www-authenticate':'Bearer'}:{})}});
 export default {
@@ -42,6 +43,7 @@ export default {
      url.pathname==='/github/action/result')
     return handleGithubActionClaimRequest(request,env);
   if(url.pathname==='/health'&&request.method==='GET')return Response.json({ok:true,service:'workflow-mcp-worker',scope:'workflow',execution_terminal_proof_schema:23}, {headers:{'cache-control':'no-store'}});
+  if(isOwnerUiPath(url.pathname))return handleOwnerUi(request,env);
   if(url.pathname!=='/mcp')return new Response('Not found',{status:404});
   const auth=await authenticatePortalRequest(request,{expectedToken:env.MCP_ACCESS_TOKEN,allowedOrigins:[]});
   if(!auth.ok)return error(auth.reason==='misconfigured'?503:auth.reason==='invalid_origin'?403:401,auth.reason==='misconfigured'?'auth_misconfigured':auth.reason==='invalid_origin'?'invalid_origin':'unauthorized');
