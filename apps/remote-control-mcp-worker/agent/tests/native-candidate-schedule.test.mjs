@@ -132,8 +132,7 @@ test('five native candidate jobs are scheduled only by applicable main validatio
     }, () => true);
     assert.deepEqual(workerOnlyPush.changedFiles, ['apps/remote-control-mcp-worker/src/worker.ts']);
     assert.equal(selectionDetails(workerOnlyPush.changedFiles).agentNativeChanged, false);
-    assert.ok(workerOnlyPush.selected.includes('remote-control-mcp-worker'));
-    assert.ok(workerOnlyPush.selected.includes('ssh-mcp-worker'));
+    assert.deepEqual(workerOnlyPush.selected, ['remote-control-mcp-worker', 'workflow-mcp-worker']);
 
     const agentPush = selectionForEvent({
       EVENT_NAME: 'push',
@@ -241,11 +240,23 @@ test('main scope checks the real ancestry and exact predecessor API before narro
     const bin=path.join(history.dir,'bin');
     mkdirSync(bin);
     const repo='lirtual/mcp-workers';
-    const response={total_count:1,workflow_runs:[{head_sha:history.base,head_branch:'main',event:'push',
+    const response={total_count:1,workflow_runs:[{id:123,head_sha:history.base,head_branch:'main',event:'push',
       path:'.github/workflows/ci.yml',repository:{full_name:repo},status:'completed',conclusion:'success',run_attempt:1}]};
-    writeFileSync(path.join(bin,'gh'), '#!/bin/sh\n[ "$1" = api ] && [ "$2" = --method ] && [ "$3" = GET ] && [ "$4" = "repos/lirtual/mcp-workers/actions/workflows/ci.yml/runs" ] && [ "$5" = -f ] && [ "$6" = branch=main ] && [ "$7" = -f ] && [ "$8" = event=push ] && [ "$9" = -f ] && [ "${10}" = "head_sha=$BEFORE_SHA" ] || exit 2\n[ "$FAIL_QUERY" != 1 ] || exit 1\nprintf "%s" "$FIXTURE"\n',{mode:0o700});
+    const receipt={total_count:1,jobs:[{name:'Required checks gate',head_sha:history.base,
+      status:'completed',conclusion:'success'}]};
+    writeFileSync(path.join(bin,'gh'), `#!/bin/sh
+[ "$1" = api ] && [ "$2" = --method ] && [ "$3" = GET ] && [ "$FAIL_QUERY" != 1 ] || exit 2
+case "$4" in
+  repos/lirtual/mcp-workers/actions/workflows/ci.yml/runs)
+    [ "$5" = -f ] && [ "$6" = branch=main ] && [ "$7" = -f ] && [ "$8" = event=push ] &&
+      [ "$9" = -f ] && [ "\${10}" = "head_sha=$BEFORE_SHA" ] || exit 2
+    printf '%s' "$FIXTURE" ;;
+  repos/lirtual/mcp-workers/actions/runs/123/attempts/1/jobs) printf '%s' "$GATE_RECEIPT" ;;
+  *) exit 2 ;;
+esac
+`,{mode:0o700});
     const env={...process.env,PATH:bin+path.delimiter+process.env.PATH,GITHUB_REPOSITORY:repo,EVENT_NAME:'push',
-      MANUAL_REF:'refs/heads/main',BEFORE_SHA:history.base,GITHUB_SHA:history.worker,FIXTURE:JSON.stringify(response)};
+      MANUAL_REF:'refs/heads/main',BEFORE_SHA:history.base,GITHUB_SHA:history.worker,FIXTURE:JSON.stringify(response),GATE_RECEIPT:JSON.stringify(receipt)};
     const valid=stageSelection(env);
     assert.equal(valid.fullNative,false);
     assert.equal(valid.nativeCandidateRequired,false);

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { selectAffectedApps, selectionDetails, APPLICATIONS, RELEASE_WORKERS, selectionForEvent, stageSelection, successfulPrecedingRun } from './select-affected-apps.mjs';
 
 test('an ssh-mcp-worker-only change selects and schedules its app check', () => {
@@ -161,7 +162,7 @@ test('retired Weixin Worker is neither test-selected nor deployable',async()=>{
 
 
 
-test('main push validates every active Worker regardless of diff history', () => {
+test('main push without a trusted predecessor validates every active Worker', () => {
   const result = selectionForEvent({EVENT_NAME: 'push', MANUAL_REF: 'refs/heads/main',
     BEFORE_SHA: 'unavailable'});
   assert.deepEqual(result.selected, APPLICATIONS);
@@ -292,7 +293,7 @@ test('UI-only changes select the real Worker consumer, not native Agent builds',
 
 test('the preceding main receipt must be unique, exact, and currently successful', () => {
   const sha = 'a'.repeat(40), repository = 'lirtual/mcp-workers';
-  const run = {head_sha:sha, head_branch:'main', event:'push', path:'.github/workflows/ci.yml',
+  const run = {id:123,head_sha:sha, head_branch:'main', event:'push', path:'.github/workflows/ci.yml',
     repository:{full_name:repository}, status:'completed', conclusion:'success', run_attempt:1};
   const response = {total_count:1, workflow_runs:[run]};
   assert.equal(successfulPrecedingRun(response, sha, repository), true);
@@ -325,4 +326,119 @@ test('unknown main predecessor validates all native paths; selected Worker relea
 test('Transcript source selects only Transcript and is a valid manual release target', () => {
   assert.deepEqual(selectAffectedApps(['apps/transcript-mcp-worker/src/index.ts']), ['transcript-mcp-worker']);
   assert.ok(RELEASE_WORKERS.includes('transcript-mcp-worker'));
+});
+
+test('main CI uses the current exact receipt, applies the real Git diff, and falls back safely', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'main-ci-scope-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const git = (...args) => {
+    const r = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  const write = async (path, text) => {
+    await mkdir(join(dir, path, '..'), { recursive: true });
+    await writeFile(join(dir, path), text);
+  };
+  const commit = label => {
+    git('add', '-A');
+    git('-c', 'user.name=CI fixture', '-c', 'user.email=ci@example.test', 'commit', '-qm', label);
+    return git('rev-parse', 'HEAD');
+  };
+  git('init', '-qb', 'main');
+  await write('.git/info/exclude', '/bin/\n/outputs\n/queried\n');
+  await write('.github/workflows/ci.yml', 'scope contract\n');
+  await write('scripts/select-affected-apps.mjs', 'scope contract\n');
+  const transcript = 'apps/transcript-mcp-worker/src/index.ts';
+  await write(transcript, 'baseline\n');
+  const base = commit('baseline');
+  const bin = join(dir, 'bin');
+  await mkdir(bin);
+  await writeFile(join(bin, 'gh'), `#!/bin/sh
+case "$4" in
+  */attempts/2/jobs) printf '%s' "$CI_FIXTURE_JOBS" ;;
+  */actions/workflows/ci.yml/runs)
+    if test -e "$CI_FIXTURE_MARKER"; then
+      printf '%s' "$CI_FIXTURE_LATEST"
+    else
+      touch "$CI_FIXTURE_MARKER"
+      printf '%s' "$CI_FIXTURE_RUN"
+    fi ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o755 });
+  const repository = 'lirtual/mcp-workers';
+  const main = async (head, options = {}) => {
+    const prev = options.prev ?? base;
+    const run = { id: 45, head_sha: prev, head_branch: 'main', event: 'push',
+      path: '.github/workflows/ci.yml', repository: { full_name: repository },
+      status: 'completed', conclusion: 'success', run_attempt: 2, ...options.run };
+    const runs = JSON.stringify({ total_count: options.total ?? 1, workflow_runs: [run] });
+    const gate = { name: 'Required checks gate', status: 'completed', conclusion: 'success',
+      head_sha: prev, ...options.gate };
+    const output = join(dir, 'outputs');
+    const marker = join(dir, 'queried');
+    await rm(marker, { force: true });
+    await writeFile(output, '');
+    const r = spawnSync(process.execPath, [fileURLToPath(new URL('./select-affected-apps.mjs', import.meta.url))], {
+      cwd: dir, encoding: 'utf8', env: { PATH: bin + ':' + process.env.PATH, EVENT_NAME: 'push',
+        MANUAL_REF: 'refs/heads/main', GITHUB_SHA: head, BEFORE_SHA: prev, GITHUB_REPOSITORY: repository,
+        GITHUB_OUTPUT: output, CI_FIXTURE_RUN: runs, CI_FIXTURE_MARKER: marker,
+        CI_FIXTURE_LATEST: options.restarted ? JSON.stringify({ total_count: 1, workflow_runs: [{...run, run_attempt: 3}] }) : runs,
+        CI_FIXTURE_JOBS: options.badJobs ? '{' : JSON.stringify({ total_count: options.jobCount ?? 1, jobs: [gate] }),
+      },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    return Object.fromEntries((await readFile(output, 'utf8')).trimEnd().split('\n').map(line => line.split('=')));
+  };
+  await write(transcript, 'transcript change\n');
+  const local = commit('transcript only');
+  assert.deepEqual(await main(local), {
+    apps: 'transcript-mcp-worker', database_changed: 'false', portal_auth_changed: 'false',
+    remote_control_changed: 'false', rust_core_changed: 'false', native_candidate_required: 'false',
+    legacy_candidate_required: 'false', rust_core_full: 'false',
+  });
+  const fallbacks = [{ run: {status: 'in_progress'} }, { run: {conclusion: 'failure'} },
+    { run: {conclusion: 'cancelled'} }, { total: 2 }, { gate: {conclusion: 'skipped'} },
+    { gate: {head_sha: '0'.repeat(40)} }, { jobCount: 2 }, { badJobs: true },
+    { restarted: true }, { prev: '1'.repeat(40) }];
+  for (const options of fallbacks) {
+    const result = await main(local, options);
+    assert.equal(result.apps, APPLICATIONS.join(' '), JSON.stringify(options));
+    for (const key of ['database_changed', 'portal_auth_changed', 'native_candidate_required'])
+      assert.equal(result[key], 'true', key);
+  }
+  const db = 'apps/database-mcp-worker/src/index.ts';
+  await mkdir(join(dir, db, '..'), {recursive: true});
+  await rename(join(dir, transcript), join(dir, db));
+  const moved = commit('move file');
+  const renameScope = await main(moved, {prev: local});
+  assert.equal(renameScope.apps, 'database-mcp-worker transcript-mcp-worker');
+  assert.equal(renameScope.database_changed, 'true');
+
+  await write('packages/ui/src/index.ts', 'updated UI\n');
+  const ui = commit('shared UI');
+  const uiScope = await main(ui, {prev: moved});
+  assert.equal(uiScope.apps, 'remote-control-mcp-worker');
+  assert.equal(uiScope.native_candidate_required, 'false');
+
+  await write('apps/workflow-mcp-worker/src/session-device-admission.ts', 'changed service\n');
+  const service = commit('workflow service');
+  assert.equal((await main(service, {prev: ui})).apps, 'remote-control-mcp-worker workflow-mcp-worker');
+
+  await write('packages/portal-auth/src/index.ts', 'shared auth\n');
+  const auth = commit('shared auth');
+  assert.equal((await main(auth, {prev: service})).portal_auth_changed, 'true');
+
+  await write('pnpm-lock.yaml', 'changed lockfile\n');
+  const lock = commit('lockfile');
+  assert.equal((await main(lock, {prev: auth})).apps, APPLICATIONS.join(' '));
+
+  await write('.github/workflows/ci.yml', 'changed contract\n');
+  const contract = commit('new scope contract');
+  assert.equal((await main(contract, {prev: lock})).apps, APPLICATIONS.join(' '));
+  git('switch', '-qc', 'unrelated', base);
+  await write('unrelated.txt', 'unrelated\n');
+  const unrelated = commit('non-ancestor');
+  assert.equal((await main(local, {prev: unrelated})).apps, APPLICATIONS.join(' '));
 });
