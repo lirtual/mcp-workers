@@ -11,7 +11,7 @@ function httpMock(options={}) {
     seen.push(request);
     const url=new URL(request.url);
     const path=url.pathname;
-    let key='meta', data=meta;
+    let key='meta', data=options.meta??meta;
     if(path.endsWith('/actions/workflows/ci.yml')) {key='ci';data=options.ci??ci;}
     else if(path.endsWith('/contents/.github/workflows/ci.yml')) {
       key='contents';data=options.contents??{type:'file',path:'.github/workflows/ci.yml',sha:'a'.repeat(40)};
