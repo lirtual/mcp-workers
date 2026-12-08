@@ -355,9 +355,12 @@ test("SSH release requires EdgeSSH D1, own DO and scoped key", () => {
 });
 
 test("Workflow release stages GitHub credentials, while config sync copies active modules",async()=>{
- const {configurationDigest,reviewedWorkflowConfigDigest,verifyWorkflowCandidate,
-  pinnedWorkflowVersionBody,readWorkflowStagedVariables}=await import('./manual-worker-release.mjs');
+ const {configurationDigest,reviewedWorkflowConfigDigest,workflowModulesDigest,
+  verifyWorkflowCandidate,pinnedWorkflowVersionBody,readWorkflowStagedVariables}=
+  await import('./manual-worker-release.mjs');
  const workflow=readFileSync(new URL("../.github/workflows/release.yml",import.meta.url),"utf8");
+ const releaseSource=readFileSync(new URL('./manual-worker-release.mjs',import.meta.url),'utf8');
+ assert.match(releaseSource,/readNativeVersion\(account,token,id,candidate,true\)/);
  assert.match(workflow,/inputs.operation == 'sync'/);
  assert.match(workflow,/always\(\) && !cancelled\(\)/);
  assert.match(workflow,/\?include=modules|RELEASE_OPERATION/);
@@ -393,15 +396,20 @@ test("Workflow release stages GitHub credentials, while config sync copies activ
  assert.equal(body.usage_model,'standard');
  assert.ok(!('id' in body)&&!('env' in body));
  assert.notEqual(reviewedWorkflowConfigDigest(body),configurationDigest(version));
- const candidate={...version,id:candidateId,bindings:body.bindings.map(b=>
-   b.type==='secret_text'?{name:b.name,type:'secret_text'}:b)};
- const previous={desiredWorkflowConfigDigest:reviewedWorkflowConfigDigest(body)};
+ const candidate={...version,id:candidateId,modules:structuredClone(modules),
+   bindings:body.bindings.map(b=>b.type==='secret_text'?{name:b.name,type:'secret_text'}:b)};
+ const previous={desiredWorkflowConfigDigest:reviewedWorkflowConfigDigest(body),
+   desiredWorkflowModuleDigest:workflowModulesDigest(modules)};
  assert.equal(verifyWorkflowCandidate(previous,candidate,candidateId,sha),true);
  for(const mutate of [
    v=>v.bindings.find(b=>b.name==='WORKFLOW_MCP_PORTAL_CLIENT_ID').text='old-client',
    v=>v.bindings.splice(1,1),
    v=>v.bindings.find(b=>b.name==='DB').database_id='wrong-db',
    v=>v.compatibility_flags.push('nodejs_compat'),
+   v=>v.modules[0].content_base64='Yg==',
+   v=>v.modules[0].content_type='application/source-map',
+   v=>v.modules[0].name='renamed.js',
+   v=>v.modules.push(structuredClone(v.modules[0])),
    v=>v.annotations['workers/tag']='wrong',v=>v.id='wrong',
  ]){
    const changed=structuredClone(candidate);mutate(changed);
@@ -423,10 +431,10 @@ test("Workflow release stages GitHub credentials, while config sync copies activ
    secrets.WORKFLOW_GITHUB_DISPATCH_TOKEN);
  const preservedCandidate={...candidate,bindings:preserved.bindings.map(b=>
    ['secret_text','inherit'].includes(b.type)?{name:b.name,type:'secret_text'}:b)};
- assert.equal(verifyWorkflowCandidate({desiredWorkflowConfigDigest:reviewedWorkflowConfigDigest(preserved)},
-   preservedCandidate,candidateId,sha),true);
- assert.throws(()=>verifyWorkflowCandidate({desiredWorkflowConfigDigest:reviewedWorkflowConfigDigest(preserved)},
-   candidate,candidateId,sha),/candidate/);
+ const preservedPrevious={desiredWorkflowConfigDigest:reviewedWorkflowConfigDigest(preserved),
+   desiredWorkflowModuleDigest:workflowModulesDigest(modules)};
+ assert.equal(verifyWorkflowCandidate(preservedPrevious,preservedCandidate,candidateId,sha),true);
+ assert.throws(()=>verifyWorkflowCandidate(preservedPrevious,candidate,candidateId,sha),/candidate/);
  assert.throws(()=>pinnedWorkflowVersionBody({...retired,bindings:[...retired.bindings,
    {name:'UNREVIEWED_SECRET',type:'secret_text'}]},modules,sha,{secrets,variables}),/unexpected active Secret/);
  assert.equal(pinnedWorkflowVersionBody(retired,modules,sha,{secrets,variables},
