@@ -8,14 +8,20 @@ export const transcriptPortalTarget = {
   name: 'Transcript',
   origin: 'https://transcript-mcp-worker.aiyaya.workers.dev/mcp',
   description: 'Read existing public video subtitles with source citations and stateless continuation; no automatic transcription.',
-  tools: ['get_transcript'],
+  tools: ['get_transcript','search_transcript'],
   verifyTools(tools) {
-    assert.equal(tools?.length, 1, 'transcript_portal_tool_count');
-    const tool = tools[0];
-    assert.equal(tool?.name, 'get_transcript', 'transcript_portal_tool_name');
-    assert.deepEqual(Object.keys(tool?.inputSchema?.properties ?? {}).sort(),
-      ['cursor','language','source'], 'transcript_portal_input_drift');
-    assert.deepEqual(tool?.inputSchema?.required, ['source'], 'transcript_portal_required_drift');
+    assert.deepEqual(tools?.map(t => t.name).sort(),
+      ['get_transcript','search_transcript'], 'transcript_portal_tool_inventory');
+    const read = tools.find(t => t.name === 'get_transcript');
+    const search = tools.find(t => t.name === 'search_transcript');
+    assert.deepEqual(Object.keys(read?.inputSchema?.properties ?? {}).sort(),
+      ['cursor','language','source'], 'transcript_portal_read_input_drift');
+    assert.deepEqual(read?.inputSchema?.required, ['source'], 'transcript_portal_read_required_drift');
+    assert.deepEqual(Object.keys(search?.inputSchema?.properties ?? {}).sort(),
+      ['cursor','keywords','language','source'], 'transcript_portal_search_input_drift');
+    assert.deepEqual(search?.inputSchema?.required?.slice().sort(),
+      ['keywords','source'], 'transcript_portal_search_required_drift');
+    assert.equal(search?.annotations?.readOnlyHint,true,'transcript_portal_search_readonly_drift');
   },
 };
 
