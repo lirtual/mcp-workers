@@ -102,7 +102,9 @@ export async function verifyWorkflowGitHubDispatchPermission(repository, token,
   let source;
   try { source=Buffer.from(content.content,'base64').toString('utf8'); }
   catch { throw Error('GitHub executor safe permission probe source invalid'); }
-  const jobsOffset=source.indexOf('\\njobs:\\n');\n  const jobsSource=jobsOffset<0?'':source.slice(jobsOffset+6);\n  const jobIds=[...jobsSource.matchAll(/^  ([A-Za-z0-9_-]+):\\s*$/gm)].map(match=>match[1]);
+  const jobsOffset=source.indexOf('\\njobs:\\n');
+  const jobsSource=jobsOffset<0?'':source.slice(jobsOffset+6);
+  const jobIds=[...jobsSource.matchAll(/^  ([A-Za-z0-9_-]+):\\s*$/gm)].map(match=>match[1]);
   const claimStep=source.indexOf('      - name: Claim approved physical Run before any task work');
   const capabilityGuard=source.indexOf('os.environ.get("CAPABILITY_ID") != "github.action"');
   const reject=source.indexOf('sys.exit("Action claim configuration or server-owned identity invalid")');
