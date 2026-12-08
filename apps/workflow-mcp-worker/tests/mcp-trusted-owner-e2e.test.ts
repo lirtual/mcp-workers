@@ -253,6 +253,7 @@ on:
 ${session?'      duration_minutes: {type: number, default: 300}\n':''}env:
   WORKFLOW_ACTION_TYPE: ${session?'session':'task'}
   WORKFLOW_ACTION_PUBLIC: "true"
+${session?'':'  WORKFLOW_ACTION_OUTPUT_KIND: none\n'}
 jobs:
   run:
     runs-on: ubuntu-latest
@@ -268,7 +269,10 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
       assert.deepEqual(sessions.actions.map((a:any)=>a.action_id),['github.chrome','github.code-server','github.openlist','github.ubuntu','github.windows']);
       assert.deepEqual((await call('workflow_action_list',{query:'task'})).actions,[all.actions.find((a:any)=>a.action_id==='github.report')]);
       assert.equal(all.actions.length,6);
-      assert.equal(all.actions.find((a:any)=>a.action_id==='github.report')?.name,'Verify Workflow Action');
+      const reportAction=all.actions.find((a:any)=>a.action_id==='github.report');
+      assert.equal(reportAction?.name,'Verify Workflow Action');
+      assert.equal(reportAction?.output_schema_status,'none');
+      assert.equal(Object.hasOwn(reportAction??{},'output_schema'),false);
 
       const githubDefinition={version:1,name:'Exact GitHub approval fixture',steps:[{
         id:'report',uses:'action.run',with:{action_id:'github.report',input:{}},
