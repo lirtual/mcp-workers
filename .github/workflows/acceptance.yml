@@ -19,8 +19,9 @@ on:
           - portal-readonly
           - github-action-result-cloud
           - portal-register
+          - transcript-portal-register
       confirm_portal_write:
-        description: Explicitly authorize production Portal configuration changes (portal-register only)
+        description: Explicitly authorize Portal configuration changes (selected register target only)
         required: true
         type: boolean
         default: false
@@ -35,13 +36,13 @@ env:
 jobs:
   checks:
     name: Pre-acceptance checks
-    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && contains(fromJSON('["production-native","production-child","production-mcp","production-http","production-github","production-action-task","production-webhook","production-retired-tools","portal-register"]'), inputs.test_type) }}
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && contains(fromJSON('["production-native","production-child","production-mcp","production-http","production-github","production-action-task","production-webhook","production-retired-tools","portal-register","transcript-portal-register"]'), inputs.test_type) }}
     uses: ./.github/workflows/ci.yml
     permissions:
       contents: read
       actions: read
     with:
-      worker: workflow-mcp-worker
+      worker: ${{ inputs.test_type == 'transcript-portal-register' && 'transcript-mcp-worker' || 'workflow-mcp-worker' }}
 
   workflow-production-smoke:
     name: Authenticated Workflow production smoke (no deploy)
@@ -184,3 +185,51 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           MCP_ACCESS_TOKEN: ${{ secrets.MCP_ACCESS_TOKEN }}
         run: node scripts/register-workflow-portal.mjs
+
+  transcript-portal-register:
+    name: Register Transcript upstream in existing MCP Portal (no Worker deploy)
+    needs: checks
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' &&
+          github.ref == 'refs/heads/main' &&
+          github.actor == 'lirtual' &&
+          inputs.test_type == 'transcript-portal-register' &&
+          inputs.confirm_portal_write == true &&
+          needs.checks.result == 'success' &&
+          needs.checks.outputs.release_ready == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    concurrency:
+      group: worker-release-transcript-mcp-worker
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Recheck exact trusted main
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" == "$(git rev-parse HEAD)" ]]
+          [[ "$GITHUB_SHA" == "$(git ls-remote origin refs/heads/main | cut -f1)" ]]
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.17.1
+          run_install: false
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Register exactly one Transcript MCP tool in existing Portal
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          MCP_ACCESS_TOKEN: ${{ secrets.MCP_ACCESS_TOKEN }}
+        run: node scripts/register-transcript-portal.mjs
+      - name: Verify actual Transcript MCP tool through Portal (no writes)
+        env:
+          WORKFLOW_MCP_PORTAL_CLIENT_ID: ${{ vars.WORKFLOW_MCP_PORTAL_CLIENT_ID }}
+          WORKFLOW_MCP_PORTAL_CLIENT_SECRET: ${{ secrets.WORKFLOW_MCP_PORTAL_CLIENT_SECRET }}
+        run: node --experimental-strip-types scripts/transcript-portal-e2e.mjs
