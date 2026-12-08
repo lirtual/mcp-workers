@@ -32,6 +32,22 @@ function requiresAllApps(file) {
     || file.startsWith('scripts/worker-release-variables');
 }
 
+const MAIN_SCOPE_CONTRACT = [
+  '.github/workflows/ci.yml',
+  'scripts/select-affected-apps.mjs',
+];
+
+const SESSION_OWNERS = ['remote-control-mcp-worker', 'workflow-mcp-worker'];
+
+function selectMainApps(changedFiles) {
+  const affected = new Set(selectAffectedApps(changedFiles));
+  // Workflow owns the SessionAuthorization service; RCA is its bound consumer.
+  if (changedFiles.some(file => SESSION_OWNERS.some(app => file.startsWith(`apps/${app}/`)))) {
+    for (const app of SESSION_OWNERS) affected.add(app);
+  }
+  return APPLICATIONS.filter(app => affected.has(app));
+}
+
 const AGENT_NATIVE_WORKFLOW = '.github/workflows/agent-native-candidates.yml';
 const AGENT_LEGACY_WORKFLOW = '.github/workflows/agent-legacy-candidate.yml';
 const AGENT_CORE_WORKFLOW = '.github/workflows/agent-core-checks.yml';
@@ -94,21 +110,37 @@ export function successfulPrecedingRun(response, sha, repository) {
     && run.path === '.github/workflows/ci.yml'
     && run.repository?.full_name === repository
     && run.status === 'completed' && run.conclusion === 'success'
+    && Number.isSafeInteger(run.id) && run.id > 0
     && Number.isSafeInteger(run.run_attempt) && run.run_attempt > 0;
 }
 
 function trustedPrecedingMain(env) {
   const sha = env.BEFORE_SHA;
   if (!/^[0-9a-f]{40}$/.test(sha ?? '') || !/^[0-9a-f]{40}$/.test(env.GITHUB_SHA ?? '')
-      || !env.GITHUB_REPOSITORY) return false;
+      || !env.GITHUB_REPOSITORY || sha === env.GITHUB_SHA) return false;
+  const repo = 'repos/' + env.GITHUB_REPOSITORY;
+  const read = (path, fields = []) => JSON.parse(execFileSync('gh',
+    ['api', '--method', 'GET', repo + path, ...fields.flatMap(field => ['-f', field])],
+    {encoding: 'utf8', env, timeout: 15000, stdio: ['ignore', 'pipe', 'pipe']}));
+  const list = () => read('/actions/workflows/ci.yml/runs',
+    ['branch=main', 'event=push', 'head_sha=' + sha, 'per_page=100']);
   try {
-    execFileSync('git', ['merge-base', '--is-ancestor', sha, env.GITHUB_SHA], {stdio: 'ignore'});
-    // No pagination ambiguity: multiple matches or a partial response => full validation.
-    const response = JSON.parse(execFileSync('gh', ['api', '--method', 'GET',
-      'repos/' + env.GITHUB_REPOSITORY + '/actions/workflows/ci.yml/runs',
-      '-f', 'branch=main', '-f', 'event=push', '-f', 'head_sha=' + sha, '-f', 'per_page=100'],
-      {encoding: 'utf8', env, timeout: 15000, stdio: ['ignore', 'pipe', 'pipe']}));
-    return successfulPrecedingRun(response, sha, env.GITHUB_REPOSITORY);
+    execFileSync('git', ['merge-base', '--is-ancestor', sha, env.GITHUB_SHA], {stdio: 'ignore', env});
+    // An old selector or workflow cannot attest coverage under today's contract.
+    execFileSync('git', ['diff', '--quiet', '--no-ext-diff', sha, env.GITHUB_SHA, '--',
+      ...MAIN_SCOPE_CONTRACT], {stdio: 'ignore', env});
+    const response = list();
+    if (!successfulPrecedingRun(response, sha, env.GITHUB_REPOSITORY)) return false;
+    const {id, run_attempt: attempt} = response.workflow_runs[0];
+    const jobs = read('/actions/runs/' + id + '/attempts/' + attempt + '/jobs', ['per_page=100']);
+    if (!Array.isArray(jobs?.jobs) || jobs.total_count !== jobs.jobs.length) return false;
+    const gates = jobs.jobs.filter(job => job.name === 'Required checks gate');
+    if (gates.length !== 1 || gates[0].status !== 'completed'
+        || gates[0].conclusion !== 'success' || gates[0].head_sha !== sha) return false;
+    // Refuse a receipt that changed while we read its attempt.
+    const current = list();
+    return successfulPrecedingRun(current, sha, env.GITHUB_REPOSITORY)
+      && current.workflow_runs[0].id === id && current.workflow_runs[0].run_attempt === attempt;
   } catch {
     return false;
   }
@@ -133,11 +165,12 @@ export function selectionForEvent(env, trustedBefore = trustedPrecedingMain) {
     selected = [env.MANUAL_WORKER];
     changedFiles = [];
   } else if (env.EVENT_NAME === 'push' && env.MANUAL_REF === 'refs/heads/main') {
-    selected = [...APPLICATIONS];
     try {
       if (!trustedBefore(env)) throw new Error('untrusted predecessor');
       changedFiles = changedFilesForCurrentEvent(env);
+      selected = selectMainApps(changedFiles);
     } catch {
+      selected = [...APPLICATIONS];
       changedFiles = [];
       fullNative = true;
     }
@@ -153,14 +186,9 @@ export function stageSelection(env, trustedBefore) {
   const {selected, changedFiles, fullNative} = selectionForEvent(env, trustedBefore);
   const details = selectionDetails(changedFiles);
   details.apps = selected;
-  if (env.EVENT_NAME === 'push' && env.MANUAL_REF === 'refs/heads/main') {
-    details.portalAuthChanged = true;
-    details.remoteControlChanged = true;
-  }
-  if (env.REUSABLE_WORKER === 'remote-control-mcp-worker' ||
-      (env.EVENT_NAME === 'workflow_dispatch' && env.MANUAL_WORKER === 'remote-control-mcp-worker')) {
-    details.remoteControlChanged = true;
-  }
+  if (fullNative || (env.EVENT_NAME === 'push' && env.MANUAL_REF === 'refs/heads/main'
+      && !env.REUSABLE_WORKER && changedFiles.some(requiresAllApps))) details.portalAuthChanged = true;
+  if (selected.includes('remote-control-mcp-worker')) details.remoteControlChanged = true;
   details.databaseChanged = selected.includes('database-mcp-worker');
   const mainPush = env.EVENT_NAME === 'push' && env.MANUAL_REF === 'refs/heads/main' && !env.REUSABLE_WORKER;
   if (fullNative) {
@@ -176,8 +204,8 @@ function main(env = process.env) {
   const details = stageSelection(env);
   const selected = details.apps;
   process.stdout.write('Changed files:\n' + details.changedFiles.map(file => '  ' + file + '\n').join(''));
-  if (details.fullNative) process.stdout.write('Untrusted preceding main validation: select full native checks.\n');
-  else if (env.EVENT_NAME === 'push' && env.MANUAL_REF === 'refs/heads/main' && !env.REUSABLE_WORKER) process.stdout.write('Trusted preceding main validation: select affected native checks.\n');
+  if (details.fullNative) process.stdout.write('Untrusted preceding main validation: select full application, shared and native checks.\n');
+  else if (env.EVENT_NAME === 'push' && env.MANUAL_REF === 'refs/heads/main' && !env.REUSABLE_WORKER) process.stdout.write('Trusted preceding main validation: select affected application, shared and native checks.\n');
   if (env.GITHUB_OUTPUT) {
     appendFileSync(env.GITHUB_OUTPUT, [
       `apps=${selected.join(' ')}`,
