@@ -14,7 +14,8 @@
   ],
   "triggers": { "crons": ["* * * * *"] },
   "services": [
-    { "binding": "ACTIONS", "service": "cloudflare-actions", "entrypoint": "ActionsEntrypoint" }
+    { "binding": "ACTIONS", "service": "cloudflare-actions", "entrypoint": "ActionsEntrypoint" },
+    { "binding": "REMOTE_CONTROL_OWNER", "service": "remote-control-mcp-worker", "entrypoint": "WorkflowOwnerControl" }
   ],
   "workflows": [
     { "name": "workflow-mcp-orchestrator", "binding": "WORKFLOW", "class_name": "WorkflowOrchestrator" }

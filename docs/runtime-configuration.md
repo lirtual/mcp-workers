@@ -25,7 +25,7 @@ Spec #392 生产 Workflow 发布的单记录历史例外：仅对 2026-10-26 的
 | `ssh-mcp-worker` | `SSH_ENCRYPTION_KEY`（GitHub/运行时同名） | 无 |
 | `remote-control-mcp-worker` | 无 | 复用 `CLERK_OWNER_USER_ID` |
 | `github-actions-mcp-worker` | `ACTIONS_GITHUB_DISPATCH_TOKENS` | 无 |
-| `workflow-mcp-worker` | `WORKFLOW_MCP_PORTAL_CLIENT_SECRET`、`WORKFLOW_GITHUB_DISPATCH_TOKEN`；`SESSION_RUNTIME_DATA_KEY` 已按 #774 清理，不再是现行发布来源 | `WORKFLOW_MCP_PORTAL_CLIENT_ID`（Repository）、`WORKFLOW_GITHUB_ACTION_REPOSITORY`（Repository） |
+| `workflow-mcp-worker` | `WORKFLOW_MCP_PORTAL_CLIENT_SECRET`、`WORKFLOW_GITHUB_DISPATCH_TOKEN`；`SESSION_RUNTIME_DATA_KEY` 已按 #774 清理，不再是现行发布来源 | `WORKFLOW_MCP_PORTAL_CLIENT_ID`、`CLERK_OWNER_USER_ID`、`WORKFLOW_GITHUB_ACTION_REPOSITORY`（均为 Repository） |
 | `mcp-gateway-worker` | `CLERK_SECRET_KEY`、`MCP_GATEWAY_PORTAL_CLIENT_SECRET`（运行时 `CF_ACCESS_CLIENT_SECRET`） | `MCP_GATEWAY_PORTAL_CLIENT_ID`、`CLERK_OWNER_USER_ID`（Gateway 与 RCA 发布复用） |
 
 **Historical Spec #733 exception (2026-11-06, superseded):** GitHub Environment `ENCRYPTION_KEY` (SSH), `MCP_PORTAL_CLIENT_SECRET` and `SESSION_RUNTIME_DATA_KEY` (Workflow) were originally kept as release inputs and mapped to canonical Worker runtime names. The #774 UU cleanup removed `SESSION_RUNTIME_DATA_KEY`. The subsequent authorized GitHub-source-only normalization replaces the remaining two with unchanged-byte `SSH_ENCRYPTION_KEY` and `WORKFLOW_MCP_PORTAL_CLIENT_SECRET` inputs. Historical failed rename attempts and their audit evidence below remain unchanged; the source-only change does not deploy Workers or prove decryption.

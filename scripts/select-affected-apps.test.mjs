@@ -103,6 +103,12 @@ test('SSH remains CI-checked and can be manually selected for production release
   }
 });
 
+test('shared UI changes select both Workflow and its private RCA adapter', () => {
+  const apps=selectAffectedApps(['packages/ui/src/index.ts']);
+  assert.ok(apps.includes('workflow-mcp-worker'));
+  assert.ok(apps.includes('remote-control-mcp-worker'));
+});
+
 test('GitHub Actions MCP is CI-checked and manually deployable from main', async () => {
   assert.deepEqual(selectAffectedApps(['apps/github-actions-mcp-worker/src/index.ts']), ['github-actions-mcp-worker']);
   assert.equal(selectAffectedApps(['pnpm-lock.yaml']).includes('github-actions-mcp-worker'), true);
@@ -279,7 +285,7 @@ test('the actual aggregate gate script admits only successful applicable checks'
 test('UI-only changes select the real Worker consumer, not native Agent builds', async () => {
   for (const file of ['packages/ui/src/index.ts', 'packages/ui/test/render.test.mjs', 'packages/ui/package.json']) {
     const selected = selectionDetails([file]);
-    assert.deepEqual(selected.apps, ['remote-control-mcp-worker']);
+    assert.deepEqual(selected.apps, ['remote-control-mcp-worker','workflow-mcp-worker']);
     assert.equal(selected.remoteControlChanged, true);
     assert.equal(selected.agentNativeChanged, false);
     assert.equal(selected.agentLegacyChanged, false);
@@ -288,6 +294,9 @@ test('UI-only changes select the real Worker consumer, not native Agent builds',
   const manifest = JSON.parse(await readFile(new URL('../apps/remote-control-mcp-worker/package.json', import.meta.url), 'utf8'));
   assert.equal(manifest.dependencies['@mcp-workers/ui'], 'workspace:*');
   assert.match(manifest.scripts.check, /pnpm --filter @mcp-workers\/ui check/);
+  const workflow = JSON.parse(await readFile(new URL('../apps/workflow-mcp-worker/package.json', import.meta.url), 'utf8'));
+  assert.equal(workflow.dependencies['@mcp-workers/ui'], 'workspace:*');
+  assert.match(workflow.scripts.check, /pnpm --filter @mcp-workers\/ui check/);
 });
 
 
@@ -419,7 +428,7 @@ esac
   await write('packages/ui/src/index.ts', 'updated UI\n');
   const ui = commit('shared UI');
   const uiScope = await main(ui, {prev: moved});
-  assert.equal(uiScope.apps, 'remote-control-mcp-worker');
+  assert.equal(uiScope.apps, 'remote-control-mcp-worker workflow-mcp-worker');
   assert.equal(uiScope.native_candidate_required, 'false');
 
   await write('apps/workflow-mcp-worker/src/session-device-admission.ts', 'changed service\n');

@@ -1,18 +1,16 @@
 import { createRemoteJWKSet, customFetch, jwtVerify } from "jose";
-import { CLERK_ACCOUNT_PORTAL, CLERK_ISSUER } from "@mcp-workers/portal-auth/clerk-public";
+import { CLERK_ACCOUNT_PORTAL, CLERK_BROWSER_SDK, CLERK_CONNECT_SOURCES,
+  CLERK_FRAME_SOURCES, CLERK_ISSUER, CLERK_SCRIPT_SOURCES, CLERK_WORKER_SOURCES }
+  from "@mcp-workers/portal-auth/clerk-public";
 
 export const pairingOrigin = "https://rca.lirtual.dpdns.org";
 export const clerkOwnerOrigin = pairingOrigin;
 export const clerkIssuer = CLERK_ISSUER;
-export const clerkBrowserSdk = clerkIssuer + "/npm/@clerk/clerk-js@6.46.3/dist/clerk.browser.js";
-// Clerk Protect/Device Intelligence sources, shared by the Owner pages using ClerkJS.
-// https://clerk.com/docs/guides/secure/best-practices/csp-headers
-const clerkProtectHost = "https://*.protect.clerk.com";
-const clerkChallengeHost = "https://challenges.cloudflare.com";
-export const clerkScriptSources = [clerkIssuer, clerkProtectHost, clerkChallengeHost].join(" ");
-export const clerkConnectSources = [clerkIssuer, clerkProtectHost + ":*"].join(" ");
-export const clerkFrameSources = [clerkIssuer, clerkProtectHost, clerkChallengeHost].join(" ");
-export const clerkWorkerSources = "'self' blob:";
+export const clerkBrowserSdk = CLERK_BROWSER_SDK;
+export const clerkScriptSources = CLERK_SCRIPT_SOURCES;
+export const clerkConnectSources = CLERK_CONNECT_SOURCES;
+export const clerkFrameSources = CLERK_FRAME_SOURCES;
+export const clerkWorkerSources = CLERK_WORKER_SOURCES;
 
 /** Callers supply a fixed application route, not a browser-controlled return URL. */
 export function clerkOwnerSignInUrl(path: string): string {

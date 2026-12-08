@@ -61,10 +61,15 @@ function selectsRemoteControl(file) {
     || file === AGENT_RELEASE_WORKFLOW;
 }
 
+function selectsWorkflow(file) {
+  return file.startsWith('apps/workflow-mcp-worker/') || file.startsWith('packages/ui/');
+}
+
 export function selectAffectedApps(changedFiles) {
   if (changedFiles.some(requiresAllApps)) return [...APPLICATIONS];
   return APPLICATIONS.filter(app => changedFiles.some(file =>
     file.startsWith(`apps/${app}/`)
+    || (app === 'workflow-mcp-worker' && selectsWorkflow(file))
     || (app === 'remote-control-mcp-worker' && selectsRemoteControl(file))));
 }
 

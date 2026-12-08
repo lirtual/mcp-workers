@@ -39,6 +39,7 @@ function draftName(definition:string):string {
 import type { Plan, Step, ReadonlyOperation } from './plan.ts';
 import {httpOperation,type HttpOperation} from './http-action.ts';
 import {httpAuthorization,changeHttpAuthorization} from './http-authorization.ts';
+import {isFixedUbuntuPlan} from './owner-ui-contract.ts';
 
 export type Env = {
   DB: D1Database;
@@ -46,6 +47,14 @@ export type Env = {
   WORKFLOW: {
     create(options:{id:string;params:{run_id:string}}):Promise<unknown>;
     get(id:string):Promise<{status():Promise<{status:string}>;terminate?(options?:{rollback?:boolean}):Promise<void>;sendEvent?(event:{type:string;payload:unknown}):Promise<void>}>;
+  };
+  CLERK_OWNER_USER_ID?: string;
+  REMOTE_CONTROL_OWNER?: {
+    listDevices(): Promise<unknown>;
+    startSessionCommand(input:{device_id:string;attempt_id:string;run_id:number;run_attempt:number;
+      action:string;request_id:string;operation_id:string}):Promise<unknown>;
+    readSessionCommand(input:{device_id:string;attempt_id:string;run_id:number;run_attempt:number;
+      session_id:string}):Promise<unknown>;
   };
   // Enabled only through the explicit selected-Worker production release.
   // Optional, MCP-only machine identity for the pinned Cloudflare MCP Portal.
@@ -216,6 +225,52 @@ export class WorkflowService {
       recorded_outcome:run.outcome,error_code:run.error_code,
       cron_scheduled_at:run.trigger_type==='cron'?cronScheduledAt(run.admission_key,run.created_at):null,
     }))};
+  }
+  /** Owner UI view over the existing Published Plan, Run and Session records. */
+  async ownerUbuntuSnapshot(){
+    const rows=await this.db.prepare(`SELECT w.id,w.name,w.state,w.active_version_id,v.plan
+      FROM workflows w JOIN workflow_versions v ON v.workflow_id=w.id AND v.id=w.active_version_id
+      WHERE w.deleted_at IS NULL AND w.state='active'`).all<{
+        id:string;name:string;state:string;active_version_id:string;plan:string;
+      }>();
+    const plans=rows.results.filter(row=>{
+      try{return isFixedUbuntuPlan(JSON.parse(row.plan));}catch{return false;}
+    });
+    if(plans.length!==1)throw new StateError(plans.length?'fixed_ubuntu_plan_ambiguous':'fixed_ubuntu_plan_unavailable');
+    const selected=plans[0]!;
+    const meta=await this.get(selected.id,5);
+    const duration=meta.published_run_interface &&
+      typeof meta.published_run_interface==='object' &&
+      (meta.published_run_interface as {inputs?:Record<string,unknown>}).inputs?.duration_minutes;
+    const durationShape=duration && typeof duration==='object' ? duration as Record<string,unknown> : null;
+    const available=durationShape?.type==='integer'&&durationShape.required===false&&
+      durationShape.default===300&&durationShape.minimum===1&&durationShape.maximum===300;
+    const active=(await this.db.prepare(`SELECT s.run_id,s.step_id,s.state,s.fixed_key,
+        a.attempt_id,a.candidate_run_id,a.candidate_run_attempt
+      FROM session_executions s JOIN runs r ON r.id=s.run_id
+      LEFT JOIN step_attempts a ON a.run_id=s.run_id AND a.step_id=s.step_id
+      WHERE r.workflow_id=? AND s.state!='terminated' ORDER BY s.updated_at DESC LIMIT 2`)
+      .bind(selected.id).all<{run_id:string;step_id:string;state:string;fixed_key:string|null;
+        attempt_id:string|null;candidate_run_id:number|null;candidate_run_attempt:number|null}>()).results;
+    if(active.length>1)throw new StateError('fixed_ubuntu_session_ambiguous');
+    let session:Record<string,unknown>|null=null;
+    if(active[0]){
+      const record=active[0];
+      const result=await this.status(record.run_id) as {sessions?:Array<Record<string,unknown>>};
+      const current=result.sessions?.find(item=>item.step_id===record.step_id);
+      session={...(current??{}),run_id:record.run_id,step_id:record.step_id,
+        recorded_state:record.state,session_mode:record.fixed_key?'fixed':'temporary',
+        attempt_id:record.attempt_id,github_run_id:record.candidate_run_id,
+        github_run_attempt:record.candidate_run_attempt};
+    }
+    const all=await this.list();
+    return {
+      workflow:{workflow_id:selected.id,name:selected.name,state:selected.state,
+        published_version_id:selected.active_version_id},
+      duration:{available,default:available?300:undefined,minimum:available?1:undefined,maximum:available?300:undefined},
+      recent_runs:meta.recent_runs??[],session,
+      slots:all.active_sessions,
+    };
   }
   private async row(id:string){const row=await this.db.prepare('SELECT * FROM workflows WHERE id=? AND deleted_at IS NULL').bind(id).first<WorkflowRow>();if(!row)throw new StateError('workflow_not_found');return row;}
   async create(definition:string){
