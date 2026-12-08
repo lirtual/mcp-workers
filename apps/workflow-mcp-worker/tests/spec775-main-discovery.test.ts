@@ -9,6 +9,7 @@ const sha='a'.repeat(40);
 const makeYaml=(name:string,publicAction:boolean)=>`name: ${name}\non:\n  workflow_dispatch:\n    inputs:\n      attempt_id: {type: string, required: true}\n      dispatch_id: {type: string, required: true}\n      capability_id: {type: string, required: true}\nenv:\n  WORKFLOW_ACTION_TYPE: task\n${publicAction?'  WORKFLOW_ACTION_PUBLIC: "true"\n':''}jobs:\n  run:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo verified\n`;
 const publicPath='.github/workflows/new-report.yml';
 const maintenancePath='.github/workflows/verify-action.yml';
+const retiredDropPath='.github/workflows/drop.yml';
 function api(requests:string[]){return async(request:Request)=>{
  const url=new URL(request.url),path=url.pathname;
  requests.push(path);
@@ -16,9 +17,11 @@ function api(requests:string[]){return async(request:Request)=>{
  if(path===`/repos/${repo}/commits/main`)return Response.json({sha});
  if(path===`/repos/${repo}/actions/workflows`)return Response.json({workflows:[
   {path:publicPath,id:810,state:'active'},{path:maintenancePath,id:811,state:'active'},
+  {path:retiredDropPath,id:812,state:'active'},
  ]});
  if(path===`/repos/${repo}/contents/${publicPath}`)return Response.json({path:publicPath,encoding:'base64',content:btoa(makeYaml('new-report',true))});
  if(path===`/repos/${repo}/contents/${maintenancePath}`)return Response.json({path:maintenancePath,encoding:'base64',content:btoa(makeYaml('verify-action',false))});
+ if(path===`/repos/${repo}/contents/${retiredDropPath}`)return Response.json({path:retiredDropPath,encoding:'base64',content:btoa(makeYaml('drop',true).replace('  WORKFLOW_ACTION_TYPE: task\\n','  WORKFLOW_ACTION_TYPE: task\\n  WORKFLOW_ACTION_OUTPUT_KIND: none\\n'))});
  throw Error('unexpected: '+path);
 };}
 
