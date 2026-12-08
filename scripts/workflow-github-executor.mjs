@@ -105,12 +105,14 @@ export async function verifyWorkflowGitHubDispatchPermission(repository, token,
   const jobsOffset=source.indexOf('\njobs:\n');
   const jobsSource=jobsOffset<0?'':source.slice(jobsOffset+6);
   const jobIds=[...jobsSource.matchAll(/^  ([A-Za-z0-9_-]+):\s*$/gm)].map(match=>match[1]);
+  const steps=source.indexOf('    steps:\n');
+  const firstStep=steps<0?-1:source.indexOf('      - ',steps+'    steps:\n'.length);
   const claimStep=source.indexOf('      - name: Claim approved physical Run before any task work');
   const capabilityGuard=source.indexOf('os.environ.get("CAPABILITY_ID") != "github.action"');
   const reject=source.indexOf('sys.exit("Action claim configuration or server-owned identity invalid")');
   const oidc=source.indexOf('ACTIONS_ID_TOKEN_REQUEST_URL');
   if(!source.includes('workflow_dispatch:')||jobIds.length!==1||jobIds[0]!=='verify'||
-     claimStep<0||capabilityGuard<claimStep||reject<0||oidc<0||
+     steps<0||firstStep!==claimStep||claimStep<0||capabilityGuard<claimStep||reject<0||oidc<0||
      capabilityGuard>reject||reject>oidc)
     throw Error('GitHub executor safe permission probe no longer rejects before OIDC');
   const result=await request('/repos/'+name+
@@ -144,7 +146,7 @@ export async function verifyWorkflowGitHubDispatchPermission(repository, token,
   if(!job||job.status!=='completed'||job.conclusion!=='failure'||
      !Array.isArray(job.steps)||job.steps[0]?.name!==
        'Claim approved physical Run before any task work'||job.steps[0]?.conclusion!=='failure'||
-     job.steps.slice(1).some(step=>step.conclusion==='success'||step.conclusion==='failure'))
+     job.steps.slice(1).some(step=>step.conclusion!=='skipped'))
     throw Error('GitHub executor permission probe exceeded the pre-claim rejection boundary');
   return Object.freeze({workflowRunId:result.workflow_run_id,
     result:'dispatch_and_status_permissions_verified',businessAttempt:'not_claimed'});

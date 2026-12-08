@@ -145,6 +145,7 @@ jobs:
 `;
   const requests=[];
   let firstStatusRead=true;
+  let laterStepConclusion='skipped';
   const http=async request=>{
     const url=new URL(request.url);
     requests.push(request);
@@ -163,7 +164,7 @@ jobs:
     } else if(url.pathname.endsWith('/actions/runs/44112233/jobs'))
       body={jobs:[{id:5566,status:'completed',conclusion:'failure',steps:[
         {name:'Claim approved physical Run before any task work',status:'completed',conclusion:'failure'},
-        {name:'Hold bounded Task after signed Claim',status:'completed',conclusion:'skipped'},
+        {name:'Hold bounded Task after signed Claim',status:'completed',conclusion:laterStepConclusion},
         {name:'Execute bounded verification Task',status:'completed',conclusion:'skipped'},
         {name:'Submit small signed Task result after successful work',status:'completed',conclusion:'skipped'}]}]};
     else throw Error('unexpected request '+url.pathname);
@@ -184,6 +185,9 @@ jobs:
   assert.ok(requests.every(request=>request.headers.get('authorization')==='Bearer token'));
   assert.equal(requests.filter(request=>new URL(request.url).pathname.endsWith('/dispatches')).length,1);
   assert.deepEqual(pauses,[1000]);
+  laterStepConclusion='cancelled';
+  await assert.rejects(verifyWorkflowGitHubDispatchPermission(repository,'token',http,
+    async()=>{}),/exceeded the pre-claim rejection boundary/);
 });
 
 test('dispatch permission probe refuses changed sentinel before creating a Run',async()=>{
@@ -200,4 +204,38 @@ test('dispatch permission probe refuses changed sentinel before creating a Run',
   };
   await assert.rejects(verifyWorkflowGitHubDispatchPermission(repository,'token',http),
     /no longer rejects before OIDC/);
+});
+
+test('permission probe refuses any workflow step before the claim guard',async()=>{
+  const repository='different-owner/private-actions';
+  const source=`name: Verify Workflow Action
+on:
+  workflow_dispatch:
+jobs:
+  verify:
+    steps:
+      - name: Unexpected pre-claim step
+        run: echo preclaim
+      - name: Claim approved physical Run before any task work
+        run: |
+          if (
+              os.environ.get("CAPABILITY_ID") != "github.action"
+          ):
+              sys.exit("Action claim configuration or server-owned identity invalid")
+          endpoint = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL", "")
+`;
+  const requests=[];
+  const http=async request=>{
+    const url=new URL(request.url);
+    requests.push(url.pathname);
+    if(url.pathname.endsWith('/actions/workflows/verify-action.yml'))
+      return new Response(JSON.stringify({id:998877,path:'.github/workflows/verify-action.yml',state:'active'}));
+    if(url.pathname.endsWith('/contents/.github/workflows/verify-action.yml'))
+      return new Response(JSON.stringify({type:'file',path:'.github/workflows/verify-action.yml',
+        encoding:'base64',content:Buffer.from(source).toString('base64')}));
+    throw Error('dispatch must not occur before safe source validation');
+  };
+  await assert.rejects(verifyWorkflowGitHubDispatchPermission(repository,'token',http),
+    /no longer rejects before OIDC/);
+  assert.equal(requests.filter(path=>path.endsWith('/dispatches')).length,0);
 });
