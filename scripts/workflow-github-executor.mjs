@@ -144,7 +144,8 @@ export async function verifyWorkflowGitHubDispatchPermission(repository, token,
   if(!job||job.status!=='completed'||job.conclusion!=='failure'||
      !Array.isArray(job.steps)||job.steps[0]?.name!==
        'Claim approved physical Run before any task work'||job.steps[0]?.conclusion!=='failure'||
-     job.steps.slice(1).some(step=>step.conclusion==='success'||step.conclusion==='failure'))
+     job.steps.at(-1)?.name!=='Complete job'||
+     job.steps.slice(1,-1).some(step=>step.conclusion!=='skipped'))
     throw Error('GitHub executor permission probe exceeded the pre-claim rejection boundary');
   return Object.freeze({workflowRunId:result.workflow_run_id,
     result:'dispatch_and_status_permissions_verified',businessAttempt:'not_claimed'});
