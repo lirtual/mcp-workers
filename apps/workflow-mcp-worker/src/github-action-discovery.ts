@@ -1,4 +1,5 @@
 import { parseGitHubAction, type DiscoveredAction } from './github-action-contract.ts';
+import {isRetiredGitHubFileSource} from './github-file-retirement.ts';
 
 export type GitHubActionSource = {
   repository: string;
@@ -29,6 +30,8 @@ const REVIEWED_OUTPUT_PATHS:Record<string,'tailnet'|'web'|'none'>={
  '.github/workflows/openlist.yml':'web',
 };
 export function reviewedGitHubOutputSource(path:string,contract:DiscoveredAction):boolean{
+ // Preserve the one source path whose file transport was explicitly retired.
+ if(isRetiredGitHubFileSource(path))return false;
  // Ordinary no-output Tasks are identified by their native declaration, not
  // a Consumer-maintained list of business workflow filenames.
  if(contract.type==='task'&&contract.outputKind==='none')return true;
