@@ -46,12 +46,17 @@ function errorDetails(body: string): { code?: string; message?: string } {
 }
 
 export class VidleafError extends Error {
+  readonly statusCode: number | undefined;
+  readonly method: 'GET' | 'POST';
+  readonly endpoint: string;
+  readonly code?: string;
+  readonly upstreamMessage?: string;
   constructor(
-    readonly statusCode: number | undefined,
-    readonly method: 'GET' | 'POST',
-    readonly endpoint: string,
-    readonly code?: string,
-    readonly upstreamMessage?: string,
+    statusCode: number | undefined,
+    method: 'GET' | 'POST',
+    endpoint: string,
+    code?: string,
+    upstreamMessage?: string,
   ) {
     const status = statusCode === undefined
       ? 'failed'
@@ -59,6 +64,11 @@ export class VidleafError extends Error {
     const detail = [code ? 'code ' + code : undefined, upstreamMessage].filter(Boolean).join(': ');
     super('Upstream ' + method + ' ' + endpoint + ' ' + status + (detail ? ' (' + detail + ')' : '') + '.');
     this.name = 'VidleafError';
+    this.statusCode = statusCode;
+    this.method = method;
+    this.endpoint = endpoint;
+    this.code = code;
+    this.upstreamMessage = upstreamMessage;
   }
 }
 
