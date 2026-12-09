@@ -1,4 +1,4 @@
-import { VidleafClient, object, string } from './vidleaf.ts';
+import { VidleafClient, isNoCaptionsError, object, string } from './vidleaf.ts';
 import { normalizeSource, publicUrl } from './source.ts';
 import { languageTag } from './transcript.ts';
 
@@ -53,13 +53,23 @@ export async function searchTranscript(input: SearchInput, api = new VidleafClie
   const keyHash=await hash(key);
   if (cursor && cursor.key!==keyHash) throw invalidCursor();
 
-  const video=await api.video(key), meta=video.meta==null?{}:object(video.meta);
+  let video: Awaited<ReturnType<VidleafClient['video']>>;
+  try {
+    video=await api.video(key);
+  } catch (error) {
+    if (!isNoCaptionsError(error)) throw error;
+    if (cursor) throw invalidCursor();
+    return {status:'action_required',source_url:source,hits:[],
+      action_url:api.action(source),
+      message:'Vidleaf reports that captions are not currently available. Open the link to inspect the video and manually confirm transcription if needed; no transcription was started.'};
+  }
+  const meta=video.meta==null?{}:object(video.meta);
   if (!Array.isArray(video.tracks)) throw Error('Invalid upstream track response. Retry later.');
   const source_url=(string(meta.url) && publicUrl(String(meta.url)))||source;
   if (!video.tracks.length) {
     if (cursor) throw invalidCursor();
     return {status:'action_required',source_url,title:string(meta.title),hits:[],
-      action_url:api.action(source),message:'No existing captions. Manually confirm transcription if needed; none was started.'};
+      action_url:api.action(source),message:'Vidleaf returned no caption tracks. Open the link to inspect the video and manually confirm transcription if needed; no transcription was started.'};
   }
 
   const offset=cursor?cursor.offset-1:0;

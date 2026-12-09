@@ -7,7 +7,7 @@ import {VidleafClient} from '../src/vidleaf.ts';
 const source = 'https://www.youtube.com/watch?v=UF8uR6Z6KLc';
 const token = 'test-portal-token';
 const originalFetch = globalThis.fetch;
-function fixture(options: {http?:number;state?:string;noTracks?:boolean;empty?:boolean;changed?:boolean;origin?:string;requested?:string;badNext?:boolean;network?:boolean;metadataMissing?:boolean;lang?:string;staysProcessing?:boolean} = {}) {
+function fixture(options: {http?:number;httpPath?:string;httpDetail?:string;httpCode?:string;state?:string;noTracks?:boolean;empty?:boolean;changed?:boolean;origin?:string;requested?:string;badNext?:boolean;network?:boolean;metadataMissing?:boolean;lang?:string;staysProcessing?:boolean} = {}) {
   const requests: string[] = [];
   const send: typeof fetch = async (input, init) => {
     const u = new URL(String(input));
@@ -17,7 +17,15 @@ function fixture(options: {http?:number;state?:string;noTracks?:boolean;empty?:b
     assert.equal(h.has('authorization'),false);
     requests.push(u.pathname);
     if (options.network) throw new DOMException('timed out','TimeoutError');
-    if (options.http) return new Response(null,{status:options.http});
+    if (options.http && (!options.httpPath || u.pathname===options.httpPath)) {
+      const body = options.httpCode
+        ? {detail:{code:options.httpCode,message:options.httpDetail}}
+        : options.httpDetail === undefined ? null : {detail:options.httpDetail};
+      return new Response(body===null?null:JSON.stringify(body),{
+        status:options.http,
+        headers:body===null?undefined:{'content-type':'application/json'},
+      });
+    }
     if (u.pathname === '/api/auth/me') return Response.json({}, {headers:{'Set-Cookie':'vsub_session=anonymous; Secure; HttpOnly'}});
     assert.equal(h.get('cookie'),'vsub_session=anonymous');
     if (u.pathname === '/api/jobs') {
@@ -80,6 +88,43 @@ test('manual confirmation occurs only on explicit empty tracks; no ASR request',
   const f=fixture({noTracks:true});const r=await getTranscript({source,language:'en'},f.api);
   assert.equal(r.status,'action_required');assert.match(r.action_url!,/^https:\/\/vidleaf.app\/open\?/);
   assert.deepEqual(f.requests,['/api/auth/me','/api/jobs','/api/videos/video']);
+});
+test('explicit Vidleaf no-caption metadata 404 requires manual action without starting transcription',async()=>{
+  const f=fixture({http:404,httpPath:'/api/videos/video',httpDetail:'该视频还没有可用字幕，请先提交任务'});
+  const result=await getTranscript({source,language:'en'},f.api);
+  assert.equal(result.status,'action_required');
+  assert.match(result.action_url!,/^https:\/\/vidleaf\.app\/open\?/);
+  assert.match(result.message,/not currently available/);
+  assert.deepEqual(f.requests,['/api/auth/me','/api/jobs','/api/videos/video']);
+});
+test('only the explicit no-caption metadata 404 is mapped; other failures retain safe stage diagnostics',async()=>{
+  const forbidden=fixture({
+    http:403,
+    httpPath:'/api/videos/video',
+    httpCode:'access_denied',
+    httpDetail:'Denied https://private.example/token',
+  });
+  await assert.rejects(getTranscript({source,language:'en'},forbidden.api),(error:any)=>{
+    assert.equal(error.statusCode,403);
+    assert.equal(error.method,'GET');
+    assert.equal(error.endpoint,'/api/videos/{video_key}');
+    assert.match(error.message,/HTTP 403/);
+    assert.match(error.message,/access_denied/);
+    assert.doesNotMatch(error.message,/private\.example|token/);
+    return true;
+  });
+  const cases=[
+    {http:404,httpPath:'/api/videos/video',httpDetail:'Not found'},
+    {http:403,httpPath:'/api/videos/video',httpDetail:'该视频还没有可用字幕，请先提交任务'},
+    {http:429,httpPath:'/api/videos/video',httpDetail:'该视频还没有可用字幕，请先提交任务'},
+    {http:404,httpPath:'/api/videos/video/cues',httpDetail:'该视频还没有可用字幕，请先提交任务'},
+  ];
+  for(const options of cases) {
+    await assert.rejects(getTranscript({source,language:'en'},fixture(options).api),(error:any)=>{
+      assert.equal(error.statusCode,options.http);
+      return true;
+    });
+  }
 });
 test('HTTP and network failures, including redirect and cancellation, are not no-captions',async()=>{
   for(const http of [302,400,403,404,429,500,503]) await assert.rejects(getTranscript({source,language:'en'},fixture({http}).api),/Upstream/);
