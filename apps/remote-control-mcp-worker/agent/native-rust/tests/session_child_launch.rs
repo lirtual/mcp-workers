@@ -25,7 +25,7 @@ mod linux {
             ("GITHUB_RUN_ID", "44931213131"),
             ("GITHUB_RUN_ATTEMPT", "1"),
             ("ATTEMPT_ID", "123e4567-e89b-42d3-a456-426614174004"),
-            ("GITHUB_REPOSITORY", "autoactions/github-actions"),
+            ("GITHUB_REPOSITORY", "autoactions/actions"),
             ("RUNNER_TEMP", runner_temp),
             ("RUNNER_TRACKING_ID", "synthetic-job-ownership"),
             ("PATH", "/usr/bin:/bin"),

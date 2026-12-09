@@ -319,7 +319,7 @@ pub fn enter_fixed_session_scope(
     let fixed = source.get("SESSION_TAILSCALE_HOSTNAME").map(String::as_str)
         == Some("session-ubuntu")
         && source.get("GITHUB_REPOSITORY").map(String::as_str)
-            == Some("autoactions/github-actions");
+            == Some("autoactions/actions");
     if !fixed {
         return if scoped {
             Err(SessionRunnerError::InvalidRunner)
