@@ -82,16 +82,18 @@ function clearOperation(action){const data=current(),ops=data.session_ops||{};de
 function reconcileRunIntent(state){const data=current(),intent=data.run_intent;if(!intent)return;const run=state.recent_runs?.find(x=>x.run_id===intent.run_id);if(intent.run_id&&!state.session&&run&&['succeeded','failed','indeterminate','cancelled'].includes(run.recorded_outcome)){delete data.run_intent;sessionStorage.setItem('workflow-owner-session',JSON.stringify(data));}}
 async function refresh(){if(busy||document.hidden)return;setBusy(true);show('Reading current Workflow and Session state…');try{
  const response=await api('/state');if(!response.ok)throw new Error('state_unavailable');const state=await response.json();
- observedState=state;bindSession(target());reconcileRunIntent(state);
+ const previous=current().target_key||'',priorLink=document.getElementById('browser-link');observedState=state;const activeTarget=target(),activeKey=targetKey(activeTarget);bindSession(activeTarget);reconcileRunIntent(state);
+ const session=state.session,allowed=Boolean(session?.recorded_state==='ready'&&state.device?.status==='online'&&state.device?.capability_hints?.shell==='reported_enabled');
+ if(!activeTarget||previous!==activeKey||!allowed){priorLink.hidden=true;priorLink.removeAttribute('href');}
+ const pendingOps=current().session_ops||{};document.getElementById('operation-reconcile').hidden=!activeTarget||Object.keys(pendingOps).length===0;
  details.hidden=false;element('plan',state.workflow?.name||'Fixed Ubuntu plan unavailable');element('workflow-state',state.workflow?.state||'unknown');
- const session=state.session,latest=state.recent_runs?.[0];element('run',session?.run_id||latest?.run_id||'No Run recorded');element('run-result',latest?(latest.start_state+' / '+latest.recorded_outcome):'No recent Run');element('physical',session?.recorded_state||'not held');
+ const latest=state.recent_runs?.[0];element('run',session?.run_id||latest?.run_id||'No Run recorded');element('run-result',latest?(latest.start_state+' / '+latest.recorded_outcome):'No recent Run');element('physical',session?.recorded_state||'not held');
  element('device',state.device?.status||'not connected');element('hostname',session?.private_hostname||'');
  document.getElementById('ssh').hidden=!session?.private_hostname;
  element('ssh-command',session?.private_hostname?'ssh '+session.private_hostname:'');
  document.getElementById('duration-wrap').hidden=!state.duration?.available;
  const durationInput=document.getElementById('duration');if(durationInput.dataset.initialized!=='true'){durationInput.value=String(state.duration?.default||300);durationInput.dataset.initialized='true';}
  durationInput.hidden=!state.duration?.available;
- const allowed=Boolean(state.session?.recorded_state==='ready'&&state.device?.status==='online'&&state.device?.capability_hints?.shell==='reported_enabled');
  for(const id of ['browser-open','browser-status','browser-close','normal-stop','stop-status']){const button=document.getElementById(id);button.dataset.unavailable=String(!allowed);button.disabled=!allowed||busy;}
  if(state.slots)element('slots',state.slots.map(s=>'#'+s.slot+' '+s.recorded_state).join(' · ')||'No held slots');
  show(state.message||'State is current.');
@@ -126,8 +128,9 @@ for(const button of document.querySelectorAll('button[data-action]'))button.addE
 document.getElementById('operation-reconcile').addEventListener('click',async()=>{const ops=current().session_ops||{},entry=Object.entries(ops)[0];const t=target();if(!entry||!t){show('Refresh to restore the original Session target before reconciliation.');return;}await recover(entry[0],entry[1],t);});
 document.getElementById('duration-form').addEventListener('submit',async event=>{event.preventDefault();if(busy)return;const durationInput=document.getElementById('duration');const duration=durationInput.hidden?undefined:Number(durationInput.value);const data=current();let intent=data.run_intent;let notice;
  if(intent&&['unknown','accepted'].includes(intent.state)&&intent.duration!==duration){show('The original start is unresolved or active. Wait for that Run to finish before changing duration.');return;}
+ const retryingExistingIntent=Boolean(intent&&['unknown','accepted'].includes(intent.state));
  if(!intent||!['unknown','accepted'].includes(intent.state)){intent={key:newId(),duration,state:'unknown'};data.run_intent=intent;sessionStorage.setItem('workflow-owner-session',JSON.stringify(data));}
- setBusy(true);show('Starting or reusing the published Ubuntu plan…');try{const body={idempotency_key:intent.key};if(duration!==undefined)body.duration_minutes=duration;const response=await api('/start',body);const result=await response.json();if(!response.ok){if(response.status<500){const fresh=current();delete fresh.run_intent;sessionStorage.setItem('workflow-owner-session',JSON.stringify(fresh));notice='Start request was rejected ('+(result.error||response.status)+'). You can change the inputs and start a new intent.';}else throw new Error(result.error||'start_unknown');}else{
+ setBusy(true);show('Starting or reusing the published Ubuntu plan…');try{const body={idempotency_key:intent.key};if(duration!==undefined)body.duration_minutes=duration;const response=await api('/start',body);const result=await response.json();if(!response.ok){if(response.status<500&&!retryingExistingIntent){const fresh=current();delete fresh.run_intent;sessionStorage.setItem('workflow-owner-session',JSON.stringify(fresh));notice='Start request was rejected ('+(result.error||response.status)+'). You can change the inputs and start a new intent.';}else{const fresh=current();fresh.run_intent={...intent,state:'unknown'};sessionStorage.setItem('workflow-owner-session',JSON.stringify(fresh));notice='Retry was rejected ('+(result.error||response.status)+'), but the original start outcome is still unknown. Its key is retained for reconciliation.';}}else{
  if(result.run_id){const fresh=current();fresh.run_intent={...intent,run_id:result.run_id,state:result.status==='start_unknown'?'unknown':'accepted'};sessionStorage.setItem('workflow-owner-session',JSON.stringify(fresh));}
  if(result.status==='existing_session'){const fresh=current();delete fresh.run_intent;sessionStorage.setItem('workflow-owner-session',JSON.stringify(fresh));}
  element('operation',result.status||'Run admitted');show(result.status==='start_unknown'?'Run admission is unresolved. Retry only with the same intent.':'Run admitted; physical readiness remains separate.');

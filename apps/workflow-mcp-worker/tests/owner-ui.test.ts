@@ -37,9 +37,9 @@ test('Owner UI routing does not capture the existing MCP endpoint', () => {
   assert.equal(isOwnerUiPath('/mcp'), false);
 });
 
-function element():any{return {hidden:false,disabled:false,dataset:{} as Record<string,string>,textContent:'',href:'',value:'300',addEventListener(_name:string,_handler:(event?:any)=>unknown){}};}
+function element():any{return {hidden:false,disabled:false,dataset:{} as Record<string,string>,textContent:'',href:'',value:'300',removeAttribute(name:string){if(name==='href')this.href='';},addEventListener(_name:string,_handler:(event?:any)=>unknown){}};}
 
-async function runPage(fetchImpl:(url:string,init:RequestInit)=>Promise<Response>){
+async function runPage(fetchImpl:(url:string,init:RequestInit)=>Promise<Response>,initialStorage:Record<string,string>={}){
   const response=await handleOwnerUi(new Request('https://workflow.lirtual.dpdns.org/'),emptyEnv);
   const html=await response.text();
   const script=[...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)].map(x=>x[1]).find(x=>x.includes('const config='));
@@ -54,7 +54,7 @@ async function runPage(fetchImpl:(url:string,init:RequestInit)=>Promise<Response
   get('operation-reconcile').addEventListener=(name:string,handler:(event?:any)=>unknown)=>events.set('reconcile:'+name,handler);
   const doc={hidden:false,getElementById:get,createElement:()=>({setAttribute(){}}),querySelectorAll:(selector:string)=>selector==='button[data-action]'?buttons:[],
     addEventListener(){},head:{appendChild(node:any){doc.clerkScript=node;}}} as any;
-  const storage=new Map<string,string>();
+  const storage=new Map<string,string>(Object.entries(initialStorage));
   const context={document:doc,sessionStorage:{getItem:(key:string)=>storage.get(key)??null,setItem:(key:string,value:string)=>storage.set(key,value)},
     crypto,URL,AbortSignal,fetch:fetchImpl,Clerk:{session:{getToken:async()=> 'fixture-token'},load:async()=>{},isSignedIn:true},
     setTimeout:()=>1,clearTimeout:()=>{},console};
@@ -206,4 +206,41 @@ test('actual page script clears a definitively rejected start and permits a new 
   assert.equal(starts.length,2);
   assert.notEqual(starts[0]?.idempotency_key,starts[1]?.idempotency_key);
   assert.equal(starts[1]?.duration_minutes,121);
+});
+
+test('actual page script retains an unknown start key when a later retry is rejected',async()=>{
+  const keys:string[]=[];let starts=0;
+  const {events,storage}=await runPage(async(url,init)=>{
+    if(url.endsWith('/state'))return Response.json(runState());
+    const body=JSON.parse(String(init.body));keys.push(body.idempotency_key);starts++;
+    if(starts===1)throw new Error('first response lost after dispatch');
+    return Response.json({error:starts===2?'unauthorized':'published_version_changed'},{status:starts===2?401:409});
+  });
+  const submit=events.get('submit:submit')!;
+  await submit({preventDefault(){}});await submit({preventDefault(){}});await submit({preventDefault(){}});
+  assert.equal(keys.length,3);assert.equal(keys[0],keys[1]);assert.equal(keys[1],keys[2]);
+  const intent=JSON.parse(storage.get('workflow-owner-session')||'{}').run_intent;
+  assert.equal(intent?.key,keys[0]);assert.equal(intent?.state,'unknown');
+});
+
+test('actual page script restores the unresolved operation entry after page reload',async()=>{
+  const key=[attemptA,'42','1','123e4567-e89b-42d3-a456-426614174001'].join(':');
+  const persisted=JSON.stringify({target_key:key,session_ops:{'browser-open':{request_id:'request-old',operation_id:'web-operation-old',state:'unknown'}}});
+  const {elements}=await runPage(async(url)=>url.endsWith('/state')?Response.json(runState()):Response.json({error:'unexpected'}),{'workflow-owner-session':persisted});
+  assert.equal(elements.get('operation-reconcile')?.hidden,false);
+});
+
+test('actual page script clears a Chrome link when the observed Session Attempt ends',async()=>{
+  let ended=false;
+  const {events,elements}=await runPage(async(url,init)=>{
+    if(url.endsWith('/state'))return Response.json(ended?{...runState(),session:null,device:null}:runState());
+    const body=JSON.parse(String(init.body));
+    if(body.action==='read-output')return Response.json({status:'completed',state:'completed',exit_code:0,eof:true,
+      text:'ready '+JSON.stringify({session_url:'https://abc-123.trycloudflare.com',gui_generation:'a'.repeat(32)})});
+    return Response.json({operation_id:body.operation_id,status:'completed',session_id:'123e4567-e89b-42d3-a456-426614174003'});
+  });
+  await events.get('browser-status:click')?.();
+  const link=elements.get('browser-link')!;assert.equal(link.hidden,false);assert.equal(link.href,'https://abc-123.trycloudflare.com/');
+  ended=true;await events.get('refresh:click')?.();
+  assert.equal(link.hidden,true);assert.equal(link.href,'');
 });
