@@ -13,8 +13,10 @@ test('Owner page is same-origin, no-store, and does not expose Worker credential
   assert.equal(response.headers.get('cache-control'), 'no-store');
   assert.match(response.headers.get('content-security-policy') ?? '', /frame-ancestors 'none'/);
   assert.match(html, /Sign in with Clerk/);
-  assert.match(html, /Start or reuse Ubuntu/);
-  assert.match(html, /Normal stop/);
+  assert.match(html, /Start Ubuntu/);
+  assert.match(html, /Stop Session/);
+  const visibleMarkup=html.slice(html.indexOf('<section id="details"'),html.indexOf('<script'));
+  assert.doesNotMatch(visibleMarkup, /Workflow Run|Physical Session|Four Session slots|Operation result|The stop request follows/);
   assert.doesNotMatch(html, /MCP_ACCESS_TOKEN|WORKFLOW_GITHUB_DISPATCH_TOKEN|CLOUDFLARE_API_TOKEN/);
 });
 
@@ -74,7 +76,7 @@ test('actual page script sends the observed Attempt and opens only the verified 
     if(url.endsWith('/state'))return Response.json(runState());
     const body=JSON.parse(String(init.body));commands.push(body);
     if(body.action==='read-output')return Response.json({status:'completed',state:'completed',exit_code:0,eof:true,
-      text:'ready '+JSON.stringify({session_url:'https://abc-123.trycloudflare.com',gui_generation:'a'.repeat(32)})});
+      text:'ready https://abc-123.trycloudflare.com'});
     return Response.json({operation_id:body.operation_id,status:'completed',session_id:'123e4567-e89b-42d3-a456-426614174003'});
   });
   await events.get('browser-status:click')?.();
@@ -85,6 +87,39 @@ test('actual page script sends the observed Attempt and opens only the verified 
   assert.equal(command.device_id,'123e4567-e89b-42d3-a456-426614174001');
   assert.equal(elements.get('browser-link')?.hidden,false);
   assert.equal(elements.get('browser-link')?.href,'https://abc-123.trycloudflare.com/');
+  assert.equal(elements.get('feedback')?.textContent,'Chrome is ready.');
+  await events.get('refresh:click')?.();
+  assert.equal(elements.get('feedback')?.textContent,'Chrome is ready.');
+});
+
+test('background Run recovery does not overwrite a newer Chrome result',async()=>{
+  const run={run_id:'run-active',published_version_id:'pinned-version',start_state:'started',recorded_outcome:'succeeded'};
+  const state={...runState(),recent_runs:[run],run_recovery:run};
+  const initialStorage={'workflow-owner-session':JSON.stringify({run_intent:{key:'start-key',run_id:'run-active',state:'accepted'}})};
+  const {events,elements}=await runPage(async(url,init)=>{
+    if(url.endsWith('/state'))return Response.json(state);
+    const body=JSON.parse(String(init.body));
+    if(body.action==='read-output')return Response.json({status:'completed',eof:true,text:'ready https://host.trycloudflare.com'});
+    return Response.json({status:'completed',operation_id:body.operation_id,session_id:'123e4567-e89b-42d3-a456-426614174003'});
+  },initialStorage);
+  await events.get('browser-status:click')?.();
+  assert.equal(elements.get('feedback')!.textContent,'Chrome is ready.');
+  await events.get('refresh:click')?.();
+  assert.equal(elements.get('feedback')!.textContent,'Chrome is ready.');
+});
+
+test('actual page rejects untrusted Ready links',async()=>{
+ for(const text of ['ready https://host.trycloudflare.com.evil.test','ready http://host.trycloudflare.com',
+                   'ready https://host.trycloudflare.com:8443','ready https://host.trycloudflare.com/path']){
+  const {events,elements}=await runPage(async(url,init)=>{
+   if(url.endsWith('/state'))return Response.json(runState());
+   const body=JSON.parse(String(init.body));
+   if(body.action==='read-output')return Response.json({status:'completed',eof:true,exit_code:0,text});
+   return Response.json({status:'completed',operation_id:body.operation_id,session_id:'123e4567-e89b-42d3-a456-426614174003'});
+  });
+  await events.get('browser-status:click')?.();
+  assert.equal(elements.get('browser-link')?.hidden,true);
+ }
 });
 
 test('actual page script uses a new operation ID for each completed Chrome open intent',async()=>{
@@ -104,29 +139,21 @@ test('actual page script uses a new operation ID for each completed Chrome open 
   assert.equal(opens[0]?.attempt_id,opens[1]?.attempt_id);
 });
 
-test('actual page script reuses an unresolved operation ID and blocks changing unresolved start inputs',async()=>{
-  const commands:Record<string,unknown>[]=[];
-  let starts=0;
+test('actual page script reuses an unresolved Stop operation ID and hides Start while a Session is held',async()=>{
+  const commands:Record<string,unknown>[]=[];let starts=0;
   const {events,elements}=await runPage(async(url,init)=>{
     if(url.endsWith('/state'))return Response.json(runState());
     const body=JSON.parse(String(init.body));
-    if(url.endsWith('/start')){starts++;commands.push(body);return Response.json({run_id:'run-unknown',status:'start_unknown'});}
+    if(url.endsWith('/start')){starts++;return Response.json({run_id:'unexpected',status:'admitted'});}
     if(body.action==='request-stop'){commands.push(body);return Response.json({operation_id:body.operation_id,status:'timeout_unknown'});}
     return Response.json({status:'unavailable'});
   });
-  await events.get('normal-stop:click')?.();
-  await events.get('normal-stop:click')?.();
-  const stops=commands.filter(x=>x.action==='request-stop');
-  assert.equal(stops.length,2);
-  assert.equal(stops[0]?.operation_id,stops[1]?.operation_id);
-  const submit=events.get('submit:submit')!;
-  await submit({preventDefault(){}});
-  const firstKey=commands.find(x=>x.idempotency_key)?.idempotency_key;
-  elements.get('duration')!.value='121';
-  await submit({preventDefault(){}});
-  assert.equal(starts,1);
-  assert.equal(commands.filter(x=>x.idempotency_key).length,1);
-  assert.equal(commands.find(x=>x.idempotency_key)?.idempotency_key,firstKey);
+  await events.get('normal-stop:click')?.();await events.get('normal-stop:click')?.();
+  assert.equal(commands.length,2);
+  assert.equal(commands[0].operation_id,commands[1].operation_id);
+  await events.get('submit:submit')?.({preventDefault(){}});
+  assert.equal(starts,0);
+  assert.equal(elements.get('start-wrap')?.hidden,true);
 });
 
 test('actual page script retains an admitted Run key until that Run is terminal',async()=>{
@@ -136,6 +163,7 @@ test('actual page script retains an admitted Run key until that Run is terminal'
     const body=JSON.parse(String(init.body));keys.push(body.idempotency_key);
     return Response.json({run_id:'run-started',status:'admitted'});
   });
+  elements.get('duration-wrap')!.open=true;
   const submit=events.get('submit:submit')!;
   await submit({preventDefault(){}});await submit({preventDefault(){}});
   assert.equal(keys.length,2);assert.equal(keys[0],keys[1]);
@@ -153,7 +181,7 @@ test('actual page script reconciles a lost Chrome response using the original op
     if(body.action==='browser-open'&&lost){lost=false;throw new Error('response lost after dispatch');}
     if(body.action==='operation-status')return Response.json({operation_id:body.operation_id,status:'completed',session_id:'123e4567-e89b-42d3-a456-426614174003'});
     if(body.action==='read-output')return Response.json({status:'completed',state:'completed',exit_code:0,eof:true,
-      text:'ready '+JSON.stringify({session_url:'https://abc-123.trycloudflare.com',gui_generation:'a'.repeat(32)})});
+      text:'ready https://abc-123.trycloudflare.com'});
     return Response.json({status:'completed'});
   });
   await events.get('browser-open:click')?.();
@@ -174,7 +202,7 @@ test('actual page script retains the original operation ID when the device is te
     if(body.action==='operation-status'&&recoveryCalls++===0)return Response.json({error:'session_device_unavailable'},{status:409});
     if(body.action==='operation-status')return Response.json({operation_id:body.operation_id,status:'completed',session_id:'123e4567-e89b-42d3-a456-426614174003'});
     if(body.action==='read-output')return Response.json({status:'completed',state:'completed',exit_code:0,eof:true,
-      text:'ready '+JSON.stringify({session_url:'https://abc-123.trycloudflare.com',gui_generation:'a'.repeat(32)})});
+      text:'ready https://abc-123.trycloudflare.com'});
     return Response.json({status:'completed'});
   });
   await events.get('browser-open:click')?.();
@@ -190,17 +218,18 @@ test('actual page script retains the original operation ID when the device is te
 test('actual page script clears a definitively rejected start and permits a new intent without losing inputs',async()=>{
   const starts:Record<string,unknown>[]=[];let reject=true;
   const {events,elements,storage}=await runPage(async(url,init)=>{
-    if(url.endsWith('/state'))return Response.json(runState());
+    if(url.endsWith('/state'))return Response.json({...runState(),session:null,device:null});
     const body=JSON.parse(String(init.body));starts.push(body);
     if(reject){reject=false;return Response.json({error:'idempotency_conflict'},{status:409});}
     return Response.json({run_id:'run-new',status:'admitted'});
   });
+  elements.get('duration-wrap')!.open=true;
   elements.get('duration')!.value='121';
   const submit=events.get('submit:submit')!;
   await submit({preventDefault(){}});
   const afterReject=JSON.parse(storage.get('workflow-owner-session')||'{}');
   assert.equal(afterReject.run_intent,undefined);
-  assert.match(elements.get('status')!.textContent,/Start request was rejected/);
+  assert.match(elements.get('feedback')!.textContent,/Start request was rejected/);
   assert.equal(elements.get('duration')!.value,'121');
   await submit({preventDefault(){}});
   assert.equal(starts.length,2);
@@ -211,7 +240,7 @@ test('actual page script clears a definitively rejected start and permits a new 
 test('actual page script retains an unknown start key when a later retry is rejected',async()=>{
   const keys:string[]=[];let starts=0;
   const {events,storage}=await runPage(async(url,init)=>{
-    if(url.endsWith('/state'))return Response.json(runState());
+    if(url.endsWith('/state'))return Response.json({...runState(),session:null,device:null});
     const body=JSON.parse(String(init.body));keys.push(body.idempotency_key);starts++;
     if(starts===1)throw new Error('first response lost after dispatch');
     return Response.json({error:starts===2?'unauthorized':'published_version_changed'},{status:starts===2?401:409});
@@ -242,9 +271,7 @@ test('actual page script recovers a lost Run by its admission key after Publishe
   const recovered=JSON.parse(storage.get('workflow-owner-session')||'{}').run_intent;
   assert.equal(recovered?.run_id,run.run_id);
   assert.equal(recovered?.published_version_id,run.published_version_id);
-  assert.match(elements.get('run')!.textContent, new RegExp(run.run_id));
-  assert.match(elements.get('run-result')!.textContent,/started \/ queued/);
-  assert.match(elements.get('operation')!.textContent,/"status":"queued"/);
+  assert.match(elements.get('feedback')!.textContent,/Start: started \/ queued/);
   await submit({preventDefault(){}});
   assert.equal(keys.length,2);assert.equal(keys[0],keys[1]);
   assert.ok(stateReads>=3);
@@ -258,10 +285,8 @@ test('actual page script keeps the current Session Run ID and status paired when
   const state={...runState(),session:{...runState().session,run_id:current.run_id},recent_runs:[current],run_recovery:recovered};
   const initialStorage={'workflow-owner-session':JSON.stringify({run_intent:{key:'original-start-key',state:'unknown'}})};
   const {elements,storage}=await runPage(async(url)=>url.endsWith('/state')?Response.json(state):Response.json({error:'unexpected'}),initialStorage);
-  assert.equal(elements.get('run')!.textContent,'new-session-run');
-  assert.equal(elements.get('run-result')!.textContent,'started / succeeded');
-  assert.match(elements.get('operation')!.textContent,/^Recovered start intent: /);
-  assert.ok(elements.get('operation')!.textContent.includes('"run_id":"old-run"'));
+  assert.match(elements.get('status')!.textContent,/Ready · RCA online/);
+  assert.doesNotMatch(elements.get('feedback')?.textContent||'',/old-run|failed/);
   assert.equal(JSON.parse(storage.get('workflow-owner-session')||'{}').run_intent,undefined);
 });
 
@@ -271,9 +296,8 @@ test('actual page script retains a terminal Run intent while its Run remains the
   const state={...runState(),session:{...runState().session,run_id:run.run_id},recent_runs:[run],run_recovery:run};
   const initialStorage={'workflow-owner-session':JSON.stringify({run_intent:{key:'original-start-key',state:'unknown'}})};
   const {elements,storage}=await runPage(async(url)=>url.endsWith('/state')?Response.json(state):Response.json({error:'unexpected'}),initialStorage);
-  assert.equal(elements.get('run')!.textContent,'same-session-run');
-  assert.equal(elements.get('run-result')!.textContent,'started / failed');
   assert.equal(JSON.parse(storage.get('workflow-owner-session')||'{}').run_intent?.run_id,'same-session-run');
+  assert.match(elements.get('feedback')!.textContent,/Start: started \/ failed/);
 });
 
 test('actual page script prefers the reconciled outcome for the current Session Run',async()=>{
@@ -284,9 +308,7 @@ test('actual page script prefers the reconciled outcome for the current Session 
   const state={...runState(),session:{...runState().session,run_id:recent.run_id},recent_runs:[recent],run_recovery:recovered};
   const initialStorage={'workflow-owner-session':JSON.stringify({run_intent:{key:'original-start-key',state:'unknown'}})};
   const {elements}=await runPage(async(url)=>url.endsWith('/state')?Response.json(state):Response.json({error:'unexpected'}),initialStorage);
-  assert.equal(elements.get('run')!.textContent,'same-current-run');
-  assert.equal(elements.get('run-result')!.textContent,'started / indeterminate');
-  assert.match(elements.get('operation')!.textContent,/"status":"indeterminate"/);
+  assert.match(elements.get('feedback')!.textContent,/Start: started \/ indeterminate/);
 });
 
 test('actual page script restores the unresolved operation entry after page reload',async()=>{
@@ -302,7 +324,7 @@ test('actual page script clears a Chrome link when the observed Session Attempt 
     if(url.endsWith('/state'))return Response.json(ended?{...runState(),session:null,device:null}:runState());
     const body=JSON.parse(String(init.body));
     if(body.action==='read-output')return Response.json({status:'completed',state:'completed',exit_code:0,eof:true,
-      text:'ready '+JSON.stringify({session_url:'https://abc-123.trycloudflare.com',gui_generation:'a'.repeat(32)})});
+      text:'ready https://abc-123.trycloudflare.com'});
     return Response.json({operation_id:body.operation_id,status:'completed',session_id:'123e4567-e89b-42d3-a456-426614174003'});
   });
   await events.get('browser-status:click')?.();
@@ -314,6 +336,6 @@ test('actual page script clears a Chrome link when the observed Session Attempt 
 test('actual page script shows the fixed Ubuntu Runner SSH account instead of the Owner device default',async()=>{
   const state={...runState(),session:{...runState().session,private_hostname:'session-ubuntu'}};
   const {elements}=await runPage(async(url)=>url.endsWith('/state')?Response.json(state):Response.json({error:'unexpected'}));
-  assert.equal(elements.get('hostname')?.textContent,'session-ubuntu');
+  assert.equal(elements.get('ssh')?.hidden,false);
   assert.equal(elements.get('ssh-command')?.textContent,'ssh runner@session-ubuntu');
 });
