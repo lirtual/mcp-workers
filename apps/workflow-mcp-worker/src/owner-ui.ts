@@ -102,13 +102,13 @@ function clearOperation(action){const data=current(),ops=data.session_ops||{};de
 function reconcileRunIntent(state,recovered){const data=current(),intent=data.run_intent;if(!intent)return recovered;const run=recovered||state.recent_runs?.find(x=>x.run_id===intent.run_id);if(run?.run_id){intent.run_id=run.run_id;intent.published_version_id=run.published_version_id;intent.start_state=run.start_state;intent.recorded_outcome=run.recorded_outcome;intent.error_code=run.error_code;intent.state='accepted';if(state.session?.run_id!==run.run_id&&['succeeded','failed','indeterminate','cancelled'].includes(run.recorded_outcome))delete data.run_intent;sessionStorage.setItem('workflow-owner-session',JSON.stringify(data));}return run||null;}
 async function refresh(){if(busy||document.hidden)return;setBusy(true);if(!observedState)showState('Checking Session…');try{
  const savedIntent=current().run_intent;const response=await api('/state',savedIntent?.key?{idempotency_key:savedIntent.key}:{});if(!response.ok)throw new Error('state_unavailable');const state=await response.json();
- const previous=current().target_key||'',priorLink=document.getElementById('browser-link');observedState=state;const activeTarget=target(),activeKey=targetKey(activeTarget);bindSession(activeTarget);const recoveredRun=reconcileRunIntent(state,state.run_recovery);
+ const previous=current().target_key||'',priorLink=document.getElementById('browser-link');observedState=state;const activeTarget=target(),activeKey=targetKey(activeTarget);bindSession(activeTarget);const trackedStart=current().run_intent;const recoveredRun=reconcileRunIntent(state,state.run_recovery);
  const session=state.session,allowed=Boolean(activeTarget&&session?.recorded_state==='ready'&&state.device?.status==='online'&&state.device?.capability_hints?.shell==='reported_enabled');
  if(!activeTarget||previous!==activeKey||!allowed){priorLink.hidden=true;priorLink.removeAttribute('href');chromeState='unchecked';}
  const pendingOps=current().session_ops||{};document.getElementById('operation-reconcile').hidden=!activeTarget||Object.keys(pendingOps).length===0;
  details.hidden=false;
 
- if(recoveredRun&&current().run_intent?.run_id===recoveredRun.run_id&&(!feedback.textContent||feedback.textContent.startsWith('Start')||feedback.textContent.startsWith('Run outcome')))show('Start: '+recoveredRun.start_state+' / '+recoveredRun.recorded_outcome);
+ if(recoveredRun&&trackedStart&&(!state.session||state.session.run_id===recoveredRun.run_id)&&(!feedback.textContent||feedback.textContent.startsWith('Start')||feedback.textContent.startsWith('Run outcome')))show(!state.session&&recoveredRun.recorded_outcome==='failed'?'Ubuntu failed to start.':'Start: '+recoveredRun.start_state+' / '+recoveredRun.recorded_outcome);
  document.getElementById('ssh').hidden=!session?.private_hostname;
  element('ssh-command',session?.private_hostname?'ssh runner@'+session.private_hostname:'');
  canStart=!session&&state.workflow?.state==='active';document.getElementById('start-wrap').hidden=!canStart;
