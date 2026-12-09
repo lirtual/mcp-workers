@@ -158,9 +158,9 @@ test('#1046 current Task physical observations reuse the same bounded proof with
  const inspect:typeof observeGitHubTaskTerminalFact=(p,a,tok)=>observeGitHubTaskTerminalFact(p,a,tok,
   (reviewed,run,attempt,token,expectedRef)=>inspectGitHubActionRun(reviewed,run,attempt,token,expectedRef,async request=>{
    seen.push(run);
-   assert.equal(new URL(request.url).pathname,'/repos/'+action.repository+'/actions/runs/'+run);
+   assert.equal(new URL(request.url).pathname,'/repositories/'+action.repositoryId+'/actions/runs/'+run);
    return Response.json({id:run,workflow_id:action.workflowId,run_attempt:attempt,
-    repository:{id:action.repositoryId,full_name:action.repository},path:action.workflowPath,
+    repository:{id:action.repositoryId,full_name:'autoactions/actions'},path:action.workflowPath,
     head_branch:'main',head_sha:run===44?'d'.repeat(40):resolved,event:'workflow_dispatch',
     status:'completed',conclusion:run===43?'failure':'success'});
   }),now);
