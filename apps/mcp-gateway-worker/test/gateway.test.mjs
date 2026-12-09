@@ -39,7 +39,7 @@ test("unauthenticated MCP GET exposes a resource-specific 401 challenge for Cler
   const metadata = await gatewayFetch(new Request(origin + "/.well-known/oauth-protected-resource/mcp/sentry"), env);
   assert.equal(metadata.status, 200);
   const body = await metadata.json();
-  assert.deepEqual(body.scopes_supported, ["openid", "offline_access"]);
+  assert.deepEqual(body.scopes_supported, ["openid"]);
   assert.equal(JSON.stringify(body).includes("public_metadata"), false);
   assert.equal(JSON.stringify(body).includes("private_metadata"), false);
 });
