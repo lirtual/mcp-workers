@@ -256,6 +256,8 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           WORKFLOW_GITHUB_ACTION_REPOSITORY: ${{ vars.WORKFLOW_GITHUB_ACTION_REPOSITORY }}
           WORKFLOW_GITHUB_DISPATCH_TOKEN: ${{ secrets.WORKFLOW_GITHUB_DISPATCH_TOKEN }}
+          WORKFLOW_MCP_PORTAL_CLIENT_ID: ${{ vars.WORKFLOW_MCP_PORTAL_CLIENT_ID }}
+          CLERK_OWNER_USER_ID: ${{ vars.CLERK_OWNER_USER_ID }}
         run: node scripts/manual-worker-release.mjs identity-recheck "$SELECTED_WORKER"
 
       - name: Recheck unified Actions Worker before Workflow publication (read-only)
