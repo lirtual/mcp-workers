@@ -7,7 +7,7 @@ import {VidleafClient} from '../src/vidleaf.ts';
 const source = 'https://www.youtube.com/watch?v=UF8uR6Z6KLc';
 const token = 'test-portal-token';
 const originalFetch = globalThis.fetch;
-function fixture(options: {http?:number;httpPath?:string;httpDetail?:string;httpCode?:string;state?:string;noTracks?:boolean;empty?:boolean;changed?:boolean;origin?:string;requested?:string;badNext?:boolean;network?:boolean;metadataMissing?:boolean;lang?:string;staysProcessing?:boolean} = {}) {
+function fixture(options: {http?:number;httpPath?:string;httpDetail?:string;httpCode?:string;missingJobId?:boolean;state?:string;noTracks?:boolean;empty?:boolean;changed?:boolean;origin?:string;requested?:string;badNext?:boolean;network?:boolean;metadataMissing?:boolean;lang?:string;staysProcessing?:boolean} = {}) {
   const requests: string[] = [];
   const send: typeof fetch = async (input, init) => {
     const u = new URL(String(input));
@@ -30,7 +30,7 @@ function fixture(options: {http?:number;httpPath?:string;httpDetail?:string;http
     assert.equal(h.get('cookie'),'vsub_session=anonymous');
     if (u.pathname === '/api/jobs') {
       assert.deepEqual(JSON.parse(String(init?.body)),{url:source,langs:[options.requested??'en'],use_cache:true});
-      return Response.json({status:options.state ?? 'done',job_id:'job',video_key:'video'});
+      return Response.json({status:options.state ?? 'done',...(options.missingJobId?{}:{job_id:'job'}),video_key:'video'});
     }
     if (u.pathname === '/api/jobs/job') return Response.json({status:options.staysProcessing?'running':'done',video_key:'video'});
     if (u.pathname === '/api/videos/video') return Response.json({meta:options.metadataMissing ? {} : {title:'title',duration:300,url:source},tracks:options.noTracks ? [] : [{lang:options.lang??'en',source:options.origin??'official',count:205}]});
@@ -88,6 +88,15 @@ test('manual confirmation occurs only on explicit empty tracks; no ASR request',
   const f=fixture({noTracks:true});const r=await getTranscript({source,language:'en'},f.api);
   assert.equal(r.status,'action_required');assert.match(r.action_url!,/^https:\/\/vidleaf.app\/open\?/);
   assert.deepEqual(f.requests,['/api/auth/me','/api/jobs','/api/videos/video']);
+});
+test('invalid job response identifies the POST jobs stage',async()=>{
+  const f=fixture({state:'pending',missingJobId:true});
+  await assert.rejects(getTranscript({source,language:'en'},f.api),(error:any)=>{
+    assert.equal(error.method,'POST');
+    assert.equal(error.endpoint,'/api/jobs');
+    assert.match(error.message,/Invalid upstream job identifier/);
+    return true;
+  });
 });
 test('explicit Vidleaf no-caption metadata 404 requires manual action without starting transcription',async()=>{
   const f=fixture({http:404,httpPath:'/api/videos/video',httpDetail:'该视频还没有可用字幕，请先提交任务'});

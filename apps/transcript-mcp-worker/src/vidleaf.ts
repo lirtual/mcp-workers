@@ -25,7 +25,7 @@ function safeMessage(value: unknown): string | undefined {
   return message || undefined;
 }
 function safeCode(value: unknown): string | undefined {
-  return typeof value === 'string' && /^[A-Za-z0-9_.-]{1,80}$/.test(value) ? value : undefined;
+  return typeof value === 'string' && /^[A-Za-z0-9_.-]{1,80}$/.test(value) && !/^[A-Za-z0-9_-]{32,}$/.test(value) ? value : undefined;
 }
 function errorDetails(body: string): { code?: string; message?: string } {
   try {
@@ -54,7 +54,7 @@ export class VidleafError extends Error {
     readonly upstreamMessage?: string,
   ) {
     const status = statusCode === undefined
-      ? 'failed before an HTTP response'
+      ? 'failed'
       : 'returned HTTP ' + statusCode;
     const detail = [code ? 'code ' + code : undefined, upstreamMessage].filter(Boolean).join(': ');
     super('Upstream ' + method + ' ' + endpoint + ' ' + status + (detail ? ' (' + detail + ')' : '') + '.');
@@ -112,7 +112,7 @@ export class VidleafClient {
     const id = string(job.job_id);
     const until = Date.now() + 6000;
     while (['pending','queued','running','processing'].includes(String(job.status)) && Date.now() < until) {
-      if (!id) throw new VidleafError(undefined, 'GET', '/api/jobs/{job_id}', undefined, 'Invalid upstream job identifier');
+      if (!id) throw new VidleafError(undefined, 'POST', '/api/jobs', undefined, 'Invalid upstream job identifier');
       await new Promise(resolve => setTimeout(resolve, 700));
       job = await this.request('/api/jobs/' + encodeURIComponent(id));
     }
