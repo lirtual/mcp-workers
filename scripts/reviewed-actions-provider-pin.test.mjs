@@ -72,13 +72,25 @@ test("reviewed version stays temporary; legacy Consumer pin is not execution aut
     await assert.rejects(()=>stagePin({pin:old,variablesFile,pinFile,runnerTemp:temp}),/EEXIST/);
     assert.equal(await readFile(pinFile,"utf8"),version+"\n");
     const service={name:'ACTIONS',type:'service',service:'cloudflare-actions',
-      entrypoint:'ActionsEntrypoint'};
+      entrypoint:'ActionsEntrypoint',environment:'production'};
+    const owner={name:'REMOTE_CONTROL_OWNER',type:'service',
+      service:'remote-control-mcp-worker',entrypoint:'WorkflowOwnerControl',
+      environment:'production'};
     assert.throws(()=>verifyConsumerBinding({bindings:[
       {name:'ACTIONS_DEPLOYMENT_ID',type:'plain_text',text:old}
     ]}),/blocked/);
-    assert.equal(verifyConsumerBinding({bindings:[service]}),true);
+    assert.equal(verifyConsumerBinding({bindings:[service,owner]}),true);
+    assert.equal(verifyConsumerBinding({bindings:[
+      {...service,environment:undefined},{...owner,environment:undefined}]}),true);
+    for(const bad of [[service],[owner],[service,{...owner,service:'unexpected'}],
+      [service,{...owner,entrypoint:'WrongEntrypoint'}],
+      [{...service,environment:'staging'},owner],
+      [service,{...owner,environment:'staging'}],
+      [service,owner,{name:'UNREVIEWED',type:'service'}],
+      [service,owner,owner]])
+      assert.throws(()=>verifyConsumerBinding({bindings:bad}),/blocked/);
     for(const pin of [version,old,'latest'])
-      assert.throws(()=>verifyConsumerBinding({bindings:[service,
+      assert.throws(()=>verifyConsumerBinding({bindings:[service,owner,
         {name:'ACTIONS_DEPLOYMENT_ID',type:'plain_text',text:pin}]}),/blocked/);
   }finally{await rm(temp,{recursive:true,force:true});}
 });
@@ -99,7 +111,9 @@ test("gate-only recovery requires the exact live Secret-free Provider and 100% C
   const consumerVersion=old;
   const consumerLive={deployments:[{versions:[{version_id:consumerVersion,percentage:100}]}]};
   const consumerSettings={bindings:[
-    {name:"ACTIONS",type:"service",service:"cloudflare-actions",entrypoint:"ActionsEntrypoint"}
+    {name:"ACTIONS",type:"service",service:"cloudflare-actions",entrypoint:"ActionsEntrypoint"},
+    {name:"REMOTE_CONTROL_OWNER",type:"service",service:"remote-control-mcp-worker",
+      entrypoint:"WorkflowOwnerControl"}
   ]};
   assert.equal(verifySafeRecoveryProvider(metadata,cleanSecrets,version),true);
   assert.equal(verifyRecoveryConsumerVersion(consumerLive,consumerVersion),true);

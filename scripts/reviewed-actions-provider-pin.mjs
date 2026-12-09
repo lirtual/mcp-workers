@@ -29,11 +29,18 @@ export function verifyProviderRelease(deployments,settings,secrets){
 }
 export function verifyConsumerBinding(settings){
   const b=settings?.bindings;
-  if(!Array.isArray(b)||b.filter(x=>x.type==='service').length!==1||
-     b.filter(x=>x.name==='ACTIONS'&&x.type==='service'&&
-       x.service===PROVIDER&&x.entrypoint==='ActionsEntrypoint').length!==1||
-     b.some(x=>x.name===PIN_NAME))
-    fail('trusted unified Workflow ACTIONS Service Binding missing, changed or retired pin present');
+  const expected=new Map([
+    ['ACTIONS',{service:PROVIDER,entrypoint:'ActionsEntrypoint'}],
+    ['REMOTE_CONTROL_OWNER',{service:'remote-control-mcp-worker',entrypoint:'WorkflowOwnerControl'}],
+  ]);
+  const services=Array.isArray(b)?b.filter(x=>x.type==='service'):[];
+  if(!Array.isArray(b)||services.length!==expected.size||
+     services.some(x=>{
+       const reviewed=expected.get(x.name);
+       return !reviewed||x.service!==reviewed.service||x.entrypoint!==reviewed.entrypoint||
+         (x.environment!==undefined&&x.environment!=='production');
+     })||b.some(x=>x.name===PIN_NAME))
+    fail('trusted unified Workflow Service Bindings missing, changed or retired pin present');
   return true;
 }
 export async function inspectProvider(account,token,fetchImpl=fetch){

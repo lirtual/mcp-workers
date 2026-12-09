@@ -1,18 +1,26 @@
 // Read-only verification of the current unified Actions binding and gate.
 import {pathToFileURL} from 'node:url';
 import {resolve} from 'node:path';
+import {verifyConsumerBinding} from './reviewed-actions-provider-pin.mjs';
 const fail=(reason)=>{throw Error('Workflow Actions cutover blocked: '+reason);};
 export function verifyUnifiedActionsBindings(bindings){
- if(!Array.isArray(bindings))fail('runtime bindings unavailable');
- const services=bindings.filter(b=>b?.type==='service');
- if(services.length!==1||services[0].name!=='ACTIONS'||
-    services[0].service!=='cloudflare-actions'||services[0].entrypoint!=='ActionsEntrypoint'||
-    bindings.filter(b=>b?.name==='ACTIONS').length!==1)
-   fail('reviewed unified Service Binding topology drift');
+ // Reuse the existing authoritative two-Service Consumer review (ACTIONS and
+ // REMOTE_CONTROL_OWNER); don't maintain another stale topology predicate.
+ verifyConsumerBinding({bindings});
  return true;
 }
 export function verifyActionsCutoverReadback(currentBindings,rawD1){
- verifyUnifiedActionsBindings(currentBindings);
+ // The read-only *pre-release* gate must also admit the verified prior
+ // single-ACTIONS Consumer. Post-deploy pin/readback still requires two.
+ const services=Array.isArray(currentBindings)?
+   currentBindings.filter(b=>b?.type==='service'):[];
+ const prior=services.length===1&&
+   services[0].name==='ACTIONS'&&services[0].service==='cloudflare-actions'&&
+   services[0].entrypoint==='ActionsEntrypoint'&&
+   (services[0].environment===undefined||services[0].environment==='production')&&
+   !currentBindings.some(b=>['ACTIONS_DEPLOYMENT_ID','WEIXIN_ACTION_DEPLOYMENT_ID',
+     'BARK_ACTION_DEPLOYMENT_ID'].includes(b?.name));
+ if(!prior)verifyUnifiedActionsBindings(currentBindings);
  if(!Array.isArray(rawD1)||rawD1.length!==1||rawD1[0]?.success!==true||
     rawD1[0]?.results?.length!==1)fail('D1 fence read unavailable');
  const gate=rawD1[0].results[0];
