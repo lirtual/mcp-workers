@@ -154,16 +154,31 @@ jobs:
         if: needs.scope.outputs.apps != '' || needs.scope.outputs.remote_control_changed == 'true'
         run: pnpm install --frozen-lockfile --ignore-scripts
 
-      - name: Checkout current Actions Provider source
+      - name: Select coordinated Actions Provider candidate
+        if: contains(needs.scope.outputs.apps, 'workflow-mcp-worker')
+        id: actions-provider-source
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          set -euo pipefail
+          ref=main
+          if [[ "$EVENT_NAME" == pull_request && "$HEAD_REPOSITORY" == lirtual/mcp-workers && "$HEAD_REF" == coord/* ]] &&
+             git ls-remote --exit-code https://github.com/lirtual/actions.git "refs/heads/$HEAD_REF" >/dev/null 2>&1; then
+            ref="$HEAD_REF"
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "Actions Provider source ref: $ref"
+      - name: Checkout current or coordinated Actions Provider source
         if: contains(needs.scope.outputs.apps, 'workflow-mcp-worker')
         uses: actions/checkout@v4
         with:
-          repository: lirtual/github-actions
-          ref: main
+          repository: lirtual/actions
+          ref: ${{ steps.actions-provider-source.outputs.ref }}
           path: actions-provider
           fetch-depth: 1
           persist-credentials: false
-
       - name: Exclude Provider checkout from Consumer source status
         if: contains(needs.scope.outputs.apps, 'workflow-mcp-worker')
         run: printf '/actions-provider/\n' >> "$GITHUB_WORKSPACE/.git/info/exclude"

@@ -4,7 +4,7 @@ import {WorkflowService} from '../src/store.ts';
 import {canonical} from '../src/cloudflare-action-contract.ts';
 const deployment='11111111-1111-4111-8111-111111111111';
 const manifest={executor:'cloudflare',provider:'json',action:'json.report',version:1,
- source_repository:'lirtual/cloudflare-actions',service:'cloudflare-actions',entrypoint:'ActionsEntrypoint',
+ source_repository:'lirtual/actions',service:'cloudflare-actions',entrypoint:'ActionsEntrypoint',
  side_effect:'none',input_schema:{type:'object',additionalProperties:false,
   required:['message'],properties:{message:{type:'string',maxLength:100}}},
  output_schema:{type:'object',additionalProperties:false,

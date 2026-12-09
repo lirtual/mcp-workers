@@ -588,7 +588,7 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
     // -> Result with a NEW Cloudflare JSON Action, no Consumer-specific branch.
     const jsonManifest={
       executor:'cloudflare',provider:'json',action:'json.report',version:1,
-      source_repository:'lirtual/cloudflare-actions',service:'cloudflare-actions',
+      source_repository:'lirtual/actions',service:'cloudflare-actions',
       entrypoint:'ActionsEntrypoint',side_effect:'none',
       input_schema:{type:'object',additionalProperties:false,
         required:['message'],properties:{message:{type:'string',maxLength:100}}},

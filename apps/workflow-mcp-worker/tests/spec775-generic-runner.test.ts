@@ -9,7 +9,7 @@ import type {Plan,Step} from '../src/plan.ts';
 const runId='11111111-1111-4111-8111-111111111111';
 const deployment='22222222-2222-4222-8222-222222222222';
 const manifest={executor:'cloudflare',provider:'json',action:'json.report',version:1,
- source_repository:'lirtual/cloudflare-actions',service:'cloudflare-actions',entrypoint:'ActionsEntrypoint',
+ source_repository:'lirtual/actions',service:'cloudflare-actions',entrypoint:'ActionsEntrypoint',
  side_effect:'none',input_schema:{type:'object',additionalProperties:false,
  required:['message'],properties:{message:{type:'string',maxLength:100}}},
  output_schema:{type:'object',additionalProperties:false,

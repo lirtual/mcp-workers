@@ -17,7 +17,7 @@ The compiler and immutable Published Plan determine valid steps, inputs, grants 
 
 For current accepted values and input schemas, use the live Workflow MCP tools, compiler and Action manifests rather than copying example payloads from README.
 
-The current Cloudflare Action Provider source is maintained at [Actions](https://github.com/lirtual/github-actions/tree/main/apps/actions-worker). Workflow MCP remains the sole authority for the public Action Contract and execution authorization; the deployed Worker and manifest source identity remain `cloudflare-actions` and `lirtual/cloudflare-actions`. When Workflow MCP changes, CI checks its actual discovery parser against the Actions Provider code from current `main` using only `listActions` and `getContract` with a synthetic version identity. This source check causes no external Action effect and does not establish production deployment state.
+The current Cloudflare Action Provider source is maintained at [Actions](https://github.com/lirtual/actions/tree/main/apps/actions-worker). Workflow MCP remains the sole authority for the public Action Contract and execution authorization; the deployed Worker service remains `cloudflare-actions`; its source identity changes only through the coordinated Provider/Consumer release. When Workflow MCP changes, CI checks its actual discovery parser against the Actions Provider code from current `main` using only `listActions` and `getContract` with a synthetic version identity. This source check causes no external Action effect and does not establish production deployment state.
 
 Spec #1119: fixed Ubuntu alone owns the persistent browser Profile. Headless
 host Chrome runs on demand; manual access temporarily hands the Profile to a

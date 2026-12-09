@@ -10,7 +10,7 @@ const appRoot=resolve(fileURLToPath(new URL('..',import.meta.url)));
 const repoRoot=resolve(appRoot,'../..');
 const providerRoot=resolve(process.env.ACTIONS_PROVIDER_ROOT||process.argv[2]||'');
 assert.ok(process.env.ACTIONS_PROVIDER_ROOT||process.argv[2],
- 'Set ACTIONS_PROVIDER_ROOT to a checked-out lirtual/github-actions repository');
+ 'Set ACTIONS_PROVIDER_ROOT to a checked-out lirtual/actions repository');
 const gitRevision=path=>execFileSync('git',['-C',path,'rev-parse','HEAD'],{encoding:'utf8'}).trim();
 const gitStatus=path=>execFileSync('git',['-C',path,'status','--porcelain'],{encoding:'utf8'}).trim();
 const consumerSha=gitRevision(repoRoot)+(gitStatus(repoRoot)?'+working-tree':'');
@@ -89,7 +89,7 @@ for(const action of discovered.actions){
  const contract=await cloudflareDispatcher.getContract(action.action_id);
  assert.equal(action.contract_digest,contract.contract_digest,action.action_id+' digest');
  assert.equal(action.deployment_id,contract.deployment_id,action.action_id+' deployment identity');
- assert.equal(action.manifest.source_repository,'lirtual/cloudflare-actions');
+ assert.equal(action.manifest.source_repository,'lirtual/actions');
  assert.equal(action.manifest.service,'cloudflare-actions');
  assert.ok(action.input_schema&&typeof action.input_schema==='object',action.action_id+' input schema');
  if(action.output_schema_status==='declared')
@@ -117,7 +117,7 @@ for(const action of discovered.actions){
 // or per-Action example payloads.
 const probeManifest={
  executor:'cloudflare',provider:'probe',action:'probe.accept_url',version:1,
- source_repository:'lirtual/cloudflare-actions',service:'cloudflare-actions',
+ source_repository:'lirtual/actions',service:'cloudflare-actions',
  entrypoint:'ActionsEntrypoint',side_effect:'none',
  input_schema:{type:'object',additionalProperties:false,required:['url'],
   properties:{url:{type:'string'}}},
