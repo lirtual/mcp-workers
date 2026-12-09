@@ -25,7 +25,10 @@ const MAX_REQUEST_BYTES = 1_048_576;
 const MAX_DISCOVERY_BYTES = 2_097_152;
 const JSON_MCP = "application/json";
 const SSE_MCP = "text/event-stream";
-const INITIAL_OAUTH_SCOPES = "openid offline_access";
+// Protected-resource metadata advertises resource scopes only. Refresh-token
+// intent remains in the authorization challenge below.
+const RESOURCE_SCOPES = ["openid"];
+const AUTHORIZATION_CHALLENGE_SCOPES = "openid offline_access";
 const MODERN_MCP_VERSION = "2026-07-28";
 
 function error(status: number, code: string, challenge?: string): Response {
@@ -253,13 +256,13 @@ export async function gatewayFetch(
       resource: env.GATEWAY_ORIGIN + "/mcp/" + id,
       authorization_servers: [env.CLERK_ISSUER],
       bearer_methods_supported: ["header"],
-      scopes_supported: INITIAL_OAUTH_SCOPES.split(" "),
+      scopes_supported: RESOURCE_SCOPES,
     }, { headers: { "cache-control": "no-store" } });
   }
   const serverId = parseGatewayResource(request.url, env.GATEWAY_ORIGIN);
   if (!serverId) return error(404, "not_found");
   const metadataUrl = env.GATEWAY_ORIGIN + "/.well-known/oauth-protected-resource/mcp/" + serverId;
-  const challenge = 'Bearer resource_metadata="' + metadataUrl + '", scope="' + INITIAL_OAUTH_SCOPES + '"';
+  const challenge = 'Bearer resource_metadata="' + metadataUrl + '", scope="' + AUTHORIZATION_CHALLENGE_SCOPES + '"';
   if (request.headers.has("origin")) return error(403, "invalid_origin");
   const bearer = request.headers.get("authorization");
   if (!bearer || !/^Bearer [^\s]+$/.test(bearer)) return error(401, "unauthorized", challenge);
