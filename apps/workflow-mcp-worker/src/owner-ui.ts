@@ -79,15 +79,17 @@ function pendingIntent(action){const data=current(),ops=data.session_ops||{},pri
 function updateIntent(action,intent){const data=current(),ops=data.session_ops||{};ops[action]=intent;data.session_ops=ops;sessionStorage.setItem('workflow-owner-session',JSON.stringify(data));}
 function finishIntent(action){const data=current(),ops=data.session_ops||{};delete ops[action];data.session_ops=ops;sessionStorage.setItem('workflow-owner-session',JSON.stringify(data));}
 function clearOperation(action){const data=current(),ops=data.session_ops||{};delete ops[action];data.session_ops=ops;sessionStorage.setItem('workflow-owner-session',JSON.stringify(data));document.getElementById('operation-reconcile').hidden=Object.keys(ops).length===0;}
-function reconcileRunIntent(state){const data=current(),intent=data.run_intent;if(!intent)return;const run=state.recent_runs?.find(x=>x.run_id===intent.run_id);if(intent.run_id&&!state.session&&run&&['succeeded','failed','indeterminate','cancelled'].includes(run.recorded_outcome)){delete data.run_intent;sessionStorage.setItem('workflow-owner-session',JSON.stringify(data));}}
+function reconcileRunIntent(state,recovered){const data=current(),intent=data.run_intent;if(!intent)return recovered;const run=recovered||state.recent_runs?.find(x=>x.run_id===intent.run_id);if(run?.run_id){intent.run_id=run.run_id;intent.published_version_id=run.published_version_id;intent.start_state=run.start_state;intent.recorded_outcome=run.recorded_outcome;intent.error_code=run.error_code;intent.state='accepted';if(!state.session&&['succeeded','failed','indeterminate','cancelled'].includes(run.recorded_outcome))delete data.run_intent;sessionStorage.setItem('workflow-owner-session',JSON.stringify(data));}return run||null;}
 async function refresh(){if(busy||document.hidden)return;setBusy(true);show('Reading current Workflow and Session state…');try{
- const response=await api('/state');if(!response.ok)throw new Error('state_unavailable');const state=await response.json();
- const previous=current().target_key||'',priorLink=document.getElementById('browser-link');observedState=state;const activeTarget=target(),activeKey=targetKey(activeTarget);bindSession(activeTarget);reconcileRunIntent(state);
+ const savedIntent=current().run_intent;const response=await api('/state',savedIntent?.key?{idempotency_key:savedIntent.key}:{});if(!response.ok)throw new Error('state_unavailable');const state=await response.json();
+ const previous=current().target_key||'',priorLink=document.getElementById('browser-link');observedState=state;const activeTarget=target(),activeKey=targetKey(activeTarget);bindSession(activeTarget);const recoveredRun=reconcileRunIntent(state,state.run_recovery);
  const session=state.session,allowed=Boolean(session?.recorded_state==='ready'&&state.device?.status==='online'&&state.device?.capability_hints?.shell==='reported_enabled');
  if(!activeTarget||previous!==activeKey||!allowed){priorLink.hidden=true;priorLink.removeAttribute('href');}
  const pendingOps=current().session_ops||{};document.getElementById('operation-reconcile').hidden=!activeTarget||Object.keys(pendingOps).length===0;
  details.hidden=false;element('plan',state.workflow?.name||'Fixed Ubuntu plan unavailable');element('workflow-state',state.workflow?.state||'unknown');
- const latest=state.recent_runs?.[0];element('run',session?.run_id||latest?.run_id||'No Run recorded');element('run-result',latest?(latest.start_state+' / '+latest.recorded_outcome):'No recent Run');element('physical',session?.recorded_state||'not held');
+ const latest=recoveredRun||state.recent_runs?.[0];element('run',session?.run_id||latest?.run_id||'No Run recorded');element('run-result',latest?(latest.start_state+' / '+latest.recorded_outcome):'No recent Run');element('physical',session?.recorded_state||'not held');
+ if(recoveredRun)element('operation',JSON.stringify({run_id:recoveredRun.run_id,published_version_id:recoveredRun.published_version_id,
+   start_state:recoveredRun.start_state,status:recoveredRun.recorded_outcome,error_code:recoveredRun.error_code,result:recoveredRun.result}));
  element('device',state.device?.status||'not connected');element('hostname',session?.private_hostname||'');
  document.getElementById('ssh').hidden=!session?.private_hostname;
  element('ssh-command',session?.private_hostname?'ssh '+session.private_hostname:'');
@@ -183,15 +185,18 @@ export async function handleOwnerUi(request: Request, env: Env): Promise<Respons
   const service = new WorkflowService(env);
   try {
     if (url.pathname === base + '/state') {
-      if (Object.keys(input).length) return json(400, 'bad_request');
+      if (Object.keys(input).some(key=>key!=='idempotency_key') ||
+          (Object.hasOwn(input,'idempotency_key')&&!isOwnerUiId(input.idempotency_key))) return json(400, 'bad_request');
       const snapshot = await service.ownerUbuntuSnapshot();
+      const runRecovery=typeof input.idempotency_key==='string'
+        ?await service.ownerRunByAdmissionKey(snapshot.workflow.workflow_id,input.idempotency_key):null;
       let devices: unknown = null;
       try { devices = await env.REMOTE_CONTROL_OWNER?.listDevices() ?? null; } catch { /* Keep Workflow state and report RCA unknown. */ }
       const candidates = Array.isArray(devices) ? devices.filter((device: any) => device?.grant_type === 'session' &&
         device.session_attempt_id === snapshot.session?.attempt_id && device.session_run_id === snapshot.session?.github_run_id &&
         device.session_run_attempt === snapshot.session?.github_run_attempt) : [];
       const device = candidates.length === 1 ? candidates[0] : null;
-      return Response.json({ ...snapshot, device: device ? {
+      return Response.json({ ...snapshot, ...(typeof input.idempotency_key==='string'?{run_recovery:runRecovery}:{}), device: device ? {
         device_id: device.device_id, status: device.status, capability_hints: device.capability_hints,
         session_attempt_id: device.session_attempt_id,
       } : null,
