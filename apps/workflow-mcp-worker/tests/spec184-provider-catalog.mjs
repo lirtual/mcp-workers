@@ -3,6 +3,7 @@ import {execFileSync} from 'node:child_process';
 import {appendFileSync,readFileSync,readdirSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
+import {parseDocument} from 'yaml';
 import {parseGitHubAction} from '../src/github-action-contract.ts';
 
 const appRoot=resolve(fileURLToPath(new URL('..',import.meta.url)));
@@ -154,7 +155,13 @@ assert.equal(updatedProviderAction.contract_digest,genericProviderAction.contrac
 const publicGitHubActionIds=files=>{
  const ids=[];
  for(const [path,source] of files){
-  if(!/^\s*WORKFLOW_ACTION_PUBLIC:\s*['"]?true['"]?\s*(?:#.*)?$/m.test(source))continue;
+  const doc=parseDocument(source,{uniqueKeys:true,strict:true,version:'1.2'});
+  if(doc.errors.length)throw Error(path+': '+doc.errors[0].message);
+  // Recognize root-level intent by YAML semantics, not formatting or script text.
+  // A boolean true is an attempted public declaration but is invalid under the
+  // native contract; let the authoritative parser reject it.
+  const marker=doc.getIn(['env','WORKFLOW_ACTION_PUBLIC']);
+  if(marker!=='true'&&marker!==true)continue;
   let contract;
   try{contract=parseGitHubAction(source);}
   catch(error){throw Error(path+': '+String(error?.message??error));}
@@ -168,6 +175,30 @@ const publicGitHubActionIds=files=>{
 const probePath='.github/workflows/contract-probe.yml';
 assert.equal(workflowFiles.has(probePath),false,'Synthetic fixture path must be unused');
 const probeYaml='name: Contract Probe\non:\n  workflow_dispatch:\n    inputs:\n      attempt_id: {type: string, required: true}\n      dispatch_id: {type: string, required: true}\n      capability_id: {type: string, required: true}\n      url: {type: string, required: true}\nenv:\n  WORKFLOW_ACTION_TYPE: task\n  WORKFLOW_ACTION_PUBLIC: "true"\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo "read-only fixture"\n';
+// The expectation must use the same YAML semantics as discovery. Check both
+// valid formatting variations and malformed public declarations in those forms.
+const quotedProbe=probeYaml.replace('WORKFLOW_ACTION_PUBLIC: "true"','"WORKFLOW_ACTION_PUBLIC": "true"');
+const flowProbe=probeYaml.replace('env:\n  WORKFLOW_ACTION_TYPE: task\n  WORKFLOW_ACTION_PUBLIC: "true"\n',
+ 'env: {WORKFLOW_ACTION_TYPE: task, WORKFLOW_ACTION_PUBLIC: "true"}\n');
+for(const source of [quotedProbe,flowProbe]){
+ assert.notEqual(source,probeYaml,'Formatting counterexample must mutate the fixture');
+ const files=new Map([[probePath,source]]);
+ assert.deepEqual(publicGitHubActionIds(files),['github.contract-probe']);
+ assert.deepEqual((await listAvailableGitHubActions(githubEnv,githubApi(files))).actions
+  .map(action=>action.action_id),['github.contract-probe']);
+ const invalid=source.replace('capability_id: {type: string, required: true}','');
+ assert.notEqual(invalid,source);
+ const invalidFiles=new Map([[probePath,invalid]]);
+ assert.throws(()=>publicGitHubActionIds(invalidFiles),/github_action_missing_identity_inputs/);
+ assert.deepEqual((await listAvailableGitHubActions(githubEnv,githubApi(invalidFiles))).actions,[]);
+}
+const scriptText='name: Non-public workflow\non: workflow_dispatch\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          WORKFLOW_ACTION_PUBLIC: "true"\n';
+const scriptFiles=new Map([[probePath,scriptText]]);
+assert.deepEqual(publicGitHubActionIds(scriptFiles),[]);
+assert.deepEqual((await listAvailableGitHubActions(githubEnv,githubApi(scriptFiles))).actions,[]);
+const booleanMarker=probeYaml.replace('WORKFLOW_ACTION_PUBLIC: "true"','WORKFLOW_ACTION_PUBLIC: true');
+assert.throws(()=>publicGitHubActionIds(new Map([[probePath,booleanMarker]])),
+ /github_action_invalid_public_declaration/);
 const filesWithProbe=new Map(workflowFiles);
 filesWithProbe.set(probePath,probeYaml);
 const addedActions=await listAvailableGitHubActions(githubEnv,githubApi(filesWithProbe));
@@ -231,7 +262,7 @@ const result={provider_sha:providerSha,consumer_sha:consumerSha,
  cloudflare_actions:actualIds,github_workflows_scanned:workflowFiles.size,
  github_actions_validated:validatedGithubActions,synthetic_add_remove:'pass',
  generic_url_no_output_discovery:'pass',cloudflare_actions_compiled:cloudflareActionsCompiled,
- invalid_public_github_rejected:'pass',contract_drift_rejection:'pass',
+ invalid_public_github_rejected:'pass',semantic_public_declaration:'pass',contract_drift_rejection:'pass',
  compatible_provider_version_update:'pass'};
 console.log(JSON.stringify(result));
 if(process.env.GITHUB_STEP_SUMMARY){
@@ -243,5 +274,5 @@ if(process.env.GITHUB_STEP_SUMMARY){
   '- GitHub Actions compiled: '+(validatedGithubActions.join(', ')||'none')+'\n'+
   '- Cloudflare Actions discovered: '+(actualIds.join(', ')||'none')+'\n'+
   '- Cloudflare Actions compiled: '+cloudflareActionsCompiled.join(', ')+'\n'+
-  '- Generic URL/no-output discovery, add/remove, invalid-public rejection, contract drift rejection and compatible Provider update: passed\n');
+  '- Generic URL/no-output discovery, add/remove, invalid-public rejection, semantic public declaration, contract drift rejection and compatible Provider update: passed\n');
 }
