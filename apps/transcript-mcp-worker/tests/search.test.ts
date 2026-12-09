@@ -99,7 +99,7 @@ test('MCP tools/call preserves upstream diagnostics and maps only the explicit n
   });
   globalThis.fetch=forbidden.send;
   try {
-    const response=await rpc('tools/call',{name:'get_transcript',arguments:{source,language:'en'}});
+    const response=await rpc('tools/call',{name:'get_transcript',arguments:{source}});
     assert.equal(response.status,200);
     assert.equal(response.body.result.isError,true);
     const message=response.body.result.content[0].text;
@@ -119,7 +119,7 @@ test('MCP tools/call preserves upstream diagnostics and maps only the explicit n
   });
   globalThis.fetch=noCaptions.send;
   try {
-    const response=await rpc('tools/call',{name:'get_transcript',arguments:{source,language:'en'}});
+    const response=await rpc('tools/call',{name:'get_transcript',arguments:{source}});
     assert.equal(response.status,200);
     assert.notEqual(response.body.result.isError,true);
     const result=JSON.parse(response.body.result.content[0].text);
