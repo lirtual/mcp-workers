@@ -41,7 +41,7 @@ test('Owner UI routing does not capture the existing MCP endpoint', () => {
 
 function element():any{return {hidden:false,disabled:false,dataset:{} as Record<string,string>,textContent:'',href:'',value:'300',removeAttribute(name:string){if(name==='href')this.href='';},addEventListener(_name:string,_handler:(event?:any)=>unknown){}};}
 
-async function runPage(fetchImpl:(url:string,init:RequestInit)=>Promise<Response>,initialStorage:Record<string,string>={}){
+async function runPage(fetchImpl:(url:string,init:RequestInit)=>Promise<Response>,initialStorage:Record<string,string>={},signedIn=true){
   const response=await handleOwnerUi(new Request('https://workflow.lirtual.dpdns.org/'),emptyEnv);
   const html=await response.text();
   const script=[...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)].map(x=>x[1]).find(x=>x.includes('const config='));
@@ -57,18 +57,138 @@ async function runPage(fetchImpl:(url:string,init:RequestInit)=>Promise<Response
   const doc={hidden:false,getElementById:get,createElement:()=>({setAttribute(){}}),querySelectorAll:(selector:string)=>selector==='button[data-action]'?buttons:[],
     addEventListener(){},head:{appendChild(node:any){doc.clerkScript=node;}}} as any;
   const storage=new Map<string,string>(Object.entries(initialStorage));
+  const timers=new Map<number,{callback:()=>unknown,delay:number}>();let nextTimer=0;
+  for(const id of ['signin-panel','details','chrome','stop','start-wrap','browser-link','operation-reconcile'])get(id).hidden=true;
+  const tickChrome=async()=>{
+    const entry=[...timers].find(([,timer])=>timer.delay===5000);
+    assert.ok(entry,'pending Chrome follow-up timer');
+    timers.delete(entry[0]);await entry[1].callback();
+  };
   const context={document:doc,sessionStorage:{getItem:(key:string)=>storage.get(key)??null,setItem:(key:string,value:string)=>storage.set(key,value)},
-    crypto,URL,AbortSignal,fetch:fetchImpl,Clerk:{session:{getToken:async()=> 'fixture-token'},load:async()=>{},isSignedIn:true},
-    setTimeout:()=>1,clearTimeout:()=>{},console};
+    crypto,URL,AbortSignal,fetch:fetchImpl,Clerk:{session:{getToken:async()=> 'fixture-token'},load:async()=>{},isSignedIn:signedIn},
+    setTimeout:(callback:()=>unknown,delay:number)=>{const id=++nextTimer;timers.set(id,{callback,delay});return id;},clearTimeout:(id:number)=>{timers.delete(id);},console};
   vm.runInNewContext(script,context);
   await doc.clerkScript.onload();
-  return {doc,elements,events,storage};
+  return {doc,elements,events,storage,tickChrome,timers};
 }
 
 const attemptA='123e4567-e89b-42d3-a456-426614174002';
 const runState=()=>({workflow:{name:'Ubuntu',state:'active'},duration:{available:true,default:300},
   recent_runs:[],session:{attempt_id:attemptA,github_run_id:42,github_run_attempt:1,run_id:'run-active',recorded_state:'ready'},
   device:{device_id:'123e4567-e89b-42d3-a456-426614174001',status:'online',capability_hints:{shell:'reported_enabled'}},slots:[]});
+
+test('signed-out Owner shows an explicit login state without exposing controls',async()=>{
+  const {elements}=await runPage(async()=>{throw new Error('signed-out page must not fetch state');},{},false);
+  assert.match(elements.get('status')!.textContent,/Sign in to manage Ubuntu Session/);
+  assert.equal(elements.get('signin-panel')!.hidden,false);
+  assert.equal(elements.get('details')!.hidden,true);
+});
+
+test('Chrome Open automatically reconciles the same operation and checks until Ready',async()=>{
+  const actions:string[]=[];let openedId='';let reads=0;let statusCount=0;
+  const {events,elements,storage,tickChrome,timers}=await runPage(async(url,init)=>{
+    if(url.endsWith('/state'))return Response.json(runState());
+    const body=JSON.parse(String(init.body));actions.push(body.action);
+    if(body.action==='browser-open'){openedId=body.operation_id;return Response.json({operation_id:openedId,status:'running'});}
+    if(body.action==='operation-status'){
+      assert.equal(body.operation_id,openedId);
+      reads++;
+      return Response.json({operation_id:openedId,status:reads===1?'running':'completed',session_id:'123e4567-e89b-42d3-a456-426614174003'});
+    }
+    if(body.action==='browser-status'){statusCount++;return Response.json({operation_id:body.operation_id,status:'completed',session_id:'123e4567-e89b-42d3-a456-426614174003'});}
+    if(body.action==='read-output'){
+      return Response.json({status:'completed',eof:true,text:statusCount?'ready https://abc-123.trycloudflare.com':'starting'});
+    }
+    throw Error('unexpected command '+body.action);
+  });
+  await events.get('browser-open:click')?.();
+  assert.equal(elements.get('operation-reconcile')!.hidden,false);
+  assert.equal(elements.get('browser-open')!.disabled,true);
+  await tickChrome(); // Same original operation is still running.
+  assert.equal(elements.get('operation-reconcile')!.hidden,false);
+  await tickChrome(); // Recover original output: starting.
+  assert.equal(elements.get('feedback')!.textContent,'Chrome status: starting.');
+  await tickChrome(); // One status check, not a second Open.
+  assert.equal(elements.get('browser-link')!.href,'https://abc-123.trycloudflare.com/');
+  assert.equal(elements.get('feedback')!.textContent,'Chrome is ready.');
+  assert.equal(actions.filter(x=>x==='browser-open').length,1);
+  assert.equal(statusCount,1);
+  assert.equal(JSON.parse(storage.get('workflow-owner-session')||'{}').session_ops['browser-open'],undefined);
+  assert.equal([...timers.values()].filter(x=>x.delay===5000).length,0);
+});
+
+test('reloaded Owner resumes only the original pending Chrome operation',async()=>{
+  const device='123e4567-e89b-42d3-a456-426614174001';
+  const initialStorage={'workflow-owner-session':JSON.stringify({
+    target_key:[attemptA,42,1,device].join(':'),
+    session_ops:{'browser-open':{operation_id:'web-original',request_id:'original',state:'unknown'}}
+  })};
+  const actions:Record<string,unknown>[]=[];
+  const {elements,storage,tickChrome}=await runPage(async(url,init)=>{
+    if(url.endsWith('/state'))return Response.json(runState());
+    const body=JSON.parse(String(init.body));actions.push(body);
+    if(body.action==='operation-status')return Response.json({operation_id:body.operation_id,status:'completed',session_id:'123e4567-e89b-42d3-a456-426614174003'});
+    if(body.action==='read-output')return Response.json({status:'completed',eof:true,text:'ready https://abc-123.trycloudflare.com'});
+    throw new Error('must recover original operation, not dispatch '+body.action);
+  },initialStorage);
+  await tickChrome();
+  assert.deepEqual(actions.map(x=>x.action),['operation-status','read-output']);
+  assert.equal(actions[0].operation_id,'web-original');
+  assert.equal(elements.get('browser-link')!.href,'https://abc-123.trycloudflare.com/');
+  assert.equal(JSON.parse(storage.get('workflow-owner-session')||'{}').session_ops['browser-open'],undefined);
+});
+
+test('bounded Chrome follow-up retains an unknown operation without re-sending Open',async()=>{
+  let opens=0,checks=0;
+  const {events,elements,storage,tickChrome,timers}=await runPage(async(url,init)=>{
+    if(url.endsWith('/state'))return Response.json(runState());
+    const body=JSON.parse(String(init.body));
+    if(body.action==='browser-open'){opens++;return Response.json({operation_id:body.operation_id,status:'running'});}
+    if(body.action==='operation-status'){checks++;return Response.json({operation_id:body.operation_id,status:'running'});}
+    throw new Error('unexpected '+body.action);
+  });
+  await events.get('browser-open:click')?.();
+  for(let i=0;i<12;i++)await tickChrome();
+  assert.equal(opens,1);
+  assert.equal(checks,12);
+  assert.equal([...timers.values()].filter(x=>x.delay===5000).length,0);
+  assert.equal(elements.get('browser-link')!.hidden,true);
+  assert.match(elements.get('feedback')!.textContent,/Use Check/);
+  assert.ok(JSON.parse(storage.get('workflow-owner-session')||'{}').session_ops['browser-open']);
+});
+
+test('Chrome Close follows closing to closed without starting another Close',async()=>{
+  let closeCount=0,statusCount=0;
+  const {events,elements,tickChrome}=await runPage(async(url,init)=>{
+    if(url.endsWith('/state'))return Response.json(runState());
+    const body=JSON.parse(String(init.body));
+    if(body.action==='browser-close')closeCount++;
+    if(body.action==='browser-status')statusCount++;
+    if(body.action==='read-output')return Response.json({status:'completed',eof:true,text:!closeCount?'ready https://abc-123.trycloudflare.com':statusCount===1?'closing':'closed'});
+    return Response.json({operation_id:body.operation_id,status:'completed',session_id:'123e4567-e89b-42d3-a456-426614174003'});
+  });
+  // First observe Ready so the Close button is shown.
+  await events.get('browser-status:click')?.();
+  await events.get('browser-close:click')?.();
+  assert.equal(elements.get('feedback')!.textContent,'Chrome status: closing.');
+  await tickChrome();
+  assert.equal(elements.get('feedback')!.textContent,'Chrome is closed.');
+  assert.equal(closeCount,1);assert.equal(statusCount,2);
+});
+
+test('Chrome follow-up pauses when tab becomes hidden',async()=>{
+  const {events,doc,timers,tickChrome}=await runPage(async(url,init)=>{
+    if(url.endsWith('/state'))return Response.json(runState());
+    const body=JSON.parse(String(init.body));
+    if(body.action==='browser-open')return Response.json({operation_id:body.operation_id,status:'running'});
+    return Response.json({status:'unavailable'});
+  });
+  await events.get('browser-open:click')?.();
+  assert.equal([...timers.values()].filter(x=>x.delay===5000).length,1);
+  doc.hidden=true;
+  await tickChrome();
+  assert.equal([...timers.values()].filter(x=>x.delay===5000).length,0);
+});
 
 test('actual page script sends the observed Attempt and opens only the verified Chrome Ready link',async()=>{
   const commands:Record<string,unknown>[]=[];
