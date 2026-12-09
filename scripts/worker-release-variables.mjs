@@ -55,7 +55,7 @@ export function releaseClerkIdentity(env) {
   const owner = env.CLERK_OWNER_USER_ID;
   if (typeof owner !== "string" || !/^user_[A-Za-z0-9]+$/.test(owner))
     throw Error("Shared Clerk Owner User ID missing or invalid");
-  return { CLERK_PUBLISHABLE_KEY, CLERK_OWNER_USER_ID: owner };
+  return { CLERK_PUBLISHABLE_KEY, CLERK_ISSUER, CLERK_OWNER_USER_ID: owner };
 }
 
 export function collectWorkerVars(worker, env, options = {}) {
