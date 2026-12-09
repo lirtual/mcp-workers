@@ -6,12 +6,20 @@ const old=[
  {name:'WEIXIN_ACTION_PROVIDER',type:'service',service:'weixin-mcp-worker',entrypoint:'WeixinActionProvider'},
  {name:'BARK_ACTION_PROVIDER',type:'service',service:'bark-provider',entrypoint:'BarkActionProvider'}
 ];
-const unified=[{name:'ACTIONS',type:'service',service:'cloudflare-actions',entrypoint:'ActionsEntrypoint'}];
+const unified=[
+ {name:'ACTIONS',type:'service',service:'cloudflare-actions',entrypoint:'ActionsEntrypoint',environment:'production'},
+ {name:'REMOTE_CONTROL_OWNER',type:'service',service:'remote-control-mcp-worker',entrypoint:'WorkflowOwnerControl',environment:'production'}
+];
 const db=gate_state=>[{success:true,results:[{gate_state}]}];
 test('current release rejects old, mixed, extra or malformed Provider bindings',()=>{
  for(const bindings of [[],old,old.slice(0,1),[...old,...unified],
   [...unified,unified[0]],[...unified,{name:'EXTRA',type:'service',service:'other'}],
-  [{...unified[0],service:'different'}],[{...unified[0],entrypoint:'different'}]])
+  [unified[0]],[unified[1]],
+  [{...unified[0],service:'different'},unified[1]],
+  [{...unified[0],entrypoint:'different'},unified[1]],
+  [unified[0],{...unified[1],service:'different'}],
+  [unified[0],{...unified[1],entrypoint:'different'}],
+  [{...unified[0],environment:'staging'},unified[1]]])
   for(const state of ['open','frozen'])
    assert.throws(()=>verify(bindings,db(state)),/blocked/);
 });

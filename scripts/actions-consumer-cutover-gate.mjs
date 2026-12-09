@@ -1,14 +1,12 @@
 // Read-only verification of the current unified Actions binding and gate.
 import {pathToFileURL} from 'node:url';
 import {resolve} from 'node:path';
+import {verifyConsumerBinding} from './reviewed-actions-provider-pin.mjs';
 const fail=(reason)=>{throw Error('Workflow Actions cutover blocked: '+reason);};
 export function verifyUnifiedActionsBindings(bindings){
- if(!Array.isArray(bindings))fail('runtime bindings unavailable');
- const services=bindings.filter(b=>b?.type==='service');
- if(services.length!==1||services[0].name!=='ACTIONS'||
-    services[0].service!=='cloudflare-actions'||services[0].entrypoint!=='ActionsEntrypoint'||
-    bindings.filter(b=>b?.name==='ACTIONS').length!==1)
-   fail('reviewed unified Service Binding topology drift');
+ // Reuse the existing authoritative two-Service Consumer review (ACTIONS and
+ // REMOTE_CONTROL_OWNER); don't maintain another stale topology predicate.
+ verifyConsumerBinding({bindings});
  return true;
 }
 export function verifyActionsCutoverReadback(currentBindings,rawD1){

@@ -53,7 +53,10 @@ test('maintenance freeze retains exact Owner, shared release lock and strict dra
  assert.doesNotMatch(s,/wrangler (?:versions |d1 migrations )?deploy|wrangler d1 migrations apply/);
 });
 
-const unified=[{type:'service',name:'ACTIONS',service:'cloudflare-actions',entrypoint:'ActionsEntrypoint'}];
+const unified=[
+ {name:'ACTIONS',type:'service',service:'cloudflare-actions',entrypoint:'ActionsEntrypoint',environment:'production'},
+ {name:'REMOTE_CONTROL_OWNER',type:'service',service:'remote-control-mcp-worker',entrypoint:'WorkflowOwnerControl',environment:'production'}
+];
 test('reopening is permitted only after exact unified bindings and full migration readback',()=>{
  assert.equal(verifyUnifiedActionsBindings(unified),true);
  for(const bad of [[],old,[...old,...unified], [...unified,unified[0]],
