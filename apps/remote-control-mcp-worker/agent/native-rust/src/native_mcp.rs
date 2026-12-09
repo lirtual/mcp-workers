@@ -371,7 +371,14 @@ impl McpInstance {
         // also admits its local browser policy. Permanent devices retain their
         // own opt-in, and an explicit disable or legacy ambiguous policy still denies.
         let Some(consent) = self.current_consent().or_else(|| {
-            if self.active.is_some() || self.pending.is_some() || self.preparing.is_some() {
+            if !self
+                .session_connection
+                .as_ref()
+                .is_some_and(|connected| connected.load(Ordering::Acquire))
+                || self.active.is_some()
+                || self.pending.is_some()
+                || self.preparing.is_some()
+            {
                 return None;
             }
             let BuiltinMcpLaunch::Installed {
