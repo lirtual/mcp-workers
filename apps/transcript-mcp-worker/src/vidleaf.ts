@@ -16,7 +16,8 @@ function safeMessage(value: unknown): string | undefined {
   if (typeof value !== 'string') return;
   const message = value
     .replace(/[\u0000-\u001f\u007f]/g, ' ')
-    .replace(/\b(authorization|cookie|token|secret|password)\s*[:=]\s*\S+/gi, '$1=[redacted]')
+    .replace(/\b(set-cookie|vsub_session|authorization|cookie|token|secret|password)\s*[:=]\s*\S+/gi, '$1=[redacted]')
+    .replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
     .replace(/https?:\/\/\S+/gi, '[url]')
     .replace(/\b[A-Za-z0-9_-]{32,}\b/g, '[redacted]')
     .replace(/\s+/g, ' ')
@@ -25,7 +26,7 @@ function safeMessage(value: unknown): string | undefined {
   return message || undefined;
 }
 function safeCode(value: unknown): string | undefined {
-  return typeof value === 'string' && /^[A-Za-z0-9_.-]{1,80}$/.test(value) && !/^[A-Za-z0-9_-]{32,}$/.test(value) ? value : undefined;
+  return typeof value === 'string' && /^[A-Za-z0-9_.-]{1,31}$/.test(value) ? value : undefined;
 }
 function errorDetails(body: string): { code?: string; message?: string } {
   try {

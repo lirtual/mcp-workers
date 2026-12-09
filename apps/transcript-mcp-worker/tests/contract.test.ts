@@ -111,7 +111,7 @@ test('only the explicit no-caption metadata 404 is mapped; other failures retain
     http:403,
     httpPath:'/api/videos/video',
     httpCode:'access_denied',
-    httpDetail:'Denied https://private.example/token',
+    httpDetail:'Denied https://private.example/token vsub_session=abc123 Bearer abc123',
   });
   await assert.rejects(getTranscript({source,language:'en'},forbidden.api),(error:any)=>{
     assert.equal(error.statusCode,403);
@@ -119,7 +119,7 @@ test('only the explicit no-caption metadata 404 is mapped; other failures retain
     assert.equal(error.endpoint,'/api/videos/{video_key}');
     assert.match(error.message,/HTTP 403/);
     assert.match(error.message,/access_denied/);
-    assert.doesNotMatch(error.message,/private\.example|token/);
+    assert.doesNotMatch(error.message,/private\.example|token|vsub_session|abc123/);
     return true;
   });
   const cases=[
