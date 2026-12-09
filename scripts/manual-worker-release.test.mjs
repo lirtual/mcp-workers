@@ -991,16 +991,33 @@ test('Gateway source and live bindings are verified by the same protected releas
   const source = readFileSync(path, 'utf8');
   assert.equal(readConfiguration('mcp-gateway-worker', source).workers_dev, false);
   const names = ['CLERK_SECRET_KEY', 'CF_ACCESS_CLIENT_SECRET'];
+  const expectedGatewayClerkIdentity = {
+    CLERK_PUBLISHABLE_KEY: 'pk_live_Y2xlcmsubGlydHVhbC5kcGRucy5vcmck',
+    CLERK_OWNER_USER_ID: 'user_fixture',
+    CLERK_ISSUER: 'https://clerk.lirtual.dpdns.org',
+  };
   const settings = {
     bindings: [
       ...names.map(name => ({ name, type: 'secret_text' })),
-      { name: 'CLERK_ISSUER', type: 'plain_text', text: 'https://clerk.lirtual.dpdns.org' },
-      ...['CLERK_PUBLISHABLE_KEY', 'CLERK_OWNER_USER_ID', 'GATEWAY_ORIGIN', 'PORTAL_MCP_URL', 'CF_ACCESS_CLIENT_ID'].map(name => ({ name, type: 'plain_text', text: 'test' })),
+      ...Object.entries(expectedGatewayClerkIdentity).map(([name, text]) => ({ name, type: 'plain_text', text })),
+      ...['GATEWAY_ORIGIN', 'PORTAL_MCP_URL', 'CF_ACCESS_CLIENT_ID'].map(name => ({ name, type: 'plain_text', text: 'test' })),
     ],
     observability: { enabled: true, logs: { invocation_logs: true } },
   };
   const inventory = names.map(name => ({ name }));
-  assert.equal(verifyBindings('mcp-gateway-worker', settings, inventory, { mode: 'readback' }), true);
+  const readbackOptions = { mode: 'readback', expectedGatewayClerkIdentity };
+  assert.equal(verifyBindings('mcp-gateway-worker', settings, inventory, readbackOptions), true);
+  for (const [name] of Object.entries(expectedGatewayClerkIdentity)) {
+    const tampered = {
+      ...settings,
+      bindings: settings.bindings.map(binding => binding.name === name
+        ? { ...binding, text: binding.text + '_wrong' } : binding),
+    };
+    assert.throws(() => verifyBindings('mcp-gateway-worker', tampered, inventory, readbackOptions),
+      /Gateway shared Clerk identity/);
+  }
+  assert.throws(() => verifyBindings('mcp-gateway-worker', settings, inventory, { mode: 'readback' }),
+    /Gateway shared Clerk identity/);
   assert.throws(() => verifyBindings('mcp-gateway-worker', settings, [], { mode: 'readback' }), /Secret/);
   assert.throws(() => verifyBindings('mcp-gateway-worker', {
     ...settings, bindings: [...settings.bindings, { name: 'UNREVIEWED', type: 'plain_text', text: 'untrusted' }],
@@ -1019,6 +1036,7 @@ test('Gateway release secrets and variables are selected without leaking them in
   const release = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
   assert.match(release, /MCP_GATEWAY_PORTAL_CLIENT_SECRET: \$\{\{ inputs\.worker == 'mcp-gateway-worker' && secrets\.MCP_GATEWAY_PORTAL_CLIENT_SECRET/);
   assert.match(release, /MCP_GATEWAY_PORTAL_CLIENT_ID: \$\{\{ inputs\.worker == 'mcp-gateway-worker' && vars\.MCP_GATEWAY_PORTAL_CLIENT_ID/);
+  assert.match(release, /CLERK_OWNER_USER_ID: \$\{\{ \(inputs\.worker == 'mcp-gateway-worker' \|\| inputs\.worker == 'remote-control-mcp-worker' \|\| inputs\.worker == 'workflow-mcp-worker'\) && vars\.CLERK_OWNER_USER_ID/);
   assert.match(release, /github\.actor == 'lirtual'/);
   assert.match(release, /github\.ref == 'refs\/heads\/main'/);
   assert.match(release, /needs\.checks\.outputs\.release_ready == 'true'/);
