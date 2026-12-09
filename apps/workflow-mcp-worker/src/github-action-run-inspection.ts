@@ -4,6 +4,16 @@ import type { ReviewedGitHubAction } from './github-action-review.ts';
 type Http = (request: Request) => Promise<Response>;
 const LIMIT=64*1024;
 
+/** GitHub's stable repository-ID route identifies an already registered Run.
+ * Unlike new execution admission, historical physical operations must survive a rename.
+ * The caller still verifies the exact persisted grant and physical Run identity.
+ */
+export function githubPhysicalRunUrl(repositoryId:number,runId:number):string{
+  if(!Number.isSafeInteger(repositoryId)||repositoryId<=0||
+     !Number.isSafeInteger(runId)||runId<=0)throw Error('github_run_inspection_invalid');
+  return 'https://api.github.com/repositories/'+repositoryId+'/actions/runs/'+runId;
+}
+
 /** One bounded, read-only API call. No retries when GitHub's response is uncertain. */
 export async function inspectGitHubActionRun(
   action: ReviewedGitHubAction,runId:number,runAttempt:number,token:string,expectedRef:string,
@@ -13,7 +23,7 @@ export async function inspectGitHubActionRun(
      !Number.isSafeInteger(runAttempt)||runAttempt<=0||
      !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(action.repository)||
      !token?.trim())throw Error('github_run_inspection_invalid');
-  const url='https://api.github.com/repos/'+action.repository+'/actions/runs/'+runId;
+  const url=githubPhysicalRunUrl(action.repositoryId,runId);
   let response:Response;
   try{
     response=await http(new Request(url,{redirect:'manual',headers:{

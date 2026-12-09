@@ -21,7 +21,8 @@ export type PhysicalRunState =
 
 /**
  * ACK, callback and ready are not the physical GitHub result.
- * Identity or anomalous responses always fail closed and cannot release session quota.
+ * The repository ID is immutable; the REST full_name can change after dispatch.
+ * All other physical identity fields remain exact; this is not new dispatch authorization.
  */
 export function reconcileGitHubPhysicalRun(
   action: ReviewedGitHubAction,
@@ -35,7 +36,6 @@ export function reconcileGitHubPhysicalRun(
       run.id !== expectedRunId || run.workflow_id !== action.workflowId ||
       run.run_attempt !== expectedAttempt ||
       run.repository?.id !== action.repositoryId ||
-      run.repository?.full_name !== action.repository ||
       !(/^refs\/tags\/[A-Za-z0-9][A-Za-z0-9._\/-]{0,190}$/.test(expectedRef) ||
         isDynamicMainAction(action,expectedRef)) ||
       expectedRef.includes('..') || expectedRef.includes('//') ||

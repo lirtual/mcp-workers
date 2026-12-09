@@ -45,8 +45,8 @@ function artifact(overrides:Record<string,unknown>={}){
  repository_id:1430925009,head_repository_id:1430925009,head_sha:sha},...overrides};
 }
 const response=(artifacts:unknown[])=>Response.json({total_count:artifacts.length,artifacts});
-const physical=(runAttempt=1)=>Response.json({id:42,workflow_id:action.workflowId,
- run_attempt:runAttempt,repository:{id:action.repositoryId,full_name:repo},
+const physical=(runAttempt=1,repository=repo)=>Response.json({id:42,workflow_id:action.workflowId,
+ run_attempt:runAttempt,repository:{id:action.repositoryId,full_name:repository},
  path:action.workflowPath,head_sha:sha,head_branch:'v0.1.42-rc.9',
  event:'workflow_dispatch',status:'completed',conclusion:'success'});
 const serve=(artifacts:unknown[],runAttempt=1)=>async(req:Request)=>
@@ -59,10 +59,11 @@ test('verified artifact metadata is bound to the exact pinned successful Task, w
   requests++;
   assert.equal(request.redirect,'manual');
   assert.equal(request.method,'GET');
-  assert.ok(request.url.startsWith('https://api.github.com/repos/lirtual/session-actions/actions/runs/42'));
+  assert.ok(request.url.startsWith('https://api.github.com/repositories/1430925009/actions/runs/42'));
   assert.equal(request.headers.get('authorization'),'Bearer test-token');
   return request.url.includes('/artifacts?')?
-    response([{...artifact(),archive_download_url:'https://secret.example/download?token=private'}]):physical();
+    response([{...artifact(),archive_download_url:'https://secret.example/download?token=private'}]):
+    physical(1,'renamed/actions');
  };
  const out=await workflowGitHubArtifactReferences(db,run,'test-token',http);
  assert.equal(requests,2);

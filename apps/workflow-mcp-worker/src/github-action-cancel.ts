@@ -1,6 +1,7 @@
 import {inspectPersistedGitHubActionAttempt} from './github-action-attempt-inspection.ts';
 import {reconcilePersistedGitHubActionAttempt} from './github-action-attempt-reconcile.ts';
 import {releaseVerifiedSessionSlot} from './github-action-session.ts';
+import {githubPhysicalRunUrl} from './github-action-run-inspection.ts';
 
 type Db=Pick<D1Database,'prepare'>;
 type Http=(request:Request)=>Promise<Response>;
@@ -31,7 +32,7 @@ export async function requestGitHubActionCancellation(
  now:()=>number=Date.now,
 ):Promise<ActionCancellationResult>{
  if(!UUID.test(runId)||!STEP.test(stepId)||!token?.trim())return 'not_found';
- const row=await db.prepare(`SELECT a.attempt_id,a.state,a.repository,
+ const row=await db.prepare(`SELECT a.attempt_id,a.state,a.repository_id,
   a.candidate_run_id,a.candidate_run_attempt,
   s.state AS session_state,c.cancel_requested_at,c.force_requested_at
   FROM step_attempts a
@@ -39,7 +40,7 @@ export async function requestGitHubActionCancellation(
   LEFT JOIN github_action_cancellations c ON c.attempt_id=a.attempt_id
   WHERE a.run_id=? AND a.step_id=? AND a.capability_id='github.action'`)
   .bind(runId,stepId).first<{
-    attempt_id:string;state:string;repository:string;
+    attempt_id:string;state:string;repository_id:string;
     candidate_run_id:number|null;candidate_run_attempt:number|null;
     session_state:string|null;cancel_requested_at:number|null;force_requested_at:number|null;
   }>();
@@ -66,6 +67,10 @@ export async function requestGitHubActionCancellation(
  }
  if(evidence.state!=='running'&&evidence.state!=='queued')return 'physical_unconfirmed';
  if(force&&evidence.state!=='running')return 'physical_unconfirmed';
+ const repositoryId=Number(row.repository_id);
+ if(String(repositoryId)!==row.repository_id||!Number.isSafeInteger(repositoryId)||repositoryId<=0)
+   return 'physical_unconfirmed';
+ const url=githubPhysicalRunUrl(repositoryId,row.candidate_run_id)+(force?'/force-cancel':'/cancel');
 
  const time=now();
  if(force){
@@ -122,19 +127,15 @@ export async function requestGitHubActionCancellation(
  }
 
  let accepted=false;
- if(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(row.repository)){
-  const url='https://api.github.com/repos/'+row.repository+
-   '/actions/runs/'+row.candidate_run_id+(force?'/force-cancel':'/cancel');
-  try{
-   const response=await http(new Request(url,{method:'POST',redirect:'manual',headers:{
-    accept:'application/vnd.github+json',authorization:'Bearer '+token,
-    'x-github-api-version':'2026-03-10',
-    'user-agent':'workflow-mcp-action-cancel',
-   }}));
-   accepted=response.status===202;
-  }catch{
-   // A lost HTTP response is indistinguishable from accepted cancellation.
-  }
+ try{
+  const response=await http(new Request(url,{method:'POST',redirect:'manual',headers:{
+   accept:'application/vnd.github+json',authorization:'Bearer '+token,
+   'x-github-api-version':'2026-03-10',
+   'user-agent':'workflow-mcp-action-cancel',
+  }}));
+  accepted=response.status===202;
+ }catch{
+  // A lost HTTP response is indistinguishable from accepted cancellation.
  }
  if(accepted){
   try{

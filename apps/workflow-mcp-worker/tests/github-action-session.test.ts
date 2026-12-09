@@ -868,6 +868,43 @@ test('workflow_status reconciles a Ready Session after parent success and releas
   assert.equal(f.db.prepare('SELECT state FROM session_executions').get()?.state,'terminated');
  }finally{globalThis.fetch=originalFetch;f.db.close();}
 });
+test('renamed executor reconciles the historical Ready holder by ID without rewriting its approval',async()=>{
+ const f=fixture(),originalFetch=globalThis.fetch;
+ try{
+  assert.equal(await reservePublishedSessionSlot(f.adapter,run(1),'launch'),'reserved');
+  f.db.prepare("UPDATE session_executions SET state='ready'").run();
+  f.db.prepare("UPDATE runs SET outcome='succeeded',start_state='started' WHERE id=?").run(run(1));
+  f.claim(1,'claimed',true);
+  const current={...action,repository:'another-owner/renamed-actions'};
+  const nextPlan={...plan,github_action_approvals:[current],steps:[{...plan.steps[0],
+   with:{...plan.steps[0].with,action:{...plan.steps[0].with.action,...current}}}]};
+  freezePlan(f,2,nextPlan);
+  assert.equal(await reservePublishedSessionSlot(f.adapter,run(2),'launch'),'fixed_conflict');
+  const historical=f.db.prepare("SELECT plan FROM workflow_versions WHERE id='v'").get()?.plan;
+  let inspected=0;
+  globalThis.fetch=async(input:RequestInfo|URL)=>{
+   inspected++;
+   const req=input instanceof Request?input:new Request(input);
+   assert.equal(req.url,'https://api.github.com/repositories/123/actions/runs/42');
+   assert.equal(req.method,'GET');assert.equal(req.redirect,'manual');
+   return Response.json({id:42,workflow_id:456,run_attempt:1,
+    repository:{id:123,full_name:current.repository},path:action.workflowPath,
+    head_branch:'release-v1',head_sha:action.commitSha,event:'workflow_dispatch',
+    status:'completed',conclusion:'success'});
+  };
+  const service=new WorkflowService({DB:f.adapter,WORKFLOW:{},
+   WORKFLOW_GITHUB_ACTION_IDENTITY:JSON.stringify({repository:current.repository,repositoryId:123,ciWorkflowId:999}),
+   WORKFLOW_GITHUB_DISPATCH_TOKEN:'token'} as unknown as Env);
+  const result=await service.status(run(1));
+  assert.equal(inspected,1);
+  assert.equal(result.status,'succeeded');
+  assert.equal(result.sessions?.[0]?.recorded_state,'terminated');
+  assert.equal(result.sessions?.[0]?.attempt_state,'succeeded');
+  assert.equal(f.db.prepare("SELECT plan FROM workflow_versions WHERE id='v'").get()?.plan,historical);
+  assert.equal(f.db.prepare('SELECT repository FROM step_attempts WHERE run_id=?').get(run(1))?.repository,action.repository);
+  assert.equal(await reservePublishedSessionSlot(f.adapter,run(2),'launch'),'reserved');
+ }finally{globalThis.fetch=originalFetch;f.db.close();}
+});
 test('GitHub status outage cannot release Session quota even if parent succeeded',async()=>{
  const f=fixture(),originalFetch=globalThis.fetch;
  try{
@@ -912,8 +949,8 @@ test('normal cancel is one-shot and 202 never releases Session capacity; force i
   assert.equal(await invoke(true),'force_requested');
   assert.equal(await invoke(true),'already_force_requested');
   assert.deepEqual(requests,[
-   '/repos/lirtual/github-actions/actions/runs/42/cancel',
-   '/repos/lirtual/github-actions/actions/runs/42/force-cancel',
+   '/repositories/123/actions/runs/42/cancel',
+   '/repositories/123/actions/runs/42/force-cancel',
   ]);
   const record=f.db.prepare('SELECT cancel_ack,force_ack FROM github_action_cancellations').get();
   assert.equal(record?.cancel_ack,'accepted');

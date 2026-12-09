@@ -47,3 +47,10 @@ test('GitHub REST requires the bare reviewed workflow path and exact physical ta
   assert.deepEqual(reconcileGitHubPhysicalRun(action,999,1,{...physical,head_branch},ref),{state:'identity_mismatch'});
  assert.deepEqual(reconcileGitHubPhysicalRun(action,999,1,physical,ref),{state:'running'});
 });
+
+test('physical reconciliation accepts only the same immutable repository ID after rename',()=>{
+ const renamed={...physical,repository:{id:123,full_name:'another-owner/renamed-actions'}};
+ assert.deepEqual(reconcileGitHubPhysicalRun(action,999,1,renamed,ref),{state:'running'});
+ assert.deepEqual(reconcileGitHubPhysicalRun(action,999,1,{...renamed,status:'completed',conclusion:'success'},ref),{state:'completed',conclusion:'success'});
+ assert.deepEqual(reconcileGitHubPhysicalRun(action,999,1,{...renamed,repository:{id:456,full_name:action.repository}},ref),{state:'identity_mismatch'});
+});
