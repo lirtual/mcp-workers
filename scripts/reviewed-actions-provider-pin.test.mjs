@@ -82,7 +82,7 @@ test("reviewed version stays temporary; legacy Consumer pin is not execution aut
     assert.equal(verifyConsumerBinding({bindings:[service,owner]}),true);
     assert.equal(verifyConsumerBinding({bindings:[
       {...service,environment:undefined},{...owner,environment:undefined}]}),true);
-    for(const bad of [[service],[owner],[service,{...owner,service:'unexpected'}],
+    for(const bad of [[service],[owner],[service,service],[owner,owner],[service,{...owner,service:'unexpected'}],
       [service,{...owner,entrypoint:'WrongEntrypoint'}],
       [{...service,environment:'staging'},owner],
       [service,{...owner,environment:'staging'}],

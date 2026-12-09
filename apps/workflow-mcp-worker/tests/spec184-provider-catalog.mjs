@@ -157,11 +157,9 @@ const publicGitHubActionIds=files=>{
  for(const [path,source] of files){
   const doc=parseDocument(source,{uniqueKeys:true,strict:true,version:'1.2'});
   if(doc.errors.length)throw Error(path+': '+doc.errors[0].message);
-  // Recognize root-level intent by YAML semantics, not formatting or script text.
-  // A boolean true is an attempted public declaration but is invalid under the
-  // native contract; let the authoritative parser reject it.
-  const marker=doc.getIn(['env','WORKFLOW_ACTION_PUBLIC']);
-  if(marker!=='true'&&marker!==true)continue;
+  // A root-level marker declares intent even when its value is invalid.
+  // Let the authoritative parser validate every explicit declaration.
+  if(!doc.hasIn(['env','WORKFLOW_ACTION_PUBLIC']))continue;
   let contract;
   try{contract=parseGitHubAction(source);}
   catch(error){throw Error(path+': '+String(error?.message??error));}
@@ -199,6 +197,18 @@ assert.deepEqual((await listAvailableGitHubActions(githubEnv,githubApi(scriptFil
 const booleanMarker=probeYaml.replace('WORKFLOW_ACTION_PUBLIC: "true"','WORKFLOW_ACTION_PUBLIC: true');
 assert.throws(()=>publicGitHubActionIds(new Map([[probePath,booleanMarker]])),
  /github_action_invalid_public_declaration/);
+// Presence, not the marker value, establishes an attempted public declaration.
+for(const marker of ['"ture"','"false"','false','null','""','1','[]']){
+ const invalid=probeYaml.replace('WORKFLOW_ACTION_PUBLIC: "true"','WORKFLOW_ACTION_PUBLIC: '+marker);
+ assert.notEqual(invalid,probeYaml);
+ const files=new Map([[probePath,invalid]]);
+ assert.throws(()=>publicGitHubActionIds(files),/github_action_invalid_public_declaration/,
+  'Invalid explicit public marker must fail: '+marker);
+}
+const unlistedProbe=probeYaml.replace('  WORKFLOW_ACTION_PUBLIC: "true"\n','');
+const unlistedFiles=new Map([[probePath,unlistedProbe]]);
+assert.deepEqual(publicGitHubActionIds(unlistedFiles),[]);
+assert.deepEqual((await listAvailableGitHubActions(githubEnv,githubApi(unlistedFiles))).actions,[]);
 const filesWithProbe=new Map(workflowFiles);
 filesWithProbe.set(probePath,probeYaml);
 const addedActions=await listAvailableGitHubActions(githubEnv,githubApi(filesWithProbe));
