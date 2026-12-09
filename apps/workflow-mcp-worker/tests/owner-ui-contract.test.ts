@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isFixedUbuntuPlan, isOwnerUiId, ownerUiDuration } from '../src/owner-ui-contract.ts';
+import { isFixedUbuntuPlan, isOwnerUiId, ownerUiDuration, ownerUiSessionTargetMatches } from '../src/owner-ui-contract.ts';
 
 const plan = (path: string, mode: string) => ({ steps: [{ uses: 'github.run', with: {
   capability: 'github.action', action: { type: 'session', workflowPath: path, inputs: { session_mode: mode } },
@@ -25,4 +25,14 @@ test('validates stable operation identifiers without normalizing them', () => {
   assert.equal(isOwnerUiId(''), false);
   assert.equal(isOwnerUiId('a b'), false);
   assert.equal(isOwnerUiId('x'.repeat(65)), false);
+});
+
+test('rejects an operation when the page-observed physical Attempt is no longer current',()=>{
+  const pageTarget={attempt_id:'123e4567-e89b-42d3-a456-426614174002',github_run_id:42,
+    github_run_attempt:1,device_id:'123e4567-e89b-42d3-a456-426614174001'};
+  const current={attempt_id:pageTarget.attempt_id,github_run_id:42,github_run_attempt:1};
+  assert.equal(ownerUiSessionTargetMatches(pageTarget,current),true);
+  assert.equal(ownerUiSessionTargetMatches(pageTarget,{...current,attempt_id:'123e4567-e89b-42d3-a456-426614174099'}),false);
+  assert.equal(ownerUiSessionTargetMatches(pageTarget,{...current,github_run_attempt:2}),false);
+  assert.equal(ownerUiSessionTargetMatches({...pageTarget,device_id:'bad'},current),false);
 });
