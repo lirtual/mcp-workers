@@ -15,7 +15,7 @@ import {readOnlyPrepare} from "./actions-cutover-prepare.mjs";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { releaseClerkIdentity, gatewayOriginFromConfig } from "./worker-release-variables.mjs";
+import { releaseClerkIdentity, releaseGatewayClerkIdentity, gatewayOriginFromConfig } from "./worker-release-variables.mjs";
 import { verifyWorkflowGitHubExecutor,parseVerifiedExecutorIdentity } from "./workflow-github-executor.mjs";
 
 // Audit-only recognition of immutable Runs created before Dub/EnvShare retirement.
@@ -1648,7 +1648,7 @@ async function main() {
       expectedRcaClerkIdentity: worker==="remote-control-mcp-worker" && mode==="readback"
         ? releaseClerkIdentity(process.env) : undefined,
       expectedGatewayClerkIdentity: worker==="mcp-gateway-worker" && mode==="readback"
-        ? releaseClerkIdentity(process.env) : undefined,
+        ? releaseGatewayClerkIdentity(process.env) : undefined,
     });
     // Compare active deployments inside the existing bounded retry loop.
     // Keep identity and binding drift failures fatal.
