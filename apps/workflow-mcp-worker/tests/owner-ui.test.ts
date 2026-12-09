@@ -276,6 +276,19 @@ test('actual page script retains a terminal Run intent while its Run remains the
   assert.equal(JSON.parse(storage.get('workflow-owner-session')||'{}').run_intent?.run_id,'same-session-run');
 });
 
+test('actual page script prefers the reconciled outcome for the current Session Run',async()=>{
+  const recent={run_id:'same-current-run',published_version_id:'pinned-version',start_state:'started',
+    recorded_outcome:'running',error_code:null,result:{status:'running'}};
+  const recovered={...recent,recorded_outcome:'indeterminate',error_code:'terminal_outcome_unknown',
+    result:{status:'indeterminate'}};
+  const state={...runState(),session:{...runState().session,run_id:recent.run_id},recent_runs:[recent],run_recovery:recovered};
+  const initialStorage={'workflow-owner-session':JSON.stringify({run_intent:{key:'original-start-key',state:'unknown'}})};
+  const {elements}=await runPage(async(url)=>url.endsWith('/state')?Response.json(state):Response.json({error:'unexpected'}),initialStorage);
+  assert.equal(elements.get('run')!.textContent,'same-current-run');
+  assert.equal(elements.get('run-result')!.textContent,'started / indeterminate');
+  assert.match(elements.get('operation')!.textContent,/"status":"indeterminate"/);
+});
+
 test('actual page script restores the unresolved operation entry after page reload',async()=>{
   const key=[attemptA,'42','1','123e4567-e89b-42d3-a456-426614174001'].join(':');
   const persisted=JSON.stringify({target_key:key,session_ops:{'browser-open':{request_id:'request-old',operation_id:'web-operation-old',state:'unknown'}}});
