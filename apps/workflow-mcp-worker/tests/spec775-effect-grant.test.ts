@@ -8,7 +8,7 @@ import {canonical} from '../src/cloudflare-action-contract.ts';
 const workflowId='11111111-1111-4111-8111-111111111111';
 const deploymentId='22222222-2222-4222-8222-222222222222';
 const baseManifest={executor:'cloudflare',provider:'json',action:'json.mark',version:1,
- source_repository:'lirtual/cloudflare-actions',service:'cloudflare-actions',
+ source_repository:'lirtual/actions',service:'cloudflare-actions',
  entrypoint:'ActionsEntrypoint',side_effect:'record_audited_marker',
  input_schema:{type:'object',additionalProperties:false,
   required:['message'],properties:{message:{type:'string',maxLength:100}}}};

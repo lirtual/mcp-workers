@@ -39,7 +39,7 @@ function validSchema(s:unknown){
  }
 }
 function inspectedManifest(actionId:string,raw:unknown){
- if(!record(raw)||raw.executor!=='cloudflare'||raw.source_repository!=='lirtual/cloudflare-actions'||
+ if(!record(raw)||raw.executor!=='cloudflare'||raw.source_repository!=='lirtual/actions'||
     raw.service!=='cloudflare-actions'||raw.entrypoint!=='ActionsEntrypoint'||
     raw.action!==actionId||typeof raw.provider!=='string'||
     !CLOUDFLARE_ACTION_ID.test(actionId)||!actionId.startsWith(raw.provider+'.')||

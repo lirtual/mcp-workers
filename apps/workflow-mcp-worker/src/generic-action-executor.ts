@@ -15,7 +15,7 @@ export async function runGenericJsonAction(env:Env,plan:Plan,step:Step,runId:str
  const {contract_digest:declared,...sealed}=manifest??{};
  const sealedDigest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',
    new TextEncoder().encode(JSON.stringify(canonical(sealed))))),b=>b.toString(16).padStart(2,'0')).join('');
- if(!manifest||manifest.source_repository!=='lirtual/cloudflare-actions'||
+ if(!manifest||manifest.source_repository!=='lirtual/actions'||
    manifest.executor!=='cloudflare'||!/^[a-z][a-z0-9_]{0,80}$/.test(effect)||
    manifest.action!==step.with.action||manifest.provider!==step.with.provider||
    declared!==step.with.contract_digest||sealedDigest!==declared||
