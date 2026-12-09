@@ -420,6 +420,27 @@ test('actual page script retains a terminal Run intent while its Run remains the
   assert.match(elements.get('feedback')!.textContent,/Start: started \/ failed/);
 });
 
+test('actual page shows a failed physical start even after its intent is cleared',async()=>{
+  let terminal=false;
+  const running={run_id:'failed-run',published_version_id:'pinned-version',start_state:'started',
+    recorded_outcome:'running',error_code:null};
+  const failed={...running,recorded_outcome:'failed',error_code:'runner_failed'};
+  const initialStorage={'workflow-owner-session':JSON.stringify({
+    run_intent:{key:'start-key',run_id:'failed-run',state:'accepted'}})};
+  const {events,elements,storage}=await runPage(async(url)=>{
+    if(url.endsWith('/state'))return Response.json({...runState(),session:null,device:null,
+      recent_runs:[terminal?failed:running],run_recovery:terminal?failed:running});
+    return Response.json({error:'unexpected'});
+  },initialStorage);
+  assert.match(elements.get('feedback')!.textContent,/Start: started \/ running/);
+  terminal=true;
+  await events.get('refresh:click')?.();
+  assert.equal(elements.get('feedback')!.textContent,'Ubuntu failed to start.');
+  assert.equal(JSON.parse(storage.get('workflow-owner-session')||'{}').run_intent,undefined);
+  await events.get('refresh:click')?.();
+  assert.equal(elements.get('feedback')!.textContent,'Ubuntu failed to start.');
+});
+
 test('actual page script prefers the reconciled outcome for the current Session Run',async()=>{
   const recent={run_id:'same-current-run',published_version_id:'pinned-version',start_state:'started',
     recorded_outcome:'running',error_code:null,result:{status:'running'}};
