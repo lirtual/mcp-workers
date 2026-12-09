@@ -87,7 +87,7 @@ function requireCandidateChecks(run, receipt, manual) {
   const corePrefix = manual ? 'Manual candidate Rust core / ' : 'Native Rust core / ';
   const packagePrefix = manual ? '' : 'Five-platform native candidates / ';
   const required = [
-    ...['ubuntu-24.04', 'ubuntu-24.04-arm', 'macos-15', 'macos-15-intel', 'windows-2025']
+    ...['ubuntu-24.04', 'ubuntu-24.04-arm', 'macos-15-intel', 'windows-2025']
       .map(os => corePrefix + 'RCA Rust core checks / ' + os),
     ...['Native Agent / ubuntu-24.04', 'Native Agent / ubuntu-24.04-arm',
       'Real systemd Linux upgrade / linux-x64-glibc',
@@ -112,6 +112,11 @@ function requireCandidateChecks(run, receipt, manual) {
       'Verify and retain lifecycle-tested Linux archive',
       'Save reviewed native candidate for manual Release promotion',
     ] : name.startsWith(packagePrefix + 'Native macOS package / ') ? [
+      ...(name === packagePrefix + 'Native macOS package / arm64' ? [
+        'Compile and lint Rust core on native macOS ARM',
+        'Run Unix Rust core tests on native macOS ARM',
+        'Verify Darwin owned-group and signed managed WSS on native ARM',
+      ] : []),
       'Build, inspect and verify macOS package lifecycle',
       'Save unpublished macOS candidate for owner-native E2E',
     ] : name === packagePrefix + 'Native Windows package and lifecycle / x64' ? [
