@@ -1823,23 +1823,17 @@ mod tests {
         mcp.bind_session_connection(Arc::clone(&connected));
         assert_eq!(mcp.browser_access(BrowserStatus).0, "closed\n");
         assert_eq!(mcp.browser_access(BrowserOpen).0, "unavailable\n");
-        assert!(
-            builtin_install::consent_generation(&root, device, CHROME_DEVTOOLS).is_none()
-        );
+        assert!(builtin_install::consent_generation(&root, device, CHROME_DEVTOOLS).is_none());
         connected.store(true, Ordering::Release);
         assert_eq!(mcp.browser_access(BrowserOpen).0, "starting\n");
-        assert!(
-            builtin_install::consent_generation(&root, device, CHROME_DEVTOOLS).is_some()
-        );
+        assert!(builtin_install::consent_generation(&root, device, CHROME_DEVTOOLS).is_some());
 
         let disabled_temp = tempfile::tempdir().unwrap();
         let disabled = private_root(disabled_temp.path());
         builtin_install::disable(&disabled, device, CHROME_DEVTOOLS.id).unwrap();
         let mut denied = make(&disabled, true);
         assert_eq!(denied.browser_access(BrowserOpen).0, "unavailable\n");
-        assert!(
-            builtin_install::consent_generation(&disabled, device, CHROME_DEVTOOLS).is_none()
-        );
+        assert!(builtin_install::consent_generation(&disabled, device, CHROME_DEVTOOLS).is_none());
 
         let permanent_temp = tempfile::tempdir().unwrap();
         let permanent = private_root(permanent_temp.path());
