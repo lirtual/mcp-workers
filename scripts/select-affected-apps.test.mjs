@@ -59,12 +59,18 @@ test('Rust source changes run core CI and verify affected native packages', () =
   assert.equal(ci.agentNativeChanged, true);
 });
 
-test('Rust core CI checks each existing Standard native runner without claiming a package release', async () => {
+test('native Rust core checks cover Standard platforms including ARM core checks on the package runner', async () => {
   const workflow = await readFile(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
   const rustJob = await readFile(new URL('../.github/workflows/agent-core-checks.yml', import.meta.url), 'utf8');
+  const native = await readFile(new URL('../.github/workflows/agent-native-candidates.yml', import.meta.url), 'utf8');
   assert.match(workflow, /uses: .\/\.github\/workflows\/agent-core-checks.yml/);
-  assert.ok(rustJob);
-  assert.match(rustJob, /\["ubuntu-24\.04","ubuntu-24\.04-arm","macos-15","macos-15-intel","windows-2025"\]/);
+  assert.match(workflow, /uses: .\/\.github\/workflows\/agent-native-candidates.yml/);
+  assert.match(rustJob, /\["ubuntu-24\.04","ubuntu-24\.04-arm","macos-15-intel","windows-2025"\]/);
+  assert.match(native, /runner: macos-15\n/);
+  assert.match(native, /name: Run Unix Rust core tests on native macOS ARM\n\s+if: matrix\.arch == 'arm64'/);
+  assert.match(native, /cargo clippy --locked --all-targets -- -D warnings/);
+  assert.match(native, /cargo test --locked --all-targets -- --nocapture/);
+  assert.match(native, /--test darwin_supervisor --test native_process --test native_process_wss --test native_file_wss --test cli_managed -- --ignored/);
   assert.match(rustJob, /cargo clippy --locked --all-targets -- -D warnings/);
   assert.match(rustJob, /cargo test --locked --all-targets/);
   assert.doesNotMatch(rustJob, /upload-artifact|agent-release\.yml/);
