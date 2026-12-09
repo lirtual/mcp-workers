@@ -119,7 +119,9 @@ test('only the explicit no-caption metadata 404 is mapped; other failures retain
     assert.equal(error.endpoint,'/api/videos/{video_key}');
     assert.match(error.message,/HTTP 403/);
     assert.match(error.message,/access_denied/);
-    assert.doesNotMatch(error.message,/private\.example|token|vsub_session|abc123/);
+    assert.match(error.message,/vsub_session=\[redacted\]/);
+    assert.match(error.message,/Bearer \[redacted\]/);
+    assert.doesNotMatch(error.message,/private\.example|abc123/);
     return true;
   });
   const cases=[
