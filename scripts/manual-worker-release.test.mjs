@@ -356,7 +356,7 @@ test("Workflow release stages GitHub credentials, while config sync copies activ
    {name:'WORKFLOW_MCP_PORTAL_CLIENT_SECRET',type:'secret_text'},
    {name:'WORKFLOW_MCP_PORTAL_CLIENT_ID',type:'plain_text',text:'old-client'},
    {name:'DB',type:'d1',database_id:'db'},
-   {name:'ACTIONS',type:'service',service:'actions',entrypoint:'Entrypoint'},
+   {name:'ACTIONS',type:'service',service:'actions',entrypoint:'Entrypoint',environment:'production'},
    {name:'WORKFLOW',type:'workflow',workflow_name:'orchestrator',class_name:'Runner'}],
    compatibility_date:'2026-09-10',compatibility_flags:[],usage_model:'standard',
    limits:{cpu_ms:50},placement:{mode:'smart'},cache_options:{enabled:false}};
@@ -372,6 +372,13 @@ test("Workflow release stages GitHub credentials, while config sync copies activ
  assert.equal(body.bindings.find(b=>b.name==='CLERK_OWNER_USER_ID').text,'user_fixture');
  assert.deepEqual(body.bindings.find(b=>b.name==='REMOTE_CONTROL_OWNER'),
    {name:'REMOTE_CONTROL_OWNER',type:'service',service:'remote-control-mcp-worker',entrypoint:'WorkflowOwnerControl'});
+ assert.equal(body.bindings.find(b=>b.name==='ACTIONS').environment,'production',
+   'retain Cloudflare active production environment when compiling candidate');
+ const unexpectedEnvironment=structuredClone(version);
+ unexpectedEnvironment.bindings.find(b=>b.name==='ACTIONS').environment='staging';
+ assert.throws(()=>pinnedWorkflowVersionBody(unexpectedEnvironment,modules,sha,{secrets,variables},sourceConfig),
+   /Service Binding differs from source declaration/,
+   'unexpected Service environment must still be rejected');
  assert.equal(body.modules,modules);
  assert.equal(body.usage_model,'standard');
  assert.ok(!('id' in body)&&!('env' in body));

@@ -1269,7 +1269,11 @@ export function pinnedWorkflowVersionBody(version,modules,sourceSha,staged,sourc
       const existing=resourceBindings.find(b=>b.name===service.binding);
       const expected={name:service.binding,type:'service',service:service.service,entrypoint:service.entrypoint};
       if(existing){
-        invariant(JSON.stringify(canonical(existing))===JSON.stringify(canonical(expected)),
+        // Cloudflare includes the implicit production environment in the
+        // active Version even though Wrangler source does not declare it.
+        const actual={...existing};
+        if(actual.environment==='production')delete actual.environment;
+        invariant(JSON.stringify(canonical(actual))===JSON.stringify(canonical(expected)),
           'Workflow active Service Binding differs from source declaration');
       }else resourceBindings.push(expected);
     }
