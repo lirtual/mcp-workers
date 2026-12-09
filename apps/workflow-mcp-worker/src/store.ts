@@ -53,6 +53,8 @@ export type Env = {
     listDevices(): Promise<unknown>;
     startSessionCommand(input:{device_id:string;attempt_id:string;run_id:number;run_attempt:number;
       action:string;request_id:string;operation_id:string}):Promise<unknown>;
+    sessionOperationStatus(input:{device_id:string;attempt_id:string;run_id:number;run_attempt:number;
+      operation_id:string}):Promise<unknown>;
     readSessionCommand(input:{device_id:string;attempt_id:string;run_id:number;run_attempt:number;
       session_id:string}):Promise<unknown>;
   };
@@ -258,10 +260,9 @@ export class WorkflowService {
       const record=active[0];
       const result=await this.status(record.run_id) as {sessions?:Array<Record<string,unknown>>};
       const current=result.sessions?.find(item=>item.step_id===record.step_id);
-      session={...(current??{}),run_id:record.run_id,step_id:record.step_id,
-        recorded_state:record.state,session_mode:record.fixed_key?'fixed':'temporary',
-        attempt_id:record.attempt_id,github_run_id:record.candidate_run_id,
-        github_run_attempt:record.candidate_run_attempt};
+      // status() performs the authoritative terminal reconciliation. Keep its
+      // state and Attempt instead of overwriting them with this older row.
+      if(current)session={...current,run_id:record.run_id,step_id:record.step_id};
     }
     const all=await this.list();
     return {
@@ -1384,12 +1385,13 @@ throw new StateError('reserved_idempotency_key');
       return name?[[step.id,{name,fixedHostname:inputs?.session_mode==='fixed'}] as const]:[];
     }));
     const sessions=hasSessions?(await this.db.prepare(`SELECT s.step_id,s.state,s.session_url,s.fixed_key,
-      s.updated_at,a.candidate_run_id,a.candidate_run_attempt,a.state AS attempt_state
+      s.updated_at,a.attempt_id,a.candidate_run_id,a.candidate_run_attempt,a.state AS attempt_state
       FROM session_executions s
       LEFT JOIN step_attempts a ON a.run_id=s.run_id AND a.step_id=s.step_id
       WHERE s.run_id=? ORDER BY s.step_id`).bind(run_id)
-      .all<{step_id:string;state:string;session_url:string|null;fixed_key:string|null;updated_at:number;candidate_run_id:number|null;candidate_run_attempt:number|null;attempt_state:string|null}>()).results
-      .map(record=>({step_id:record.step_id,session_mode:record.fixed_key?'fixed':'temporary',
+      .all<{step_id:string;state:string;session_url:string|null;fixed_key:string|null;updated_at:number;attempt_id:string|null;candidate_run_id:number|null;candidate_run_attempt:number|null;attempt_state:string|null}>()).results
+      .map(record=>({step_id:record.step_id,attempt_id:record.attempt_id,
+        session_mode:record.fixed_key?'fixed':'temporary',
         recorded_state:record.state,
         recorded_at:record.updated_at,
         session_url:record.state==='ready'?record.session_url:null,

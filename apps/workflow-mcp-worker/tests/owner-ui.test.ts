@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import vm from 'node:vm';
 import { handleOwnerUi, isOwnerUiPath } from '../src/owner-ui.ts';
 import type { Env } from '../src/store.ts';
 
@@ -34,4 +35,130 @@ test('Owner UI routing does not capture the existing MCP endpoint', () => {
   assert.equal(isOwnerUiPath('/'), true);
   assert.equal(isOwnerUiPath('/owner-api/state'), true);
   assert.equal(isOwnerUiPath('/mcp'), false);
+});
+
+function element():any{return {hidden:false,disabled:false,dataset:{} as Record<string,string>,textContent:'',href:'',value:'300',addEventListener(_name:string,_handler:(event?:any)=>unknown){}};}
+
+async function runPage(fetchImpl:(url:string,init:RequestInit)=>Promise<Response>){
+  const response=await handleOwnerUi(new Request('https://workflow.lirtual.dpdns.org/'),emptyEnv);
+  const html=await response.text();
+  const script=[...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)].map(x=>x[1]).find(x=>x.includes('const config='));
+  assert.ok(script,'rendered page JavaScript must be present');
+  const elements=new Map<string,ReturnType<typeof element>>();
+  const get=(id:string)=>{if(!elements.has(id))elements.set(id,element());return elements.get(id)!;};
+  const actionIds=['refresh','browser-open','browser-status','browser-close','normal-stop','stop-status'];
+  const buttons=actionIds.map(id=>{const e=get(id);e.dataset.action=id==='refresh'?'refresh':id;return e;});
+  const events=new Map<string,(event?:any)=>unknown>();
+  for(const button of buttons)button.addEventListener=(name:string,handler:(event?:any)=>unknown)=>events.set(button.dataset.action+':'+name,handler);
+  get('duration-form').addEventListener=(name:string,handler:(event?:any)=>unknown)=>events.set('submit:'+name,handler);
+  get('operation-reconcile').addEventListener=(name:string,handler:(event?:any)=>unknown)=>events.set('reconcile:'+name,handler);
+  const doc={hidden:false,getElementById:get,createElement:()=>({setAttribute(){}}),querySelectorAll:(selector:string)=>selector==='button[data-action]'?buttons:[],
+    addEventListener(){},head:{appendChild(node:any){doc.clerkScript=node;}}} as any;
+  const storage=new Map<string,string>();
+  const context={document:doc,sessionStorage:{getItem:(key:string)=>storage.get(key)??null,setItem:(key:string,value:string)=>storage.set(key,value)},
+    crypto,URL,AbortSignal,fetch:fetchImpl,Clerk:{session:{getToken:async()=> 'fixture-token'},load:async()=>{},isSignedIn:true},
+    setTimeout:()=>1,clearTimeout:()=>{},console};
+  vm.runInNewContext(script,context);
+  await doc.clerkScript.onload();
+  return {doc,elements,events,storage};
+}
+
+const attemptA='123e4567-e89b-42d3-a456-426614174002';
+const runState=()=>({workflow:{name:'Ubuntu',state:'active'},duration:{available:true,default:300},
+  recent_runs:[],session:{attempt_id:attemptA,github_run_id:42,github_run_attempt:1,run_id:'run-active',recorded_state:'ready'},
+  device:{device_id:'123e4567-e89b-42d3-a456-426614174001',status:'online',capability_hints:{shell:'reported_enabled'}},slots:[]});
+
+test('actual page script sends the observed Attempt and opens only the verified Chrome Ready link',async()=>{
+  const commands:Record<string,unknown>[]=[];
+  const {elements,events}=await runPage(async(url,init)=>{
+    if(url.endsWith('/state'))return Response.json(runState());
+    const body=JSON.parse(String(init.body));commands.push(body);
+    if(body.action==='read-output')return Response.json({status:'completed',text:'ready '+JSON.stringify({session_url:'https://abc-123.trycloudflare.com',gui_generation:'a'.repeat(32)})});
+    return Response.json({operation_id:body.operation_id,status:'completed',session_id:'123e4567-e89b-42d3-a456-426614174003'});
+  });
+  await events.get('browser-status:click')?.();
+  const command=commands.find(x=>x.action==='browser-status')!;
+  assert.equal(command.attempt_id,attemptA);
+  assert.equal(command.github_run_id,42);
+  assert.equal(command.github_run_attempt,1);
+  assert.equal(command.device_id,'123e4567-e89b-42d3-a456-426614174001');
+  assert.equal(elements.get('browser-link')?.hidden,false);
+  assert.equal(elements.get('browser-link')?.href,'https://abc-123.trycloudflare.com/');
+});
+
+test('actual page script uses a new operation ID for each completed Chrome open intent',async()=>{
+  const opens:Record<string,unknown>[]=[];
+  const {events}=await runPage(async(url,init)=>{
+    if(url.endsWith('/state'))return Response.json(runState());
+    const body=JSON.parse(String(init.body));
+    if(body.action==='browser-open')opens.push(body);
+    if(body.action==='read-output')return Response.json({status:'completed',text:'starting'});
+    return Response.json({operation_id:body.operation_id,status:'completed',session_id:'123e4567-e89b-42d3-a456-426614174003'});
+  });
+  await events.get('browser-open:click')?.();
+  await events.get('browser-open:click')?.();
+  assert.equal(opens.length,2);
+  assert.notEqual(opens[0]?.operation_id,opens[1]?.operation_id);
+  assert.notEqual(opens[0]?.request_id,opens[1]?.request_id);
+  assert.equal(opens[0]?.attempt_id,opens[1]?.attempt_id);
+});
+
+test('actual page script reuses an unresolved operation ID and blocks changing unresolved start inputs',async()=>{
+  const commands:Record<string,unknown>[]=[];
+  let starts=0;
+  const {events,elements}=await runPage(async(url,init)=>{
+    if(url.endsWith('/state'))return Response.json(runState());
+    const body=JSON.parse(String(init.body));
+    if(url.endsWith('/start')){starts++;commands.push(body);return Response.json({run_id:'run-unknown',status:'start_unknown'});}
+    if(body.action==='request-stop'){commands.push(body);return Response.json({operation_id:body.operation_id,status:'timeout_unknown'});}
+    return Response.json({status:'unavailable'});
+  });
+  await events.get('normal-stop:click')?.();
+  await events.get('normal-stop:click')?.();
+  const stops=commands.filter(x=>x.action==='request-stop');
+  assert.equal(stops.length,2);
+  assert.equal(stops[0]?.operation_id,stops[1]?.operation_id);
+  const submit=events.get('submit:submit')!;
+  await submit({preventDefault(){}});
+  const firstKey=commands.find(x=>x.idempotency_key)?.idempotency_key;
+  elements.get('duration')!.value='121';
+  await submit({preventDefault(){}});
+  assert.equal(starts,1);
+  assert.equal(commands.filter(x=>x.idempotency_key).length,1);
+  assert.equal(commands.find(x=>x.idempotency_key)?.idempotency_key,firstKey);
+});
+
+test('actual page script retains an admitted Run key until that Run is terminal',async()=>{
+  const keys:string[]=[];let terminal=false;
+  const {events,elements}=await runPage(async(url,init)=>{
+    if(url.endsWith('/state'))return Response.json({...runState(),session:null,recent_runs:terminal?[{run_id:'run-started',start_state:'succeeded',recorded_outcome:'succeeded'}]:[]});
+    const body=JSON.parse(String(init.body));keys.push(body.idempotency_key);
+    return Response.json({run_id:'run-started',status:'admitted'});
+  });
+  const submit=events.get('submit:submit')!;
+  await submit({preventDefault(){}});await submit({preventDefault(){}});
+  assert.equal(keys.length,2);assert.equal(keys[0],keys[1]);
+  elements.get('duration')!.value='121';await submit({preventDefault(){}});
+  assert.equal(keys.length,2);
+  terminal=true;await events.get('refresh:click')?.();await submit({preventDefault(){}});
+  assert.equal(keys.length,3);assert.notEqual(keys[2],keys[1]);
+});
+
+test('actual page script reconciles a lost Chrome response using the original operation ID',async()=>{
+  const requests:Record<string,unknown>[]=[];let lost=true;
+  const {events,elements}=await runPage(async(url,init)=>{
+    if(url.endsWith('/state'))return Response.json(runState());
+    const body=JSON.parse(String(init.body));requests.push(body);
+    if(body.action==='browser-open'&&lost){lost=false;throw new Error('response lost after dispatch');}
+    if(body.action==='operation-status')return Response.json({operation_id:body.operation_id,status:'completed',session_id:'123e4567-e89b-42d3-a456-426614174003'});
+    if(body.action==='read-output')return Response.json({status:'completed',text:'ready '+JSON.stringify({session_url:'https://abc-123.trycloudflare.com',gui_generation:'a'.repeat(32)})});
+    return Response.json({status:'completed'});
+  });
+  await events.get('browser-open:click')?.();
+  const original=requests.find(x=>x.action==='browser-open')?.operation_id;
+  assert.ok(original);assert.equal(elements.get('operation-reconcile')?.hidden,false);
+  await events.get('reconcile:click')?.();
+  assert.equal(requests.find(x=>x.action==='operation-status')?.operation_id,original);
+  assert.equal(requests.find(x=>x.action==='read-output')?.operation_id,original);
+  assert.equal(elements.get('browser-link')?.hidden,false);
 });

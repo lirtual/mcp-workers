@@ -24,3 +24,11 @@ export function ownerUiDuration(value: unknown): number | undefined {
 export function isOwnerUiId(value: unknown): value is string {
   return typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(value);
 }
+
+/** A page must act only on the exact Session Attempt it last observed. */
+export function ownerUiSessionTargetMatches(input:Record<string,unknown>,session:Record<string,unknown>):boolean {
+  return typeof input.attempt_id==='string'&&input.attempt_id===session.attempt_id&&
+    Number.isSafeInteger(input.github_run_id)&&input.github_run_id===session.github_run_id&&
+    Number.isSafeInteger(input.github_run_attempt)&&input.github_run_attempt===session.github_run_attempt&&
+    typeof input.device_id==='string'&&/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(input.device_id);
+}

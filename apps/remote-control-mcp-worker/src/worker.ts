@@ -58,9 +58,30 @@ export class WorkflowOwnerControl extends WorkerEntrypoint<WorkerEnv> {
     if(!owner)return {status:'unavailable'};
     const response=await owner.fetch('https://device.internal/operation',{method:'POST',
       headers:{'content-type':'application/json'},body:JSON.stringify({device_id,tool:'start_process',
-        operation_id:input.operation_id,arguments:{operation_id:input.operation_id,command,timeout_ms:1000}})});
+        operation_id:input.operation_id,arguments:{command,timeout_ms:1000}})});
     if(!response.ok)return {status:'timeout_unknown',operation_id:input.operation_id};
     return response.json();
+  }
+  async sessionOperationStatus(input:{device_id:string;attempt_id:string;run_id:number;run_attempt:number;
+    operation_id:string}):Promise<unknown>{
+    if(!input||!/^[-A-Za-z0-9_]{1,64}$/.test(input.operation_id))return {status:'bad_request'};
+    const device_id=await this.target(input);
+    if(!device_id)return {status:'offline_or_unverified'};
+    const owner=this.coordinator();
+    if(!owner)return {status:'unavailable'};
+    const response=await owner.fetch('https://device.internal/operation',{method:'POST',
+      headers:{'content-type':'application/json'},body:JSON.stringify({device_id,tool:'get_operation_status',
+        operation_id:input.operation_id,arguments:{operation_id:input.operation_id}})});
+    if(!response.ok)return {operation_id:input.operation_id,status:'unavailable'};
+    const result=await response.json() as {operation_id?:unknown;status?:unknown;session_id?:unknown;receipt?:unknown};
+    if(result.operation_id!==input.operation_id||typeof result.status!=='string')
+      return {operation_id:input.operation_id,status:'unavailable'};
+    const receipt=result.receipt&&typeof result.receipt==='object'&&!Array.isArray(result.receipt)
+      ?result.receipt as Record<string,unknown>:{};
+    const sessionId=typeof result.session_id==='string'?result.session_id:
+      typeof receipt.session_id==='string'?receipt.session_id:undefined;
+    return {operation_id:input.operation_id,status:result.status,
+      ...(sessionId&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[a-f0-9]{12}$/i.test(sessionId)?{session_id:sessionId}:{})};
   }
   async readSessionCommand(input:{device_id:string;attempt_id:string;run_id:number;run_attempt:number;
     session_id:string}):Promise<unknown>{
