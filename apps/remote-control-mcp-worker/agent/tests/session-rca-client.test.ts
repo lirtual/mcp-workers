@@ -73,7 +73,7 @@ test('Session transport subprocess inherits only job tracking and safe runtime c
 test('Ubuntu Session RCA loader paths cross the sanitized transport boundary without secrets',()=>{
  const base={
    GITHUB_ACTIONS:'true',GITHUB_WORKFLOW:'ubuntu',
-   GITHUB_REPOSITORY:'autoactions/actions',
+   GITHUB_REPOSITORY:'example/renamed-session-repo',
    SESSION_ACTION_RCA:'1',HOME:'/home/runner',RUNNER_TEMP:'/tmp/runner',
    PATH:'/home/runner/.local/bin:/usr/bin',
    BASH_ENV:'/home/runner/.config/session-actions/rca-env.bash',
@@ -88,9 +88,11 @@ test('Ubuntu Session RCA loader paths cross the sanitized transport boundary wit
  assert.equal(reviewed.CLOUDFLARE_API_TOKEN,undefined);
  assert.equal(reviewed.ACTIONS_ID_TOKEN_REQUEST_TOKEN,undefined);
  assert.equal(Object.values(reviewed).some(v=>v?.includes('SENSITIVE_')),false);
+ const renamed=sessionTransportEnvironment({...base,GITHUB_REPOSITORY:'another-owner/another-name'});
+ assert.equal(renamed.SESSION_ACTION_RCA,'1');
+ assert.equal(renamed.BASH_ENV,base.BASH_ENV);
  for(const override of [
-   {GITHUB_WORKFLOW:'windows'}, {GITHUB_REPOSITORY:'lirtual/github-actions'},
-    {GITHUB_REPOSITORY:'autoactions/github-actions'},
+   {GITHUB_WORKFLOW:'windows'},
    {SESSION_ACTION_RCA:'0'}, {BASH_ENV:'/tmp/arbitrary-file'},
    {HOME:'relative/home'},
  ]) {
@@ -108,7 +110,7 @@ test('reviewed Session transport actually loads the synthetic Bash credential fi
   const loader=join(state,'rca-env.bash');
   writeFileSync(loader,'if [[ "$SESSION_ACTION_RCA" == "1" ]]; then export GH_TOKEN=synthetic-only; fi\n',{mode:0o600});
   const base={HOME:home,GITHUB_ACTIONS:'true',GITHUB_WORKFLOW:'ubuntu',
-    GITHUB_REPOSITORY:'autoactions/actions',SESSION_ACTION_RCA:'1',
+    GITHUB_REPOSITORY:'example/renamed-session-repo',SESSION_ACTION_RCA:'1',
     BASH_ENV:loader,PATH:process.env.PATH||'/usr/bin'};
   const run=(environment:NodeJS.ProcessEnv,command:string)=>
     spawnSync('/bin/bash',['--noprofile','--norc','-c',command],{
