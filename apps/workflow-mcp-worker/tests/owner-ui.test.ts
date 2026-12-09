@@ -251,6 +251,31 @@ test('actual page script recovers a lost Run by its admission key after Publishe
   assert.equal(JSON.parse(storage.get('workflow-owner-session')||'{}').run_intent?.run_id,run.run_id);
 });
 
+test('actual page script keeps the current Session Run ID and status paired when recovering a different terminal Run',async()=>{
+  const recovered={run_id:'old-run',published_version_id:'old-version',start_state:'started',
+    recorded_outcome:'failed',error_code:'runner_failed',result:{status:'failed'}};
+  const current={run_id:'new-session-run',start_state:'started',recorded_outcome:'succeeded'};
+  const state={...runState(),session:{...runState().session,run_id:current.run_id},recent_runs:[current],run_recovery:recovered};
+  const initialStorage={'workflow-owner-session':JSON.stringify({run_intent:{key:'original-start-key',state:'unknown'}})};
+  const {elements,storage}=await runPage(async(url)=>url.endsWith('/state')?Response.json(state):Response.json({error:'unexpected'}),initialStorage);
+  assert.equal(elements.get('run')!.textContent,'new-session-run');
+  assert.equal(elements.get('run-result')!.textContent,'started / succeeded');
+  assert.match(elements.get('operation')!.textContent,/^Recovered start intent: /);
+  assert.ok(elements.get('operation')!.textContent.includes('"run_id":"old-run"'));
+  assert.equal(JSON.parse(storage.get('workflow-owner-session')||'{}').run_intent,undefined);
+});
+
+test('actual page script retains a terminal Run intent while its Run remains the current Session',async()=>{
+  const run={run_id:'same-session-run',published_version_id:'pinned-version',start_state:'started',
+    recorded_outcome:'failed',error_code:'runner_failed',result:{status:'failed'}};
+  const state={...runState(),session:{...runState().session,run_id:run.run_id},recent_runs:[run],run_recovery:run};
+  const initialStorage={'workflow-owner-session':JSON.stringify({run_intent:{key:'original-start-key',state:'unknown'}})};
+  const {elements,storage}=await runPage(async(url)=>url.endsWith('/state')?Response.json(state):Response.json({error:'unexpected'}),initialStorage);
+  assert.equal(elements.get('run')!.textContent,'same-session-run');
+  assert.equal(elements.get('run-result')!.textContent,'started / failed');
+  assert.equal(JSON.parse(storage.get('workflow-owner-session')||'{}').run_intent?.run_id,'same-session-run');
+});
+
 test('actual page script restores the unresolved operation entry after page reload',async()=>{
   const key=[attemptA,'42','1','123e4567-e89b-42d3-a456-426614174001'].join(':');
   const persisted=JSON.stringify({target_key:key,session_ops:{'browser-open':{request_id:'request-old',operation_id:'web-operation-old',state:'unknown'}}});
