@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 5101)
-Total output lines: 160
-
 import { CLERK_ACCOUNT_PORTAL, CLERK_BROWSER_SDK, CLERK_CONNECT_SOURCES,
   CLERK_FRAME_SOURCES, CLERK_ISSUER, CLERK_PUBLISHABLE_KEY, CLERK_SCRIPT_SOURCES,
   CLERK_WORKER_SOURCES } from '@mcp-workers/portal-auth/clerk-public';
@@ -91,7 +88,39 @@ async function refresh(){if(busy||document.hidden)return;setBusy(true);show('Rea
  element('device',state.device?.status||'not connected');element('hostname',session?.private_hostname||'');
  document.getElementById('ssh').hidden=!session?.private_hostname;
  element('ssh-command',session?.private_hostname?'ssh '+session.private_hostname:'');
- document.getElementById('duration-wrap').hi…1601 tokens truncated…r('click',()=>{
+ document.getElementById('duration-wrap').hidden=!state.duration?.available;
+ document.getElementById('duration').value=String(state.duration?.default||300);
+ document.getElementById('duration').hidden=!state.duration?.available;
+ const allowed=Boolean(state.session?.recorded_state==='ready'&&state.device?.status==='online'&&state.device?.capability_hints?.shell==='reported_enabled');
+ for(const id of ['browser-open','browser-status','browser-close','normal-stop','stop-status']){const button=document.getElementById(id);button.dataset.unavailable=String(!allowed);button.disabled=!allowed||busy;}
+ if(state.slots)element('slots',state.slots.map(s=>'#'+s.slot+' '+s.recorded_state).join(' · ')||'No held slots');
+ show(state.message||'State is current.');
+ }catch{show('State is unavailable. Refresh before taking an action.');}finally{setBusy(false);}}
+function displayCommand(action,text){const out=document.getElementById('operation'),link=document.getElementById('browser-link');link.hidden=true;out.textContent='';const value=String(text||'').trim();if(action==='browser-open'||action==='browser-status'||action==='browser-close'){
+ if(value.startsWith('ready ')){try{const ready=JSON.parse(value.slice(6)),url=new URL(ready.session_url);if(url.protocol==='https:'&&!url.username&&!url.password&&!url.port&&!url.search&&!url.hash&&url.pathname==='/'&&/^[a-z0-9-]+\.trycloudflare\.com$/.test(url.hostname)){link.href=url.href;link.textContent='Open verified Chrome session';link.hidden=false;show('Chrome is ready for Owner interaction.');return;}}catch{}show('Chrome readiness could not be verified.');return;}
+ if(['starting','closing','closed','unknown','failed','busy','unavailable'].includes(value)){show(value==='closed'?'Chrome is closed.':'Chrome status: '+value+'.');return;}show('Chrome result is unavailable or unrecognized.');return;}
+ if(action==='request-stop'||action==='stop-status'){try{const receipt=JSON.parse(value);if(receipt.request_id===current().last_stop_request&&['pending','checking','blocked','stopping'].includes(receipt.state)){show('Normal stop: '+receipt.state+(receipt.reason?' ('+receipt.reason+')':'')+'.');return;}}catch{}show('Normal stop result is unavailable or unrecognized.');return;}show('Operation result is unavailable.');}
+async function recover(action,intent,t){if(busy)return;setBusy(true);show('Reconciling the original operation…');try{const response=await api('/session-command',{action:'operation-status',operation_id:intent.operation_id,...t});if(response.status===409){clearOperation(action);show('The Session Attempt changed. Refresh before choosing another action.');return;}const result=await response.json();if(!response.ok||result.operation_id!==intent.operation_id)throw new Error();
+ if(result.status==='running'||result.status==='admitted'){document.getElementById('operation-reconcile').hidden=false;show('The original operation is still running. Check again later.');return;}
+ if(!['completed','failed'].includes(result.status)){document.getElementById('operation-reconcile').hidden=false;show('The original operation remains unresolved. Its ID is retained for another status check.');return;}
+ const sessionId=result.session_id||result.receipt?.session_id;if(!sessionId){finishIntent(action);show('The original command finished without a process output session.');return;}
+ const outputResponse=await api('/session-command',{action:'read-output',operation_id:intent.operation_id,session_id:sessionId,...t});const output=await outputResponse.json();if(!outputResponse.ok||output.status!=='completed')throw new Error();
+ finishIntent(action);document.getElementById('operation-reconcile').hidden=true;
+ if(action==='request-stop'){save('last_stop_request',intent.request_id);displayCommand(action,output.text);}
+ else displayCommand(action,output.text);
+ }catch{updateIntent(action,{...intent,state:'unknown'});document.getElementById('operation-reconcile').hidden=false;show('Operation result is still unknown. The same operation ID is retained.');}finally{setBusy(false);}}
+async function operation(action){if(busy)return;const t=target();if(!t){show('Refresh to select the current Session Attempt before operating.');return;}const intent=pendingIntent(action);const data=current();if(data.target_key!==targetKey(t)){show('The Session Attempt changed. Refresh before operating.');return;}setBusy(true);show('Submitting '+action+'…');try{
+ const response=await api('/session-command',{action,request_id:intent.request_id,operation_id:intent.operation_id,...t});const result=await response.json();if(response.status===409){clearOperation(action);show('The Session Attempt changed or is unavailable. Refresh before operating.');refresh();return;}if(!response.ok)throw new Error();
+ if(['running','admitted'].includes(result.status)){document.getElementById('operation-reconcile').hidden=false;show('The original operation is running. Reconcile it by its existing ID.');return;}
+ if(!['completed','failed'].includes(result.status)){document.getElementById('operation-reconcile').hidden=false;show('The operation result is unknown. Reconcile it by its existing ID.');return;}
+ const sessionId=result.session_id||result.receipt?.session_id;if(!sessionId){finishIntent(action);displayCommand(action,result.status);return;}
+ const outputResponse=await api('/session-command',{action:'read-output',operation_id:intent.operation_id,session_id:sessionId,...t});const output=await outputResponse.json();if(!outputResponse.ok||output.status!=='completed')throw new Error();
+ finishIntent(action);document.getElementById('operation-reconcile').hidden=true;if(action==='request-stop')save('last_stop_request',intent.request_id);displayCommand(action,output.text);
+ }catch{updateIntent(action,{...intent,state:'unknown'});document.getElementById('operation-reconcile').hidden=false;show('Outcome is unknown. Reconcile the original operation before creating another intent.');}finally{setBusy(false);}}
+async function stop(){await operation('request-stop');}
+async function checkStop(){const requestId=current().last_stop_request;if(!requestId){show('No known normal-stop request is recorded.');return;}const intent=pendingIntent('stop-status');intent.request_id=requestId;updateIntent('stop-status',intent);await operation('stop-status');}
+document.getElementById('signin').href=config.signIn;
+for(const button of document.querySelectorAll('button[data-action]'))button.addEventListener('click',()=>{
  const action=button.dataset.action;if(action==='refresh')return refresh();else if(action==='normal-stop')return stop();else if(action==='stop-status')return checkStop();return operation(action);
 });
 document.getElementById('operation-reconcile').addEventListener('click',async()=>{const ops=current().session_ops||{},entry=Object.entries(ops)[0];const t=target();if(!entry||!t){show('Refresh to restore the original Session target before reconciliation.');return;}await recover(entry[0],entry[1],t);});
