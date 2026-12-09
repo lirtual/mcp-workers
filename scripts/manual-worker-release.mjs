@@ -1266,12 +1266,18 @@ export function pinnedWorkflowVersionBody(version,modules,sourceSha,staged,sourc
       invariant(service&&typeof service.binding==='string'&&typeof service.service==='string'&&
         typeof service.entrypoint==='string'&&Object.keys(service).sort().join(',')==='binding,entrypoint,service',
         'Workflow source Service Binding invalid');
-      const existing=resourceBindings.find(b=>b.name===service.binding);
+      const index=resourceBindings.findIndex(b=>b.name===service.binding);
       const expected={name:service.binding,type:'service',service:service.service,entrypoint:service.entrypoint};
-      if(existing){
-        invariant(JSON.stringify(canonical(existing))===JSON.stringify(canonical(expected)),
+      if(index>=0){
+        const existing={...resourceBindings[index]};
+        // Cloudflare's native Version describes the implicit production environment explicitly.
+        const environment=existing.environment;
+        delete existing.environment;
+        invariant((environment===undefined||environment==='production')&&
+          JSON.stringify(canonical(existing))===JSON.stringify(canonical(expected)),
           'Workflow active Service Binding differs from source declaration');
-      }else resourceBindings.push(expected);
+      }
+      resourceBindings[index>=0?index:resourceBindings.length]={...expected,environment:'production'};
     }
     invariant(resourceBindings.filter(b=>b.type==='service').every(b=>known.has(b.name)||
       sourceConfig.services.some(service=>service.binding===b.name)),
