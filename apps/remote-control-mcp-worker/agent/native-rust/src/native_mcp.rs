@@ -1820,7 +1820,18 @@ mod tests {
             builtin_install::consent_generation(root.path(), device, CHROME_DEVTOOLS).is_none()
         );
         connected.store(true, Ordering::Release);
-        assert_eq!(mcp.browser_access(BrowserOpen).0, "starting\n");
+        let open = mcp.browser_access(BrowserOpen).0;
+        assert_eq!(
+            open,
+            "starting\n",
+            "connected={:?} parent={} admission={:?}",
+            mcp.instances[0]
+                .session_connection
+                .as_ref()
+                .map(|c| c.load(Ordering::Acquire)),
+            mcp.instances[0].identity_parent().is_some(),
+            builtin_install::admit_generation(root.path(), device, CHROME_DEVTOOLS)
+        );
         assert!(
             builtin_install::consent_generation(root.path(), device, CHROME_DEVTOOLS).is_some()
         );
