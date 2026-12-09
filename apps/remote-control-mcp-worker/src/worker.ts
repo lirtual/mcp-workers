@@ -94,11 +94,19 @@ export class WorkflowOwnerControl extends WorkerEntrypoint<WorkerEnv> {
       headers:{'content-type':'application/json'},body:JSON.stringify({device_id,tool:'read_process_output',
         arguments:{session_id:input.session_id,offset:0,length:4096}})});
     if(!response.ok)return {status:'unavailable'};
-    const result=await response.json() as {status?:unknown;text?:unknown;next_offset?:unknown;eof?:unknown};
-    return {status:result.status==='completed'?'completed':'unknown',
-      ...(typeof result.text==='string'?{text:result.text.slice(0,4096)}:{}),
-      ...(Number.isSafeInteger(result.next_offset)?{next_offset:result.next_offset}:{}),
-      ...(typeof result.eof==='boolean'?{eof:result.eof}:{})};
+    const result=await response.json() as {status?:unknown;text?:unknown};
+    if(result.status!=='completed'||typeof result.text!=='string')return {status:'unknown'};
+    try {
+      const page=JSON.parse(result.text) as {state?:unknown;exit_code?:unknown;output?:unknown;eof?:unknown};
+      if(!page||typeof page!=='object'||typeof page.state!=='string'||
+         typeof page.output!=='string'||typeof page.eof!=='boolean')return {status:'unknown'};
+      const exitCode=Number.isSafeInteger(page.exit_code)?page.exit_code:null;
+      if(page.state==='running'||!page.eof)return {status:'incomplete',state:page.state,
+        exit_code:exitCode,eof:page.eof,text:page.output.slice(0,4096)};
+      if(!['completed','failed'].includes(page.state)||exitCode===null)return {status:'unknown'};
+      return {status:page.state==='completed'&&exitCode===0?'completed':'failed',
+        state:page.state,exit_code:exitCode,eof:true,text:page.output.slice(0,4096)};
+    } catch { return {status:'unknown'}; }
   }
 }
 function pairedDeviceWorkerConfigured(env: Env): boolean {
