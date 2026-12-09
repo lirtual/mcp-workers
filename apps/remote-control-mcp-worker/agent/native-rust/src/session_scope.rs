@@ -357,10 +357,7 @@ mod tests {
                     ("GITHUB_ACTIONS".into(), "true".into()),
                     ("RUNNER_ENVIRONMENT".into(), "github-hosted".into()),
                     ("GITHUB_WORKFLOW".into(), "ubuntu".into()),
-                    (
-                        "GITHUB_REPOSITORY".into(),
-                        "autoactions/github-actions".into(),
-                    ),
+                    ("GITHUB_REPOSITORY".into(), "autoactions/actions".into()),
                     ("ATTEMPT_ID".into(), attempt.attempt_id.clone()),
                     ("GITHUB_RUN_ID".into(), attempt.github_run_id.to_string()),
                     ("GITHUB_RUN_ATTEMPT".into(), "1".into()),

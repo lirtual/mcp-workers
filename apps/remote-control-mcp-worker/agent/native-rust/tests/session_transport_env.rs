@@ -58,7 +58,7 @@ fn synthetic_source() -> BTreeMap<String, String> {
         ("GITHUB_ACTIONS", "true"),
         ("RUNNER_ENVIRONMENT", "github-hosted"),
         ("GITHUB_WORKFLOW", "ubuntu"),
-        ("GITHUB_REPOSITORY", "autoactions/github-actions"),
+        ("GITHUB_REPOSITORY", "autoactions/actions"),
         ("GITHUB_RUN_ID", "1234"),
         ("GITHUB_RUN_ATTEMPT", "2"),
         ("ATTEMPT_ID", "123e4567-e89b-42d3-a456-426614174004"),
@@ -122,6 +122,7 @@ fn reviewed_ubuntu_shell_loader_is_only_preserved_under_exact_conditions() {
     for (key, value) in [
         ("GITHUB_WORKFLOW", "windows"),
         ("GITHUB_REPOSITORY", "other/repo"),
+        ("GITHUB_REPOSITORY", "autoactions/github-actions"),
         ("SESSION_ACTION_RCA", "0"),
         ("BASH_ENV", "/tmp/evil-env"),
         ("HOME", "relative"),

@@ -72,7 +72,7 @@ export function sessionTransportEnvironment(source:NodeJS.ProcessEnv):NodeJS.Pro
   // forward GH_TOKEN, Cloudflare tokens or arbitrary BASH_ENV content.
   if (source.GITHUB_ACTIONS==='true' &&
       source.GITHUB_WORKFLOW==='ubuntu' &&
-      source.GITHUB_REPOSITORY==='autoactions/github-actions' &&
+      source.GITHUB_REPOSITORY==='autoactions/actions' &&
       source.SESSION_ACTION_RCA==='1' &&
       typeof source.HOME==='string' && source.HOME.startsWith('/') &&
       source.BASH_ENV===source.HOME+'/.config/session-actions/rca-env.bash') {
