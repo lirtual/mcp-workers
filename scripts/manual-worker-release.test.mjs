@@ -449,6 +449,21 @@ test("Workflow ordinary release refuses any unmaintained source declaration chan
  assert.equal(workflowDeployedSource(legacy),'ff4504dbe2fc34f2068167ea498f1536ee988565');
  assert.throws(()=>workflowDeployedSource({id:'unknown'}),/provenance unavailable/);
  assert.equal(verifyWorkflowUnchangedDeclaration(config,tagged,observed=>{assert.equal(observed,sha);return raw;}),true);
+ const beforeOwner=structuredClone(config);
+ beforeOwner.services=beforeOwner.services.filter(item=>item.binding!=='REMOTE_CONTROL_OWNER');
+ assert.equal(beforeOwner.services.length,1);
+ assert.equal(verifyWorkflowUnchangedDeclaration(config,tagged,()=>JSON.stringify(beforeOwner)),true,
+   'only the reviewed new Owner binding may differ from the prior deployed source');
+ for(const mutate of [
+   c=>c.services[0].service='unexpected-provider',
+   c=>c.services[0].entrypoint='WrongEntrypoint',
+   c=>c.routes[0].pattern='unexpected.example',
+   c=>c.triggers.crons=['*/5 * * * *'],
+ ]) {
+   const mutated=structuredClone(beforeOwner);mutate(mutated);
+   assert.throws(()=>verifyWorkflowUnchangedDeclaration(config,tagged,()=>JSON.stringify(mutated)),
+     /declaration changed/);
+ }
  for(const mutate of [c=>c.limits={cpu_ms:50},c=>c.triggers.crons=['*/5 * * * *'],
    c=>c.kv_namespaces=[{binding:'KV',id:'other'}],c=>c.compatibility_date='2026-12-01']){
    const changed=structuredClone(config);mutate(changed);
