@@ -1171,8 +1171,18 @@ export function workflowDeployedSource(version){
 }
 export function verifyWorkflowUnchangedDeclaration(sourceConfig,version,readSource=sha=>
   execFileSync('git',['show',sha+':apps/workflow-mcp-worker/wrangler.jsonc'],{encoding:'utf8',stdio:['ignore','pipe','ignore']})){
-  const deployedConfig=readConfiguration('workflow-mcp-worker',readSource(workflowDeployedSource(version)));
-  invariant(JSON.stringify(canonical(sourceConfig))===JSON.stringify(canonical(deployedConfig)),
+  // A previously published source may predate the reviewed Owner binding.
+  // Read its historical declaration without imposing the CURRENT schema on it.
+  const deployedConfig=JSON.parse(readSource(workflowDeployedSource(version)).replace(/^\s*\/\/.*$/gm,''));
+  const same=(left,right)=>JSON.stringify(canonical(left))===JSON.stringify(canonical(right));
+  const owner={binding:'REMOTE_CONTROL_OWNER',service:'remote-control-mcp-worker',
+    entrypoint:'WorkflowOwnerControl'};
+  const ownerBindings=sourceConfig.services?.filter(item=>item.binding==='REMOTE_CONTROL_OWNER');
+  const reviewedAddition=sourceConfig.services?.length===2&&ownerBindings?.length===1&&
+    same(ownerBindings[0],owner)&&
+    same({...sourceConfig,services:sourceConfig.services.filter(item=>item.binding!=='REMOTE_CONTROL_OWNER')},
+      deployedConfig);
+  invariant(same(sourceConfig,deployedConfig)||reviewedAddition,
     'Workflow source declaration changed; independent configuration maintenance required');
   return true;
 }
