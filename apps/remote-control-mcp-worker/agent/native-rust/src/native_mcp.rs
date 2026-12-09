@@ -367,7 +367,30 @@ impl McpInstance {
         {
             return "unavailable\n".into();
         }
-        let Some(consent) = self.current_consent() else {
+        // Explicit Chrome Open on this already-authenticated ephemeral Session
+        // also admits its local browser policy. Permanent devices retain their
+        // own opt-in, and an explicit disable or legacy ambiguous policy still denies.
+        let Some(consent) = self.current_consent().or_else(|| {
+            if !self
+                .session_connection
+                .as_ref()
+                .is_some_and(|connected| connected.load(Ordering::Acquire))
+                || self.active.is_some()
+                || self.pending.is_some()
+                || self.preparing.is_some()
+            {
+                return None;
+            }
+            let BuiltinMcpLaunch::Installed {
+                identity_parent,
+                device_id,
+                ..
+            } = &self.launch
+            else {
+                return None;
+            };
+            builtin_install::admit_generation(identity_parent, device_id, self.builtin).ok()
+        }) else {
             return "unavailable\n".into();
         };
         if (self.active.is_some() || self.pending.is_some() || self.preparing.is_some())
@@ -1762,6 +1785,62 @@ mod tests {
     use crate::builtin_mcp::CHROME_DEVTOOLS;
     use crate::native_process::NativeProcessEngine;
     use std::path::Path;
+
+    #[test]
+    fn fixed_ubuntu_open_admits_only_connected_ephemeral_browser() {
+        use crate::upgrade_control::UpgradeCommand::*;
+        let sessions = Arc::new(
+            ManagedSessions::new(
+                Path::new("/bin/sh"),
+                Path::new("/bin/sh"),
+                Duration::from_secs(120),
+            )
+            .unwrap(),
+        );
+        use std::os::unix::fs::PermissionsExt;
+        let device = "123e4567-e89b-42d3-a456-426614174000";
+        let private_root = |path: &Path| {
+            let path = std::fs::canonicalize(path).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            path
+        };
+        let root_temp = tempfile::tempdir().unwrap();
+        let root = private_root(root_temp.path());
+        let make = |path: &Path, session_browser: bool| {
+            NativeMcp::new(
+                Arc::clone(&sessions),
+                vec![BuiltinMcpLaunch::Installed {
+                    builtin: CHROME_DEVTOOLS,
+                    identity_parent: path.to_owned(),
+                    device_id: device.into(),
+                }],
+                session_browser,
+            )
+            .unwrap()
+        };
+        let mut mcp = make(&root, true);
+        let connected = Arc::new(AtomicBool::new(false));
+        mcp.bind_session_connection(Arc::clone(&connected));
+        assert_eq!(mcp.browser_access(BrowserStatus).0, "closed\n");
+        assert_eq!(mcp.browser_access(BrowserOpen).0, "unavailable\n");
+        assert!(builtin_install::consent_generation(&root, device, CHROME_DEVTOOLS).is_none());
+        connected.store(true, Ordering::Release);
+        assert_eq!(mcp.browser_access(BrowserOpen).0, "starting\n");
+        assert!(builtin_install::consent_generation(&root, device, CHROME_DEVTOOLS).is_some());
+
+        let disabled_temp = tempfile::tempdir().unwrap();
+        let disabled = private_root(disabled_temp.path());
+        builtin_install::disable(&disabled, device, CHROME_DEVTOOLS.id).unwrap();
+        let mut denied = make(&disabled, true);
+        assert_eq!(denied.browser_access(BrowserOpen).0, "unavailable\n");
+        assert!(builtin_install::consent_generation(&disabled, device, CHROME_DEVTOOLS).is_none());
+
+        let permanent_temp = tempfile::tempdir().unwrap();
+        let permanent = private_root(permanent_temp.path());
+        let mut ordinary = make(&permanent, false);
+        assert_eq!(ordinary.browser_access(BrowserOpen).0, "unavailable\n");
+        assert!(!permanent.join("builtin-mcp").exists());
+    }
 
     #[test]
     #[ignore = "requires disposable Linux Runner, Docker, official MCP and protected Quick Tunnel"]
