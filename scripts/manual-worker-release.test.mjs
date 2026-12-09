@@ -471,6 +471,16 @@ test("Workflow ordinary release refuses any unmaintained source declaration chan
  }
 });
 
+test("Workflow identity recheck receives the reviewed Owner and Portal identities", () => {
+ const yaml=readFileSync(new URL('../.github/workflows/release.yml',import.meta.url),'utf8');
+ const start=yaml.indexOf('- name: Recheck Workflow GitHub executor and unchanged baseline');
+ const end=yaml.indexOf('- name: Recheck unified Actions Worker before Workflow publication',start);
+ assert.ok(start>=0&&end>start);
+ const step=yaml.slice(start,end);
+ assert.ok(step.includes('WORKFLOW_MCP_PORTAL_CLIENT_ID: ' + String.fromCharCode(36) + '{{ vars.WORKFLOW_MCP_PORTAL_CLIENT_ID }}'));
+ assert.ok(step.includes('CLERK_OWNER_USER_ID: ' + String.fromCharCode(36) + '{{ vars.CLERK_OWNER_USER_ID }}'));
+});
+
 test("manual release retains Owner/main and selected-Worker deployment gates without an Environment", () => {
   const workflow = readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
   assert.doesNotMatch(workflow, /^ {4}environment:/gm);
