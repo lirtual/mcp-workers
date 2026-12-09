@@ -65,13 +65,15 @@ function page(): Response {
 const config=${config};
 const status=document.getElementById('status'),details=document.getElementById('details'),feedback=document.getElementById('feedback');
 const api=(path,body={})=>Clerk.session.getToken().then(token=>fetch(config.api+path,{method:'POST',redirect:'manual',credentials:'omit',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(15000)}));
-let busy=false,timer,observedState=null,canStart=false,chromeState='unchecked';
+let busy=false,timer,observedState=null,canStart=false,chromeState='unchecked',chromeTimer=null,chromeChecks=0;
 function show(message){feedback.textContent=message;feedback.hidden=!message;}
 function showState(message){status.textContent=message;}
 function element(id,value){document.getElementById(id).textContent=value==null?'':String(value);}
+function chromePending(){return Object.keys(current().session_ops||{}).some(action=>action.startsWith('browser-'));}
+function chromeProgress(action){return action==='browser-open'?'Opening Chrome…':action==='browser-close'?'Closing Chrome…':'Checking Chrome…';}
 function setBusy(value){
  busy=value;
- for(const button of document.querySelectorAll('button[data-action]'))button.disabled=value||button.dataset.unavailable==='true';
+ for(const button of document.querySelectorAll('button[data-action]'))button.disabled=value||button.dataset.unavailable==='true'||(button.dataset.action?.startsWith('browser-')&&chromePending());
  document.getElementById('start-button').disabled=value||!canStart;
  document.getElementById('operation-reconcile').disabled=value;
 }
@@ -91,7 +93,7 @@ function current(){return JSON.parse(sessionStorage.getItem('workflow-owner-sess
 function save(key,value){const data=current();data[key]=value;sessionStorage.setItem('workflow-owner-session',JSON.stringify(data));}
 function target(){const s=observedState?.session,d=observedState?.device;if(!s?.attempt_id||!Number.isSafeInteger(s.github_run_id)||!Number.isSafeInteger(s.github_run_attempt)||!d?.device_id)return null;return {attempt_id:s.attempt_id,github_run_id:s.github_run_id,github_run_attempt:s.github_run_attempt,device_id:d.device_id};}
 function targetKey(t){return t?[t.attempt_id,t.github_run_id,t.github_run_attempt,t.device_id].join(':'):'';}
-function bindSession(t){if(!t)return;const data=current(),key=targetKey(t);if(data.target_key!==key){if(data.target_key)show('');data.target_key=key;data.session_ops={};delete data.last_stop_state;delete data.last_stop_request;chromeState='unchecked';sessionStorage.setItem('workflow-owner-session',JSON.stringify(data));}}
+function bindSession(t){if(!t)return;const data=current(),key=targetKey(t);if(data.target_key!==key){clearTimeout(chromeTimer);chromeChecks=0;if(data.target_key)show('');data.target_key=key;data.session_ops={};delete data.last_stop_state;delete data.last_stop_request;chromeState='unchecked';sessionStorage.setItem('workflow-owner-session',JSON.stringify(data));}}
 function newId(){return crypto.randomUUID().replaceAll('-','');}
 function pendingIntent(action){const data=current(),ops=data.session_ops||{},prior=ops[action];if(prior?.state==='unknown')return prior;const id=newId(),intent={request_id:id,operation_id:'web-'+id,state:'unknown'};ops[action]=intent;data.session_ops=ops;sessionStorage.setItem('workflow-owner-session',JSON.stringify(data));return intent;}
 function updateIntent(action,intent){const data=current(),ops=data.session_ops||{};ops[action]=intent;data.session_ops=ops;sessionStorage.setItem('workflow-owner-session',JSON.stringify(data));}
@@ -118,7 +120,7 @@ async function refresh(){if(busy||document.hidden)return;setBusy(true);if(!obser
  renderChrome();renderStop();
  const slot=state.slots?.find(s=>s.run_id===session?.run_id&&(!session?.step_id||s.step_id===session.step_id));
  showState(session?(String(session.recorded_state||'unknown').replace(/^./,c=>c.toUpperCase())+' · RCA '+(state.device?.status||'unknown')+(slot?' · Slot #'+slot.slot+' / 4':'')):(state.workflow?.state==='active'?'No active Ubuntu Session':'Ubuntu Workflow unavailable.'));
- }catch{canStart=false;chromeState='unchecked';const link=document.getElementById('browser-link');link.hidden=true;link.removeAttribute('href');details.hidden=false;document.getElementById('start-wrap').hidden=true;document.getElementById('chrome').hidden=true;document.getElementById('stop').hidden=true;showState('Session state unavailable. Refresh before taking an action.');}finally{setBusy(false);}}
+ }catch{canStart=false;chromeState='unchecked';const link=document.getElementById('browser-link');link.hidden=true;link.removeAttribute('href');details.hidden=false;document.getElementById('start-wrap').hidden=true;document.getElementById('chrome').hidden=true;document.getElementById('stop').hidden=true;showState('Session state unavailable. Refresh before taking an action.');}finally{setBusy(false);followChrome();}}
 function displayCommand(action,text,status='completed',exitCode=0){
  const link=document.getElementById('browser-link');
  if(action==='browser-open'||action==='browser-status'||action==='browser-close'){
@@ -151,27 +153,47 @@ function displayCommand(action,text,status='completed',exitCode=0){
  show(status==='failed'?'Operation failed (exit code '+exitCode+').':'Operation completed.');
 }
 async function recover(action,intent,t){if(busy)return;setBusy(true);show('Reconciling the original operation…');try{const response=await api('/session-command',{action:'operation-status',operation_id:intent.operation_id,...t});if(response.status===409){const failure=await response.json();if(failure.error==='session_target_changed'){clearOperation(action);show('The Session Attempt changed. Refresh before choosing another action.');return;}document.getElementById('operation-reconcile').hidden=false;show('The original operation is unresolved because the current device is unavailable. Its ID is retained; refresh and reconcile again.');return;}const result=await response.json();if(!response.ok||result.operation_id!==intent.operation_id)throw new Error();
- if(result.status==='running'||result.status==='admitted'){document.getElementById('operation-reconcile').hidden=false;show('The original operation is still running. Check again later.');return;}
+ if(result.status==='running'||result.status==='admitted'){document.getElementById('operation-reconcile').hidden=false;show(action.startsWith('browser-')?chromeProgress(action):'The original operation is still running. Check again later.');return;}
  if(!['completed','failed'].includes(result.status)){document.getElementById('operation-reconcile').hidden=false;show('The original operation remains unresolved. Its ID is retained for another status check.');return;}
  const sessionId=result.session_id||result.receipt?.session_id;if(!sessionId){finishIntent(action);show('The original command finished without a process output session.');return;}
  const outputResponse=await api('/session-command',{action:'read-output',operation_id:intent.operation_id,session_id:sessionId,...t});const output=await outputResponse.json();if(!outputResponse.ok||!['completed','failed'].includes(output.status)||output.eof!==true)throw new Error();
  finishIntent(action);document.getElementById('operation-reconcile').hidden=true;
  if(action==='request-stop'){save('last_stop_request',intent.request_id);displayCommand(action,output.text,output.status,output.exit_code);}
  else displayCommand(action,output.text,output.status,output.exit_code);
- }catch{updateIntent(action,{...intent,state:'unknown'});document.getElementById('operation-reconcile').hidden=false;show('Operation result is still unknown. The same operation ID is retained.');}finally{setBusy(false);}}
+ }catch{updateIntent(action,{...intent,state:'unknown'});document.getElementById('operation-reconcile').hidden=false;show('Operation result is still unknown. The same operation ID is retained.');}finally{setBusy(false);followChrome();}}
 async function operation(action){if(busy)return;const t=target();if(!t){show('Refresh to select the current Session Attempt before operating.');return;}const hadIntent=Boolean(current().session_ops?.[action]);const intent=pendingIntent(action);const data=current();if(data.target_key!==targetKey(t)){show('The Session Attempt changed. Refresh before operating.');return;}setBusy(true);show('Submitting '+action+'…');try{
  const response=await api('/session-command',{action,request_id:intent.request_id,operation_id:intent.operation_id,...t});const result=await response.json();if(response.status===409){if(result.error==='session_target_changed')clearOperation(action);else if(!hadIntent&&['session_device_unavailable','session_device_not_unique','ubuntu_session_not_ready'].includes(result.error))clearOperation(action);show(result.error==='session_target_changed'?'The Session Attempt changed. Refresh before operating.':'The device is temporarily unavailable. Refresh before retrying; an earlier operation ID is retained when its result may be unknown.');return;}if(!response.ok)throw new Error();
- if(['running','admitted'].includes(result.status)){document.getElementById('operation-reconcile').hidden=false;show('The original operation is running. Reconcile it by its existing ID.');return;}
+ if(['running','admitted'].includes(result.status)){document.getElementById('operation-reconcile').hidden=false;show(action.startsWith('browser-')?chromeProgress(action):'The original operation is running. Check its result.');return;}
  if(!['completed','failed'].includes(result.status)){document.getElementById('operation-reconcile').hidden=false;show('The operation result is unknown. Reconcile it by its existing ID.');return;}
  const sessionId=result.session_id||result.receipt?.session_id;if(!sessionId){finishIntent(action);displayCommand(action,result.status);return;}
  const outputResponse=await api('/session-command',{action:'read-output',operation_id:intent.operation_id,session_id:sessionId,...t});const output=await outputResponse.json();if(!outputResponse.ok||!['completed','failed'].includes(output.status)||output.eof!==true)throw new Error();
  finishIntent(action);document.getElementById('operation-reconcile').hidden=true;if(action==='request-stop')save('last_stop_request',intent.request_id);displayCommand(action,output.text,output.status,output.exit_code);
- }catch{updateIntent(action,{...intent,state:'unknown'});document.getElementById('operation-reconcile').hidden=false;show('Outcome is unknown. Reconcile the original operation before creating another intent.');}finally{setBusy(false);}}
+ }catch{updateIntent(action,{...intent,state:'unknown'});document.getElementById('operation-reconcile').hidden=false;show('Outcome is unknown. Reconcile the original operation before creating another intent.');}finally{setBusy(false);followChrome();}}
+function followChrome(){
+ clearTimeout(chromeTimer);
+ if(document.hidden||!target()||document.getElementById('chrome').hidden)return;
+ const pending=chromePending(),changing=['starting','closing'].includes(chromeState);
+ if(!pending&&!changing){chromeChecks=0;return;}
+ if(chromeChecks>=12){
+  if(pending)document.getElementById('operation-reconcile').hidden=false;
+  show(pending?'Chrome result is still unknown. Use Check result.':'Chrome is still changing. Use Check to update its status.');
+  return;
+ }
+ chromeTimer=setTimeout(async()=>{
+  if(document.hidden)return;
+  if(busy){followChrome();return;}
+  chromeChecks++;
+  const entry=Object.entries(current().session_ops||{}).find(([action])=>action.startsWith('browser-'));
+  if(entry&&target())await recover(entry[0],entry[1],target());
+  else if(['starting','closing'].includes(chromeState))await operation('browser-status');
+  followChrome();
+ },5000);
+}
 async function stop(){await operation('request-stop');}
 async function checkStop(){const requestId=current().last_stop_request;if(!requestId){show('No known normal-stop request is recorded.');return;}const intent=pendingIntent('stop-status');intent.request_id=requestId;updateIntent('stop-status',intent);await operation('stop-status');}
 document.getElementById('signin').href=config.signIn;
 for(const button of document.querySelectorAll('button[data-action]'))button.addEventListener('click',()=>{
- const action=button.dataset.action;if(action==='refresh')return refresh();else if(action==='normal-stop')return stop();else if(action==='stop-status')return checkStop();return operation(action);
+ const action=button.dataset.action;if(action==='refresh')return refresh();else if(action==='normal-stop')return stop();else if(action==='stop-status')return checkStop();if(action.startsWith('browser-'))chromeChecks=0;return operation(action);
 });
 document.getElementById('operation-reconcile').addEventListener('click',async()=>{const ops=current().session_ops||{},entry=Object.entries(ops)[0];const t=target();if(!entry||!t){show('Refresh to restore the original Session target before reconciliation.');return;}await recover(entry[0],entry[1],t);});
 document.getElementById('duration-form').addEventListener('submit',async event=>{event.preventDefault();if(busy||!canStart)return;const durationInput=document.getElementById('duration');const duration=document.getElementById('duration-wrap').open?Number(durationInput.value):undefined;const data=current();let intent=data.run_intent;let notice;
@@ -184,9 +206,9 @@ document.getElementById('duration-form').addEventListener('submit',async event=>
  show(result.status==='start_unknown'?'Start result unknown. The original request is retained.':'Start submitted.');
  }}catch{const fresh=current();fresh.run_intent={...intent,state:'unknown'};sessionStorage.setItem('workflow-owner-session',JSON.stringify(fresh));notice='Run outcome is unknown. Reconcile the same start intent before changing duration or retrying.';}finally{setBusy(false);await refresh();if(notice&&!current().run_intent?.recorded_outcome)show(notice);}});
 function schedule(){clearTimeout(timer);if(!document.hidden)timer=setTimeout(()=>{refresh();schedule()},30000);}
-document.addEventListener('visibilitychange',()=>{clearTimeout(timer);if(!document.hidden){refresh();schedule();}});
+document.addEventListener('visibilitychange',()=>{clearTimeout(timer);clearTimeout(chromeTimer);if(!document.hidden){refresh().then(followChrome);schedule();}});
 const clerk=document.createElement('script');clerk.src=config.sdk;clerk.crossOrigin='anonymous';clerk.setAttribute('data-clerk-publishable-key',config.key);
-clerk.onerror=()=>showState('Clerk is unavailable.');clerk.onload=async()=>{try{await Clerk.load();if(Clerk.isSignedIn!==true){document.getElementById('signin-panel').hidden=false;return;}await refresh();schedule();}catch{showState('Owner session could not be verified.');}};document.head.appendChild(clerk);
+clerk.onerror=()=>showState('Clerk is unavailable.');clerk.onload=async()=>{try{await Clerk.load();if(Clerk.isSignedIn!==true){document.getElementById('signin-panel').hidden=false;showState('Sign in to manage Ubuntu Session.');return;}await refresh();followChrome();schedule();}catch{showState('Owner session could not be verified.');}};document.head.appendChild(clerk);
 `;
   const html = renderPage({ title: 'Ubuntu Workspace', label: 'Workspace', heading: 'Ubuntu Session', width: 'wide',
     nonce, noReferrer: true,
