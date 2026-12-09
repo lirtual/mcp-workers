@@ -211,7 +211,10 @@ mod tests {
             ("GITHUB_ACTIONS".into(), "true".into()),
             ("RUNNER_ENVIRONMENT".into(), "github-hosted".into()),
             ("GITHUB_WORKFLOW".into(), "windows".into()),
-            ("GITHUB_REPOSITORY".into(), "example/renamed-session-repo".into()),
+            (
+                "GITHUB_REPOSITORY".into(),
+                "example/renamed-session-repo".into(),
+            ),
             ("RUNNER_TRACKING_ID".into(), "job-1".into()),
             (
                 "ATTEMPT_ID".into(),

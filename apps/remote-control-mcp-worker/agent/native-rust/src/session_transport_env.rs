@@ -103,7 +103,10 @@ mod tests {
             ("GITHUB_ACTIONS".into(), "true".into()),
             ("RUNNER_ENVIRONMENT".into(), "github-hosted".into()),
             ("GITHUB_WORKFLOW".into(), "ubuntu".into()),
-            ("GITHUB_REPOSITORY".into(), "example/renamed-session-repo".into()),
+            (
+                "GITHUB_REPOSITORY".into(),
+                "example/renamed-session-repo".into(),
+            ),
             ("SESSION_ACTION_RCA".into(), "1".into()),
             ("HOME".into(), "/home/runner".into()),
             (
@@ -130,7 +133,10 @@ mod tests {
         source.insert("SESSION_TAILSCALE_HOSTNAME".into(), "sa-123-a1".into());
         assert!(!session_transport_environment(&source).contains_key("SESSION_TAILSCALE_HOSTNAME"));
         source.insert("SESSION_TAILSCALE_HOSTNAME".into(), "session-ubuntu".into());
-        source.insert("GITHUB_REPOSITORY".into(), "another-owner/another-name".into());
+        source.insert(
+            "GITHUB_REPOSITORY".into(),
+            "another-owner/another-name".into(),
+        );
         let renamed = session_transport_environment(&source);
         assert_eq!(
             renamed.get("SESSION_ACTION_RCA").map(String::as_str),
@@ -154,7 +160,10 @@ mod tests {
             ("GITHUB_ACTIONS".into(), "true".into()),
             ("RUNNER_ENVIRONMENT".into(), "github-hosted".into()),
             ("GITHUB_WORKFLOW".into(), "windows".into()),
-            ("GITHUB_REPOSITORY".into(), "example/renamed-session-repo".into()),
+            (
+                "GITHUB_REPOSITORY".into(),
+                "example/renamed-session-repo".into(),
+            ),
             (
                 "ATTEMPT_ID".into(),
                 "123e4567-e89b-42d3-a456-426614174001".into(),

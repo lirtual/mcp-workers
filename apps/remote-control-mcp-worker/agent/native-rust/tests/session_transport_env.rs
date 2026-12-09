@@ -134,9 +134,16 @@ fn reviewed_ubuntu_shell_loader_is_only_preserved_under_exact_conditions() {
     }
     let renamed_repository = session_transport_environment(&source);
     assert_eq!(renamed_repository, node_reference(&source));
-    assert_eq!(renamed_repository.get("SESSION_ACTION_RCA").map(String::as_str), Some("1"));
-    assert_eq!(renamed_repository.get("BASH_ENV").map(String::as_str),
-        Some("/home/runner/.config/session-actions/rca-env.bash"));
+    assert_eq!(
+        renamed_repository
+            .get("SESSION_ACTION_RCA")
+            .map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(
+        renamed_repository.get("BASH_ENV").map(String::as_str),
+        Some("/home/runner/.config/session-actions/rca-env.bash")
+    );
 }
 
 #[test]
