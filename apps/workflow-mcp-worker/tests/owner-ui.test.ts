@@ -223,6 +223,34 @@ test('actual page script retains an unknown start key when a later retry is reje
   assert.equal(intent?.key,keys[0]);assert.equal(intent?.state,'unknown');
 });
 
+test('actual page script recovers a lost Run by its admission key after Published Version changes',async()=>{
+  const keys:string[]=[];let starts=0,stateReads=0;
+  const run={run_id:'run-created-before-response-loss',published_version_id:'pinned-version-old',
+    start_state:'started',recorded_outcome:'queued',error_code:null,result:{status:'accepted'}};
+  const {events,elements,storage}=await runPage(async(url,init)=>{
+    if(url.endsWith('/state')){
+      const body=JSON.parse(String(init.body));stateReads++;
+      if(body.idempotency_key)assert.equal(body.idempotency_key,keys[0]);
+      return Response.json({...runState(),session:null,device:null,...(body.idempotency_key?{run_recovery:run}:{})});
+    }
+    const body=JSON.parse(String(init.body));keys.push(body.idempotency_key);starts++;
+    if(starts===1)throw new Error('admission response lost after Run creation');
+    return Response.json({error:'published_version_changed'},{status:409});
+  });
+  const submit=events.get('submit:submit')!;
+  await submit({preventDefault(){}});
+  const recovered=JSON.parse(storage.get('workflow-owner-session')||'{}').run_intent;
+  assert.equal(recovered?.run_id,run.run_id);
+  assert.equal(recovered?.published_version_id,run.published_version_id);
+  assert.match(elements.get('run')!.textContent, new RegExp(run.run_id));
+  assert.match(elements.get('run-result')!.textContent,/started \/ queued/);
+  assert.match(elements.get('operation')!.textContent,/"status":"queued"/);
+  await submit({preventDefault(){}});
+  assert.equal(keys.length,2);assert.equal(keys[0],keys[1]);
+  assert.ok(stateReads>=3);
+  assert.equal(JSON.parse(storage.get('workflow-owner-session')||'{}').run_intent?.run_id,run.run_id);
+});
+
 test('actual page script restores the unresolved operation entry after page reload',async()=>{
   const key=[attemptA,'42','1','123e4567-e89b-42d3-a456-426614174001'].join(':');
   const persisted=JSON.stringify({target_key:key,session_ops:{'browser-open':{request_id:'request-old',operation_id:'web-operation-old',state:'unknown'}}});

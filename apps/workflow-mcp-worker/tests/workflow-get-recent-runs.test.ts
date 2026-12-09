@@ -103,6 +103,31 @@ test('workflow_get returns only the bounded, deterministic, safe D1 Run snapshot
   assert.equal(writes.length,0);
 });
 
+test('Owner admission lookup recovers only the pinned Run receipt without exposing its key or inputs',async t=>{
+  const {db,reads,writes,service}=setup(t);
+  const workflow_id=await createPublished(service,'owner admission lookup');
+  const version_id=db.prepare('SELECT active_version_id FROM workflows WHERE id=?')
+    .get(workflow_id)?.active_version_id as string;
+  const run_id='00000000-0000-4000-8000-000000000007',key='owner-start-intent-123';
+  db.prepare(`INSERT INTO runs
+    (id,workflow_id,version_id,instance_id,admission_key,request_digest,inputs,start_state,outcome,
+      result,error_code,created_at,updated_at)
+    VALUES (?,?,?,?,?,?,'{"private_input":"must not be returned"}','start_unknown','queued',?,?,1,2)`)
+    .run(run_id,workflow_id,version_id,'instance-'+run_id,key,'digest',JSON.stringify({status:'accepted',output:'ready'}),null);
+  reads.length=0;writes.length=0;
+
+  const response=await service.ownerRunByAdmissionKey(workflow_id,key);
+
+  assert.deepEqual(response,{run_id,published_version_id:version_id,start_state:'start_unknown',
+    recorded_outcome:'queued',error_code:null,result:{status:'accepted',output:'ready'}});
+  assert.equal(JSON.stringify(response).includes(key),false);
+  assert.equal(JSON.stringify(response).includes('private_input'),false);
+  assert.equal(reads.length,1);assert.match(reads[0]!.sql,/WHERE workflow_id=\? AND parent_run_id IS NULL AND admission_key=\?/);
+  assert.deepEqual(reads[0]!.args,[workflow_id,key]);assert.equal(writes.length,0);
+  assert.equal(await service.ownerRunByAdmissionKey(workflow_id,'unmatched-key'),null);
+  await fails(()=>service.ownerRunByAdmissionKey(workflow_id,'bad key!'),'invalid_idempotency_key');
+});
+
 test('workflow_get validates limits and supports Draft, Paused, and deleted workflows',async t=>{
   const {db,service}=setup(t);
   const emptyDraft=await service.create(definition('empty draft'));

@@ -273,6 +273,25 @@ export class WorkflowService {
       slots:all.active_sessions,
     };
   }
+  /** Resolve an Owner page's lost start acknowledgment without replaying or
+   * reconciling the Workflow. The private adapter returns no admission key or
+   * submitted inputs; the D1 Run row remains the only lookup authority. */
+  async ownerRunByAdmissionKey(workflow_id:string,admission_key:string){
+    assertId(workflow_id);
+    if(!safeId(admission_key))throw new StateError('invalid_idempotency_key');
+    const row=await this.db.prepare(`SELECT id,version_id,start_state,outcome,error_code,result
+      FROM runs WHERE workflow_id=? AND parent_run_id IS NULL AND admission_key=?`)
+      .bind(workflow_id,admission_key).first<{id:string;version_id:string;start_state:string;
+        outcome:string;error_code:string|null;result:string|null}>();
+    if(!row)return null;
+    let result:unknown=null;
+    if(row.result!==null){
+      try{result=JSON.parse(row.result);}catch{throw new StateError('run_result_invalid');}
+    }
+    return limitResult({run_id:row.id,published_version_id:row.version_id,
+      start_state:row.start_state,recorded_outcome:row.outcome,
+      error_code:row.error_code,result},MAX_RESULT);
+  }
   private async row(id:string){const row=await this.db.prepare('SELECT * FROM workflows WHERE id=? AND deleted_at IS NULL').bind(id).first<WorkflowRow>();if(!row)throw new StateError('workflow_not_found');return row;}
   async create(definition:string){
     assertPublicActionSyntax(definition);
