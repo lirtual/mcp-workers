@@ -73,7 +73,8 @@ test('actual page script sends the observed Attempt and opens only the verified 
   const {elements,events}=await runPage(async(url,init)=>{
     if(url.endsWith('/state'))return Response.json(runState());
     const body=JSON.parse(String(init.body));commands.push(body);
-    if(body.action==='read-output')return Response.json({status:'completed',text:'ready '+JSON.stringify({session_url:'https://abc-123.trycloudflare.com',gui_generation:'a'.repeat(32)})});
+    if(body.action==='read-output')return Response.json({status:'completed',state:'completed',exit_code:0,eof:true,
+      text:'ready '+JSON.stringify({session_url:'https://abc-123.trycloudflare.com',gui_generation:'a'.repeat(32)})});
     return Response.json({operation_id:body.operation_id,status:'completed',session_id:'123e4567-e89b-42d3-a456-426614174003'});
   });
   await events.get('browser-status:click')?.();
@@ -92,7 +93,7 @@ test('actual page script uses a new operation ID for each completed Chrome open 
     if(url.endsWith('/state'))return Response.json(runState());
     const body=JSON.parse(String(init.body));
     if(body.action==='browser-open')opens.push(body);
-    if(body.action==='read-output')return Response.json({status:'completed',text:'starting'});
+    if(body.action==='read-output')return Response.json({status:'completed',state:'completed',exit_code:0,eof:true,text:'starting'});
     return Response.json({operation_id:body.operation_id,status:'completed',session_id:'123e4567-e89b-42d3-a456-426614174003'});
   });
   await events.get('browser-open:click')?.();
@@ -151,7 +152,8 @@ test('actual page script reconciles a lost Chrome response using the original op
     const body=JSON.parse(String(init.body));requests.push(body);
     if(body.action==='browser-open'&&lost){lost=false;throw new Error('response lost after dispatch');}
     if(body.action==='operation-status')return Response.json({operation_id:body.operation_id,status:'completed',session_id:'123e4567-e89b-42d3-a456-426614174003'});
-    if(body.action==='read-output')return Response.json({status:'completed',text:'ready '+JSON.stringify({session_url:'https://abc-123.trycloudflare.com',gui_generation:'a'.repeat(32)})});
+    if(body.action==='read-output')return Response.json({status:'completed',state:'completed',exit_code:0,eof:true,
+      text:'ready '+JSON.stringify({session_url:'https://abc-123.trycloudflare.com',gui_generation:'a'.repeat(32)})});
     return Response.json({status:'completed'});
   });
   await events.get('browser-open:click')?.();
@@ -161,4 +163,47 @@ test('actual page script reconciles a lost Chrome response using the original op
   assert.equal(requests.find(x=>x.action==='operation-status')?.operation_id,original);
   assert.equal(requests.find(x=>x.action==='read-output')?.operation_id,original);
   assert.equal(elements.get('browser-link')?.hidden,false);
+});
+
+test('actual page script retains the original operation ID when the device is temporarily unavailable',async()=>{
+  const requests:Record<string,unknown>[]=[];let recoveryCalls=0;
+  const {events,storage}=await runPage(async(url,init)=>{
+    if(url.endsWith('/state'))return Response.json(runState());
+    const body=JSON.parse(String(init.body));requests.push(body);
+    if(body.action==='browser-open')return Response.json({operation_id:body.operation_id,status:'timeout_unknown'});
+    if(body.action==='operation-status'&&recoveryCalls++===0)return Response.json({error:'session_device_unavailable'},{status:409});
+    if(body.action==='operation-status')return Response.json({operation_id:body.operation_id,status:'completed',session_id:'123e4567-e89b-42d3-a456-426614174003'});
+    if(body.action==='read-output')return Response.json({status:'completed',state:'completed',exit_code:0,eof:true,
+      text:'ready '+JSON.stringify({session_url:'https://abc-123.trycloudflare.com',gui_generation:'a'.repeat(32)})});
+    return Response.json({status:'completed'});
+  });
+  await events.get('browser-open:click')?.();
+  const original=requests.find(x=>x.action==='browser-open')?.operation_id;
+  await events.get('reconcile:click')?.();
+  const unresolved=JSON.parse(storage.get('workflow-owner-session')||'{}');
+  assert.equal(unresolved.session_ops['browser-open']?.operation_id,original);
+  await events.get('reconcile:click')?.();
+  assert.deepEqual(requests.filter(x=>x.action==='operation-status').map(x=>x.operation_id),[original,original]);
+  assert.equal(JSON.parse(storage.get('workflow-owner-session')||'{}').session_ops['browser-open'],undefined);
+});
+
+test('actual page script clears a definitively rejected start and permits a new intent without losing inputs',async()=>{
+  const starts:Record<string,unknown>[]=[];let reject=true;
+  const {events,elements,storage}=await runPage(async(url,init)=>{
+    if(url.endsWith('/state'))return Response.json(runState());
+    const body=JSON.parse(String(init.body));starts.push(body);
+    if(reject){reject=false;return Response.json({error:'idempotency_conflict'},{status:409});}
+    return Response.json({run_id:'run-new',status:'admitted'});
+  });
+  elements.get('duration')!.value='121';
+  const submit=events.get('submit:submit')!;
+  await submit({preventDefault(){}});
+  const afterReject=JSON.parse(storage.get('workflow-owner-session')||'{}');
+  assert.equal(afterReject.run_intent,undefined);
+  assert.match(elements.get('status')!.textContent,/Start request was rejected/);
+  assert.equal(elements.get('duration')!.value,'121');
+  await submit({preventDefault(){}});
+  assert.equal(starts.length,2);
+  assert.notEqual(starts[0]?.idempotency_key,starts[1]?.idempotency_key);
+  assert.equal(starts[1]?.duration_minutes,121);
 });
