@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 24925)
-Total output lines: 1471
-
 import {asciiLower} from './discovery-query.ts';
 import {cronScheduledAt} from './cron.ts';
 import {resolvePublicActionDefinition} from './public-action-definition.ts';
@@ -371,7 +368,751 @@ export class WorkflowService {
       throw new PlanError('child_version_not_active','/steps');
     let childPlan:Plan;
     try{childPlan=JSON.parse(row.plan) as Plan;}catch{throw new PlanError('invalid_child_publication','/steps');}
-    if(!Array.isArray(childPlan.steps)||childPlan.steps.some(s=>s…12925 tokens truncated…uts.duration_minutes)>300))
+    if(!Array.isArray(childPlan.steps)||childPlan.steps.some(s=>s.uses==='flow.child'))
+      throw new PlanError('child_nesting_unsupported','/steps');
+    if(hasRetiredWeixinAction(childPlan))
+      throw new PlanError('weixin_action_retired','/steps');
+    // Until child cancellation/physical terminal propagation has independent
+    // evidence, a child must not launch a GitHub Task or Session whose
+    // physical lifecycle might outlast the child Workflow.
+    if(childPlan.steps.some(s=>s.uses==='github.run'||s.uses==='http.request'||
+      (s.uses==='flow.foreach'&&
+        (Array.isArray(s.with.templates)?s.with.templates:[s.with.template])
+          .some((x:unknown)=>x!==null&&typeof x==='object'&&
+            (x as {uses?:unknown}).uses==='github.run'))))
+      throw new PlanError('child_external_action_unsupported','/steps');
+    return [{workflow_id:id,version_id:version,digest:row.digest}];
+  }
+  async validate(workflow_id:string,revision:number){
+    assertId(workflow_id);const row=await this.row(workflow_id);
+    if(row.draft_revision!==revision)throw new StateError('revision_conflict');
+    return this.validateDefinition(row.draft);
+  }
+  /** Validate without creating a Draft or writing D1. Both entrypoints share
+   * the exact compiler and reviewed GitHub Action contract. */
+  async validateDefinition(definition:string){
+    try {
+      const resolved=await resolvePublicActionDefinition(definition,this.env);
+      const {digest,plan}=await compilePublicPlan(resolved.definition,resolved.manifests);
+      const reviewedGitHubActions=await this.checkedGitHubActions(plan);
+      const reviewedCloudflare=await Promise.all(plan.steps.filter(s=>s.uses==='action.run')
+        .map(async s=>{
+          const bark=s.with.provider==='bark';
+          const manifest=(plan.cloudflare_action_contracts?.[s.id]??await cloudflareActionManifest(s.with.action==='weixin.notify_download'?'download':bark?'bark':s.with.action==='litterbox.upload_file'?'litterbox':'unified-generic')) as Record<string,any>;
+          // Validation is read-only: display the actual bound Provider version
+          // for approval, never a potentially stale Consumer deployment Pin.
+          let live=null;
+          try{live=this.env.ACTIONS?await this.env.ACTIONS.getContract(manifest.action,manifest.contract_digest):null;}
+          catch{/* Unavailable Provider must not become an approval. */}
+          return {explicit:needsExplicitCloudflareEffectGrant(manifest),grant:{
+            executor:'cloudflare' as const,provider:manifest.provider,action:manifest.action,
+            contract_digest:manifest.contract_digest,
+            deployment_id:reviewedActionDeployment(live,manifest.contract_digest)}};
+        }));
+      const githubApprovals:GitHubActionApproval[]=reviewedGitHubActions.map(action=>({
+        executor:'github',repository:action.repository,repository_id:action.repositoryId,
+        workflow_id:action.workflowId,workflow_path:action.workflowPath,
+        commit_sha:action.commitSha,type:action.type,contract_digest:action.contractDigest}));
+      const cloudflareApprovals:CloudflareActionApproval[]=reviewedCloudflare.map(({grant})=>({
+        executor:'cloudflare',action_id:grant.action,provider:grant.provider,
+        contract_digest:grant.contract_digest,deployment_id:grant.deployment_id}));
+      const reviewed_actions:ActionApproval[]=[...githubApprovals,...cloudflareApprovals];
+      const required_action_approvals:ActionApproval[]=[...githubApprovals,
+        ...reviewedCloudflare.filter(x=>x.explicit).map(({grant})=>({
+          executor:'cloudflare' as const,action_id:grant.action,provider:grant.provider,
+          contract_digest:grant.contract_digest,deployment_id:grant.deployment_id}))];
+      const required_children=await this.checkedChildWorkflows(plan);
+      const required_approvals=[...new Map(approvedMcpSteps(plan).map(s=>{
+        const grant:ReadonlyOperation={endpoint:s.with.endpoint as string,tool:s.with.tool as string,
+          scope:s.with.scope as 'read'|'write',schema_digest:s.with.schema_digest as string};
+        return [JSON.stringify(grant),grant] as const;
+      })).values()];
+      const required_http_operations=[...new Map(plan.steps.filter(s=>s.uses==='http.request').map(s=>{
+        const operation=httpOperation(s.with);return [JSON.stringify(operation),operation] as const;
+      })).values()];
+      return {valid:true,digest,steps:plan.steps.length,issues:[],
+        ...(required_children.length?{required_children}:{}),
+        ...(plan.steps.some(s=>s.approval?.required)?{approval_gates:plan.steps.filter(s=>s.approval?.required).map(s=>({step_id:s.id,when:'before_dispatch',binding:['run_id','step_id','published_version_id'],timeout_seconds:600}))}:{}),
+        contract_validation:required_http_operations.length?'http_target_pinned_unverified':reviewedCloudflare.length?
+          'cloudflare_contract_pinned_provider_unverified':required_approvals.length?
+          'mcp_schema_pinned_live_call_unverified':'compiler_and_github_revision_verified',
+        ...(reviewed_actions.length?{reviewed_actions}:{}),
+        ...(required_action_approvals.length?{required_action_approvals}:{}),
+        ...(required_approvals.length?{required_approvals,
+          ...(required_approvals.some(x=>x.scope==='write')?{requires_mcp_write_execution_approval:true}:{})}:{}),
+        ...(required_http_operations.length?{required_http_operations,requires_http_execution_approval:true}:{}),
+        ...(plan.saga?{saga:{on:plan.saga.on,compensations:plan.steps.filter(s=>s.compensate).map(s=>({step_id:s.id,kind:s.compensate!.kind,source:'approved_github_session'})),acid_rollback:false},requires_saga_compensation_approval:true}:{})};
+    }catch(error){
+      if(!(error instanceof PlanError))throw error;
+      // Never reflect raw YAML, user keys, credentials or upstream errors.
+      // Compiler-supplied paths are only for known, safe schema locations.
+      const code=error.message.split(':',1)[0];
+      const path=error.path!=='/'?error.path:
+        code==='invalid_version'?'/version':
+        code==='invalid_name'?'/name':
+        code==='invalid_inputs'||code==='too_many_inputs'?'/inputs':
+        ['invalid_step_count','invalid_step','invalid_step_id','unsupported_capability',
+         'approval_not_applicable','multiple_approval_gates_unsupported','invalid_runtime_approval',
+         'invalid_step_arguments','invalid_dependencies','cyclic_dependencies',
+         'excessive_parallelism','invalid_reference','invalid_step_reference'].includes(code)?'/steps':'/';
+      const suggestion=['invalid_foreach_limit','invalid_foreach_items','invalid_foreach_template',
+        'unsupported_foreach_template','unsupported_foreach_action','unsupported_foreach_inputs'].includes(code)?
+        'Use flow: foreach with max_items 1 to 8 and one result.emit, approved read-only mcp.call or reviewed github.run Task template. GitHub Task inputs may use exact current-item refs only when the reviewed provider contract is pinned and every value is type-checked before dispatch; Sessions and nesting remain unsupported.':
+        ['invalid_repeat_count','invalid_repeat_template','unsupported_flow'].includes(code)?
+        'Use flow: repeat with a literal times integer from 1 to 8 and one template Action; nested/dynamic loops are not supported. All expanded Steps must fit the maxSteps limit.':
+        code.startsWith('invalid_github_event_')||code==='unsupported_github_event'?
+        'Use one push event with an exact repository name/id, branch ref and trusted .github/workflows/*.yml relay; declare inputs.github and consult the Workflow Skill and validate the Draft.':
+        code==='unsupported_trigger'||code==='invalid_triggers'?
+        'Use exactly one supported Cron or Webhook trigger in the Workflow Skill.':
+        code==='invalid_cron_schedule'?
+        'Use one supported five-field UTC Cron schedule in the Workflow Skill; no timezone or Quartz extensions.':
+        code==='invalid_webhook_token_hash'?
+        'Use only the lowercase SHA-256 hex digest of a securely random 32-byte Webhook bearer token; never include the raw token in a Draft.':
+        code==='unsupported_capability'?
+        'Use the Workflow Skill and workflow_action_list for external Actions.':
+        code==='unsupported_field'?
+        'Remove the unsupported field; consult the Workflow Skill and workflow_validate.':
+        ['unknown_output_field','incompatible_output_type'].includes(code)?
+        'Use a field and type declared by the source Step; inspect a literal result.emit output or the trusted Action output schema. Unknown dynamic outputs cannot be statically confirmed.':
+        ['invalid_reference','invalid_step_reference'].includes(code)?
+        'Reference inputs or a declared dependency Step output/status.':
+        code==='invalid_yaml_or_json'?
+        'Submit valid YAML or JSON without duplicate keys.':
+        ['invalid_step_count','excessive_parallelism','too_many_inputs'].includes(code)?
+        'Reduce the definition to the limits enforced by workflow_validate.':
+        ['github_action_ref_mismatch','github_action_ref_unconfirmed'].includes(code)?
+        'Use the currently reviewed GitHub executor ref (refs/heads/main); dispatch independently verifies the exact main SHA and successful CI.':
+        ['github_action_contract_or_inputs_changed','github_action_not_found'].includes(code)?
+        'Rediscover the released Action contract and inputs with workflow_action_list.':
+        code==='github_action_repository_not_approved'?
+        'Select a repository already authorized by the Workflow server.':
+        undefined;
+      return {valid:false,issues:[{code,path,
+        message:'Workflow definition rejected: '+code,
+        ...(suggestion?{suggestion}:{})}]};
+    }
+  }
+  async portalConnectionStatus(){return portalAuthorization(this.db);}
+  async portalConnectionRevoke(){return changePortalAuthorization(this.db,'revoke');}
+  async portalConnectionEnable(){return changePortalAuthorization(this.db,'enable');}
+  async httpConnectionStatus(){return httpAuthorization(this.db);}
+  async httpConnectionRevoke(){return changeHttpAuthorization(this.db,'revoke');}
+  async httpConnectionEnable(){return changeHttpAuthorization(this.db,'enable');}
+  /** Public Publish resolves live reviewed Action grants internally.
+   * External MCP/HTTP and Saga side effects keep independent target approvals.
+   * A changed Provider/Action between review and CAS still fails closed. */
+  async publishReviewed(workflow_id:string,expected_revision:number,options:{
+    approved_operations?:ReadonlyOperation[];accept_target_risks?:boolean;
+    approved_http_operations?:HttpOperation[];approve_http_execution?:boolean;
+    approved_actions?:ActionApproval[];
+    approve_mcp_write_execution?:boolean;approve_saga_compensation?:boolean;
+  }={}){
+    assertId(workflow_id);
+    const row=await this.row(workflow_id);
+    if(row.draft_revision!==expected_revision)throw new StateError('revision_conflict');
+    // One catalog read. Do not validate() first: that scans GitHub, and
+    // publish() would scan it again in the same request.
+    const approved=options.approved_actions??[];
+    const approvedGithub:ReviewedGitHubAction[]=approved.filter((x):x is GitHubActionApproval=>x.executor==='github').map(x=>({
+      repository:x.repository,repositoryId:x.repository_id,workflowId:x.workflow_id,
+      workflowPath:x.workflow_path,commitSha:x.commit_sha,type:x.type,contractDigest:x.contract_digest}));
+    const approvedCloudflare:NonNullable<Plan['cloudflare_action_approvals']>=approved
+      .filter((x):x is CloudflareActionApproval=>x.executor==='cloudflare').map(x=>({
+        executor:'cloudflare',provider:x.provider,action:x.action_id,
+        contract_digest:x.contract_digest,deployment_id:x.deployment_id??''}));
+    return this.publish(workflow_id,expected_revision,
+      options.approved_operations??[],options.accept_target_risks===true,
+      false,approvedGithub,[],approvedCloudflare,false,options.approved_http_operations??[],
+      options.approve_http_execution===true,options.approve_mcp_write_execution===true,
+      options.approve_saga_compensation===true,true);
+  }
+  async publish(workflow_id:string,expected_revision:number,approved_operations:ReadonlyOperation[]=[],accept_target_risks=false,approve_heavy_execution=false,approved_actions:ReviewedGitHubAction[]=[],approved_children:Array<{workflow_id:string;version_id:string;digest:string}>=[],
+    approved_cloudflare_actions:Array<{executor:'cloudflare';provider:string;action:string;contract_digest:string;deployment_id:string}>=[],
+    approve_cloudflare_execution=false,approved_http_operations:HttpOperation[]=[],approve_http_execution=false,
+    approve_mcp_write_execution=false,approve_saga_compensation=false,selfApproved=false){
+    assertId(workflow_id);const row=await this.row(workflow_id);
+    if(row.draft_revision!==expected_revision)throw new StateError('revision_conflict');
+    const resolved=await resolvePublicActionDefinition(row.draft,this.env);
+    const {plan,digest:plan_digest}=await compilePublicPlan(resolved.definition,resolved.manifests);
+    if(hasRetiredGitHubFileAction(plan))throw new StateError('github_file_action_retired');
+    const reviewedActions=await this.checkedGitHubActions(plan);
+    const children=await this.checkedChildWorkflows(plan,workflow_id);
+    if(selfApproved){
+      // The public Action approval list must remain caller-supplied so the
+      // exact comparison below rejects missing, duplicate, extra or stale grants.
+      approved_children=children;
+      approve_heavy_execution=reviewedActions.length>0;
+    }
+    if(JSON.stringify(children)!==JSON.stringify(approved_children))
+      throw new StateError('child_approval_required');
+    const ordering=(items:ReviewedGitHubAction[])=>items.map(x=>JSON.stringify(x)).sort();
+    if(JSON.stringify(ordering(reviewedActions))!==JSON.stringify(ordering(approved_actions)))
+      throw new StateError('github_action_approval_required');
+    // The owner must explicitly approve the exact immutable URL + tool + scope.
+    // Publishing an arbitrary Draft is not itself an external-operation grant.
+    const required=[...new Map(approvedMcpSteps(plan).map(s=>{
+      const grant:ReadonlyOperation={endpoint:s.with.endpoint as string,tool:s.with.tool as string,
+scope:s.with.scope as 'read'|'write',schema_digest:s.with.schema_digest as string};
+      return [JSON.stringify(grant),grant] as const;
+    })).values()].sort((a,b)=>JSON.stringify(a)<JSON.stringify(b)?-1:JSON.stringify(a)>JSON.stringify(b)?1:0);
+    const provided=approved_operations.slice().sort((a,b)=>JSON.stringify(a)<JSON.stringify(b)?-1:JSON.stringify(a)>JSON.stringify(b)?1:0);
+    if(JSON.stringify(required)!==JSON.stringify(provided))throw new StateError('external_approval_required');
+    const hasMcpWrite=required.some(g=>g.scope==='write');
+    if(hasMcpWrite!==approve_mcp_write_execution)
+      throw new StateError('mcp_write_approval_required');
+if(required.length){
+      const portal=this.env.WORKFLOW_MCP_PORTAL_ENDPOINT;
+      if(portal===undefined)throw new StateError('portal_target_not_configured');
+      if(portal!==PRODUCTION_PORTAL_ENDPOINT ||
+         required.some(grant=>grant.endpoint!==portal))throw new StateError('portal_target_not_authorized');
+    }
+    // Personal trusted-target mode: a separate explicit risk acknowledgement
+    // is required at each Publish in addition to exact per-operation grants.
+    // This is an authenticated API assertion, not proof of human interaction.
+    if(required.length && accept_target_risks!==true)throw new StateError('target_risk_acknowledgment_required');
+    const portalConnection=required.length?await portalAuthorization(this.db):null;
+    if(portalConnection&&portalConnection.state!=='enabled')
+      throw new StateError('portal_connection_revoked');
+    const cloudflareSteps=plan.steps.filter(s=>s.uses==='action.run');
+    const hasCloudflare=cloudflareSteps.length>0;
+    let cloudflareGrants:typeof approved_cloudflare_actions=[];
+    if(cloudflareSteps.length){
+      const provider=this.env.ACTIONS;
+      if(!provider)throw new StateError('cloudflare_provider_not_configured');
+      const reviewedCloudflare=await Promise.all(cloudflareSteps.map(async step=>{
+        const bark=step.with.provider==='bark';
+        const contract=(plan.cloudflare_action_contracts?.[step.id]??await cloudflareActionManifest(step.with.action==='weixin.notify_download'?'download':bark?'bark':step.with.action==='litterbox.upload_file'?'litterbox':'unified-generic')) as Record<string,any>;
+        // Each business effect and the optional Bark has its own reviewed grant.
+        let live;
+        try{live=await provider.getContract(contract.action,contract.contract_digest);}
+        catch{throw new StateError('cloudflare_provider_identity_unconfirmed');}
+        const deployment=reviewedActionDeployment(live,contract.contract_digest);
+        if(!deployment)throw new StateError('cloudflare_provider_identity_mismatch');
+        return {explicit:needsExplicitCloudflareEffectGrant(contract),grant:{
+          executor:'cloudflare' as const,provider:contract.provider as string,
+          action:contract.action as string,contract_digest:contract.contract_digest as string,
+          deployment_id:deployment}};
+      }));
+      cloudflareGrants=reviewedCloudflare.map(x=>x.grant);
+      if(selfApproved){
+        // The caller supplies only independently approved new effects. Existing
+        // reviewed effects still derive their grants from the live catalog.
+        const required=reviewedCloudflare.filter(x=>x.explicit).map(x=>x.grant);
+        const exact=(grants:typeof cloudflareGrants)=>grants.map(canonicalJsonString).sort();
+        if(JSON.stringify(exact(required))!==JSON.stringify(exact(approved_cloudflare_actions)))
+          throw new StateError('cloudflare_action_explicit_authorization_required');
+        approve_cloudflare_execution=true;
+        approved_cloudflare_actions=cloudflareGrants;
+      }
+      if(approve_cloudflare_execution!==true||
+         JSON.stringify(approved_cloudflare_actions)!==JSON.stringify(cloudflareGrants))
+        throw new StateError('cloudflare_action_approval_required');
+    }else if(approved_cloudflare_actions.length || approve_cloudflare_execution)
+      throw new StateError('unexpected_cloudflare_approval');
+    const httpRequired=[...new Map(plan.steps.filter(s=>s.uses==='http.request').map(s=>{
+      const operation=httpOperation(s.with);return [JSON.stringify(operation),operation] as const;
+    })).values()].sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
+    const httpProvided=approved_http_operations.slice().sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
+    if(JSON.stringify(httpRequired)!==JSON.stringify(httpProvided)||
+       (httpRequired.length>0&&(!approve_http_execution||!accept_target_risks))||
+       (httpRequired.length===0&&approve_http_execution))
+      throw new StateError('http_action_approval_required');
+    const httpConnection=httpRequired.length?await httpAuthorization(this.db):null;
+    if(httpConnection&&httpConnection.state!=='enabled')
+      throw new StateError('http_connection_revoked');
+    if(Boolean(plan.saga)!==approve_saga_compensation)
+      throw new StateError('saga_compensation_approval_required');
+    const hasGithub=reviewedGitHubSteps(plan).length>0;
+    if(hasGithub && approve_heavy_execution!==true)throw new StateError('github_execution_approval_required');
+    const scopedPlan:Plan=required.length?{...plan,mcp_approvals:required,mcp_target_risks_accepted:true,
+      ...(hasMcpWrite?{mcp_write_execution_approved:true as const}:{}),
+      mcp_connection_generation:portalConnection!.generation}:plan;
+    const httpPlan:Plan=httpRequired.length?{...scopedPlan,http_approvals:httpRequired,
+      http_execution_approved:true,http_connection_generation:httpConnection!.generation}:scopedPlan;
+    const grantedPlan:Plan=reviewedActions.length?{...httpPlan,github_action_approvals:reviewedActions}:httpPlan;
+    const actionPlan:Plan=hasGithub?{...grantedPlan,github_execution_approved:true}:grantedPlan;
+    const withCloudflare:Plan=hasCloudflare?{
+      ...actionPlan,cloudflare_execution_approved:true,
+      cloudflare_action_approvals:cloudflareGrants}:actionPlan;
+    const publishedPlan:Plan={...(children.length?{...withCloudflare,child_approvals:children}:withCloudflare),
+      ...(plan.saga?{saga_compensation_approved:true as const}:{})};
+    // Repeated Publish of an unchanged Draft resolves to its existing Version.
+    if(row.active_version_id){
+      const current=await this.db.prepare('SELECT digest FROM workflow_versions WHERE id=? AND workflow_id=?').bind(row.active_version_id,workflow_id).first<{digest:string}>();
+      // A revoked generation must never be revived by a same-Draft Publish.
+      const previous=await this.db.prepare('SELECT plan FROM workflow_versions WHERE id=?')
+        .bind(row.active_version_id).first<{plan:string}>();
+      const oldPlan=previous?JSON.parse(previous.plan) as Plan:null;
+      if(current?.digest===plan_digest && oldPlan &&
+        canonicalJsonString(oldPlan)===canonicalJsonString(publishedPlan))
+        return {workflow_id,published_version_id:row.active_version_id,digest:plan_digest,state:row.state};
+    }
+    const version=crypto.randomUUID(),t=now();
+    const batch=await this.db.batch([
+      this.db.prepare('UPDATE workflows SET active_version_id=?,state=CASE WHEN state=\'paused\' THEN \'paused\' ELSE \'active\' END,updated_at=? WHERE id=? AND draft_revision=? AND active_version_id IS ? AND deleted_at IS NULL').bind(version,t,workflow_id,expected_revision,row.active_version_id),
+      this.db.prepare('INSERT INTO workflow_versions(id,workflow_id,digest,plan,created_at) SELECT ?,id,?,?,? FROM workflows WHERE id=? AND active_version_id=? AND deleted_at IS NULL').bind(version,plan_digest,json(publishedPlan),t,workflow_id,version),
+    ]);
+    if(!batch[0].meta.changes||!batch[1].meta.changes){
+      // A concurrent identical Publish can win the CAS; never report a second version.
+      const latest=await this.row(workflow_id);
+      if(latest.draft_revision===expected_revision&&latest.active_version_id){
+        const current=await this.db.prepare('SELECT digest FROM workflow_versions WHERE id=? AND workflow_id=?').bind(latest.active_version_id,workflow_id).first<{digest:string}>();
+        const prior=await this.db.prepare('SELECT plan FROM workflow_versions WHERE id=?')
+          .bind(latest.active_version_id).first<{plan:string}>();
+        const priorPlan=prior?JSON.parse(prior.plan) as Plan:null;
+        if(current?.digest===plan_digest && priorPlan &&
+            canonicalJsonString(priorPlan)===canonicalJsonString(publishedPlan))
+          return {workflow_id,published_version_id:latest.active_version_id,digest:plan_digest,state:latest.state};
+      }
+      throw new StateError('revision_conflict');
+    }
+    return {workflow_id,published_version_id:version,digest:plan_digest,state:row.state==='paused'?'paused':'active'};
+  }
+  /** The caller must explicitly record one decision; Publish cannot create it.
+   * This is an authenticated owner API assertion, not independent human proof.
+   * Durable D1 decides; native wake is best effort and never a dispatch grant.
+   */
+  async approve(run_id:string,step_id:string,published_version_id:string,decision:'approve'|'deny'){
+    assertId(run_id);assertId(step_id);assertId(published_version_id);
+    if(decision!=='approve'&&decision!=='deny')throw new StateError('invalid_approval_decision');
+    const run=await this.db.prepare('SELECT version_id,instance_id,outcome FROM runs WHERE id=?')
+      .bind(run_id).first<{version_id:string;instance_id:string;outcome:string}>();
+    if(!run)throw new StateError('run_not_found');
+    if(run.version_id!==published_version_id)throw new StateError('approval_binding_mismatch');
+    if(run.outcome!=='running')throw new StateError('approval_run_not_active');
+    const version=await this.db.prepare('SELECT plan FROM workflow_versions WHERE id=?')
+      .bind(published_version_id).first<{plan:string}>();
+    if(!version)throw new StateError('version_missing');
+    const plan=JSON.parse(version.plan) as Plan;
+    if(!plan.steps.some(s=>s.id===step_id&&s.uses==='github.run'&&s.approval?.required===true))
+      throw new StateError('approval_not_required');
+    const gate=await this.db.prepare('SELECT version_id,deadline_at FROM runtime_approval_gates WHERE run_id=? AND step_id=?')
+      .bind(run_id,step_id).first<{version_id:string;deadline_at:number}>();
+    if(!gate||gate.deadline_at<=now())throw new StateError('approval_not_open');
+    if(gate.version_id!==published_version_id)throw new StateError('approval_binding_mismatch');
+    const status=await this.db.prepare('SELECT status FROM run_steps WHERE run_id=? AND step_id=?')
+      .bind(run_id,step_id).first<{status:string}>();
+    if(status?.status!=='waiting_approval')throw new StateError('approval_not_open');
+    const recorded=await recordRuntimeApproval(this.db,run_id,step_id,published_version_id,
+      decision==='approve'?'approved':'denied',now());
+    if(recorded.conflict)throw new StateError('approval_conflict');
+    if(recorded.repeated)throw new StateError('approval_already_recorded');
+    if(recorded.consumed)throw new StateError('approval_already_used');
+    // The 30-second durable wait polls D1 if sendEvent loses its ACK.
+    let wake:'sent'|'unknown'='sent';
+    try{
+      const native=await this.env.WORKFLOW.get(run.instance_id);
+      if(!native.sendEvent)throw Error('send_event_unavailable');
+      await native.sendEvent({type:'approval-'+step_id,payload:{run_id}});
+    }catch{wake='unknown';}
+    return {run_id,step_id,published_version_id,decision:recorded.decision,
+      recorded:true,wake,dispatch_confirmed:false};
+  }
+  /** Cancel one approved physical Task/Session Step by server-pinned Run identity.
+   * Parent business results and physical Session slots remain independent:
+   * a 202 GitHub cancellation ACK is not evidence of terminal completion.
+   */
+  async cancel(run_id:string,step_id:string,force=false){
+    assertId(run_id);assertId(step_id);
+    // A reviewed child uses the same public cancel entrypoint, but it never
+    // inherits the GitHub executor token or permits force cancellation.
+    const planRow=await this.db.prepare(`SELECT v.plan FROM runs r
+      JOIN workflow_versions v ON v.id=r.version_id WHERE r.id=?`)
+      .bind(run_id).first<{plan:string}>();
+    if(planRow){
+      let published:Plan|null=null;
+      try{published=JSON.parse(planRow.plan) as Plan;}catch{}
+      // A waiting runtime approval has no physical GitHub Attempt yet.
+      // Cancellation competes with the first approval decision through D1;
+      // after the first Attempt, use physical GitHub cancellation/reconciliation.
+      const approval=published?.steps.find(s=>s.id===step_id&&
+        s.uses==='github.run'&&s.approval?.required===true);
+      if(approval){
+        // Repeated cancellation of an already-fenced approval is read-only.
+        // A dispatched-but-unclaimed physical Job may still exist, so never
+        // claim its termination or issue a second GitHub cancel POST.
+        const prior=await this.db.prepare(`SELECT outcome,error_code FROM runs
+          WHERE id=?`).bind(run_id)
+          .first<{outcome:string;error_code:string|null}>();
+        if(!force&&prior?.outcome==='cancelled'&&
+           prior.error_code==='approval_cancel_requested'){
+          const pending=await this.db.prepare(`SELECT 1 AS present FROM step_attempts
+            WHERE run_id=? AND step_id=? LIMIT 1`)
+            .bind(run_id,step_id).first<{present:number}>();
+          return {run_id,step_id,cancellation:pending?'requested_unverified':'requested',
+            physical_terminated:false};
+        }
+        const step=await this.db.prepare('SELECT status FROM run_steps WHERE run_id=? AND step_id=?')
+          .bind(run_id,step_id).first<{status:string}>();
+        if(step && (step.status==='waiting_approval'||step.status==='running')){
+          if(force){
+            // Force cancellation is only meaningful once a physical Attempt
+            // exists; hand that case to the existing guarded GitHub path.
+            const prior=await this.db.prepare(`SELECT 1 AS present FROM step_attempts
+              WHERE run_id=? AND step_id=? LIMIT 1`)
+              .bind(run_id,step_id).first<{present:number}>();
+            if(!prior)throw new StateError('approval_force_not_supported');
+          }else{
+          // A recorded (even consumed) approval is not an external effect.
+          // Race the FIRST GitHub Attempt using the same durable Run row:
+          // cancellation wins before Attempt INSERT, or Attempt wins and
+          // ordinary physical GitHub cancellation owns the request.
+          const updates=await this.db.batch([
+            this.db.prepare(`UPDATE runs SET outcome='cancelled',
+              error_code='approval_cancel_requested',updated_at=?
+              WHERE id=? AND outcome='running'
+              AND EXISTS(SELECT 1 FROM run_steps s WHERE s.run_id=runs.id
+                AND s.step_id=? AND s.status IN ('waiting_approval','running'))
+              AND NOT EXISTS(SELECT 1 FROM step_attempts a WHERE a.run_id=runs.id
+                AND a.step_id=?)
+              AND NOT EXISTS(SELECT 1 FROM run_steps s WHERE s.run_id=runs.id
+                AND s.step_id<>? AND s.status IN ('running','waiting','waiting_approval'))`)
+              .bind(now(),run_id,step_id,step_id,step_id),
+            this.db.prepare(`UPDATE run_steps SET status='cancelled',
+              error_code='approval_cancel_requested',updated_at=?
+              WHERE run_id=? AND step_id=? AND status IN ('waiting_approval','running')
+                AND EXISTS(SELECT 1 FROM runs WHERE id=?
+                  AND outcome='cancelled' AND error_code='approval_cancel_requested')`)
+              .bind(now(),run_id,step_id,run_id),
+          ]);
+          if(updates[0].meta.changes===1&&updates[1].meta.changes===1){
+            // Session quota can be reserved immediately before Attempt INSERT.
+            // Its never-dispatched slot is safe to release after the Run CAS.
+            if((approval.with.action as {type?:unknown}|undefined)?.type==='session'){
+              try{await releaseNeverDispatchedSessionSlot(this.db,run_id,step_id,now());}
+              catch{/* Cancellation is already durable; do not claim slot release. */}
+            }
+            let wake:'sent'|'unknown'='sent';
+            try{
+              const row=await this.db.prepare('SELECT instance_id FROM runs WHERE id=?')
+                .bind(run_id).first<{instance_id:string}>();
+              if(!row)throw Error('run_missing');
+              const native=await this.env.WORKFLOW.get(row.instance_id);
+              if(!native.sendEvent)throw Error('send_event_unavailable');
+              await native.sendEvent({type:'approval-'+step_id,payload:{run_id}});
+            }catch{wake='unknown';}
+            return {run_id,step_id,cancellation:'requested',wake,physical_terminated:false};
+          }
+          // If physical dispatch already reserved an Attempt, do not silently
+          // give up cancellation: fall through to GitHub terminal reconciliation.
+          const attempt=await this.db.prepare(`SELECT 1 AS present FROM step_attempts
+            WHERE run_id=? AND step_id=? LIMIT 1`)
+            .bind(run_id,step_id).first<{present:number}>();
+          if(!attempt)throw new StateError('approval_cancel_conflict');
+          // The Attempt INSERT can win while its outbound GitHub dispatch
+          // has not yet returned a physical Run ID. Refusing cancellation
+          // here leaves an approved Task able to claim and execute.
+          // Fence the business Run before the signed physical Claim instead;
+          // an in-flight dispatch is NOT proof of physical termination.
+          const preclaim=await this.db.batch([
+            this.db.prepare(`UPDATE runs SET outcome='cancelled',
+              error_code='approval_cancel_requested',updated_at=?
+              WHERE id=? AND outcome='running'
+              AND EXISTS(SELECT 1 FROM step_attempts a
+                WHERE a.run_id=runs.id AND a.step_id=?
+                  AND a.capability_id='github.action'
+                  AND a.state IN ('created','dispatch_unknown')
+                  AND a.candidate_run_id IS NULL AND a.candidate_run_attempt IS NULL
+                  AND a.owner_run_id IS NULL AND a.owner_run_attempt IS NULL)
+              AND NOT EXISTS(SELECT 1 FROM run_steps s WHERE s.run_id=runs.id
+                AND s.step_id<>? AND s.status IN ('running','waiting','waiting_approval'))`)
+              .bind(now(),run_id,step_id,step_id),
+            this.db.prepare(`UPDATE run_steps SET status='cancelled',
+              error_code='approval_cancel_requested',updated_at=?
+              WHERE run_id=? AND step_id=? AND status IN ('waiting_approval','running')
+                AND EXISTS(SELECT 1 FROM runs r WHERE r.id=?
+                  AND r.outcome='cancelled' AND r.error_code='approval_cancel_requested')`)
+              .bind(now(),run_id,step_id,run_id),
+          ]);
+          if(preclaim[0].meta.changes===1){
+            if(preclaim[1].meta.changes!==1)
+              throw new StateError('approval_cancel_state_unconfirmed');
+            return {run_id,step_id,cancellation:'requested_unverified',
+              physical_terminated:false};
+          }
+          // A signed Claim or confirmed candidate may have won instead;
+          // use the existing immutable physical Job cancellation path.
+          }
+        }
+      }
+      const cloudflare=published?.steps.find(s=>s.id===step_id&&s.uses==='action.run');
+      if(cloudflare){
+        if(force)throw new StateError('cloudflare_force_not_supported');
+        // Both cancellation and first dispatch compete on D1 durable rows.
+        // After reservation we cannot promise that an external send is revoked.
+        await this.db.prepare(`INSERT OR IGNORE INTO cloudflare_action_cancellations
+          (run_id,step_id,created_at) SELECT ?,?,? FROM runs
+          WHERE id=? AND outcome IN ('queued','running')`)
+          .bind(run_id,step_id,now(),run_id).run();
+        const reserved=await this.db.prepare(`SELECT 1 AS present FROM cloudflare_action_invocations
+          WHERE run_id=? AND step_id=?`).bind(run_id,step_id)
+          .first<{present:number}>();
+        if(!reserved){
+          await this.db.prepare(`UPDATE runs SET outcome='cancelled',
+            error_code='cloudflare_action_cancel_requested',updated_at=?
+            WHERE id=? AND outcome IN ('queued','running')
+            AND NOT EXISTS(SELECT 1 FROM cloudflare_action_invocations
+              WHERE run_id=? AND step_id=?)`)
+            .bind(now(),run_id,run_id,step_id).run();
+        }
+        return {run_id,step_id,cancellation:reserved?'dispatched_may_complete':'requested',
+          physical_terminated:false};
+      }
+      const child=published?.steps.find(s=>s.id===step_id&&s.uses==='flow.child');
+      const waiting=published?.steps.find(s=>s.id===step_id&&s.uses==='flow.wait_event');
+      if(waiting){
+        if(force)throw new StateError('wait_event_force_not_supported');
+        const row=await this.db.prepare('SELECT instance_id,outcome,error_code FROM runs WHERE id=?')
+          .bind(run_id).first<{instance_id:string;outcome:string;error_code:string|null}>();
+        if(!row)throw new StateError('run_not_found');
+        // This entrypoint cancels *an actively waiting event Step*, not any
+        // Run which happens to contain one. Never terminate a Run after the
+        // event resumed or while another independent Step is still active.
+        if(row.outcome==='cancelled'){
+          if(row.error_code!=='event_wait_cancel_requested')
+            throw new StateError('wait_event_not_cancellable');
+        }else{
+          const updated=await this.db.prepare(`UPDATE runs SET outcome='cancelled',
+            error_code='event_wait_cancel_requested',updated_at=?
+            WHERE id=? AND outcome='running'
+            AND EXISTS (SELECT 1 FROM run_steps s
+              WHERE s.run_id=runs.id AND s.step_id=? AND s.status='waiting')
+            AND NOT EXISTS (SELECT 1 FROM run_steps s
+              WHERE s.run_id=runs.id AND s.step_id<>?
+                AND s.status IN ('running','waiting'))`)
+            .bind(now(),run_id,step_id,step_id).run();
+          if(!updated.meta.changes)
+            throw new StateError('wait_event_not_cancellable');
+        }
+        await this.db.prepare(`UPDATE run_steps SET status='cancelled',
+          error_code='event_wait_cancel_requested',updated_at=?
+          WHERE run_id=? AND step_id=? AND status='waiting'`)
+          .bind(now(),run_id,step_id).run();
+        // D1 cancellation is the durable business-effect fence. Native
+        // terminate is best effort and must be independently observed.
+        let nativeTerminated=false;
+        try{
+          const instance=await this.env.WORKFLOW.get(row.instance_id);
+          if(instance.terminate)await instance.terminate(published?.saga?.on.includes('cancel')?{rollback:true}:undefined);
+          nativeTerminated=(await instance.status()).status==='terminated';
+        }catch{}
+        // Native terminate({rollback:true}) can settle with RollbackMissing:
+        // registered handlers are then not executed. Do not infer success
+        // from the native termination ACK. Reuse the exact D1-fenced,
+        // independently authorized GitHub compensation path; native and
+        // fallback requests share the same receipt and cannot double POST.
+        if(published?.saga?.on.includes('cancel'))
+          await compensateCancelledSessions(this.env,published,run_id);
+        return {run_id,step_id,cancellation:nativeTerminated?'terminal_confirmed':'requested',
+          native_workflow_terminated:nativeTerminated,
+          // A Cloudflare termination never proves external GitHub resources
+          // or other concurrently executing side effects have stopped.
+          physical_terminated:false};
+      }
+      if(child){
+        if(force)throw new StateError('child_force_not_supported');
+        const state=await cancelAwaitedChild(this.env,run_id,step_id);
+        if(state==='not_found')throw new StateError('child_not_cancellable');
+        return {run_id,step_id,cancellation:state,
+          native_workflow_terminated:state==='terminal_confirmed',
+          // Cloudflare termination is NOT proof that a GitHub Session or
+          // other external resource has physically stopped.
+          physical_terminated:false};
+      }
+    }
+    if(!this.env.WORKFLOW_GITHUB_DISPATCH_TOKEN)
+      throw new StateError('github_action_executor_not_configured');
+    const cancellation=await requestGitHubActionCancellation(
+      this.db,run_id,step_id,this.env.WORKFLOW_GITHUB_DISPATCH_TOKEN,force);
+    if(cancellation==='not_found')throw new StateError('github_action_not_cancellable');
+    return {run_id,step_id,cancellation,
+      physical_terminated:cancellation==='terminal_confirmed'};
+  }
+  async pause(workflow_id:string){assertId(workflow_id);const x=await this.db.prepare("UPDATE workflows SET state='paused',updated_at=? WHERE id=? AND state='active' AND deleted_at IS NULL").bind(now(),workflow_id).run();if(!x.meta.changes)throw new StateError('not_active');return {workflow_id,state:'paused'};}
+  async resume(workflow_id:string){
+    assertId(workflow_id);
+    const current=await this.db.prepare(
+      'SELECT state,active_version_id FROM workflows WHERE id=? AND deleted_at IS NULL')
+      .bind(workflow_id).first<{state:string;active_version_id:string|null}>();
+    if(!current||current.state!=='paused'||!current.active_version_id)throw new StateError('not_paused');
+    const version=await this.db.prepare('SELECT plan FROM workflow_versions WHERE id=? AND workflow_id=?')
+      .bind(current.active_version_id,workflow_id).first<{plan:string}>();
+    let plan:unknown;
+    try{plan=JSON.parse(version?.plan??'');}catch{throw new StateError('published_plan_invalid');}
+    if(hasRetiredWeixinAction(plan))throw new StateError('weixin_action_retired');
+    if(hasHistoricalTaggedGitHubAction(plan))throw new StateError('tagged_plan_admission_retired');
+    const x=await this.db.prepare("UPDATE workflows SET state='active',updated_at=? WHERE id=? AND state='paused' AND active_version_id=? AND deleted_at IS NULL")
+      .bind(now(),workflow_id,current.active_version_id).run();
+    if(!x.meta.changes)throw new StateError('not_paused');
+    return {workflow_id,state:'active'};
+  }
+
+  /** Non-destructive tombstone: retain published Versions, Runs and receipts.
+   * Atomic predicate fences admission/Session/parent references at commit. */
+  async delete(workflow_id:string,expected_revision:number){
+    assertId(workflow_id);
+    if(!Number.isSafeInteger(expected_revision)||expected_revision<1)
+      throw new StateError('invalid_revision');
+    const time=now();
+    const result=await this.db.prepare(`UPDATE workflows
+      SET deleted_at=?,state='paused',updated_at=?
+      WHERE id=? AND draft_revision=? AND deleted_at IS NULL
+        AND state IN ('draft','paused')
+        AND NOT EXISTS (
+          SELECT 1 FROM runs r WHERE r.workflow_id=workflows.id
+            AND (r.outcome IN ('queued','running') OR r.start_state IN ('reserved','start_unknown'))
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM session_executions s
+          JOIN runs r ON r.id=s.run_id
+          WHERE r.workflow_id=workflows.id AND s.state!='terminated'
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM workflows parent
+          JOIN workflow_versions v ON v.id=parent.active_version_id
+          JOIN json_each(v.plan,'$.child_approvals') child
+          WHERE parent.id!=workflows.id AND parent.deleted_at IS NULL
+            AND parent.state IN ('active','paused')
+            AND json_extract(child.value,'$.workflow_id')=workflows.id
+        )`).bind(time,time,workflow_id,expected_revision).run();
+    if(result.meta.changes)
+      return {workflow_id,state:'deleted' as const,history_preserved:true};
+    const row=await this.db.prepare('SELECT state,draft_revision,deleted_at FROM workflows WHERE id=?')
+      .bind(workflow_id).first<Pick<WorkflowRow,'state'|'draft_revision'|'deleted_at'>>();
+    if(!row)throw new StateError('workflow_not_found');
+    if(row.deleted_at!==null)
+      return {workflow_id,state:'deleted' as const,already_deleted:true,history_preserved:true};
+    if(row.draft_revision!==expected_revision)throw new StateError('revision_conflict');
+    if(!['draft','paused'].includes(row.state))throw new StateError('workflow_not_paused');
+    const busy=await this.db.prepare(`SELECT 1 AS present FROM runs
+      WHERE workflow_id=? AND (outcome IN ('queued','running')
+        OR start_state IN ('reserved','start_unknown')) LIMIT 1`)
+      .bind(workflow_id).first<{present:number}>();
+    if(busy)throw new StateError('workflow_has_unsettled_runs');
+    const session=await this.db.prepare(`SELECT 1 AS present FROM session_executions s
+      JOIN runs r ON r.id=s.run_id WHERE r.workflow_id=? AND s.state!='terminated' LIMIT 1`)
+      .bind(workflow_id).first<{present:number}>();
+    if(session)throw new StateError('workflow_has_active_sessions');
+    const parent=await this.db.prepare(`SELECT 1 AS present FROM workflows parent
+      JOIN workflow_versions v ON v.id=parent.active_version_id
+      JOIN json_each(v.plan,'$.child_approvals') child
+      WHERE parent.id!=? AND parent.deleted_at IS NULL
+        AND parent.state IN ('active','paused')
+        AND json_extract(child.value,'$.workflow_id')=? LIMIT 1`)
+      .bind(workflow_id,workflow_id).first<{present:number}>();
+    if(parent)throw new StateError('workflow_referenced_by_parent');
+    throw new StateError('workflow_delete_conflict');
+  }
+  async start(workflow_id:string,inputs:Record<string,unknown>={},idempotency_key?:string,expected_version_id?:string,allowTransientFile:false|'cloudflare_selected_file'=false,expected_published_version_id?:string){
+    assertId(workflow_id);
+    // Caller assertion is not an internal trigger identity. Check it before
+    // replay, ephemeral secret generation or any Run reservation.
+    if(expected_published_version_id){
+assertId(expected_published_version_id);
+      const current=await this.row(workflow_id);
+      if(current.active_version_id!==expected_published_version_id)
+        throw new StateError('published_version_changed');
+    }
+    if(idempotency_key!==undefined&&(idempotency_key.length>128||!safeId(idempotency_key)))throw new StateError('invalid_idempotency_key');
+    // The platform's minute identity cannot be impersonated by manual callers.
+    if((idempotency_key?.startsWith('cron-')||idempotency_key?.startsWith('webhook-')||idempotency_key?.startsWith('github-event-'))&&!expected_version_id)
+throw new StateError('reserved_idempotency_key');
+    let inputJson=json(inputs);
+    let request_digest=await digest(canonicalJsonString(inputs));
+    // An accepted admission keeps its pinned version across republish/pause.
+    if(idempotency_key){
+      const original=await this.db.prepare('SELECT * FROM runs WHERE workflow_id=? AND admission_key=?').bind(workflow_id,idempotency_key).first<RunRow>();
+      if(original){
+        if(expected_published_version_id&&original.version_id!==expected_published_version_id)
+          throw new StateError('published_version_changed');
+        if(allowTransientFile)throw new StateError('selected_file_duplicate_admission');
+        // A file-less workflow_run cannot use a prior file-backed Run key
+        // to bypass the selected-file admission gate, even on replay.
+        const oldPlan=await this.db.prepare('SELECT plan FROM workflow_versions WHERE id=?')
+          .bind(original.version_id).first<{plan:string}>();
+        if(!oldPlan)throw new StateError('published_version_missing');
+        let parsed:Plan;
+        try{parsed=JSON.parse(oldPlan.plan) as Plan;}catch{throw new StateError('published_plan_invalid');}
+        if(hasRetiredWeixinAction(parsed)){
+          if(!['succeeded','failed','indeterminate','cancelled'].includes(original.outcome))
+            throw new StateError('weixin_action_retired');
+          // Terminal Weixin history is read-only, including its original ACK
+          // ambiguity. Neither native status reads nor receipt reads can amend it.
+          if(original.request_digest!==request_digest)throw new StateError('idempotency_conflict');
+          if(expected_version_id&&original.version_id!==expected_version_id)throw new StateError('published_version_changed');
+          return {run_id:original.id,published_version_id:original.version_id,
+            status:original.outcome,start_state:original.start_state,idempotent_replay:true};
+        }
+        if(parsed.steps?.some(s=>s.uses==='action.run'&&s.with.provider==='litterbox'))
+          throw new StateError('litterbox_action_retired');
+        if(hasRetiredGitHubFileAction(parsed))throw new StateError('github_file_action_retired');
+        if(cloudflareSelectedFilePlan(parsed))
+          throw new StateError('selected_file_tool_required');
+        // Legacy one-time-key inputs cannot be reconstructed; never replay them.
+        if((JSON.parse(original.inputs) as Record<string,unknown>).key_digest)
+          throw new StateError('historical_run_cannot_be_replayed');
+        if(original.request_digest!==request_digest)
+          throw new StateError('idempotency_conflict');
+        if(expected_version_id&&original.version_id!==expected_version_id)
+          throw new StateError('published_version_changed');
+        return this.reconcileStart(original);
+      }
+    }
+    // Reconcile only the bounded number of stale starts occupying the eight
+    // Workflow admission slots. This is ingress repair, not a new scheduler.
+    const stale=await this.db.prepare("SELECT * FROM runs WHERE parent_run_id IS NULL AND outcome='queued' AND start_state IN ('reserved','start_unknown') AND created_at<=? ORDER BY created_at ASC LIMIT 8")
+      .bind(now()-START_RECONCILE_WINDOW_MS).all<RunRow>();
+    for(const old of stale.results)await this.reconcileStart(old);
+    // When all eight slots are occupied, bounded ingress repair also checks
+    // started Workflows whose native engine completed but D1 never finalized.
+    const capacity=await this.db.prepare(`SELECT ${ACTIVE_CAPACITY_UNITS_SQL} AS count`).first<{count:number}>();
+    if((capacity?.count??0)>=8){
+      const active=await this.db.prepare("SELECT * FROM runs WHERE start_state='started' AND outcome IN ('queued','running') ORDER BY created_at ASC LIMIT 8").all<RunRow>();
+      for(const run of active.results){
+        const version=await this.db.prepare('SELECT plan FROM workflow_versions WHERE id=?')
+          .bind(run.version_id).first<{plan:string}>();
+        let plan:unknown;
+        try{plan=JSON.parse(version?.plan??'');}catch{throw new StateError('published_plan_invalid');}
+        // Old unresolved Weixin instances keep their original uncertain slot;
+        // never reconcile them into a new physical execution or rewrite facts.
+        if(hasRetiredWeixinAction(plan))continue;
+        const observed=await observeInstance(this.env.WORKFLOW,run.instance_id);
+        if(observed.kind==='found'){
+          await this.rememberNativeTerminal(run,observed);
+          await this.settleNativeOutcome(run,observed.status);
+        }
+      }
+    }
+    const wf=await this.row(workflow_id);
+    if(wf.state!=='active'||!wf.active_version_id)throw new StateError('workflow_not_active');
+    const version=wf.active_version_id;
+    if((expected_version_id&&expected_version_id!==version)||
+       (expected_published_version_id&&expected_published_version_id!==version))
+      throw new StateError('published_version_changed');
+    // Reject unsupported Action execution before reserving any durable Run
+    // slot. Publication permits owner review, not dispatch authorization.
+    const published=await this.db.prepare('SELECT plan FROM workflow_versions WHERE id=? AND workflow_id=?')
+      .bind(version,workflow_id).first<{plan:string}>();
+    if(!published)throw new StateError('published_version_missing');
+    let activePlan:Plan;
+    try{activePlan=JSON.parse(published.plan) as Plan;}
+    catch{throw new StateError('published_plan_invalid');}
+    if(!Array.isArray(activePlan.steps))throw new StateError('published_plan_invalid');
+    if(hasRetiredWeixinAction(activePlan))throw new StateError('weixin_action_retired');
+    if(hasHistoricalTaggedGitHubAction(activePlan))throw new StateError('tagged_plan_admission_retired');
+    if(activePlan.steps.some(s=>s.approval?.required))
+      throw new StateError('runtime_approval_retired');
+    // Reject invalid/unapproved runtime overrides before reserving a Run.
+    // A legacy literal Session Plan remains immutable and must not pretend
+    // that a supplied duration was honored.
+    if(Object.hasOwn(inputs,'duration_minutes')){
+      const sessions=activePlan.steps.filter(s=>s.uses==='github.run'&&
+        (s.with.action as {type?:unknown}|undefined)?.type==='session');
+      if(sessions.length&&!sessions.every(s=>isSessionDurationInputRef(
+        (s.with.action as {inputs?:Record<string,unknown>}).inputs?.duration_minutes)))
+        throw new StateError('session_duration_override_not_enabled');
+      if(sessions.length&&(!Number.isSafeInteger(inputs.duration_minutes)||
+         Number(inputs.duration_minutes)<1||Number(inputs.duration_minutes)>300))
         throw new StateError('github_action_invalid_duration');
     }
 
