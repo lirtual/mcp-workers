@@ -16,7 +16,7 @@ function safeMessage(value: unknown): string | undefined {
   if (typeof value !== 'string') return;
   const message = value
     .replace(/[\u0000-\u001f\u007f]/g, ' ')
-    .replace(/\b(set-cookie|vsub_session|authorization|cookie|token|secret|password)\s*[:=]\s*\S+/gi, '$1=[redacted]')
+    .replace(/\b(set-cookie|vsub_session|vsub_anon|authorization|cookie|token|secret|password)\s*[:=]\s*\S+/gi, '$1=[redacted]')
     .replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
     .replace(/https?:\/\/\S+/gi, '[url]')
     .replace(/\b[A-Za-z0-9_-]{32,}\b/g, '[redacted]')
