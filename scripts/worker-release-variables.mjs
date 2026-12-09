@@ -58,6 +58,10 @@ export function releaseClerkIdentity(env) {
   return { CLERK_PUBLISHABLE_KEY, CLERK_OWNER_USER_ID: owner };
 }
 
+export function releaseGatewayClerkIdentity(env) {
+  return { ...releaseClerkIdentity(env), CLERK_ISSUER };
+}
+
 export function collectWorkerVars(worker, env, options = {}) {
   const allowed = WORKER_VARIABLES[worker];
   if (!allowed) throw new Error("Unsupported Worker release target");

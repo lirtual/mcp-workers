@@ -15,7 +15,7 @@ import {readOnlyPrepare} from "./actions-cutover-prepare.mjs";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { releaseClerkIdentity, gatewayOriginFromConfig } from "./worker-release-variables.mjs";
+import { releaseClerkIdentity, releaseGatewayClerkIdentity, gatewayOriginFromConfig } from "./worker-release-variables.mjs";
 import { verifyWorkflowGitHubExecutor,parseVerifiedExecutorIdentity } from "./workflow-github-executor.mjs";
 
 // Audit-only recognition of immutable Runs created before Dub/EnvShare retirement.
@@ -155,6 +155,14 @@ export function verifyBindings(worker, settings, secrets, options = {}) {
         b.type === (REQUIRED_SECRETS[worker].includes(b.name) ? "secret_text" : "plain_text")) &&
       secrets.length === REQUIRED_SECRETS[worker].length,
       "Gateway live bindings not equal to reviewed Clerk and Access identities");
+    if (options.mode === "readback") {
+      const clerkIdentity = options.expectedGatewayClerkIdentity;
+      invariant(clerkIdentity &&
+        ["CLERK_PUBLISHABLE_KEY", "CLERK_OWNER_USER_ID", "CLERK_ISSUER"].every(name =>
+          typeof clerkIdentity[name] === "string" &&
+          find(name, "plain_text")?.text === clerkIdentity[name]),
+        "Gateway shared Clerk identity differs from release source");
+    }
   }
   if (worker === "ssh-mcp-worker") {
     invariant(settings.observability?.enabled === true &&
@@ -1639,6 +1647,8 @@ async function main() {
       workflowExecutorBaseline: previous?.workflowExecutorBaseline,
       expectedRcaClerkIdentity: worker==="remote-control-mcp-worker" && mode==="readback"
         ? releaseClerkIdentity(process.env) : undefined,
+      expectedGatewayClerkIdentity: worker==="mcp-gateway-worker" && mode==="readback"
+        ? releaseGatewayClerkIdentity(process.env) : undefined,
     });
     // Compare active deployments inside the existing bounded retry loop.
     // Keep identity and binding drift failures fatal.
