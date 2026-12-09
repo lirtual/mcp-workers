@@ -9,7 +9,7 @@ test('reads pinned physical GitHub Run and confirms real terminal success',async
  let requests=0;
  const result=await inspectGitHubActionRun(action,999,1,'test',ref,async req=>{
   requests++;
-  assert.equal(new URL(req.url).pathname,'/repos/lirtual/github-actions/actions/runs/999');
+  assert.equal(new URL(req.url).pathname,'/repositories/123/actions/runs/999');
   assert.equal(req.method,'GET'); assert.equal(req.redirect,'manual');
   return Response.json(physical);
  });
@@ -29,4 +29,23 @@ test('readback rejects mismatched physical identity and rerun',async()=>{
 test('never queries GitHub with invalid run ID or missing credential',async()=>{
  await assert.rejects(inspectGitHubActionRun(action,0,1,'token',ref),/inspection_invalid/);
  await assert.rejects(inspectGitHubActionRun(action,999,1,'',ref),/inspection_invalid/);
+});
+
+test('reads a renamed repository by the persisted numeric ID, without following redirects',async()=>{
+ const renamed={...physical,repository:{id:123,full_name:'another-owner/renamed-actions'}};
+ const result=await inspectGitHubActionRun(action,999,1,'test',ref,async req=>{
+  assert.equal(req.url,'https://api.github.com/repositories/123/actions/runs/999');
+  assert.equal(req.redirect,'manual');
+  return Response.json(renamed);
+ });
+ assert.deepEqual(result,{state:'completed',conclusion:'success'});
+ assert.deepEqual(await inspectGitHubActionRun(action,999,1,'test',ref,async()=>Response.json({
+  ...renamed,repository:{id:456,full_name:action.repository},
+ })),{state:'identity_mismatch'});
+ let calls=0;
+ assert.deepEqual(await inspectGitHubActionRun(action,999,1,'test',ref,async()=>{
+  calls++;return new Response(null,{status:301,headers:{Location:'https://other.example/run'}});
+ }),{state:'unknown'});
+ assert.equal(calls,1);
+ await assert.rejects(inspectGitHubActionRun({...action,repositoryId:0},999,1,'token',ref),/inspection_invalid/);
 });

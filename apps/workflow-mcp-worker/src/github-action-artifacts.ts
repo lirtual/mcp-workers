@@ -1,6 +1,6 @@
 import {isPublishedGitHubActionApproved,type ReviewedGitHubAction} from './github-action-review.ts';
 import {publishedGitHubActionStep,type Plan} from './plan.ts';
-import {inspectGitHubActionRun} from './github-action-run-inspection.ts';
+import {githubPhysicalRunUrl,inspectGitHubActionRun} from './github-action-run-inspection.ts';
 
 type Db=Pick<D1Database,'prepare'>;
 type Http=(request:Request)=>Promise<Response>;
@@ -61,8 +61,8 @@ export async function workflowGitHubArtifactReferences(
    const physical=await inspectGitHubActionRun(identity,row.owner_run_id!,1,token,row.ref,http);
    if(physical.state!=='completed'||physical.conclusion!=='success')continue;
    try{
-     const response=await http(new Request('https://api.github.com/repos/'+action.repository+
-       '/actions/runs/'+row.owner_run_id+'/artifacts?per_page=9',{redirect:'manual',headers:{
+     const response=await http(new Request(githubPhysicalRunUrl(action.repositoryId,row.owner_run_id!)+
+       '/artifacts?per_page=9',{redirect:'manual',headers:{
          accept:'application/vnd.github+json',authorization:'Bearer '+token,
          'x-github-api-version':'2026-03-10','user-agent':'workflow-mcp-artifact-metadata',
        }}));

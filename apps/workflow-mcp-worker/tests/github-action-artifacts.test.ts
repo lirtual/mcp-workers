@@ -59,10 +59,11 @@ test('verified artifact metadata is bound to the exact pinned successful Task, w
   requests++;
   assert.equal(request.redirect,'manual');
   assert.equal(request.method,'GET');
-  assert.ok(request.url.startsWith('https://api.github.com/repos/lirtual/session-actions/actions/runs/42'));
+  assert.ok(request.url.startsWith('https://api.github.com/repositories/1430925009/actions/runs/42'));
   assert.equal(request.headers.get('authorization'),'Bearer test-token');
   return request.url.includes('/artifacts?')?
-    response([{...artifact(),archive_download_url:'https://secret.example/download?token=private'}]):physical();
+    response([{...artifact(),archive_download_url:'https://secret.example/download?token=private'}]):
+    Response.json({...await physical().json(),repository:{id:action.repositoryId,full_name:'renamed/actions'}});
  };
  const out=await workflowGitHubArtifactReferences(db,run,'test-token',http);
  assert.equal(requests,2);
