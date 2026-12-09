@@ -63,47 +63,93 @@ function page(): Response {
     key: CLERK_PUBLISHABLE_KEY, signIn: signInUrl(), api: base });
   const script = `
 const config=${config};
-const status=document.getElementById('status'),details=document.getElementById('details');
+const status=document.getElementById('status'),details=document.getElementById('details'),feedback=document.getElementById('feedback');
 const api=(path,body={})=>Clerk.session.getToken().then(token=>fetch(config.api+path,{method:'POST',redirect:'manual',credentials:'omit',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(15000)}));
-let busy=false,timer,observedState=null;
-function show(message){status.textContent=message;}
+let busy=false,timer,observedState=null,canStart=false,chromeState='unchecked';
+function show(message){feedback.textContent=message;feedback.hidden=!message;}
+function showState(message){status.textContent=message;}
 function element(id,value){document.getElementById(id).textContent=value==null?'':String(value);}
-function setBusy(value){busy=value;for(const button of document.querySelectorAll('button[data-action]'))button.disabled=value||button.dataset.unavailable==='true';}
+function setBusy(value){
+ busy=value;
+ for(const button of document.querySelectorAll('button[data-action]'))button.disabled=value||button.dataset.unavailable==='true';
+ document.getElementById('start-button').disabled=value||!canStart;
+ document.getElementById('operation-reconcile').disabled=value;
+}
+function renderChrome(){
+ const open=document.getElementById('browser-open'),check=document.getElementById('browser-status'),close=document.getElementById('browser-close');
+ const allowed=document.getElementById('chrome').hidden===false;
+ open.hidden=!allowed||chromeState!=='closed';
+ check.hidden=!allowed||!['unchecked','starting','closing','unknown','failed','busy','unavailable'].includes(chromeState);
+ close.hidden=!allowed||chromeState!=='ready';
+}
+function renderStop(){
+ const pending=['pending','checking','stopping','unknown'].includes(current().last_stop_state);
+ document.getElementById('normal-stop').hidden=pending;
+ document.getElementById('stop-status').hidden=!current().last_stop_request;
+}
 function current(){return JSON.parse(sessionStorage.getItem('workflow-owner-session')||'{}');}
 function save(key,value){const data=current();data[key]=value;sessionStorage.setItem('workflow-owner-session',JSON.stringify(data));}
 function target(){const s=observedState?.session,d=observedState?.device;if(!s?.attempt_id||!Number.isSafeInteger(s.github_run_id)||!Number.isSafeInteger(s.github_run_attempt)||!d?.device_id)return null;return {attempt_id:s.attempt_id,github_run_id:s.github_run_id,github_run_attempt:s.github_run_attempt,device_id:d.device_id};}
 function targetKey(t){return t?[t.attempt_id,t.github_run_id,t.github_run_attempt,t.device_id].join(':'):'';}
-function bindSession(t){if(!t)return;const data=current(),key=targetKey(t);if(data.target_key!==key){data.target_key=key;data.session_ops={};sessionStorage.setItem('workflow-owner-session',JSON.stringify(data));}}
+function bindSession(t){if(!t)return;const data=current(),key=targetKey(t);if(data.target_key!==key){if(data.target_key)show('');data.target_key=key;data.session_ops={};delete data.last_stop_state;delete data.last_stop_request;chromeState='unchecked';sessionStorage.setItem('workflow-owner-session',JSON.stringify(data));}}
 function newId(){return crypto.randomUUID().replaceAll('-','');}
 function pendingIntent(action){const data=current(),ops=data.session_ops||{},prior=ops[action];if(prior?.state==='unknown')return prior;const id=newId(),intent={request_id:id,operation_id:'web-'+id,state:'unknown'};ops[action]=intent;data.session_ops=ops;sessionStorage.setItem('workflow-owner-session',JSON.stringify(data));return intent;}
 function updateIntent(action,intent){const data=current(),ops=data.session_ops||{};ops[action]=intent;data.session_ops=ops;sessionStorage.setItem('workflow-owner-session',JSON.stringify(data));}
 function finishIntent(action){const data=current(),ops=data.session_ops||{};delete ops[action];data.session_ops=ops;sessionStorage.setItem('workflow-owner-session',JSON.stringify(data));}
 function clearOperation(action){const data=current(),ops=data.session_ops||{};delete ops[action];data.session_ops=ops;sessionStorage.setItem('workflow-owner-session',JSON.stringify(data));document.getElementById('operation-reconcile').hidden=Object.keys(ops).length===0;}
 function reconcileRunIntent(state,recovered){const data=current(),intent=data.run_intent;if(!intent)return recovered;const run=recovered||state.recent_runs?.find(x=>x.run_id===intent.run_id);if(run?.run_id){intent.run_id=run.run_id;intent.published_version_id=run.published_version_id;intent.start_state=run.start_state;intent.recorded_outcome=run.recorded_outcome;intent.error_code=run.error_code;intent.state='accepted';if(state.session?.run_id!==run.run_id&&['succeeded','failed','indeterminate','cancelled'].includes(run.recorded_outcome))delete data.run_intent;sessionStorage.setItem('workflow-owner-session',JSON.stringify(data));}return run||null;}
-async function refresh(){if(busy||document.hidden)return;setBusy(true);show('Reading current Workflow and Session state…');try{
+async function refresh(){if(busy||document.hidden)return;setBusy(true);if(!observedState)showState('Checking Session…');try{
  const savedIntent=current().run_intent;const response=await api('/state',savedIntent?.key?{idempotency_key:savedIntent.key}:{});if(!response.ok)throw new Error('state_unavailable');const state=await response.json();
  const previous=current().target_key||'',priorLink=document.getElementById('browser-link');observedState=state;const activeTarget=target(),activeKey=targetKey(activeTarget);bindSession(activeTarget);const recoveredRun=reconcileRunIntent(state,state.run_recovery);
- const session=state.session,allowed=Boolean(session?.recorded_state==='ready'&&state.device?.status==='online'&&state.device?.capability_hints?.shell==='reported_enabled');
- if(!activeTarget||previous!==activeKey||!allowed){priorLink.hidden=true;priorLink.removeAttribute('href');}
+ const session=state.session,allowed=Boolean(activeTarget&&session?.recorded_state==='ready'&&state.device?.status==='online'&&state.device?.capability_hints?.shell==='reported_enabled');
+ if(!activeTarget||previous!==activeKey||!allowed){priorLink.hidden=true;priorLink.removeAttribute('href');chromeState='unchecked';}
  const pendingOps=current().session_ops||{};document.getElementById('operation-reconcile').hidden=!activeTarget||Object.keys(pendingOps).length===0;
- details.hidden=false;element('plan',state.workflow?.name||'Fixed Ubuntu plan unavailable');element('workflow-state',state.workflow?.state||'unknown');
- const sessionRun=recoveredRun?.run_id===session?.run_id?recoveredRun:state.recent_runs?.find(x=>x.run_id===session?.run_id);const displayedRun=session?sessionRun:(recoveredRun||state.recent_runs?.[0]);element('run',displayedRun?.run_id||session?.run_id||'No Run recorded');element('run-result',displayedRun?(displayedRun.start_state+' / '+displayedRun.recorded_outcome):(session?.run_id?'Run state unavailable':'No recent Run'));element('physical',session?.recorded_state||'not held');
- if(recoveredRun)element('operation','Recovered start intent: '+JSON.stringify({run_id:recoveredRun.run_id,published_version_id:recoveredRun.published_version_id,
-   start_state:recoveredRun.start_state,status:recoveredRun.recorded_outcome,error_code:recoveredRun.error_code,result:recoveredRun.result}));
- element('device',state.device?.status||'not connected');element('hostname',session?.private_hostname||'');
+ details.hidden=false;
+
+ if(recoveredRun&&current().run_intent?.run_id===recoveredRun.run_id&&(!feedback.textContent||feedback.textContent.startsWith('Start')||feedback.textContent.startsWith('Run outcome')))show('Start: '+recoveredRun.start_state+' / '+recoveredRun.recorded_outcome);
  document.getElementById('ssh').hidden=!session?.private_hostname;
  element('ssh-command',session?.private_hostname?'ssh runner@'+session.private_hostname:'');
- document.getElementById('duration-wrap').hidden=!state.duration?.available;
+ canStart=!session&&state.workflow?.state==='active';document.getElementById('start-wrap').hidden=!canStart;
+ document.getElementById('duration-wrap').hidden=!canStart||!state.duration?.available;
  const durationInput=document.getElementById('duration');if(durationInput.dataset.initialized!=='true'){durationInput.value=String(state.duration?.default||300);durationInput.dataset.initialized='true';}
  durationInput.hidden=!state.duration?.available;
+ document.getElementById('chrome').hidden=!allowed;document.getElementById('stop').hidden=!allowed;
  for(const id of ['browser-open','browser-status','browser-close','normal-stop','stop-status']){const button=document.getElementById(id);button.dataset.unavailable=String(!allowed);button.disabled=!allowed||busy;}
- if(state.slots)element('slots',state.slots.map(s=>'#'+s.slot+' '+s.recorded_state).join(' · ')||'No held slots');
- show(state.message||'State is current.');
- }catch{show('State is unavailable. Refresh before taking an action.');}finally{setBusy(false);}}
-function displayCommand(action,text,status='completed',exitCode=0){const out=document.getElementById('operation'),link=document.getElementById('browser-link');link.hidden=true;out.textContent='';if(status==='failed'){show(action+' command failed (exit code '+exitCode+').');return;}const value=String(text||'').trim();if(action==='browser-open'||action==='browser-status'||action==='browser-close'){
- if(value.startsWith('ready ')){try{const ready=JSON.parse(value.slice(6)),url=new URL(ready.session_url);if(url.protocol==='https:'&&!url.username&&!url.password&&!url.port&&!url.search&&!url.hash&&url.pathname==='/'&&/^[a-z0-9-]+\.trycloudflare\.com$/.test(url.hostname)){link.href=url.href;link.textContent='Open verified Chrome session';link.hidden=false;show('Chrome is ready for Owner interaction.');return;}}catch{}show('Chrome readiness could not be verified.');return;}
- if(['starting','closing','closed','unknown','failed','busy','unavailable'].includes(value)){show(value==='closed'?'Chrome is closed.':'Chrome status: '+value+'.');return;}show('Chrome result is unavailable or unrecognized.');return;}
- if(action==='request-stop'||action==='stop-status'){try{const receipt=JSON.parse(value);if(receipt.request_id===current().last_stop_request&&['pending','checking','blocked','stopping'].includes(receipt.state)){show('Normal stop: '+receipt.state+(receipt.reason?' ('+receipt.reason+')':'')+'.');return;}}catch{}show('Normal stop result is unavailable or unrecognized.');return;}show('Operation result is unavailable.');}
+ renderChrome();renderStop();
+ const slot=state.slots?.find(s=>s.run_id===session?.run_id&&(!session?.step_id||s.step_id===session.step_id));
+ showState(session?(String(session.recorded_state||'unknown').replace(/^./,c=>c.toUpperCase())+' · RCA '+(state.device?.status||'unknown')+(slot?' · Slot #'+slot.slot+' / 4':'')):(state.workflow?.state==='active'?'No active Ubuntu Session':'Ubuntu Workflow unavailable.'));
+ }catch{canStart=false;chromeState='unchecked';const link=document.getElementById('browser-link');link.hidden=true;link.removeAttribute('href');details.hidden=false;document.getElementById('start-wrap').hidden=true;document.getElementById('chrome').hidden=true;document.getElementById('stop').hidden=true;showState('Session state unavailable. Refresh before taking an action.');}finally{setBusy(false);}}
+function displayCommand(action,text,status='completed',exitCode=0){
+ const link=document.getElementById('browser-link');
+ if(action==='browser-open'||action==='browser-status'||action==='browser-close'){
+  link.hidden=true;link.removeAttribute('href');
+  if(status==='failed'){chromeState='unknown';show('Chrome command failed (exit code '+exitCode+'). Check its status.');renderChrome();return;}
+  const value=String(text||'').trim();
+  if(value.startsWith('ready ')){
+   const raw=value.slice(6).trim();
+   try{
+    const url=new URL(raw);
+    if(url.protocol==='https:'&&url.origin===raw&&!url.username&&!url.password&&!url.port&&!url.search&&!url.hash&&url.pathname==='/'&&/^[a-z0-9-]+\\.trycloudflare\\.com$/.test(url.hostname)){
+     chromeState='ready';link.href=url.href;link.textContent='Open Chrome';link.hidden=false;show('Chrome is ready.');renderChrome();return;
+    }
+   }catch{}
+   chromeState='unknown';show('Chrome link could not be verified. Check Chrome status.');renderChrome();return;
+  }
+  chromeState=['starting','closing','closed','unknown','failed','busy','unavailable'].includes(value)?value:'unknown';
+  show(chromeState==='closed'?'Chrome is closed.':'Chrome status: '+chromeState+'.');renderChrome();return;
+ }
+ if(action==='request-stop'||action==='stop-status'){
+  if(status==='failed'){save('last_stop_state','unknown');show('Stop result is unknown. Check the original request.');renderStop();return;}
+  try{
+   const receipt=JSON.parse(String(text||'').trim());
+   if(receipt.request_id===current().last_stop_request&&['pending','checking','blocked','stopping'].includes(receipt.state)){
+    save('last_stop_state',receipt.state);show('Normal stop: '+receipt.state+(receipt.reason?' ('+receipt.reason+')':'')+'.');renderStop();return;
+   }
+  }catch{}
+  save('last_stop_state','unknown');show('Normal stop result is unavailable. Check the original request.');renderStop();return;
+ }
+ show(status==='failed'?'Operation failed (exit code '+exitCode+').':'Operation completed.');
+}
 async function recover(action,intent,t){if(busy)return;setBusy(true);show('Reconciling the original operation…');try{const response=await api('/session-command',{action:'operation-status',operation_id:intent.operation_id,...t});if(response.status===409){const failure=await response.json();if(failure.error==='session_target_changed'){clearOperation(action);show('The Session Attempt changed. Refresh before choosing another action.');return;}document.getElementById('operation-reconcile').hidden=false;show('The original operation is unresolved because the current device is unavailable. Its ID is retained; refresh and reconcile again.');return;}const result=await response.json();if(!response.ok||result.operation_id!==intent.operation_id)throw new Error();
  if(result.status==='running'||result.status==='admitted'){document.getElementById('operation-reconcile').hidden=false;show('The original operation is still running. Check again later.');return;}
  if(!['completed','failed'].includes(result.status)){document.getElementById('operation-reconcile').hidden=false;show('The original operation remains unresolved. Its ID is retained for another status check.');return;}
@@ -128,34 +174,33 @@ for(const button of document.querySelectorAll('button[data-action]'))button.addE
  const action=button.dataset.action;if(action==='refresh')return refresh();else if(action==='normal-stop')return stop();else if(action==='stop-status')return checkStop();return operation(action);
 });
 document.getElementById('operation-reconcile').addEventListener('click',async()=>{const ops=current().session_ops||{},entry=Object.entries(ops)[0];const t=target();if(!entry||!t){show('Refresh to restore the original Session target before reconciliation.');return;}await recover(entry[0],entry[1],t);});
-document.getElementById('duration-form').addEventListener('submit',async event=>{event.preventDefault();if(busy)return;const durationInput=document.getElementById('duration');const duration=durationInput.hidden?undefined:Number(durationInput.value);const data=current();let intent=data.run_intent;let notice;
+document.getElementById('duration-form').addEventListener('submit',async event=>{event.preventDefault();if(busy||!canStart)return;const durationInput=document.getElementById('duration');const duration=document.getElementById('duration-wrap').open?Number(durationInput.value):undefined;const data=current();let intent=data.run_intent;let notice;
  if(intent&&['unknown','accepted'].includes(intent.state)&&intent.duration!==duration){show('The original start is unresolved or active. Wait for that Run to finish before changing duration.');return;}
  const retryingExistingIntent=Boolean(intent&&['unknown','accepted'].includes(intent.state));
  if(!intent||!['unknown','accepted'].includes(intent.state)){intent={key:newId(),duration,state:'unknown'};data.run_intent=intent;sessionStorage.setItem('workflow-owner-session',JSON.stringify(data));}
  setBusy(true);show('Starting or reusing the published Ubuntu plan…');try{const body={idempotency_key:intent.key};if(duration!==undefined)body.duration_minutes=duration;const response=await api('/start',body);const result=await response.json();if(!response.ok){if(response.status<500&&!retryingExistingIntent){const fresh=current();delete fresh.run_intent;sessionStorage.setItem('workflow-owner-session',JSON.stringify(fresh));notice='Start request was rejected ('+(result.error||response.status)+'). You can change the inputs and start a new intent.';}else{const fresh=current();fresh.run_intent={...intent,state:'unknown'};sessionStorage.setItem('workflow-owner-session',JSON.stringify(fresh));notice='Retry was rejected ('+(result.error||response.status)+'), but the original start outcome is still unknown. Its key is retained for reconciliation.';}}else{
  if(result.run_id){const fresh=current();fresh.run_intent={...intent,run_id:result.run_id,state:result.status==='start_unknown'?'unknown':'accepted'};sessionStorage.setItem('workflow-owner-session',JSON.stringify(fresh));}
  if(result.status==='existing_session'){const fresh=current();delete fresh.run_intent;sessionStorage.setItem('workflow-owner-session',JSON.stringify(fresh));}
- element('operation',result.status||'Run admitted');show(result.status==='start_unknown'?'Run admission is unresolved. Retry only with the same intent.':'Run admitted; physical readiness remains separate.');
- }}catch{const fresh=current();fresh.run_intent={...intent,state:'unknown'};sessionStorage.setItem('workflow-owner-session',JSON.stringify(fresh));notice='Run outcome is unknown. Reconcile the same start intent before changing duration or retrying.';}finally{setBusy(false);await refresh();if(notice)show(notice);}});
+ show(result.status==='start_unknown'?'Start result unknown. The original request is retained.':'Start submitted.');
+ }}catch{const fresh=current();fresh.run_intent={...intent,state:'unknown'};sessionStorage.setItem('workflow-owner-session',JSON.stringify(fresh));notice='Run outcome is unknown. Reconcile the same start intent before changing duration or retrying.';}finally{setBusy(false);await refresh();if(notice&&!current().run_intent?.recorded_outcome)show(notice);}});
 function schedule(){clearTimeout(timer);if(!document.hidden)timer=setTimeout(()=>{refresh();schedule()},30000);}
 document.addEventListener('visibilitychange',()=>{clearTimeout(timer);if(!document.hidden){refresh();schedule();}});
 const clerk=document.createElement('script');clerk.src=config.sdk;clerk.crossOrigin='anonymous';clerk.setAttribute('data-clerk-publishable-key',config.key);
-clerk.onerror=()=>show('Clerk is unavailable.');clerk.onload=async()=>{try{await Clerk.load();if(Clerk.isSignedIn!==true){document.getElementById('signin-panel').hidden=false;return;}await refresh();schedule();}catch{show('Owner session could not be verified.');}};document.head.appendChild(clerk);
+clerk.onerror=()=>showState('Clerk is unavailable.');clerk.onload=async()=>{try{await Clerk.load();if(Clerk.isSignedIn!==true){document.getElementById('signin-panel').hidden=false;return;}await refresh();schedule();}catch{showState('Owner session could not be verified.');}};document.head.appendChild(clerk);
 `;
-  const html = renderPage({ title: 'Workflow Session', label: 'Workflow', heading: 'Ubuntu Session', width: 'wide',
+  const html = renderPage({ title: 'Ubuntu Workspace', label: 'Workspace', heading: 'Ubuntu Session', width: 'wide',
     nonce, noReferrer: true,
-    styles: `#signin-panel{margin:20px 0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}.grid .panel{margin:8px 0}.key{color:var(--muted);font-size:.875rem}#duration{min-height:44px;width:100%;margin:8px 0;padding:8px;border:1px solid var(--control-border);border-radius:var(--radius);background:var(--bg);color:var(--fg)}#operation{font-size:.8rem;white-space:pre-wrap;overflow-wrap:anywhere}#signin-panel a{margin:8px 0}#browser-link{display:inline-block;margin:10px 0}`,
+    styles: `#signin-panel{margin:20px 0}#details{max-width:640px}#details .panel{margin:12px 0}#duration-wrap summary{cursor:pointer;color:var(--muted)}#duration{min-height:44px;width:100%;margin:8px 0;padding:8px;border:1px solid var(--control-border);border-radius:var(--radius);background:var(--bg);color:var(--fg)}#feedback{margin:12px 0;white-space:pre-wrap;overflow-wrap:anywhere}#browser-link{display:inline-block;margin:10px 0}#ssh{overflow-wrap:anywhere}`,
     content: `<section id="signin-panel" hidden><a class="button primary" id="signin">Sign in with Clerk</a></section>
-<p id="status" class="status" role="status" aria-live="polite">Checking Owner session…</p>
+<p id="status" class="status" role="status" aria-live="polite">Checking Session…</p>
 <section id="details" hidden>
-<div class="grid"><section class="panel"><h2>Workflow Run</h2><div class="key">Plan</div><div id="plan"></div><div class="key">Workflow state</div><div id="workflow-state"></div><div class="key">Latest Run</div><div id="run"></div><div class="key">Run start / outcome</div><div id="run-result"></div></section>
-<section class="panel"><h2>Physical Session</h2><div class="key">Recorded state</div><div id="physical"></div><div class="key">RCA device</div><div id="device"></div><div class="key">Tailnet hostname</div><div id="hostname"></div><div id="ssh" hidden>Connect with <code id="ssh-command"></code></div></section>
-<section class="panel"><h2>Four Session slots</h2><div id="slots"></div></section></div>
-<section class="panel"><h2>Start or reuse Ubuntu</h2><form id="duration-form"><label id="duration-wrap" hidden for="duration">Session duration in minutes (1–300; default 300)</label><input id="duration" type="number" min="1" max="300" value="300" hidden><button class="button primary" type="submit">Start or reuse</button></form></section>
-<section class="panel"><h2>Chrome handoff</h2><div class="actions"><button class="button" data-action="browser-open" id="browser-open">Open Chrome</button><button class="button" data-action="browser-status" id="browser-status">Check Chrome</button><button class="button" data-action="browser-close" id="browser-close">Close Chrome</button></div><a class="button primary" id="browser-link" hidden target="_blank" rel="noopener noreferrer">Open verified Chrome session</a></section>
-<section class="panel"><h2>Normal stop</h2><p>The stop request follows the existing activity check, freeze, drain and Profile save path. A request receipt does not confirm physical termination.</p><div class="actions"><button class="button primary" data-action="normal-stop" id="normal-stop">Request normal stop</button><button class="button" data-action="stop-status" id="stop-status">Check original stop</button></div></section>
-<section class="panel"><h2>Operation result</h2><p id="operation" aria-live="polite"></p><button class="button" id="operation-reconcile" hidden>Reconcile original operation</button></section>
-<div class="actions"><button class="button" data-action="refresh" id="refresh">Refresh state</button></div>
+<section id="ssh" class="panel" hidden><code id="ssh-command"></code></section>
+<section id="start-wrap" class="panel" hidden><form id="duration-form"><button id="start-button" class="button primary" type="submit">Start Ubuntu</button><details id="duration-wrap" hidden><summary>Options</summary><label for="duration">Duration (minutes)</label><input id="duration" type="number" min="1" max="300" value="300"></details></form></section>
+<section id="chrome" class="panel" hidden><h2>Chrome</h2><div class="actions"><button class="button primary" data-action="browser-open" id="browser-open" hidden>Open Chrome</button><button class="button" data-action="browser-status" id="browser-status">Check</button><button class="button" data-action="browser-close" id="browser-close" hidden>Close Chrome</button></div><a class="button primary" id="browser-link" hidden target="_blank" rel="noopener noreferrer">Open Chrome</a></section>
+<section id="stop" class="panel" hidden><div class="actions"><button class="button" data-action="normal-stop" id="normal-stop">Stop Session</button><button class="button" data-action="stop-status" id="stop-status" hidden>Check stop</button></div></section>
+<p id="feedback" role="status" aria-live="polite" hidden></p>
+<button class="button" id="operation-reconcile" hidden>Check result</button>
+<div class="actions"><button class="button" data-action="refresh" id="refresh">Refresh</button></div>
 </section>`, script });
   const csp = ["default-src 'none'", "base-uri 'none'", "object-src 'none'", "frame-ancestors 'none'", "form-action 'self'",
     "script-src 'self' 'nonce-" + nonce + "' " + CLERK_SCRIPT_SOURCES,
