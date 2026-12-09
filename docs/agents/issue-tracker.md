@@ -8,7 +8,7 @@ Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all o
 
 ## Shared operations
 
-For generic GitHub issue/PR operations, including complete reads, comments before closure, sub-issues, dependencies and Wayfinder, read `setup-matt-pocock-skills/issue-tracker-github.md` through the current installed Skill reference reader. The [maintained reference](https://github.com/lirtual/matt-skills-for-chatgpt/blob/main/skills/setup-matt-pocock-skills/issue-tracker-github.md) is also available with authorized repository access. Without either, consult the current [GitHub CLI manual](https://cli.github.com/manual/) and [GitHub REST documentation](https://docs.github.com/en/rest). The project's tool choice, settings, permissions and any project-specific rules remain authoritative.
+For generic GitHub issue/PR operations, including complete reads, comments before closure, sub-issues, dependencies and Wayfinder, read `setup-project-skills/issue-tracker-github.md` through the current installed Skill reference reader. The [maintained reference](https://github.com/lirtual/skills/blob/main/skills/setup-project-skills/issue-tracker-github.md) is also available with authorized repository access. Without either, consult the current [GitHub CLI manual](https://cli.github.com/manual/) and [GitHub REST documentation](https://docs.github.com/en/rest). The project's tool choice, settings, permissions and any project-specific rules remain authoritative.
 
 ## Main merge admission
 
