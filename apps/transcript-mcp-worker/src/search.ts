@@ -61,7 +61,7 @@ export async function searchTranscript(input: SearchInput, api = new VidleafClie
     if (cursor) throw invalidCursor();
     return {status:'action_required',source_url:source,hits:[],
       action_url:api.action(source),
-      message:'Vidleaf reports that captions are not currently available. Open the link to inspect the video and manually confirm transcription if needed; no transcription was started.'};
+      message:'Vidleaf reports that captions are not currently available. Open the link to inspect the video and confirm whether transcription is needed; no transcription was started.'};
   }
   const meta=video.meta==null?{}:object(video.meta);
   if (!Array.isArray(video.tracks)) throw Error('Invalid upstream track response. Retry later.');
@@ -69,7 +69,7 @@ export async function searchTranscript(input: SearchInput, api = new VidleafClie
   if (!video.tracks.length) {
     if (cursor) throw invalidCursor();
     return {status:'action_required',source_url,title:string(meta.title),hits:[],
-      action_url:api.action(source),message:'Vidleaf returned no caption tracks. Open the link to inspect the video and manually confirm transcription if needed; no transcription was started.'};
+      action_url:api.action(source),message:'Vidleaf returned no caption tracks. This does not confirm that the video has no captions; the upstream collection channel may be unavailable. Open Vidleaf to inspect availability before choosing any transcription; no transcription was started.'};
   }
 
   const offset=cursor?cursor.offset-1:0;

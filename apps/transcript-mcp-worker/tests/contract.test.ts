@@ -87,6 +87,8 @@ test('invalid and changed cursor, empty content and inconsistent pagination fail
 test('manual confirmation occurs only on explicit empty tracks; no ASR request',async()=>{
   const f=fixture({noTracks:true});const r=await getTranscript({source,language:'en'},f.api);
   assert.equal(r.status,'action_required');assert.match(r.action_url!,/^https:\/\/vidleaf.app\/open\?/);
+  assert.match(r.message,/does not confirm that the video has no captions/);
+  assert.match(r.message,/before choosing any transcription/);
   assert.deepEqual(f.requests,['/api/auth/me','/api/jobs','/api/videos/video']);
 });
 test('invalid job response identifies the POST jobs stage',async()=>{
@@ -104,6 +106,7 @@ test('explicit Vidleaf no-caption metadata 404 requires manual action without st
   assert.equal(result.status,'action_required');
   assert.match(result.action_url!,/^https:\/\/vidleaf\.app\/open\?/);
   assert.match(result.message,/not currently available/);
+  assert.match(result.message,/no transcription was started/);
   assert.deepEqual(f.requests,['/api/auth/me','/api/jobs','/api/videos/video']);
 });
 test('only the explicit no-caption metadata 404 is mapped; other failures retain safe stage diagnostics',async()=>{

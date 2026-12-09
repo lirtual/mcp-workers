@@ -123,6 +123,8 @@ test('no matches are ready/empty, no tracks request manual action but never ASR'
   const noTracks=await searchTranscript({source,keywords},f.api);
   assert.equal(noTracks.status,'action_required');
   assert.match(noTracks.action_url!,/^https:\/\/vidleaf\.app\/open\?/);
+  assert.match(noTracks.message,/does not confirm that the video has no captions/);
+  assert.match(noTracks.message,/before choosing any transcription/);
   assert.equal(f.requests.includes('/api/search'),false);
 });
 test('explicit no-caption metadata 404 requires manual action and skips caption search',async()=>{

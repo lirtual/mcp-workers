@@ -70,7 +70,7 @@ export async function getTranscript(input: Input, api = new VidleafClient()) {
       source_url:source,
       segments:[],
       action_url:api.action(source),
-      message:'Vidleaf reports that captions are not currently available. Open the link to inspect the video and manually confirm transcription if needed; no transcription was started.',
+      message:'Vidleaf reports that captions are not currently available. Open the link to inspect the video and confirm whether transcription is needed; no transcription was started.',
     };
   }
   const meta = video.meta == null ? {} : object(video.meta);
@@ -80,7 +80,7 @@ export async function getTranscript(input: Input, api = new VidleafClient()) {
   const base = {source_url,title:string(meta.title),duration_seconds:number(meta.duration)};
   if (!tracks.length) {
     if (cursor) throw invalidCursor();
-    return {status:'action_required',...base,segments:[],action_url:api.action(source),message:'Vidleaf returned no caption tracks. Open the link to inspect the video and manually confirm transcription if needed; no transcription was started.'};
+    return {status:'action_required',...base,segments:[],action_url:api.action(source),message:'Vidleaf returned no caption tracks. This does not confirm that the video has no captions; the upstream collection channel may be unavailable. Open Vidleaf to inspect availability before choosing any transcription; no transcription was started.'};
   }
   const track = requested ? tracks.find(t => languageTag(t.lang)?.toLowerCase() === requested) ?? tracks.find(t => languageTag(t.lang)?.toLowerCase().startsWith(requested+'-')) : tracks.find(t => string(t.lang));
   if (!track || !string(track.lang)) throw Error('Requested subtitle language is unavailable. Try another language.');
