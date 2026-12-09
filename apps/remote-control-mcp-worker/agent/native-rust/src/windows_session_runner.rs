@@ -44,7 +44,6 @@ pub fn checked_runner_context(
     if source.get("GITHUB_ACTIONS").map(String::as_str) != Some("true")
         || source.get("RUNNER_ENVIRONMENT").map(String::as_str) != Some("github-hosted")
         || source.get("GITHUB_WORKFLOW").map(String::as_str) != Some("windows")
-        || source.get("GITHUB_REPOSITORY").map(String::as_str) != Some("autoactions/actions")
         || source
             .get("RUNNER_TRACKING_ID")
             .is_none_or(String::is_empty)
@@ -212,7 +211,10 @@ mod tests {
             ("GITHUB_ACTIONS".into(), "true".into()),
             ("RUNNER_ENVIRONMENT".into(), "github-hosted".into()),
             ("GITHUB_WORKFLOW".into(), "windows".into()),
-            ("GITHUB_REPOSITORY".into(), "autoactions/actions".into()),
+            (
+                "GITHUB_REPOSITORY".into(),
+                "example/renamed-session-repo".into(),
+            ),
             ("RUNNER_TRACKING_ID".into(), "job-1".into()),
             (
                 "ATTEMPT_ID".into(),
@@ -258,7 +260,7 @@ mod tests {
     }
 
     #[test]
-    fn runner_admission_binds_windows_workflow_and_attempt() {
+    fn runner_admission_binds_windows_workflow_and_attempt_across_repository_rename() {
         let source = valid_env();
         let (attempt, path) = checked_runner_context(&source).unwrap();
         assert_eq!(attempt.workflow_name, "windows");
@@ -267,11 +269,9 @@ mod tests {
     }
 
     #[test]
-    fn runner_admission_rejects_unreviewed_workflow_and_repository() {
+    fn runner_admission_rejects_unreviewed_workflow() {
         for (key, value) in [
             ("GITHUB_WORKFLOW", "unreviewed"),
-            ("GITHUB_REPOSITORY", "unreviewed"),
-            ("GITHUB_REPOSITORY", "autoactions/github-actions"),
             ("RUNNER_ENVIRONMENT", "unreviewed"),
         ] {
             let mut source = valid_env();
