@@ -58,7 +58,7 @@ fn synthetic_source() -> BTreeMap<String, String> {
         ("GITHUB_ACTIONS", "true"),
         ("RUNNER_ENVIRONMENT", "github-hosted"),
         ("GITHUB_WORKFLOW", "ubuntu"),
-        ("GITHUB_REPOSITORY", "autoactions/actions"),
+        ("GITHUB_REPOSITORY", "example/renamed-session-repo"),
         ("GITHUB_RUN_ID", "1234"),
         ("GITHUB_RUN_ATTEMPT", "2"),
         ("ATTEMPT_ID", "123e4567-e89b-42d3-a456-426614174004"),
@@ -121,8 +121,6 @@ fn reviewed_ubuntu_shell_loader_is_only_preserved_under_exact_conditions() {
     );
     for (key, value) in [
         ("GITHUB_WORKFLOW", "windows"),
-        ("GITHUB_REPOSITORY", "other/repo"),
-        ("GITHUB_REPOSITORY", "autoactions/github-actions"),
         ("SESSION_ACTION_RCA", "0"),
         ("BASH_ENV", "/tmp/evil-env"),
         ("HOME", "relative"),
@@ -134,6 +132,18 @@ fn reviewed_ubuntu_shell_loader_is_only_preserved_under_exact_conditions() {
         assert!(!actual.contains_key("BASH_ENV"));
         assert!(!actual.contains_key("SESSION_ACTION_RCA"));
     }
+    let renamed_repository = session_transport_environment(&source);
+    assert_eq!(renamed_repository, node_reference(&source));
+    assert_eq!(
+        renamed_repository
+            .get("SESSION_ACTION_RCA")
+            .map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(
+        renamed_repository.get("BASH_ENV").map(String::as_str),
+        Some("/home/runner/.config/session-actions/rca-env.bash")
+    );
 }
 
 #[test]
