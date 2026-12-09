@@ -92,7 +92,7 @@ async function refresh(){if(busy||document.hidden)return;setBusy(true);show('Rea
    start_state:recoveredRun.start_state,status:recoveredRun.recorded_outcome,error_code:recoveredRun.error_code,result:recoveredRun.result}));
  element('device',state.device?.status||'not connected');element('hostname',session?.private_hostname||'');
  document.getElementById('ssh').hidden=!session?.private_hostname;
- element('ssh-command',session?.private_hostname?'ssh '+session.private_hostname:'');
+ element('ssh-command',session?.private_hostname?'ssh runner@'+session.private_hostname:'');
  document.getElementById('duration-wrap').hidden=!state.duration?.available;
  const durationInput=document.getElementById('duration');if(durationInput.dataset.initialized!=='true'){durationInput.value=String(state.duration?.default||300);durationInput.dataset.initialized='true';}
  durationInput.hidden=!state.duration?.available;
