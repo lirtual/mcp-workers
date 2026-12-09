@@ -1797,8 +1797,15 @@ mod tests {
             )
             .unwrap(),
         );
+        use std::os::unix::fs::PermissionsExt;
         let device = "123e4567-e89b-42d3-a456-426614174000";
-        let root = tempfile::tempdir().unwrap();
+        let private_root = |path: &Path| {
+            let path = std::fs::canonicalize(path).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            path
+        };
+        let root_temp = tempfile::tempdir().unwrap();
+        let root = private_root(root_temp.path());
         let make = |path: &Path, session_browser: bool| {
             NativeMcp::new(
                 Arc::clone(&sessions),
@@ -1811,43 +1818,34 @@ mod tests {
             )
             .unwrap()
         };
-        let mut mcp = make(root.path(), true);
+        let mut mcp = make(&root, true);
         let connected = Arc::new(AtomicBool::new(false));
         mcp.bind_session_connection(Arc::clone(&connected));
         assert_eq!(mcp.browser_access(BrowserStatus).0, "closed\n");
         assert_eq!(mcp.browser_access(BrowserOpen).0, "unavailable\n");
         assert!(
-            builtin_install::consent_generation(root.path(), device, CHROME_DEVTOOLS).is_none()
+            builtin_install::consent_generation(&root, device, CHROME_DEVTOOLS).is_none()
         );
         connected.store(true, Ordering::Release);
-        let open = mcp.browser_access(BrowserOpen).0;
-        assert_eq!(
-            open,
-            "starting\n",
-            "connected={:?} parent={} admission={:?}",
-            mcp.instances[0]
-                .session_connection
-                .as_ref()
-                .map(|c| c.load(Ordering::Acquire)),
-            mcp.instances[0].identity_parent().is_some(),
-            builtin_install::admit_generation(root.path(), device, CHROME_DEVTOOLS)
-        );
+        assert_eq!(mcp.browser_access(BrowserOpen).0, "starting\n");
         assert!(
-            builtin_install::consent_generation(root.path(), device, CHROME_DEVTOOLS).is_some()
+            builtin_install::consent_generation(&root, device, CHROME_DEVTOOLS).is_some()
         );
 
-        let disabled = tempfile::tempdir().unwrap();
-        builtin_install::disable(disabled.path(), device, CHROME_DEVTOOLS.id).unwrap();
-        let mut denied = make(disabled.path(), true);
+        let disabled_temp = tempfile::tempdir().unwrap();
+        let disabled = private_root(disabled_temp.path());
+        builtin_install::disable(&disabled, device, CHROME_DEVTOOLS.id).unwrap();
+        let mut denied = make(&disabled, true);
         assert_eq!(denied.browser_access(BrowserOpen).0, "unavailable\n");
         assert!(
-            builtin_install::consent_generation(disabled.path(), device, CHROME_DEVTOOLS).is_none()
+            builtin_install::consent_generation(&disabled, device, CHROME_DEVTOOLS).is_none()
         );
 
-        let permanent = tempfile::tempdir().unwrap();
-        let mut ordinary = make(permanent.path(), false);
+        let permanent_temp = tempfile::tempdir().unwrap();
+        let permanent = private_root(permanent_temp.path());
+        let mut ordinary = make(&permanent, false);
         assert_eq!(ordinary.browser_access(BrowserOpen).0, "unavailable\n");
-        assert!(!permanent.path().join("builtin-mcp").exists());
+        assert!(!permanent.join("builtin-mcp").exists());
     }
 
     #[test]
