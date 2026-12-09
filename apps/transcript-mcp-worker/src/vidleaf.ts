@@ -102,10 +102,10 @@ export class VidleafClient {
         const details = errorDetails(await response.text());
         throw new VidleafError(response.status, method, target, details.code, details.message);
       }
-      // Only the documented anonymous session cookie, never the Portal credential.
+      // Only Vidleaf's anonymous-session cookies are forwarded, never the Portal credential.
       for (const header of response.headers.getSetCookie()) {
-        const match = /^vsub_session=([^;\s,]*)/.exec(header);
-        if (match) this.cookie = match[1] ? 'vsub_session=' + match[1] : '';
+        const match = /^(vsub_session|vsub_anon)=([^;\s,]*)/.exec(header);
+        if (match) this.cookie = match[1] + '=' + match[2];
       }
       let value: unknown;
       try { value = await response.json(); }

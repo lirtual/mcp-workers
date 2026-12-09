@@ -7,7 +7,7 @@ import {VidleafClient} from '../src/vidleaf.ts';
 const source = 'https://www.youtube.com/watch?v=UF8uR6Z6KLc';
 const token = 'test-portal-token';
 const originalFetch = globalThis.fetch;
-function fixture(options: {http?:number;httpPath?:string;httpDetail?:string;httpCode?:string;missingJobId?:boolean;state?:string;noTracks?:boolean;empty?:boolean;changed?:boolean;origin?:string;requested?:string;badNext?:boolean;network?:boolean;metadataMissing?:boolean;lang?:string;staysProcessing?:boolean} = {}) {
+function fixture(options: {http?:number;httpPath?:string;httpDetail?:string;httpCode?:string;cookieName?:string;missingJobId?:boolean;state?:string;noTracks?:boolean;empty?:boolean;changed?:boolean;origin?:string;requested?:string;badNext?:boolean;network?:boolean;metadataMissing?:boolean;lang?:string;staysProcessing?:boolean} = {}) {
   const requests: string[] = [];
   const send: typeof fetch = async (input, init) => {
     const u = new URL(String(input));
@@ -26,8 +26,9 @@ function fixture(options: {http?:number;httpPath?:string;httpDetail?:string;http
         headers:body===null?undefined:{'content-type':'application/json'},
       });
     }
-    if (u.pathname === '/api/auth/me') return Response.json({}, {headers:{'Set-Cookie':'vsub_session=anonymous; Secure; HttpOnly'}});
-    assert.equal(h.get('cookie'),'vsub_session=anonymous');
+    const cookieName=options.cookieName??'vsub_session';
+    if (u.pathname === '/api/auth/me') return Response.json({}, {headers:{'Set-Cookie':`${cookieName}=anonymous; Secure; HttpOnly`}});
+    assert.equal(h.get('cookie'),`${cookieName}=anonymous`);
     if (u.pathname === '/api/jobs') {
       assert.deepEqual(JSON.parse(String(init?.body)),{url:source,langs:[options.requested??'en'],use_cache:true});
       return Response.json({status:options.state ?? 'done',...(options.missingJobId?{}:{job_id:'job'}),video_key:'video'});
@@ -65,6 +66,13 @@ test('MCP exposes two read tools, rejects wrong bearer and reports tool errors',
     const more=await rpc('tools/call',{name:'get_transcript',arguments:{source,language:'en',cursor:value.next_cursor}});
     assert.equal(JSON.parse(more.body.result.content[0].text).segments[0].text,'cue 100');
   } finally {globalThis.fetch=originalFetch;}
+});
+test('forwards Vidleaf current vsub_anon cookie across upstream requests',async()=>{
+  const f=fixture({cookieName:'vsub_anon'});
+  const result=await getTranscript({source,language:'en'},f.api);
+  assert.equal(result.status,'ready');
+  assert.equal(result.segments.length,100);
+  assert.deepEqual(f.requests,['/api/auth/me','/api/jobs','/api/videos/video','/api/videos/video/cues']);
 });
 test('stable track paginates across independent anonymous sessions',async()=>{
   let cursor: string|undefined;const texts:string[]=[];
