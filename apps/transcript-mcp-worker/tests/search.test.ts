@@ -9,7 +9,7 @@ const source='https://www.youtube.com/watch?v=UF8uR6Z6KLc';
 const keywords=['topic','absent'];
 const token='fixture-mcp-token';
 const originalFetch=globalThis.fetch;
-type Options={total?:number;noTracks?:boolean;changed?:boolean;http?:number;network?:boolean;broken?:boolean;responseLang?:string};
+type Options={total?:number;noTracks?:boolean;changed?:boolean;http?:number;httpPath?:string;httpDetail?:string;network?:boolean;broken?:boolean;responseLang?:string};
 function fixture(opts: Options={}) {
   const requests:string[]=[];
   const send:typeof fetch=async (input,init)=>{
@@ -19,7 +19,13 @@ function fixture(opts: Options={}) {
     assert.equal(headers.has('authorization'),false);
     requests.push(u.pathname);
     if (opts.network) throw Error('network unreachable');
-    if (opts.http) return new Response(null,{status:opts.http});
+    if (opts.http && (!opts.httpPath || u.pathname===opts.httpPath)) {
+      const body=opts.httpDetail===undefined?null:{detail:opts.httpDetail};
+      return new Response(body===null?null:JSON.stringify(body),{
+        status:opts.http,
+        headers:body===null?undefined:{'content-type':'application/json'},
+      });
+    }
     if (u.pathname==='/api/auth/me')
       return Response.json({}, {headers:{'set-cookie':'vsub_session=anonymous; HttpOnly'}});
     assert.equal(headers.get('cookie'),'vsub_session=anonymous');
@@ -85,6 +91,45 @@ test('MCP search result maps hits, missing phrases and no plaintext vendor IDs',
     assert.deepEqual(f.requests,['/api/auth/me','/api/jobs','/api/videos/key','/api/search']);
   }finally{globalThis.fetch=originalFetch;}
 });
+test('MCP tools/call preserves upstream diagnostics and maps only the explicit no-caption response',async()=>{
+  const forbidden=fixture({
+    http:403,
+    httpPath:'/api/videos/key',
+    httpDetail:'Denied https://private.example/token vsub_session=abc123 Bearer abc123',
+  });
+  globalThis.fetch=forbidden.send;
+  try {
+    const response=await rpc('tools/call',{name:'get_transcript',arguments:{source}});
+    assert.equal(response.status,200);
+    assert.equal(response.body.result.isError,true);
+    const message=response.body.result.content[0].text;
+    assert.match(message,/HTTP 403/);
+    assert.match(message,/GET \/api\/videos\/{video_key}/);
+    assert.match(message,/vsub_session=\[redacted\]/);
+    assert.match(message,/Bearer \[redacted\]/);
+    assert.doesNotMatch(message,/private\.example|abc123/);
+  } finally {
+    globalThis.fetch=originalFetch;
+  }
+
+  const noCaptions=fixture({
+    http:404,
+    httpPath:'/api/videos/key',
+    httpDetail:'该视频还没有可用字幕，请先提交任务',
+  });
+  globalThis.fetch=noCaptions.send;
+  try {
+    const response=await rpc('tools/call',{name:'get_transcript',arguments:{source}});
+    assert.equal(response.status,200);
+    assert.notEqual(response.body.result.isError,true);
+    const result=JSON.parse(response.body.result.content[0].text);
+    assert.equal(result.status,'action_required');
+    assert.match(result.message,/no transcription was started/);
+    assert.deepEqual(noCaptions.requests,['/api/auth/me','/api/jobs','/api/videos/key']);
+  } finally {
+    globalThis.fetch=originalFetch;
+  }
+});
 test('search pagination survives fresh anonymous clients and rejects changed cursor',async()=>{
   let cursor:string|undefined;const starts:number[]=[];
   for(let i=0;i<3;i++){
@@ -117,10 +162,19 @@ test('no matches are ready/empty, no tracks request manual action but never ASR'
   const noTracks=await searchTranscript({source,keywords},f.api);
   assert.equal(noTracks.status,'action_required');
   assert.match(noTracks.action_url!,/^https:\/\/vidleaf\.app\/open\?/);
+  assert.match(noTracks.message,/does not confirm that the video has no captions/);
+  assert.match(noTracks.message,/before choosing any transcription/);
+  assert.equal(f.requests.includes('/api/search'),false);
+});
+test('explicit no-caption metadata 404 requires manual action and skips caption search',async()=>{
+  const f=fixture({http:404,httpPath:'/api/videos/key',httpDetail:'该视频还没有可用字幕，请先提交任务'});
+  const result=await searchTranscript({source,keywords},f.api);
+  assert.equal(result.status,'action_required');
+  assert.match(result.action_url!,/^https:\/\/vidleaf\.app\/open\?/);
   assert.equal(f.requests.includes('/api/search'),false);
 });
 test('HTTP errors, network faults and inconsistent pagination are tool errors',async()=>{
-  for(const http of [302,400,403,429,500])
+  for(const http of [302,400,403,404,429,500])
     await assert.rejects(searchTranscript({source,keywords},fixture({http}).api),/Upstream/);
   await assert.rejects(searchTranscript({source,keywords},fixture({network:true}).api),/Upstream/);
   await assert.rejects(searchTranscript({source,keywords},fixture({total:0,broken:true}).api),/pagination/);

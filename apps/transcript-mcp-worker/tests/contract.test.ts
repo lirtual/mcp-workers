@@ -7,7 +7,7 @@ import {VidleafClient} from '../src/vidleaf.ts';
 const source = 'https://www.youtube.com/watch?v=UF8uR6Z6KLc';
 const token = 'test-portal-token';
 const originalFetch = globalThis.fetch;
-function fixture(options: {http?:number;state?:string;noTracks?:boolean;empty?:boolean;changed?:boolean;origin?:string;requested?:string;badNext?:boolean;network?:boolean;metadataMissing?:boolean;lang?:string;staysProcessing?:boolean} = {}) {
+function fixture(options: {http?:number;httpPath?:string;httpDetail?:string;httpCode?:string;missingJobId?:boolean;state?:string;noTracks?:boolean;empty?:boolean;changed?:boolean;origin?:string;requested?:string;badNext?:boolean;network?:boolean;metadataMissing?:boolean;lang?:string;staysProcessing?:boolean} = {}) {
   const requests: string[] = [];
   const send: typeof fetch = async (input, init) => {
     const u = new URL(String(input));
@@ -17,12 +17,20 @@ function fixture(options: {http?:number;state?:string;noTracks?:boolean;empty?:b
     assert.equal(h.has('authorization'),false);
     requests.push(u.pathname);
     if (options.network) throw new DOMException('timed out','TimeoutError');
-    if (options.http) return new Response(null,{status:options.http});
+    if (options.http && (!options.httpPath || u.pathname===options.httpPath)) {
+      const body = options.httpCode
+        ? {detail:{code:options.httpCode,message:options.httpDetail}}
+        : options.httpDetail === undefined ? null : {detail:options.httpDetail};
+      return new Response(body===null?null:JSON.stringify(body),{
+        status:options.http,
+        headers:body===null?undefined:{'content-type':'application/json'},
+      });
+    }
     if (u.pathname === '/api/auth/me') return Response.json({}, {headers:{'Set-Cookie':'vsub_session=anonymous; Secure; HttpOnly'}});
     assert.equal(h.get('cookie'),'vsub_session=anonymous');
     if (u.pathname === '/api/jobs') {
       assert.deepEqual(JSON.parse(String(init?.body)),{url:source,langs:[options.requested??'en'],use_cache:true});
-      return Response.json({status:options.state ?? 'done',job_id:'job',video_key:'video'});
+      return Response.json({status:options.state ?? 'done',...(options.missingJobId?{}:{job_id:'job'}),video_key:'video'});
     }
     if (u.pathname === '/api/jobs/job') return Response.json({status:options.staysProcessing?'running':'done',video_key:'video'});
     if (u.pathname === '/api/videos/video') return Response.json({meta:options.metadataMissing ? {} : {title:'title',duration:300,url:source},tracks:options.noTracks ? [] : [{lang:options.lang??'en',source:options.origin??'official',count:205}]});
@@ -79,7 +87,58 @@ test('invalid and changed cursor, empty content and inconsistent pagination fail
 test('manual confirmation occurs only on explicit empty tracks; no ASR request',async()=>{
   const f=fixture({noTracks:true});const r=await getTranscript({source,language:'en'},f.api);
   assert.equal(r.status,'action_required');assert.match(r.action_url!,/^https:\/\/vidleaf.app\/open\?/);
+  assert.match(r.message,/does not confirm that the video has no captions/);
+  assert.match(r.message,/before choosing any transcription/);
   assert.deepEqual(f.requests,['/api/auth/me','/api/jobs','/api/videos/video']);
+});
+test('invalid job response identifies the POST jobs stage',async()=>{
+  const f=fixture({state:'pending',missingJobId:true});
+  await assert.rejects(getTranscript({source,language:'en'},f.api),(error:any)=>{
+    assert.equal(error.method,'POST');
+    assert.equal(error.endpoint,'/api/jobs');
+    assert.match(error.message,/Invalid upstream job identifier/);
+    return true;
+  });
+});
+test('explicit Vidleaf no-caption metadata 404 requires manual action without starting transcription',async()=>{
+  const f=fixture({http:404,httpPath:'/api/videos/video',httpDetail:'该视频还没有可用字幕，请先提交任务'});
+  const result=await getTranscript({source,language:'en'},f.api);
+  assert.equal(result.status,'action_required');
+  assert.match(result.action_url!,/^https:\/\/vidleaf\.app\/open\?/);
+  assert.match(result.message,/not currently available/);
+  assert.match(result.message,/no transcription was started/);
+  assert.deepEqual(f.requests,['/api/auth/me','/api/jobs','/api/videos/video']);
+});
+test('only the explicit no-caption metadata 404 is mapped; other failures retain safe stage diagnostics',async()=>{
+  const forbidden=fixture({
+    http:403,
+    httpPath:'/api/videos/video',
+    httpCode:'access_denied',
+    httpDetail:'Denied https://private.example/token vsub_session=abc123 Bearer abc123',
+  });
+  await assert.rejects(getTranscript({source,language:'en'},forbidden.api),(error:any)=>{
+    assert.equal(error.statusCode,403);
+    assert.equal(error.method,'GET');
+    assert.equal(error.endpoint,'/api/videos/{video_key}');
+    assert.match(error.message,/HTTP 403/);
+    assert.match(error.message,/access_denied/);
+    assert.match(error.message,/vsub_session=\[redacted\]/);
+    assert.match(error.message,/Bearer \[redacted\]/);
+    assert.doesNotMatch(error.message,/private\.example|abc123/);
+    return true;
+  });
+  const cases=[
+    {http:404,httpPath:'/api/videos/video',httpDetail:'Not found'},
+    {http:403,httpPath:'/api/videos/video',httpDetail:'该视频还没有可用字幕，请先提交任务'},
+    {http:429,httpPath:'/api/videos/video',httpDetail:'该视频还没有可用字幕，请先提交任务'},
+    {http:404,httpPath:'/api/videos/video/cues',httpDetail:'该视频还没有可用字幕，请先提交任务'},
+  ];
+  for(const options of cases) {
+    await assert.rejects(getTranscript({source,language:'en'},fixture(options).api),(error:any)=>{
+      assert.equal(error.statusCode,options.http);
+      return true;
+    });
+  }
 });
 test('HTTP and network failures, including redirect and cancellation, are not no-captions',async()=>{
   for(const http of [302,400,403,404,429,500,503]) await assert.rejects(getTranscript({source,language:'en'},fixture({http}).api),/Upstream/);

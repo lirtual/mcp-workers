@@ -1,4 +1,4 @@
-import { VidleafClient, object, string } from './vidleaf.ts';
+import { VidleafClient, isNoCaptionsError, object, string } from './vidleaf.ts';
 import { normalizeSource, publicUrl } from './source.ts';
 const PAGE = 100;
 type Segment = { text: string; start?: number; end?: number };
@@ -59,7 +59,20 @@ export async function getTranscript(input: Input, api = new VidleafClient()) {
   if (!key) throw Error('Invalid upstream video identifier. Retry later.');
   const keyHash = await hash(key);
   if (cursor && cursor.key !== keyHash) throw invalidCursor();
-  const video = await api.video(key);
+  let video: Awaited<ReturnType<VidleafClient['video']>>;
+  try {
+    video = await api.video(key);
+  } catch (error) {
+    if (!isNoCaptionsError(error)) throw error;
+    if (cursor) throw invalidCursor();
+    return {
+      status:'action_required',
+      source_url:source,
+      segments:[],
+      action_url:api.action(source),
+      message:'Vidleaf reports that captions are not currently available. Open the link to inspect the video and confirm whether transcription is needed; no transcription was started.',
+    };
+  }
   const meta = video.meta == null ? {} : object(video.meta);
   if (!Array.isArray(video.tracks)) throw Error('Invalid upstream track response. Retry later.');
   const tracks = video.tracks.map(object);
@@ -67,7 +80,7 @@ export async function getTranscript(input: Input, api = new VidleafClient()) {
   const base = {source_url,title:string(meta.title),duration_seconds:number(meta.duration)};
   if (!tracks.length) {
     if (cursor) throw invalidCursor();
-    return {status:'action_required',...base,segments:[],action_url:api.action(source),message:'No existing captions. Open the link to inspect and manually confirm transcription; no transcription was started.'};
+    return {status:'action_required',...base,segments:[],action_url:api.action(source),message:'Vidleaf returned no caption tracks. This does not confirm that the video has no captions; the upstream collection channel may be unavailable. Open Vidleaf to inspect availability before choosing any transcription; no transcription was started.'};
   }
   const track = requested ? tracks.find(t => languageTag(t.lang)?.toLowerCase() === requested) ?? tracks.find(t => languageTag(t.lang)?.toLowerCase().startsWith(requested+'-')) : tracks.find(t => string(t.lang));
   if (!track || !string(track.lang)) throw Error('Requested subtitle language is unavailable. Try another language.');
