@@ -301,7 +301,7 @@ jobs:
     name: Native macOS package / ${{ matrix.arch }}
     if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -344,6 +344,27 @@ jobs:
           test "$(node -p process.arch)" = "${{ matrix.arch }}"
           test "$(sw_vers -productVersion | cut -d. -f1)" -ge 15
           pnpm --filter remote-control-agent typecheck
+
+      # The full ARM Rust core coverage shares the lifecycle-tested package
+      # runner rather than competing for another scarce macOS ARM runner.
+      - name: Compile and lint Rust core on native macOS ARM
+        if: matrix.arch == 'arm64'
+        working-directory: apps/remote-control-mcp-worker/agent/native-rust
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Run Unix Rust core tests on native macOS ARM
+        if: matrix.arch == 'arm64'
+        timeout-minutes: 8
+        working-directory: apps/remote-control-mcp-worker/agent/native-rust
+        run: cargo test --locked --all-targets -- --nocapture
+      - name: Verify Darwin owned-group and signed managed WSS on native ARM
+        if: matrix.arch == 'arm64'
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          RCA_DARWIN_SUPERVISOR_BIN="$GITHUB_WORKSPACE/apps/remote-control-mcp-worker/agent/.build/darwin-session-supervisor" \
+            cargo test --manifest-path apps/remote-control-mcp-worker/agent/native-rust/Cargo.toml \
+            --locked --test darwin_supervisor --test native_process --test native_process_wss --test native_file_wss --test cli_managed -- --ignored --nocapture
 
       - name: Build, inspect and verify macOS package lifecycle
         shell: bash
