@@ -155,6 +155,14 @@ export function verifyBindings(worker, settings, secrets, options = {}) {
         b.type === (REQUIRED_SECRETS[worker].includes(b.name) ? "secret_text" : "plain_text")) &&
       secrets.length === REQUIRED_SECRETS[worker].length,
       "Gateway live bindings not equal to reviewed Clerk and Access identities");
+    if (options.mode === "readback") {
+      const clerkIdentity = options.expectedGatewayClerkIdentity;
+      invariant(clerkIdentity &&
+        ["CLERK_PUBLISHABLE_KEY", "CLERK_OWNER_USER_ID", "CLERK_ISSUER"].every(name =>
+          typeof clerkIdentity[name] === "string" &&
+          find(name, "plain_text")?.text === clerkIdentity[name]),
+        "Gateway shared Clerk identity differs from release source");
+    }
   }
   if (worker === "ssh-mcp-worker") {
     invariant(settings.observability?.enabled === true &&
@@ -1638,6 +1646,8 @@ async function main() {
       expectedWorkflowIdentity: workflowExecutorIdentity,
       workflowExecutorBaseline: previous?.workflowExecutorBaseline,
       expectedRcaClerkIdentity: worker==="remote-control-mcp-worker" && mode==="readback"
+        ? releaseClerkIdentity(process.env) : undefined,
+      expectedGatewayClerkIdentity: worker==="mcp-gateway-worker" && mode==="readback"
         ? releaseClerkIdentity(process.env) : undefined,
     });
     // Compare active deployments inside the existing bounded retry loop.
