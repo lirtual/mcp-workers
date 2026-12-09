@@ -55,6 +55,18 @@ test('five native candidate jobs are scheduled only by applicable main validatio
   const core=read('.github/workflows/agent-core-checks.yml');
   assert.doesNotMatch(core,/cargo build --locked --release|build-agent-release[.]mjs|macos-native-local-lifecycle[.]integration[.]mjs/);
   assert.match(core,/--test darwin_supervisor --test native_process --test native_process_wss --test native_file_wss --test cli_managed -- --ignored/);
+
+  // ARM still runs all native Rust core checks; they are part of the actual
+  // ARM package job and block its success, with one less scarce macOS runner.
+  assert.doesNotMatch(core, /"macos-15","macos-15-intel"/);
+  assert.match(core, /"macos-15-intel"/);
+  assert.match(macosReview, /name: Compile and lint Rust core on native macOS ARM\n\s+if: matrix\.arch == 'arm64'/);
+  assert.match(macosReview, /cargo clippy --locked --all-targets -- -D warnings/);
+  assert.match(macosReview, /name: Run Unix Rust core tests on native macOS ARM\n\s+if: matrix\.arch == 'arm64'/);
+  assert.match(macosReview, /cargo test --locked --all-targets -- --nocapture/);
+  assert.match(macosReview, /name: Verify Darwin owned-group and signed managed WSS on native ARM\n\s+if: matrix\.arch == 'arm64'/);
+  assert.match(macosReview, /--test darwin_supervisor --test native_process --test native_process_wss --test native_file_wss --test cli_managed -- --ignored/);
+
   const macJob=macosReview;
   assert.equal((macJob.match(/cargo build --locked --release/g)||[]).length,1);
   assert.equal((macJob.match(/cc -std=c11/g)||[]).length,1);
