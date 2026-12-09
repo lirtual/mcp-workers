@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {verifyActionsCutoverReadback as verify,verifyNativeInstanceResponse,
+import {verifyActionsCutoverReadback as verify,verifyUnifiedActionsBindings,verifyNativeInstanceResponse,
  checkNativeWorkflowDrain,NONTERMINAL_NATIVE_STATUSES,requireIngressQuiescence} from './actions-consumer-cutover-gate.mjs';
 const old=[
  {name:'WEIXIN_ACTION_PROVIDER',type:'service',service:'weixin-mcp-worker',entrypoint:'WeixinActionProvider'},
@@ -14,7 +14,8 @@ const db=gate_state=>[{success:true,results:[{gate_state}]}];
 test('current release rejects old, mixed, extra or malformed Provider bindings',()=>{
  for(const bindings of [[],old,old.slice(0,1),[...old,...unified],
   [...unified,unified[0]],[...unified,{name:'EXTRA',type:'service',service:'other'}],
-  [unified[0]],[unified[1]],
+  [unified[1]], [unified[0],{name:'ACTIONS_DEPLOYMENT_ID',type:'plain_text',text:'retired'}],
+  [{...unified[0],environment:'staging'}],
   [{...unified[0],service:'different'},unified[1]],
   [{...unified[0],entrypoint:'different'},unified[1]],
   [unified[0],{...unified[1],service:'different'}],
@@ -22,6 +23,18 @@ test('current release rejects old, mixed, extra or malformed Provider bindings',
   [{...unified[0],environment:'staging'},unified[1]]])
   for(const state of ['open','frozen'])
    assert.throws(()=>verify(bindings,db(state)),/blocked/);
+});
+test('initial no-freeze upgrade accepts only exact prior single-ACTIONS binding before publish',()=>{
+ const prior=[unified[0]];
+ assert.deepEqual(verify(prior,db('open')),{gate:'open',physical_drain_proven:false});
+ assert.throws(()=>verifyUnifiedActionsBindings(prior),/blocked/,
+   'post-deploy and maintenance must still require both reviewed services');
+ for(const bad of [[{...unified[0],service:'wrong'}],
+   [{...unified[0],entrypoint:'wrong'}],
+   [{...unified[0],environment:'staging'}],
+   [...prior,{name:'ACTIONS_DEPLOYMENT_ID',type:'plain_text'}],
+   [...prior,{name:'UNREVIEWED',type:'service'}]])
+   assert.throws(()=>verify(bad,db('open')),/blocked/);
 });
 test('current unified releases verify the gate row without claiming physical drain',()=>{
  assert.deepEqual(verify(unified,db('open')),{gate:'open',physical_drain_proven:false});
