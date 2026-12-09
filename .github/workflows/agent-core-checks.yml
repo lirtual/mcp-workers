@@ -18,8 +18,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Cover the five supported native Standard targets.
-        os: ${{ fromJSON(inputs.full && '["ubuntu-24.04","ubuntu-24.04-arm","macos-15","macos-15-intel","windows-2025"]' || '["ubuntu-24.04"]') }}
+        # Cover native Standard targets; macOS arm64 core checks run alongside the native ARM package to avoid a duplicate hosted runner.
+        os: ${{ fromJSON(inputs.full && '["ubuntu-24.04","ubuntu-24.04-arm","macos-15-intel","windows-2025"]' || '["ubuntu-24.04"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
