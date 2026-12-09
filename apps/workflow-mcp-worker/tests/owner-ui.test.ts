@@ -310,3 +310,10 @@ test('actual page script clears a Chrome link when the observed Session Attempt 
   ended=true;await events.get('refresh:click')?.();
   assert.equal(link.hidden,true);assert.equal(link.href,'');
 });
+
+test('actual page script shows the fixed Ubuntu Runner SSH account instead of the Owner device default',async()=>{
+  const state={...runState(),session:{...runState().session,private_hostname:'session-ubuntu'}};
+  const {elements}=await runPage(async(url)=>url.endsWith('/state')?Response.json(state):Response.json({error:'unexpected'}));
+  assert.equal(elements.get('hostname')?.textContent,'session-ubuntu');
+  assert.equal(elements.get('ssh-command')?.textContent,'ssh runner@session-ubuntu');
+});
