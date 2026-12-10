@@ -600,3 +600,99 @@ test('a visible starting Session refreshes its exact Run then stops on Ready wit
   assert.ok(page.elements.get('run-detail-content')!.children[0]!.children.some(e=>e.textContent==='Stop'));
   assert.ok(requests.every(x=>!/\/(run|cancel|session-command)$/.test(x)));
 });
+
+test('Session plan before reservation refreshes while an ordinary Running Run does not',async()=>{
+  for(const isSession of [true,false]){
+    let reads=0,submits=0;
+    const page=await runPage(async(url,init)=>{
+      const body=JSON.parse(String(init.body||'{}'));
+      if(url.endsWith('/inventory'))return Response.json({workflows:[workflow],active_runs:[],active_sessions:[],truncated:false});
+      if(url.endsWith('/workflow'))return Response.json(workflow);
+      if(url.endsWith('/run')){submits++;return Response.json({run_id:'run-active',status:'running',start_state:'started'});}
+      if(url.endsWith('/status')){reads++;assert.equal(body.run_id,'run-active');return Response.json({run_id:body.run_id,status:'running',start_state:'started',steps:[],...(isSession?{sessions:reads===1?[]:[{step_id:'service',recorded_state:'ready',session_url:'https://example.com/'}]}:{})});}
+      throw Error(url);
+    });
+    await page.click(page.all.find(x=>x.dataset.workflowId==='wf-example')!);
+    await page.submit(page.elements.get('run-form')!);
+    assert.equal(page.elements.get('layout')?.dataset.view,'run');
+    assert.equal(page.elements.get('run-primary-state')?.textContent,isSession?'Starting…':'Running');
+    assert.equal(page.timers.size,isSession?1:0);
+    if(isSession){const [id,cb]=[...page.timers][0]!;page.timers.delete(id);await cb();assert.equal(reads,2);assert.equal(page.timers.size,0);}
+    assert.equal(submits,1);
+  }
+});
+
+test('background status reads do not lock navigation or reopen the obsolete Run',async()=>{
+  let reads=0;let release!:()=>void,entered!:()=>void;
+  const blocked=new Promise<void>(r=>{release=r;}),started=new Promise<void>(r=>{entered=r;});
+  const page=await runPage(async(url,init)=>{
+    const body=JSON.parse(String(init.body||'{}'));
+    if(url.endsWith('/inventory'))return Response.json({workflows:[workflow],active_runs:[],active_sessions:[],truncated:false});
+    if(url.endsWith('/workflow'))return Response.json(workflow);
+    if(url.endsWith('/status')){if(++reads>1){entered();await blocked;}return Response.json({run_id:body.run_id,status:'running',sessions:[{step_id:'service',recorded_state:reads>1?'ready':'starting'}],steps:[]});}
+    throw Error(url);
+  });
+  await page.click(page.all.find(x=>x.dataset.workflowId==='wf-example')!);
+  await page.click(page.elements.get('run-history')!.children.find(x=>x.dataset.runId==='run-active')!);
+  const [id,cb]=[...page.timers][0]!;page.timers.delete(id);const reading=cb();await started;
+  const back=page.all.find(x=>x.dataset.action==='back-workflow')!;
+  assert.equal(back.disabled,false);
+  await page.click(back);
+  assert.equal(page.elements.get('layout')?.dataset.view,'workflow');
+  release();await reading;
+  assert.equal(page.elements.get('layout')?.dataset.view,'workflow');
+  assert.equal(page.timers.size,0);
+});
+
+test('generic Session cancellation receipt keeps observing the exact physical resource without another cancel',async()=>{
+  for(const receipt of ['cancel_requested','cancel_unknown','already_requested']){
+    let reads=0,cancels=0;
+    const session={step_id:'service',attempt_id:'attempt-service',github_run_id:88,github_run_attempt:1,session_mode:'fixed',recorded_state:'ready',session_url:'https://example.com/'};
+    const page=await runPage(async(url,init)=>{
+      const body=JSON.parse(String(init.body||'{}'));
+      if(url.endsWith('/inventory'))return Response.json({workflows:[workflow],active_runs:[],active_sessions:[{workflow_id:'wf-example',name:'service',run_id:'run-active',recorded_state:'ready'}],truncated:false});
+      if(url.endsWith('/workflow'))return Response.json(workflow);
+      if(url.endsWith('/cancel')){cancels++;return Response.json({run_id:body.run_id,step_id:body.step_id,cancellation:receipt,physical_terminated:false});}
+      if(url.endsWith('/status')){reads++;return Response.json({run_id:body.run_id,status:'succeeded',steps:[],sessions:[{...session,recorded_state:reads>2?'terminated':'ready'}]});}
+      throw Error(url);
+    });
+    await page.click(page.elements.get('active-inventory')!.children[0]!);
+    await page.click(page.elements.get('run-detail-content')!.children[0]!.children.find(x=>x.dataset.action==='cancel:run-active:service')!);
+    const card=page.elements.get('run-detail-content')!.children[0]!;
+    assert.equal(card.children[0]?.textContent,receipt==='cancel_unknown'?'Stop unconfirmed':'Stopping');
+    assert.ok(!card.children.some(x=>x.href||x.dataset.action?.startsWith('cancel:')));
+    assert.equal(page.timers.size,1);
+    const [id,cb]=[...page.timers][0]!;page.timers.delete(id);await cb();
+    assert.equal(page.elements.get('run-detail-content')!.children[0]!.children[0]?.textContent,'Terminated');
+    assert.equal(page.elements.get('feedback')?.textContent,'Session terminated.');
+    assert.equal(page.timers.size,0);
+    assert.equal(cancels,1);
+  }
+});
+
+test('late normal Stop termination supersedes the old receipt on the same Run only',async()=>{
+  let reads=0,requestId='';const commands:string[]=[];
+  const page=await runPage(async(url,init)=>{
+    const body=JSON.parse(String(init.body||'{}'));
+    if(url.endsWith('/inventory'))return Response.json({workflows:[fixedWorkflow],active_runs:[],active_sessions:[{workflow_id:'wf-example',name:'ubuntu',run_id:'run-active',recorded_state:'ready'}],truncated:false});
+    if(url.endsWith('/workflow'))return Response.json(fixedWorkflow);
+    if(url.endsWith('/status')){reads++;return Response.json({run_id:body.run_id,status:'succeeded',steps:[],sessions:[{...fixedSession,recorded_state:reads>=3?'terminated':'ready'}]});}
+    if(url.endsWith('/session-command')){
+      commands.push(body.action);
+      if(body.action==='request-stop'){requestId=body.request_id;return Response.json({status:'completed',operation_id:body.operation_id,session_id:'receipt-session'});}
+      if(body.action==='read-output')return Response.json({status:'completed',eof:true,text:JSON.stringify({request_id:requestId,state:'pending'})});
+    }
+    throw Error(url);
+  });
+  await page.click(page.elements.get('active-inventory')!.children[0]!);
+  await page.click(page.elements.get('run-detail-content')!.children[0]!.children.find(x=>x.dataset.action==='stop-session')!);
+  assert.equal(page.elements.get('run-detail-content')!.children[0]!.children[0]?.textContent,'Stopping');
+  assert.match(page.elements.get('feedback')?.textContent||'',/Normal stop: pending/);
+  assert.equal(page.timers.size,1);
+  const [id,cb]=[...page.timers][0]!;page.timers.delete(id);await cb();
+  assert.equal(page.elements.get('run-detail-content')!.children[0]!.children[0]?.textContent,'Terminated');
+  assert.equal(page.elements.get('feedback')?.textContent,'Session terminated.');
+  assert.equal(page.timers.size,0);
+  assert.equal(JSON.parse(page.storage.get('workflow-owner-stop:attempt-fixed:42:3')!).state,'pending');
+  assert.deepEqual(commands,['request-stop','read-output']);
+});

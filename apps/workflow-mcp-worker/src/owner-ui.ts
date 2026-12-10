@@ -65,13 +65,14 @@ function page(): Response {
 const config=${config};
 const $=id=>document.getElementById(id),feedback=$('feedback'),status=$('status');
 let busy=false,selectedId='',selected=null,selectedRunId='',formSpec=null,view='inventory',runMode='status';
-let refreshTimer=null,refreshTarget='',refreshUntil=0;
+let refreshTimer=null,refreshTarget='',refreshUntil=0,liveRead=null,visibleRun=null;
+const pendingStops=new Map();let stopFeedbackKey='';
 const api=(path,body={})=>Clerk.session.getToken().then(token=>fetch(config.api+path,{method:'POST',redirect:'manual',credentials:'omit',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(15000)}));
-function show(message){feedback.textContent=message||'';feedback.hidden=!message;}
+function show(message){stopFeedbackKey='';feedback.textContent=message||'';feedback.hidden=!message;}
 function newId(){return crypto.randomUUID().replaceAll('-','');}
 function node(tag,text,className){const e=document.createElement(tag);if(text!==undefined)e.textContent=String(text);if(className)e.className=className;return e;}
 function button(parent,label,action,className='button'){const b=node('button',label,className);b.type='button';b.dataset.action=action;parent.appendChild(b);return b;}
-function setBusy(value){busy=value;for(const b of document.querySelectorAll('button[data-action],button[data-workflow-id],button[data-run-id],button[type=submit]'))b.disabled=value||b.dataset.unavailable==='true';}
+function setBusy(value){if(value)liveRead=null;busy=value;for(const b of document.querySelectorAll('button[data-action],button[data-workflow-id],button[data-run-id],button[type=submit]'))b.disabled=value||b.dataset.unavailable==='true';if(!value)armLiveRefresh();}
 async function call(path,body={}){const response=await api(path,body),result=await response.json();if(!response.ok){const error=new Error(result.error||'request_failed');error.status=response.status;error.code=result.error;throw error;}return result;}
 function friendlyState(value){return String(value||'unknown').replaceAll('_',' ').replace(/^./,c=>c.toUpperCase());}
 function timestamp(value){
@@ -89,31 +90,57 @@ function rowButton(parent,label,subtitle){
  b.appendChild(content);const arrow=node('span','›','row-arrow');arrow.setAttribute('aria-hidden','true');b.appendChild(arrow);parent.appendChild(b);return b;
 }
 function markSelection(){for(const b of $('workflow-list').children)b.setAttribute('aria-current',b.dataset.workflowId===selectedId?'true':'false');}
-function stopLiveRefresh(){if(refreshTimer!==null)clearTimeout(refreshTimer);refreshTimer=null;refreshTarget='';refreshUntil=0;}
+function sessionIdentity(runId,s){
+ return JSON.stringify([runId,s.step_id,s.attempt_id??null,s.github_run_id??null,s.github_run_attempt??null]);
+}
+function pendingStop(runId,s){
+ const key=sessionIdentity(runId,s);
+ const intent=s.attempt_id&&s.github_run_id&&s.github_run_attempt?storedStopIntent(s):null;
+ if(intent?.state==='blocked')return false;
+ return pendingStops.has(key)||['pending','checking','stopping','unknown'].includes(intent?.state);
+}
+function confirmSessionTermination(result){
+ for(const s of result.sessions||[]){
+  if(s.recorded_state!=='terminated')continue;
+  const key=sessionIdentity(result.run_id,s);
+  pendingStops.delete(key);
+  if(stopFeedbackKey===key)show('Session terminated.');
+ }
+}
+function stopLiveRefresh(){if(refreshTimer!==null)clearTimeout(refreshTimer);refreshTimer=null;refreshTarget='';refreshUntil=0;liveRead=null;}
 function scheduleLiveRefresh(result){
- const runId=result.run_id;
- const pending=(result.sessions||[]).some(s=>['queued','starting','stopping'].includes(s.recorded_state)||(s.recorded_state==='ready'&&selected?.is_fixed_ubuntu&&selected.ubuntu_state?.session?.attempt_id===s.attempt_id&&['pending','checking','stopping'].includes(storedStopIntent(s)?.state)))||
-  (!(result.sessions||[]).length&&['queued','starting'].includes(result.status||result.recorded_outcome));
+ const runId=result.run_id,sessions=result.sessions;
+ // The pinned Run contract includes sessions (even an empty array) only for Session plans.
+ const pending=Array.isArray(sessions)&&(sessions.some(s=>['queued','starting','stopping'].includes(s.recorded_state)||(s.recorded_state!=='terminated'&&pendingStop(runId,s)))||
+  (!sessions.length&&['queued','running','waiting','starting'].includes(result.status)&&result.start_state!=='start_unknown'));
  if(view!=='run'||runMode!=='status'||!pending||!runId||runId!==selectedRunId){stopLiveRefresh();return;}
  if(refreshTarget!==runId){stopLiveRefresh();refreshTarget=runId;refreshUntil=Date.now()+6*60*1000;}
  armLiveRefresh();
 }
 function armLiveRefresh(){
  const runId=refreshTarget;
- if(!runId||view!=='run'||runMode!=='status'||selectedRunId!==runId||document.hidden||refreshTimer!==null||Date.now()>=refreshUntil)return;
+ if(!runId||view!=='run'||runMode!=='status'||selectedRunId!==runId||document.hidden||refreshTimer!==null||liveRead||Date.now()>=refreshUntil)return;
  refreshTimer=setTimeout(async()=>{
   refreshTimer=null;
   if(document.hidden||view!=='run'||selectedRunId!==runId||refreshTarget!==runId||Date.now()>=refreshUntil)return;
   if(busy){armLiveRefresh();return;}
-  await loadRun(runId,'status',true,true);
+  const read={};liveRead=read;
+  const current=()=>liveRead===read&&!busy&&!document.hidden&&view==='run'&&runMode==='status'&&selectedRunId===runId&&refreshTarget===runId;
+  try{
+   const result=await call('/status',{run_id:runId});
+   if(!current())return;
+   if(result.run_id!==runId)throw Error('run_status_mismatch');
+   renderRun(result,'status');status.textContent='';scheduleLiveRefresh(result);
+  }catch(e){if(current()){status.textContent='Run details unavailable: '+String(e.message||e);stopLiveRefresh();}}
+  finally{if(liveRead===read)liveRead=null;armLiveRefresh();}
  },12000);
 }
 document.addEventListener('visibilitychange',()=>{
- if(document.hidden){if(refreshTimer!==null)clearTimeout(refreshTimer);refreshTimer=null;}
+ if(document.hidden){if(refreshTimer!==null)clearTimeout(refreshTimer);refreshTimer=null;liveRead=null;}
  else armLiveRefresh();
 });
 function setView(next,navigate=false){
- if(next!=='run')stopLiveRefresh();
+ if(next!=='run'){stopLiveRefresh();visibleRun=null;}
  document.body?.setAttribute('data-workflow-view',next);
  view=next;$('layout').dataset.view=next;
  $('workflow-detail').hidden=next==='inventory';$('workflow-main').hidden=next==='run';$('run-detail').hidden=next!=='run';markSelection();
@@ -259,7 +286,7 @@ function renderSessions(w){
   const targetOk=Boolean(device?.match_count===1&&device?.status==='online'&&device?.capability_hints?.shell==='reported_enabled'&&session?.attempt_id&&session?.github_run_id&&session?.github_run_attempt);
   const slot=w.ubuntu_state.slots?.find(x=>x.run_id===session.run_id)?.slot;
   const {card,details}=sessionCard({...session,slot},session.run_id,device,true);
-  if(targetOk&&session.recorded_state==='ready')button(card,'Stop Ubuntu Session','stop-session','button');
+  if(targetOk&&session.recorded_state==='ready'&&!pendingStops.has(sessionIdentity(session.run_id,session)))button(card,'Stop Ubuntu Session','stop-session','button');
   if(targetOk&&sessionStorage.getItem(stopKey(session)))button(card,'Check stop result','check-stop','button');
   button(card,'View run','view-session-run:'+session.run_id,'button');
   card.appendChild(details);host.appendChild(card);count++;
@@ -294,7 +321,7 @@ async function submitRun(event){
  if(!intent||intent.state==='accepted'){intent={key:newId(),published_version_id:selected.published_version_id,state:'unknown'};sessionStorage.setItem(storageKey,JSON.stringify(intent));}
  setBusy(true);show('Submitting Run…');
  try{const result=await call('/run',{workflow_id:selected.workflow_id,inputs,idempotency_key:intent.key,expected_published_version_id:selected.published_version_id});
-  if(result.status==='existing_session'){sessionStorage.removeItem(storageKey);show('Existing fixed Ubuntu Session reused. Refresh to observe it.');}
+  if(result.status==='existing_session'){sessionStorage.removeItem(storageKey);intent.run_id=result.run_id;intent.state='accepted';selectedRunId=result.run_id;show('Existing fixed Ubuntu Session reused.');}
   else{if(result.run_id){selectedRunId=result.run_id;intent.run_id=result.run_id;intent.state=result.status==='start_unknown'?'unknown':'accepted';sessionStorage.setItem(storageKey,JSON.stringify(intent));}
   show(result.status==='start_unknown'?'Run outcome is unknown. The same intent is retained.':'Run submitted.');}
  }catch(e){
@@ -309,7 +336,7 @@ async function submitRun(event){
 async function refreshSelected(stopSession){
  if(!selectedId||busy)return false;
  const previous=selected?.ubuntu_state?.session;
- const original=stopSession||(previous&&storedStopIntent(previous)?previous:null);
+ const original=stopSession||(previous&&(storedStopIntent(previous)||pendingStops.has(sessionIdentity(previous.run_id,previous)))?previous:null);
  setBusy(true);status.textContent='Refreshing workflow…';
  try{
   await readSelected();status.textContent='';
@@ -317,7 +344,7 @@ async function refreshSelected(stopSession){
    try{
     const result=await call('/status',{run_id:original.run_id});
     const physical=(result.sessions||[]).find(s=>s.step_id===original.step_id&&s.attempt_id===original.attempt_id&&s.github_run_id===original.github_run_id&&s.github_run_attempt===original.github_run_attempt);
-    if(result.run_id===original.run_id&&physical?.recorded_state==='terminated')show('Session terminated.');
+    if(result.run_id===original.run_id&&physical?.recorded_state==='terminated'){pendingStops.delete(sessionIdentity(original.run_id,original));show('Session terminated.');}
    }catch{/* Preserve the original receipt; absence or an unavailable read is not termination proof. */}
   }
   return true;
@@ -328,20 +355,21 @@ async function workflowAction(action){
  try{await call('/workflow-control',{workflow_id:selected.workflow_id,action});await loadInventory($('search').value.trim());show(action==='pause'?'New Run admission paused. Existing Runs continue.':'New Run admission resumed.');}
  catch(e){show(String(e.message||e));}finally{setBusy(false);}
 }
-async function loadRun(runId,mode='status',keepFeedback=false,automatic=false){
- if(busy)return;if(!automatic&&runId!==selectedRunId)stopLiveRefresh();setBusy(true);if(!automatic)status.textContent='Loading run…';if(!keepFeedback&&runId!==selectedRunId)show('');
- try{const result=await call(mode==='result'?'/result':'/status',{run_id:runId});selectedRunId=runId;runMode=mode;renderRun(result,mode);setView('run',!automatic);scheduleLiveRefresh(result);}
+async function loadRun(runId,mode='status',keepFeedback=false){
+ if(busy)return;if(runId!==selectedRunId)stopLiveRefresh();setBusy(true);status.textContent='Loading run…';if(!keepFeedback&&runId!==selectedRunId)show('');
+ try{const result=await call(mode==='result'?'/result':'/status',{run_id:runId});if(result.run_id!==runId)throw Error('run_status_mismatch');selectedRunId=runId;runMode=mode;renderRun(result,mode);setView('run',true);scheduleLiveRefresh(result);}
  catch(e){status.textContent='Run details unavailable: '+String(e.message||e);stopLiveRefresh();return;}finally{setBusy(false);}
  status.textContent='';
 }
 function renderRun(result,mode){
+ visibleRun=result;confirmSessionTermination(result);
  const state=result.status||result.recorded_outcome||'unknown';
- const hasSessions=(result.sessions||[]).length>0;
+ const hasSessions=Array.isArray(result.sessions);
  $('run-detail-title').textContent=selected?.name||'Workflow';
  if(result.run_id!==$('run-technical-details').dataset.runId){$('run-technical-details').open=false;$('run-technical-details').dataset.runId=result.run_id;}
- $('run-primary-state').textContent=hasSessions?'':friendlyState(state);
+ $('run-primary-state').textContent=hasSessions&&result.sessions.length?'':hasSessions&&['queued','running','waiting','starting'].includes(state)?'Starting…':friendlyState(state);
  const record=[...(selected?.recent_runs||[]),...(selected?.active_runs||[])].find(run=>run.run_id===result.run_id);
- const starting=(result.sessions||[]).some(s=>['queued','starting'].includes(s.recorded_state));
+ const starting=hasSessions&&(!result.sessions.length&&['queued','running','waiting','starting'].includes(state)||result.sessions.some(s=>['queued','starting'].includes(s.recorded_state)));
  const elapsed=starting&&typeof record?.created_at==='number'&&record.created_at>0?Math.max(0,Math.floor((Date.now()-record.created_at)/1000)):null;
  $('run-detail-time').textContent=hasSessions?(elapsed===null?'':Math.floor(elapsed/60)+'m '+(elapsed%60)+'s elapsed'):record?runLabel(record):'';
  const content=$('run-detail-content');content.replaceChildren();
@@ -351,10 +379,15 @@ function renderRun(result,mode){
  for(const session of sessions){
   const fixed=Boolean(ubuntuSession?.step_id===session.step_id&&ubuntuSession.attempt_id===session.attempt_id);
   const normalStop=selected?.is_fixed_ubuntu&&session.session_mode==='fixed'&&session.recorded_state!=='terminated';
-  const {card,details}=sessionCard(session,result.run_id,fixed?selected.ubuntu_state.device:null,fixed||Boolean(sessionStorage.getItem(stopKey(session))),true);
-  if(sessions.length>1)card.children[0].textContent=session.step_id+' · '+friendlyState(session.recorded_state);
-  if(normalStop){if(fixed&&stopTarget()){if(session.recorded_state==='ready')button(card,'Stop','stop-session','button');if(storedStopIntent(session))button(card,'Check stop result','check-stop','button');}else button(card,'Manage Session','back-workflow','button');}
-  else if(['queued','starting','ready','uncertain'].includes(session.recorded_state))button(card,session.recorded_state==='ready'?'Stop':session.recorded_state==='uncertain'?'Request cancellation':'Cancel','cancel:'+result.run_id+':'+session.step_id,'button');
+  const key=sessionIdentity(result.run_id,session),intent=fixed?storedStopIntent(session):null;
+  const pending=session.recorded_state!=='terminated'&&pendingStop(result.run_id,session);
+  const uncertain=pending&&(intent?.state==='unknown'||pendingStops.get(key)==='cancel_unknown');
+  const displayed=pending?{...session,recorded_state:uncertain&&session.recorded_state!=='stopping'?'stop_unconfirmed':'stopping'}:session;
+  const {card,details}=sessionCard(displayed,result.run_id,fixed?selected.ubuntu_state.device:null,fixed||Boolean(sessionStorage.getItem(stopKey(session))),true);
+  if(sessions.length>1)card.children[0].textContent=session.step_id+' · '+friendlyState(displayed.recorded_state);
+  if(pending){details.appendChild(node('p','Last recorded physical state: '+friendlyState(session.recorded_state)));if(pendingStops.has(key))details.appendChild(node('p','Stop receipt: '+friendlyState(pendingStops.get(key))));}
+  if(normalStop){if(fixed&&stopTarget()){if(session.recorded_state==='ready'&&!pending)button(card,'Stop','stop-session','button');if(storedStopIntent(session))button(card,'Check stop result','check-stop','button');}else button(card,'Manage Session','back-workflow','button');}
+  else if(!pending&&['queued','starting','ready','uncertain'].includes(session.recorded_state))button(card,session.recorded_state==='ready'?'Stop':session.recorded_state==='uncertain'?'Request cancellation':'Cancel','cancel:'+result.run_id+':'+session.step_id,'button');
   $('run-session-technical').appendChild(details);content.appendChild(card);
  }
  if(result.error_code)content.appendChild(node('p',friendlyState(result.error_code),'warning'));
@@ -375,14 +408,22 @@ function renderRun(result,mode){
  const technical=$('run-technical');technical.replaceChildren(node('pre',JSON.stringify(result,null,2)));
 }
 async function cancelStep(runId,stepId){
- if(busy)return;setBusy(true);show('Requesting cancellation…');
- try{const result=await call('/cancel',{run_id:runId,step_id:stepId});show('Cancellation: '+(result.cancellation||result.status||'requested')+'. Physical termination remains separately verified.');}
+ if(busy)return;const session=visibleRun?.run_id===runId?visibleRun.sessions?.find(s=>s.step_id===stepId):null;
+ if(session&&pendingStop(runId,session))return;
+ setBusy(true);show('Requesting cancellation…');
+ try{const result=await call('/cancel',{run_id:runId,step_id:stepId});show('Cancellation: '+(result.cancellation||result.status||'requested')+'. Physical termination remains separately verified.');
+  if(session&&['cancel_requested','cancel_unknown','already_requested','terminal_confirmed','requested','requested_unverified'].includes(result.cancellation)){
+   const key=sessionIdentity(runId,session);pendingStops.set(key,result.cancellation);stopFeedbackKey=key;
+   renderRun(visibleRun,'status');
+  }
+ }
  catch(e){show(String(e.message||e));}finally{setBusy(false);}
  await loadRun(runId,'status',true);
 }
 async function stopSession(action){
  if(busy)return;const target=stopTarget();if(!target){show('The exact Ubuntu Session target is unavailable. Refresh before operating.');return;}
  const session=selected.ubuntu_state.session,key=stopKey(session);let intent=storedStopIntent(session);
+ if(action==='request-stop'&&pendingStops.has(sessionIdentity(session.run_id,session))&&!intent){show('Stop was requested; refresh to confirm physical termination.');stopFeedbackKey=sessionIdentity(session.run_id,session);return;}
  if(action==='request-stop'){
   if(intent?.state==='unknown'){await sendStopIntent(target,key,intent,true);return;}
   if(['pending','checking','stopping'].includes(intent?.state))
@@ -409,10 +450,16 @@ async function sendStopIntent(target,key,intent,reconcile=false){
   if(!['completed','failed'].includes(output.status)||output.eof!==true)throw new Error('stop_output_unavailable');
   const receipt=JSON.parse(String(output.text||''));
   if(receipt.request_id!==intent.request_id||!['pending','checking','blocked','stopping','stopped','unknown'].includes(receipt.state))throw new Error('stop_receipt_unverified');
-  if(receipt.state==='stopped')sessionStorage.removeItem(key);else sessionStorage.setItem(key,JSON.stringify({...intent,state:receipt.state}));
+  if(receipt.state==='stopped'){
+   sessionStorage.removeItem(key);const original=selected.ubuntu_state.session;pendingStops.set(sessionIdentity(original.run_id,original),'stopped');
+  }else sessionStorage.setItem(key,JSON.stringify({...intent,state:receipt.state}));
   show('Normal stop: '+receipt.state+(receipt.reason?' · '+receipt.reason:'')+'. Physical termination is shown only after verified status.');
  }catch(e){sessionStorage.setItem(key,JSON.stringify({...intent,state:'unknown'}));show('Stop result is unknown. The same operation ID is retained for reconciliation. '+String(e.message||''));}
- finally{const original=selected?.ubuntu_state?.session;setBusy(false);await refreshSelected(original);if(view==='run'&&original?.run_id===selectedRunId)await loadRun(selectedRunId,'status',true);}
+ finally{
+  const original=selected?.ubuntu_state?.session;
+  if(original)stopFeedbackKey=sessionIdentity(original.run_id,original);
+  setBusy(false);await refreshSelected(original);if(view==='run'&&original?.run_id===selectedRunId)await loadRun(selectedRunId,'status',true);
+ }
 }
 async function reconcileStop(){
  const session=selected?.ubuntu_state?.session;if(!session)return;const key=stopKey(session),intent=storedStopIntent(session),target=stopTarget();

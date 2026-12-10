@@ -52,9 +52,11 @@ are shown separately; an exact verified physical termination takes precedence
 over an unavailable Stop receipt, which remains available in technical details.
 The selected Run foregrounds its workflow name, physical Session state and
 applicable connection/stop action; history and internal steps are disclosed on
-demand. A visible transitional Run refreshes its exact status at most every
+demand. A visible transitional Session Run refreshes its exact status at most every
 12 seconds for six minutes, stopping when it leaves the transition or view.
-Refresh is read-only and never replays admission, cancellation or Stop.
+This uses existing status reconciliation, not a new scheduler or repeated
+admission, cancellation or Stop request. Background reads do not block navigation
+or overwrite a newer selection.
 
 Session details are joined by the exact Run, Step and signed Attempt evidence.
 The page displays only recorded or verified connection information. A held
