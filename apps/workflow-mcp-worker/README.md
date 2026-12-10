@@ -41,7 +41,12 @@ active Sessions. Run inputs come only from the immutable Published interface:
 declared simple types use native controls and undeclared types require explicit
 JSON; file inputs unsupported by the page remain available through the
 existing Workflow MCP interface. Pause/resume, status/result and cancellation
-use the existing Workflow service and its validation.
+use the existing Workflow service and its validation. The mobile view opens
+the selected Workflow or Run separately, with explicit return controls; desktop
+keeps the inventory beside the selected detail. Active work is discoverable
+before the inventory, Session connections precede Run admission, and recent
+Runs use recorded times and outcomes. Workflow IDs and the complete Run JSON
+remain available in options and technical details.
 
 Session details are joined by the exact Run, Step and signed Attempt evidence.
 The page displays only recorded or verified connection information. A held

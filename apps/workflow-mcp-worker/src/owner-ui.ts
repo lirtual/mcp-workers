@@ -64,37 +64,74 @@ function page(): Response {
   const script = `
 const config=${config};
 const $=id=>document.getElementById(id),feedback=$('feedback'),status=$('status');
-let busy=false,selectedId='',selected=null,selectedRunId='',formSpec=null;
+let busy=false,selectedId='',selected=null,selectedRunId='',formSpec=null,view='inventory',runMode='status';
 const api=(path,body={})=>Clerk.session.getToken().then(token=>fetch(config.api+path,{method:'POST',redirect:'manual',credentials:'omit',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(15000)}));
 function show(message){feedback.textContent=message||'';feedback.hidden=!message;}
 function newId(){return crypto.randomUUID().replaceAll('-','');}
 function node(tag,text,className){const e=document.createElement(tag);if(text!==undefined)e.textContent=String(text);if(className)e.className=className;return e;}
 function button(parent,label,action,className='button'){const b=node('button',label,className);b.type='button';b.dataset.action=action;parent.appendChild(b);return b;}
-function setBusy(value){busy=value;for(const b of document.querySelectorAll('button[data-action],button[type=submit]'))b.disabled=value||b.dataset.unavailable==='true';}
+function setBusy(value){busy=value;for(const b of document.querySelectorAll('button[data-action],button[data-workflow-id],button[data-run-id],button[type=submit]'))b.disabled=value||b.dataset.unavailable==='true';}
 async function call(path,body={}){const response=await api(path,body),result=await response.json();if(!response.ok){const error=new Error(result.error||'request_failed');error.status=response.status;error.code=result.error;throw error;}return result;}
-function workflowLabel(w){return w.name+' · '+w.state+(w.published_version_id?' · published':' · draft');}
+function friendlyState(value){return String(value||'unknown').replaceAll('_',' ').replace(/^./,c=>c.toUpperCase());}
+function timestamp(value){
+ if(typeof value!=='number'||!Number.isFinite(value)||value<=0)return '';
+ const date=new Date(value);if(!Number.isFinite(date.getTime()))return '';
+ return date.toLocaleString(undefined,{year:'numeric',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+}
+function runLabel(run){const created=timestamp(run.created_at),updated=timestamp(run.updated_at);return created||(updated?'Updated '+updated:'Run '+String(run.run_id).slice(0,8)+' · Time unavailable');}
+function rowButton(parent,label,subtitle){
+ const b=node('button',undefined,'button list-row');b.type='button';
+ const content=node('span',undefined,'row-copy');content.appendChild(node('span',label,'row-title'));
+ if(subtitle){const sub=node('span',subtitle,'row-subtitle');if(/failed|indeterminate|unknown|blocked|unavailable|paused|not published/i.test(subtitle))sub.className+=' warning';content.appendChild(sub);}
+ b.appendChild(content);const arrow=node('span','›','row-arrow');arrow.setAttribute('aria-hidden','true');b.appendChild(arrow);parent.appendChild(b);return b;
+}
+function markSelection(){for(const b of $('workflow-list').children)b.setAttribute('aria-current',b.dataset.workflowId===selectedId?'true':'false');}
+function setView(next,navigate=false){
+ view=next;$('layout').dataset.view=next;
+ $('workflow-detail').hidden=next==='inventory';$('workflow-main').hidden=next==='run';$('run-detail').hidden=next!=='run';markSelection();
+ if(navigate){
+  const heading=$(next==='inventory'?'inventory-title':next==='workflow'?'workflow-title':'run-detail-title');
+  heading.focus?.({preventScroll:true});
+  if(typeof matchMedia==='function'&&matchMedia('(max-width:760px)').matches)globalThis.scrollTo?.({top:0});
+ }
+}
+function backToInventory(){
+ if(busy)return;selectedId='';selectedRunId='';selected=null;formSpec=null;show('');setView('inventory',true);return loadInventory($('search').value.trim());
+}
+function backToWorkflow(){if(busy||!selected)return;selectedRunId='';show('');setView('workflow',true);return refreshSelected();}
 async function loadInventory(query=''){
  setBusy(true);status.textContent='Loading workflows…';
- try{const result=await call('/inventory',query?{query}:{});renderInventory(result);if(selectedId){try{await readSelected();}catch(e){$('workflow-detail').hidden=true;$('run-detail').hidden=true;show('Selected workflow details unavailable: '+String(e.message||e));}}status.textContent=result.truncated?'Showing the 100 most recently updated workflows. Search to find older workflows.':'Workflows loaded.';}
+ try{const result=await call('/inventory',query?{query}:{});renderInventory(result);if(selectedId){try{await readSelected();}catch(e){selectedId='';selected=null;selectedRunId='';setView('inventory');show('Selected workflow details unavailable: '+String(e.message||e));}}status.textContent=result.truncated?'Showing the 100 most recently updated workflows. Search to find older workflows.':'';}
  catch(e){status.textContent='Workflow inventory unavailable.';show(String(e.message||e));}
  finally{setBusy(false);}
 }
 function renderInventory(result){
+ $('layout').hidden=false;
  const host=$('workflow-list');host.replaceChildren();
- for(const w of result.workflows||[]){const b=node('button',workflowLabel(w),'button workflow-choice');b.type='button';b.dataset.workflowId=w.workflow_id;b.setAttribute('aria-current',w.workflow_id===selectedId?'true':'false');host.appendChild(b);}
+ for(const w of result.workflows||[]){
+  const description=w.state==='active'&&w.published_version_id?'':!w.published_version_id?'Not published':friendlyState(w.state);
+  const b=rowButton(host,w.name,description);b.dataset.workflowId=w.workflow_id;b.setAttribute('aria-current',w.workflow_id===selectedId?'true':'false');
+ }
  $('inventory-empty').hidden=(result.workflows||[]).length>0;
  $('inventory-meta').textContent=result.truncated?'Showing the latest 100; search spans all workflows.':'';
  $('active-inventory').replaceChildren();
  const activeRuns=result.active_runs||[],activeSessions=result.active_sessions||[];
- for(const item of activeRuns){const line=node('p',item.name+' · Run '+item.run_id+' · '+(item.recorded_outcome||item.start_state));$('active-inventory').appendChild(line);}
- for(const item of activeSessions){const line=node('p',item.name+' · Session '+item.recorded_state+' · '+item.session_mode+(item.slot?' · Slot #'+item.slot:''));$('active-inventory').appendChild(line);}
- $('active-panel').hidden=activeRuns.length+activeSessions.length===0;
+ $('slots-summary').textContent=activeSessions.length+' / 4 Session slots occupied';
+ $('active-empty').hidden=activeRuns.length+activeSessions.length>0;
+ for(const item of activeSessions){
+  const related=activeRuns.find(run=>run.run_id===item.run_id);
+  const b=rowButton($('active-inventory'),item.name,'Session · '+friendlyState(item.recorded_state)+(related?' · Run '+friendlyState(related.recorded_outcome||related.start_state):''));
+  b.dataset.workflowId=item.workflow_id;
+ }
+ for(const item of activeRuns.filter(run=>!activeSessions.some(session=>session.run_id===run.run_id))){
+  const b=rowButton($('active-inventory'),item.name,'Run · '+friendlyState(item.recorded_outcome||item.start_state));b.dataset.workflowId=item.workflow_id;b.dataset.runId=item.run_id;
+ }
 }
 async function selectWorkflow(id){
- if(busy)return;selectedId=id;selected=null;selectedRunId='';show('');$('workflow-detail').hidden=true;$('run-detail').hidden=true;
+ if(busy)return false;selectedId=id;selected=null;selectedRunId='';show('');setView('inventory');
  setBusy(true);status.textContent='Loading workflow…';
- try{await readSelected();status.textContent='Workflow details loaded.';}
- catch(e){status.textContent='Workflow details unavailable.';show(String(e.message||e));}
+ try{await readSelected();setView('workflow',true);status.textContent='';return true;}
+ catch(e){selectedId='';selected=null;setView('inventory');status.textContent='Workflow details unavailable.';show(String(e.message||e));return false;}
  finally{setBusy(false);}
 }
 async function readSelected(){
@@ -107,7 +144,7 @@ async function readSelected(){
   const unresolved=recovered.start_state==='start_unknown'||recovered.recorded_outcome==='indeterminate';
   if(intent){if(terminal&&!unresolved)sessionStorage.removeItem(storageKey);else{intent.run_id=recovered.run_id;intent.state=unresolved?'unknown':'accepted';intent.recorded_outcome=recovered.recorded_outcome;sessionStorage.setItem(storageKey,JSON.stringify(intent));}}
   selected.recent_runs=selected.recent_runs||[];
-  if(!selected.recent_runs.some(run=>run.run_id===recovered.run_id))selected.recent_runs.unshift({...recovered,created_at:Date.now(),updated_at:Date.now()});
+  if(!selected.recent_runs.some(run=>run.run_id===recovered.run_id))selected.recent_runs.unshift(recovered);
  }
  else if(intent?.state==='rejected')sessionStorage.removeItem(storageKey);
  renderWorkflow(selected);
@@ -120,11 +157,11 @@ function makeInputForm(w){
   const shape=inputs[key];
   if(shape&&typeof shape==='object'&&shape.type==='integer'&&Number.isFinite(shape.minimum)&&Number.isFinite(shape.maximum)){
    known.push({key,shape});
-   const wrap=node('label',key);wrap.htmlFor='input-'+key;
+   const wrap=node('label',key==='duration_minutes'?'Duration (minutes)':key);wrap.htmlFor='input-'+key;
    const input=node('input');input.id='input-'+key;input.type='number';input.min=String(shape.minimum);input.max=String(shape.maximum);
    if(Number.isFinite(shape.default))input.value=String(shape.default);
    if(shape.required===true)input.required=true;
-   wrap.appendChild(input);host.appendChild(wrap);
+   wrap.appendChild(input);wrap.appendChild(node('small',shape.minimum+'–'+shape.maximum+(key==='duration_minutes'?' min':'')));host.appendChild(wrap);
   }else if(shape&&typeof shape==='object'&&shape.type==='boolean'){
    known.push({key,shape});
    const wrap=node('label',key);
@@ -145,10 +182,10 @@ function makeInputForm(w){
  return {inputs,known,unknown,unavailable:Boolean(unavailableReason),unavailableReason};
 }
 function renderWorkflow(w){
- $('workflow-detail').hidden=false;$('workflow-title').textContent=w.name||'Workflow';
- $('workflow-state').textContent=(w.state||'unknown')+' · '+(w.published_version_id?'Published':'Not published');
+ $('workflow-title').textContent=w.name||'Workflow';
+ $('workflow-state').textContent=w.state==='active'&&w.published_version_id?'':!w.published_version_id?'Not published':friendlyState(w.state);
  $('workflow-id').textContent=w.workflow_id;
- const actions=$('workflow-actions');actions.replaceChildren();
+ const actions=$('workflow-actions');actions.replaceChildren();$('workflow-options').open=false;
  if(w.published_version_id&&['active','paused'].includes(w.state))button(actions,w.state==='active'?'Pause new Runs':'Resume new Runs',w.state==='active'?'pause':'resume','button');
  const form=$('run-form'),inputs=makeInputForm(w);formSpec=inputs;
  const existingUbuntuSession=Boolean(w.is_fixed_ubuntu&&w.ubuntu_state?.session&&w.ubuntu_state.session.recorded_state!=='terminated');
@@ -162,18 +199,18 @@ function renderWorkflow(w){
 }
 function renderRuns(w){
  const host=$('run-history');host.replaceChildren();const map=new Map();
- for(const run of [...(w.recent_runs||[]),...(w.active_runs||[])])map.set(run.run_id,run);
+ for(const run of [...(w.recent_runs||[]),...(w.active_runs||[])])map.set(run.run_id,{...map.get(run.run_id),...run});
  const runs=[...map.values()].sort((a,b)=>(b.updated_at||b.created_at||0)-(a.updated_at||a.created_at||0));
  $('run-empty').hidden=runs.length>0;
- for(const run of runs){const state=run.recorded_outcome||run.start_state||'unknown';const b=node('button','Run '+run.run_id+' · '+state,'button');b.type='button';b.dataset.runId=run.run_id;host.appendChild(b);}
+ for(const run of runs){const state=run.recorded_outcome||run.start_state||'unknown';const b=rowButton(host,runLabel(run),friendlyState(state));b.dataset.runId=run.run_id;b.title='Run '+run.run_id;}
 }
 function renderSessions(w){
  const host=$('session-list');host.replaceChildren();let count=0;
  for(const run of w.session_runs||[])for(const session of run.sessions||[]){
   if(w.is_fixed_ubuntu&&session.session_mode==='fixed')continue;
-  count++;const card=node('section');card.className='panel session-card';
+  count++;const card=node('section');card.className='session-card';
   card.appendChild(node('h3','Session · '+(session.recorded_state||'unknown')));
-  card.appendChild(node('p','Run '+run.run_id+' · Step '+session.step_id+' · '+session.session_mode+(session.slot?' · Slot #'+session.slot+' / 4':'')));
+  card.appendChild(node('p',friendlyState(session.session_mode)+(session.slot?' · Slot '+session.slot+' / 4':'')));const details=node('details');details.appendChild(node('summary','Technical details'));details.appendChild(node('code','Run '+run.run_id+' · Step '+session.step_id));const runLink=rowButton(details,'View run');runLink.dataset.runId=run.run_id;card.appendChild(details);
   if(session.session_url){try{const url=new URL(session.session_url);if(url.protocol==='https:'&&!url.username&&!url.password){const a=node('a','Open verified Session','button primary');a.href=url.href;a.target='_blank';a.rel='noopener noreferrer';card.appendChild(a);}else card.appendChild(node('p',session.session_url));}catch{card.appendChild(node('p','Session URL could not be validated.'));}}
   if(session.private_hostname)card.appendChild(node('code','ssh runner@'+session.private_hostname));
   const device=session.device;
@@ -183,8 +220,9 @@ function renderSessions(w){
  if(w.is_fixed_ubuntu&&w.ubuntu_state?.session){
   const session=w.ubuntu_state.session,device=w.ubuntu_state.device;
   const targetOk=Boolean(device?.match_count===1&&device?.status==='online'&&device?.capability_hints?.shell==='reported_enabled'&&session?.attempt_id&&session?.github_run_id&&session?.github_run_attempt);
-  const card=node('section');card.className='panel session-card';card.appendChild(node('h3','Ubuntu Session · '+(session.recorded_state||'unknown')));
-  card.appendChild(node('p','Run '+session.run_id+(w.ubuntu_state.slots?.find(x=>x.run_id===session.run_id)?.slot?' · Slot #'+w.ubuntu_state.slots.find(x=>x.run_id===session.run_id).slot+' / 4':'')));
+  const card=node('section');card.className='session-card';card.appendChild(node('h3','Ubuntu Session · '+(session.recorded_state||'unknown')));
+  const slot=w.ubuntu_state.slots?.find(x=>x.run_id===session.run_id)?.slot;if(slot)card.appendChild(node('p','Slot '+slot+' / 4'));
+  const details=node('details');details.appendChild(node('summary','Technical details'));details.appendChild(node('code','Run '+session.run_id));const runLink=rowButton(details,'View run');runLink.dataset.runId=session.run_id;card.appendChild(details);
   if(session.private_hostname)card.appendChild(node('code','ssh runner@'+session.private_hostname));
   card.appendChild(node('p','RCA '+(device?.status||'unavailable')+(device?.capability_hints?.shell==='reported_enabled'?' · Shell available':'')));
   if(targetOk&&session.recorded_state==='ready')button(card,'Stop Ubuntu Session','stop-session','button');
@@ -232,36 +270,47 @@ async function submitRun(event){
  }
  finally{setBusy(false);await refreshSelected();}
 }
-async function refreshSelected(){if(!selectedId||busy)return;try{await readSelected();}catch(e){show('Refresh failed: '+String(e.message||e));}}
+async function refreshSelected(){if(!selectedId||busy)return;setBusy(true);try{await readSelected();}catch(e){show('Refresh failed: '+String(e.message||e));}finally{setBusy(false);}}
 async function workflowAction(action){
  if(busy||!selected)return;setBusy(true);show(action==='pause'?'Pausing new Run admission…':'Resuming Run admission…');
  try{await call('/workflow-control',{workflow_id:selected.workflow_id,action});await loadInventory($('search').value.trim());show(action==='pause'?'New Run admission paused. Existing Runs continue.':'New Run admission resumed.');}
  catch(e){show(String(e.message||e));}finally{setBusy(false);}
 }
-async function loadRun(runId,mode='status'){
- if(busy)return;selectedRunId=runId;setBusy(true);show('');
- try{const result=await call(mode==='result'?'/result':'/status',{run_id:runId});renderRun(result,mode);}
- catch(e){show(String(e.message||e));}finally{setBusy(false);}
+async function loadRun(runId,mode='status',keepFeedback=false){
+ if(busy)return;setBusy(true);status.textContent='Loading run…';if(!keepFeedback)show('');
+ try{const result=await call(mode==='result'?'/result':'/status',{run_id:runId});selectedRunId=runId;runMode=mode;renderRun(result,mode);setView('run',true);}
+ catch(e){show(String(e.message||e));}finally{status.textContent='';setBusy(false);}
 }
 function renderRun(result,mode){
- $('run-detail').hidden=false;$('run-detail-title').textContent='Run '+result.run_id+' · '+(result.status||result.recorded_outcome||'unknown');
- $('run-detail-content').replaceChildren();
- const pre=node('pre',JSON.stringify(result,null,2));$('run-detail-content').appendChild(pre);
+ const state=result.status||result.recorded_outcome||'unknown';
+ $('run-detail-title').textContent='Run · '+friendlyState(state);
+ const record=[...(selected?.recent_runs||[]),...(selected?.active_runs||[])].find(run=>run.run_id===result.run_id);
+ $('run-detail-time').textContent=record?runLabel(record):'';
+ const content=$('run-detail-content');content.replaceChildren();
+ if(result.error_code)content.appendChild(node('p',friendlyState(result.error_code),'warning'));
+ if(mode==='result'&&result.result!==undefined&&result.result!==null){
+  const section=node('section',undefined,'result-section');section.appendChild(node('h3','Result'));section.appendChild(node('pre',typeof result.result==='string'?result.result:JSON.stringify(result.result,null,2)));content.appendChild(section);
+ }
  const actions=$('run-detail-actions');actions.replaceChildren();
  if(mode!=='result')button(actions,'View result','run-result','button');
  const ubuntuSession=selected?.is_fixed_ubuntu&&String(selected.ubuntu_state?.session?.run_id)===String(result.run_id)
   ?selected.ubuntu_state.session:null;
- for(const step of result.steps||[]){const row=node('div');row.className='actions';row.appendChild(node('span',step.step_id+' · '+step.status));
-  if(ubuntuSession?.step_id===step.step_id&&ubuntuSession.recorded_state!=='terminated')row.appendChild(node('span','Use normal Stop for this Ubuntu Session.'));
+ const steps=$('run-steps');steps.replaceChildren();
+ for(const step of result.steps||[]){
+  const row=node('div',undefined,'step-row');row.appendChild(node('span',step.step_id+' · '+friendlyState(step.status)));
+  if(step.error_code)row.appendChild(node('p',friendlyState(step.error_code),'warning'));
+  if(ubuntuSession?.step_id===step.step_id&&ubuntuSession.recorded_state!=='terminated')row.appendChild(node('small','Use normal Stop for this Ubuntu Session.'));
   else{const cancel=button(row,'Request cancellation','cancel:'+result.run_id+':'+step.step_id,'button');cancel.title='The Workflow service decides whether this Run/Step can be cancelled.';}
-  actions.appendChild(row);
+  steps.appendChild(row);
  }
+ const technical=$('run-technical');technical.replaceChildren(node('pre',JSON.stringify(result,null,2)));
+ $('run-technical-details').open=false;
 }
 async function cancelStep(runId,stepId){
  if(busy)return;setBusy(true);show('Requesting cancellation…');
  try{const result=await call('/cancel',{run_id:runId,step_id:stepId});show('Cancellation: '+(result.cancellation||result.status||'requested')+'. Physical termination remains separately verified.');}
  catch(e){show(String(e.message||e));}finally{setBusy(false);}
- await loadRun(runId);
+ await loadRun(runId,'status',true);
 }
 async function stopSession(action){
  if(busy)return;const target=stopTarget();if(!target){show('The exact Ubuntu Session target is unavailable. Refresh before operating.');return;}
@@ -302,12 +351,14 @@ async function reconcileStop(){
  if(!intent||!target){show('Refresh to restore the exact Session target and original stop request.');return;}
  await sendStopIntent(target,key,intent,true);
 }
-function handleClick(event){
- const b=event.target.closest('button');if(!b)return;
- if(b.dataset.workflowId)return selectWorkflow(b.dataset.workflowId);
+async function handleClick(event){
+ const b=event.target.closest('button');if(!b||busy)return;
+ if(b.dataset.workflowId){if(await selectWorkflow(b.dataset.workflowId)&&b.dataset.runId)await loadRun(b.dataset.runId);return;}
  if(b.dataset.runId)return loadRun(b.dataset.runId);
  const action=b.dataset.action||'';
- if(action==='refresh')return loadInventory($('search').value.trim());
+ if(action==='back-inventory')return backToInventory();
+ if(action==='back-workflow')return backToWorkflow();
+ if(action==='refresh')return view==='run'&&selectedRunId?loadRun(selectedRunId,runMode):loadInventory($('search').value.trim());
  if(action==='search')return loadInventory($('search').value.trim());
  if(action==='pause'||action==='resume')return workflowAction(action);
  if(action==='run-result')return loadRun(selectedRunId,'result');
@@ -324,24 +375,95 @@ clerk.onerror=()=>status.textContent='Clerk is unavailable.';
 clerk.onload=async()=>{try{await Clerk.load();if(Clerk.isSignedIn!==true){$('signin-panel').hidden=false;status.textContent='Sign in to manage workflows.';return;}await loadInventory();}catch{status.textContent='Owner session could not be verified.';}};
 document.head.appendChild(clerk);
 `;
-  const html = renderPage({ title: 'Workflow Portal', label: 'Workflows', heading: 'Workflow runs', width: 'wide',
+  const html = renderPage({ title: 'Workflow Portal', label: 'Workflow Portal', heading: 'Workflows', width: 'wide',
     nonce, noReferrer: true,
-    styles: `#signin-panel{margin:20px 0}#layout{display:grid;grid-template-columns:minmax(220px,1fr) minmax(0,2fr);gap:20px}#workflow-list,#run-history{display:grid;gap:8px}.workflow-choice{text-align:left}#workflow-detail .panel{margin:12px 0}#feedback{margin:12px 0;white-space:pre-wrap;overflow-wrap:anywhere}#run-inputs{display:grid;gap:10px;margin:12px 0}#run-inputs input,#run-inputs textarea,#run-inputs select{display:block;max-width:100%;width:100%;margin-top:5px;padding:8px;border:1px solid var(--control-border);border-radius:var(--radius);background:var(--bg);color:var(--fg)}#run-detail pre{white-space:pre-wrap;overflow-wrap:anywhere}#active-inventory p{margin:6px 0}.session-card code{display:block;overflow-wrap:anywhere}@media(max-width:760px){#layout{grid-template-columns:1fr}}`,
+    styles: `
+body{padding-top:24px}.wide main{max-width:1000px}.page-label{display:none}
+body>main>header h1{font-size:28px;letter-spacing:-.025em;margin:0 0 24px}
+#signin-panel{margin:16px 0}#layout{display:grid;grid-template-columns:minmax(210px,1fr) minmax(0,2fr);gap:28px;align-items:start}
+#layout[data-view=inventory]{grid-template-columns:minmax(0,1fr);max-width:560px;margin:0 auto}
+#inventory{min-width:0}#layout:not([data-view=inventory]) #inventory{border-right:1px solid var(--border);padding-right:20px}
+#workflow-detail,#workflow-main,#run-detail{min-width:0}
+.toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px}
+.toolbar h2,.toolbar h3{margin:0;min-width:0;overflow-wrap:anywhere}
+.toolbar button,.icon-button{flex:none}
+.icon-button{min-width:44px;min-height:44px;border:0;border-radius:999px;padding:8px;background:transparent;color:var(--fg);font-size:18px;cursor:pointer}
+.icon-button:hover,.back-button:hover{background:var(--surface)}
+.back-button{border:0;background:transparent;border-radius:999px;padding:8px 12px;min-height:44px;color:var(--fg);font:inherit;text-align:left;cursor:pointer}
+.subtle{color:var(--muted);font-size:14px;margin:6px 0 12px}
+#status{margin:0 0 8px}#status:empty,#workflow-state:empty,#inventory-meta:empty,#run-detail-time:empty{display:none}
+#feedback{margin:8px 0 16px;white-space:pre-wrap;overflow-wrap:anywhere}
+.section{padding:16px 0;border-top:1px solid var(--border);margin:0}
+.section h3{font-size:15px;font-weight:600;margin:0 0 8px}
+#active-panel{margin-bottom:16px}
+#active-panel .toolbar{margin:0}
+#slots-summary{font-size:12px;white-space:normal;text-align:right;margin:0;color:var(--muted)}
+#search-form{display:flex;gap:8px;align-items:center;margin:8px 0 12px}
+#search{width:100%;min-width:0;padding:10px 14px;border:1px solid var(--border);border-radius:999px;background:var(--surface);color:var(--fg);min-height:44px}
+#search-form .button{border:0;border-radius:999px;padding:8px 12px;flex:none}
+.list-row{display:flex;justify-content:space-between;align-items:center;text-align:left;gap:12px;width:100%;border:0;border-radius:10px;min-height:48px;padding:10px 12px;background:transparent}
+.list-row[aria-current=true]{background:var(--surface)}
+.row-copy{display:grid;gap:3px;min-width:0;flex:1;overflow-wrap:anywhere}
+.row-title{font-size:15px;line-height:1.4}.row-subtitle{font-size:13px;color:var(--muted)}.row-subtitle.warning{color:var(--warning)}.row-arrow{color:var(--muted);font-size:20px;flex:none}
+#workflow-title{font-size:24px;letter-spacing:-.025em;line-height:1.3;margin:0}
+#workflow-options{position:relative;flex:none}
+#workflow-options>summary{display:flex;align-items:center;justify-content:center;list-style:none;min-height:44px;min-width:44px;border-radius:999px;font-size:20px;color:var(--fg)}
+#workflow-options>summary::-webkit-details-marker{display:none}
+#workflow-options[open]>summary,#workflow-options>summary:hover{background:var(--surface)}
+.options-menu{position:absolute;right:0;top:100%;z-index:1;background:var(--bg);border:1px solid var(--border);border-radius:14px;padding:8px;min-width:200px;max-width:min(270px,80vw);box-shadow:0 6px 20px rgba(0,0,0,.12)}
+.options-menu .button{width:100%;justify-content:flex-start;border:0;background:transparent}.options-menu .button:hover{background:var(--surface)}
+.options-menu code{display:block;font-size:12px;overflow-wrap:anywhere;margin:0 8px 8px}
+#run-inputs{display:grid;gap:12px;margin:8px 0 14px}#run-inputs label{display:block;font-size:14px}
+#run-inputs input,#run-inputs textarea,#run-inputs select{display:block;max-width:100%;width:100%;margin:6px 0;padding:12px;border:1px solid var(--control-border);border-radius:var(--radius);background:var(--bg);color:var(--fg);min-height:44px}
+#run-form .primary{border-radius:999px;width:100%;min-height:44px}
+.session-card{background:var(--surface);border-radius:16px;padding:14px;margin:8px 0}
+.session-card h3{margin:0 0 6px}.session-card p{margin:6px 0}.session-card code{display:block;overflow-wrap:anywhere;font-size:13px;margin:8px 0}
+.session-card .button{margin:8px 8px 0 0;border-radius:999px}.session-card details{margin:4px 0}
+#run-detail pre{white-space:pre-wrap;overflow-wrap:anywhere}
+.step-row{padding:10px 0;border-top:1px solid var(--border);display:flex;flex-wrap:wrap;align-items:center;gap:8px;justify-content:space-between}
+.step-row p,.step-row small{flex:1 1 100%;margin:0}.step-row .button{border-radius:999px;font-size:13px}
+#run-detail-title{font-size:23px;line-height:1.3}
+#run-detail-actions{margin:0 0 10px}
+#run-technical-details{padding-top:8px}
+@media(max-width:760px){
+ body{padding:16px var(--space) 32px;padding-top:max(16px,env(safe-area-inset-top))}
+ body>main>header h1{margin:0 0 14px;font-size:25px}
+ #layout{grid-template-columns:1fr;gap:0}
+ #layout:not([data-view=inventory]) #inventory{display:none}
+ #layout[data-view=inventory]{max-width:none}
+ #workflow-main,#run-detail{scroll-margin-top:12px}
+}
+`,
     content: `<section id="signin-panel" hidden><a class="button primary" id="signin">Sign in with Clerk</a></section>
 <p id="status" class="status" role="status" aria-live="polite">Loading workflows…</p>
 <p id="feedback" role="status" aria-live="polite" hidden></p>
-<main id="layout">
-<section class="panel"><h2>Workflows</h2><form id="search-form" class="actions"><label for="search">Search name or ID</label><input id="search" type="search"><button class="button" type="submit">Search</button></form><p id="inventory-meta"></p><div id="workflow-list"></div><p id="inventory-empty" hidden>No matching workflows.</p><div id="active-panel" hidden><h3>Active work</h3><div id="active-inventory"></div></div><button class="button" data-action="refresh">Refresh</button></section>
- <section id="workflow-detail" hidden><section class="panel"><h2 id="workflow-title"></h2><p id="workflow-state"></p><code id="workflow-id"></code><div id="workflow-actions" class="actions"></div></section>
-  <section id="run-not-published" class="panel" hidden>This workflow has no Published Version and cannot be run here.</section>
-  <p id="run-existing-session" class="panel" hidden>An existing fixed Ubuntu Session is active. Reuse it from the Sessions panel, or stop it through its normal Stop control.</p>
-  <section id="run-unavailable" class="panel" hidden></section>
-  <form id="run-form" class="panel" hidden><h3>Run published workflow</h3><div id="run-inputs"></div><button id="run-submit" type="submit" class="button primary">Run</button></form>
-  <section class="panel"><h3>Recent and active Runs</h3><div id="run-history"></div><p id="run-empty" hidden>No recorded Runs.</p></section>
-  <section class="panel"><h3>Sessions</h3><div id="session-list"></div><p id="session-empty" hidden>No active Sessions.</p></section>
-  <section id="run-detail" class="panel" hidden><h3 id="run-detail-title"></h3><div id="run-detail-actions" class="actions"></div><div id="run-detail-content"></div></section>
+<div id="layout" data-view="inventory" hidden>
+ <nav id="inventory" aria-label="Workflows">
+  <section id="active-panel"><div class="toolbar"><h2>Active work</h2><p id="slots-summary"></p></div><p id="active-empty" class="subtle" hidden>No active work.</p><div id="active-inventory"></div></section>
+  <div class="toolbar"><h2 id="inventory-title" tabindex="-1">All workflows</h2><button type="button" class="icon-button" data-action="refresh" aria-label="Refresh workflows" title="Refresh workflows">↻</button></div>
+  <form id="search-form"><input id="search" type="search" aria-label="Search name or ID" placeholder="Search workflows"><button class="button" type="submit">Search</button></form>
+  <p id="inventory-meta" class="subtle"></p><div id="workflow-list"></div><p id="inventory-empty" hidden>No matching workflows.</p>
+ </nav>
+ <section id="workflow-detail" hidden>
+  <div id="workflow-main">
+   <div class="toolbar"><button type="button" class="back-button" data-action="back-inventory">‹ Workflows</button><button type="button" class="icon-button" data-action="refresh" aria-label="Refresh workflow" title="Refresh workflow">↻</button></div>
+   <div class="toolbar"><h2 id="workflow-title" tabindex="-1"></h2><details id="workflow-options"><summary aria-label="Workflow options" title="Workflow options">···</summary><div class="options-menu"><div id="workflow-actions"></div><small>Workflow ID</small><code id="workflow-id"></code></div></details></div>
+   <p id="workflow-state" class="subtle"></p>
+   <section id="session-section"><div id="session-list"></div><p id="session-empty" class="subtle" hidden>No active session.</p></section>
+   <p id="run-not-published" class="warning" hidden>This workflow is not published and cannot be run here.</p>
+   <p id="run-existing-session" class="subtle" hidden>Reuse the existing Session above, or stop it normally before starting another.</p>
+   <p id="run-unavailable" class="warning" hidden></p>
+   <form id="run-form" class="section" hidden><div id="run-inputs"></div><button id="run-submit" type="submit" class="button primary">Run workflow</button></form>
+   <section class="section"><h3>Recent and active runs</h3><div id="run-history"></div><p id="run-empty" class="subtle" hidden>No recorded runs.</p></section>
+  </div>
+  <section id="run-detail" hidden>
+   <div class="toolbar"><button type="button" class="back-button" data-action="back-workflow">‹ Workflow</button><button type="button" class="icon-button" data-action="refresh" aria-label="Refresh run" title="Refresh run">↻</button></div>
+   <h2 id="run-detail-title" tabindex="-1"></h2><p id="run-detail-time" class="subtle"></p>
+   <div id="run-detail-content"></div><div id="run-detail-actions" class="actions"></div><div id="run-steps"></div>
+   <details id="run-technical-details"><summary>Technical details (JSON)</summary><div id="run-technical"></div></details>
+  </section>
  </section>
-</main>`, script });
+</div>`, script });
   const csp = ["default-src 'none'", "base-uri 'none'", "object-src 'none'", "frame-ancestors 'none'", "form-action 'self'",
     "script-src 'self' 'nonce-" + nonce + "' " + CLERK_SCRIPT_SOURCES,
     "connect-src 'self' " + CLERK_CONNECT_SOURCES, "style-src 'self' 'nonce-" + nonce + "'",
