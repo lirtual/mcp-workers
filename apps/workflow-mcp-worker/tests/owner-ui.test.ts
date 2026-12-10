@@ -84,13 +84,14 @@ async function runPage(
     addEventListener:(name:string,handler:(event:any)=>unknown)=>listeners.set(name,handler),
     head:{appendChild(node:Element){doc.clerkScript=node;}}};
   const storage=new Map<string,string>(Object.entries(initialStorage));
-  const context={document:doc,sessionStorage:{getItem:(key:string)=>storage.get(key)??null,setItem:(key:string,value:string)=>storage.set(key,value),removeItem:(key:string)=>storage.delete(key)},
+  const timers=new Map<number,()=>unknown>();let timerId=0;
+  const context={document:doc,setTimeout:(fn:()=>unknown)=>{timers.set(++timerId,fn);return timerId;},clearTimeout:(id:number)=>timers.delete(id),sessionStorage:{getItem:(key:string)=>storage.get(key)??null,setItem:(key:string,value:string)=>storage.set(key,value),removeItem:(key:string)=>storage.delete(key)},
     crypto,URL,AbortSignal,fetch:fetchImpl,Clerk:{session:{getToken:async()=> 'fixture-token'},load:async()=>{},isSignedIn:signedIn},console};
   vm.runInNewContext(script,context);
   await doc.clerkScript.onload();
   const click=async(element:Element)=>{await listeners.get('click')?.({target:element});};
   const submit=async(element:Element)=>{await element.listeners.get('submit')?.({preventDefault(){}});};
-  return {doc,elements,all,storage,click,submit,listeners};
+  return {doc,elements,all,storage,click,submit,listeners,timers};
 }
 
 const workflow={workflow_id:'wf-example',name:'Daily report',state:'active',published_version_id:'published-1',
@@ -431,7 +432,8 @@ test('Run status, result and cancellation are selected by Run ID and Step ID',as
   });
   await page.click(page.all.find(x=>x.dataset.workflowId==='wf-example')!);
   await page.click(page.all.find(x=>x.dataset.runId==='run-old')!);
-  assert.equal(page.elements.get('run-detail-title')?.textContent,'Run · Running');
+  assert.equal(page.elements.get('run-detail-title')?.textContent,'Daily report');
+  assert.equal(page.elements.get('run-primary-state')?.textContent,'Running');
   await page.click(page.all.find(x=>x.dataset.action==='cancel:run-old:send')!);
   await page.click(page.all.find(x=>x.dataset.action==='run-result')!);
   assert.ok(requests.some(x=>x.path.endsWith('/cancel')&&x.body.run_id==='run-old'&&x.body.step_id==='send'));
@@ -519,9 +521,10 @@ test('completed steps have no cancellation, but a held Session after successful 
   });
   await page.click(page.all.find(x=>x.dataset.workflowId==='wf-example')!);
   await page.click(page.elements.get('run-history')!.children.find(x=>x.dataset.runId==='run-old')!);
-  assert.equal(page.elements.get('run-detail-title')?.textContent,'Run · Succeeded');
-  assert.equal(page.all.some(x=>x.textContent==='Session · Ready'),true);
-  assert.equal(page.all.some(x=>x.textContent==='Session · Terminated'),true);
+  assert.equal(page.elements.get('run-detail-title')?.textContent,'Daily report');
+  assert.equal(page.elements.get('run-primary-state')?.textContent,'');
+  assert.equal(page.all.some(x=>x.textContent==='session · Ready'),true);
+  assert.equal(page.all.some(x=>x.textContent==='ended · Terminated'),true);
   assert.equal(page.all.some(x=>x.href==='https://example.com/session'),true);
   assert.deepEqual(page.all.filter(x=>x.dataset.action?.startsWith('cancel:')).map(x=>x.dataset.action),['cancel:run-old:session']);
 });
@@ -544,7 +547,7 @@ test('lost Stop receipt gives way to exact physical termination proof without di
     assert.equal(JSON.parse(page.storage.get(key)!).state,'unknown');
     assert.match(page.elements.get('feedback')?.textContent||'',exact?/^Session terminated\.$/:/Stop result is unknown/);
     await page.click(page.elements.get('run-history')!.children.find(x=>x.dataset.runId==='run-active')!);
-    assert.equal(page.all.some(x=>x.textContent==='Session · Terminated'||x.textContent==='Ubuntu Session · Terminated'),true);
+    assert.equal(page.all.some(x=>x.textContent==='Terminated'),true);
     assert.equal(page.all.some(x=>x.textContent?.includes('Stop receipt: Unknown')),exact);
   }
 });
@@ -568,4 +571,32 @@ test('manual workflow refresh confirms the original Session termination after St
   await page.click(page.all.find(x=>x.dataset.action==='refresh')!);
   assert.deepEqual(commands,['request-stop']);
   assert.equal(page.elements.get('feedback')?.textContent,'Session terminated.');
+});
+
+
+test('a visible starting Session refreshes its exact Run then stops on Ready without replaying mutations',async()=>{
+  let reads=0;const requests:string[]=[];
+  const page=await runPage(async(url,init)=>{
+    const body=JSON.parse(String(init.body||'{}'));requests.push(url);
+    if(url.endsWith('/inventory'))return Response.json({workflows:[workflow],active_runs:[],active_sessions:[],truncated:false});
+    if(url.endsWith('/workflow'))return Response.json(workflow);
+    if(url.endsWith('/status')){assert.equal(body.run_id,'run-active');return Response.json({run_id:body.run_id,status:reads++?'succeeded':'running',steps:[{step_id:'notify_bark',status:'waiting'}],sessions:[{step_id:'service',recorded_state:reads===1?'starting':'ready',session_mode:'temporary',session_url:'https://example.com/session'}]});}
+    throw Error(url);
+  });
+  await page.click(page.all.find(x=>x.dataset.workflowId==='wf-example')!);
+  await page.click(page.elements.get('run-history')!.children.find(x=>x.dataset.runId==='run-active')!);
+  assert.equal(page.timers.size,1);
+  page.doc.hidden=true;await page.listeners.get('visibilitychange')?.({});
+  assert.equal(page.timers.size,0);assert.equal(reads,1);
+  page.doc.hidden=false;await page.listeners.get('visibilitychange')?.({});
+  assert.equal(page.timers.size,1);assert.equal(reads,1);
+  assert.equal(page.elements.get('run-primary-state')?.textContent,'');
+  assert.equal(page.elements.get('run-technical-details')?.open,false);
+  assert.ok(page.elements.get('run-detail-content')!.children[0]!.children.some(e=>e.textContent==='Starting'));
+  assert.ok(page.elements.get('run-detail-content')!.children[0]!.children.every(e=>!e.href));
+  const [id,callback]=[...page.timers.entries()][0]!;page.timers.delete(id);await callback();
+  assert.equal(reads,2);assert.equal(page.timers.size,0);
+  assert.ok(page.elements.get('run-detail-content')!.children[0]!.children.some(e=>e.href==='https://example.com/session'));
+  assert.ok(page.elements.get('run-detail-content')!.children[0]!.children.some(e=>e.textContent==='Stop'));
+  assert.ok(requests.every(x=>!/\/(run|cancel|session-command)$/.test(x)));
 });
