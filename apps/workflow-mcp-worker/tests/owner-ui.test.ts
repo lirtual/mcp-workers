@@ -75,6 +75,7 @@ async function runPage(
     element.type=attributes.match(/\btype="([^"]+)"/)?.[1]||'submit';
     const action=attributes.match(/\bdata-action="([^"]+)"/)?.[1];if(action)element.dataset.action=action;
     if(/\bdisabled(?:\s|>|$)/.test(attributes))element.disabled=true;
+    if(/\bhidden(?:\s|>|$)/.test(attributes))element.hidden=true;
     all.push(element);
   }
   const listeners=new Map<string,(event:any)=>unknown>();
@@ -468,7 +469,7 @@ test('mobile navigation exposes an independent workflow and Run view with explic
 });
 
 test('active work links to its exact Workflow and Run; normal list rows omit redundant status and UUIDs',async()=>{
-  const recent={...workflow, recent_runs:[{run_id:'run-old',recorded_outcome:'succeeded',created_at:Date.UTC(2026,11,10,9,30)}]};
+  const recent={...workflow, recent_runs:[{run_id:'run-old',recorded_outcome:'succeeded',created_at:Date.now()}]};
   const requests:Array<{path:string;body:any}>=[],page=await runPage(async(url,init)=>{
     const path=new URL(url,'https://workflow.lirtual.dpdns.org').pathname,body=JSON.parse(String(init.body||'{}'));requests.push({path,body});
     if(path.endsWith('/inventory'))return Response.json({workflows:[workflow],active_runs:[{workflow_id:'wf-example',name:'Daily report',run_id:'run-active',recorded_outcome:'running'}],active_sessions:[],truncated:false});
@@ -484,7 +485,87 @@ test('active work links to its exact Workflow and Run; normal list rows omit red
   assert.equal(page.elements.get('layout')?.dataset.view,'run');
   assert.ok(requests.some(x=>x.path.endsWith('/status')&&x.body.run_id==='run-active'));
   const row=page.elements.get('run-history')!.children.find(x=>x.dataset.runId==='run-old')!;
-  assert.match(row.children[0]!.children[0]!.textContent,/2026/);
+  assert.match(row.children[0]!.children[0]!.textContent,/^Today, /);
   assert.doesNotMatch(row.children[0]!.children[0]!.textContent,/run-old/);
   assert.equal(row.children[0]!.children[1]!.textContent,'Succeeded');
+});
+
+
+test('initial inventory failure exposes Retry; successful retry clears only read errors',async()=>{
+  let reads=0;
+  const page=await runPage(async(url)=>{
+    if(url.endsWith('/inventory')){
+      if(++reads!==2)return Response.json({error:'temporary_unavailable'},{status:503});
+      return Response.json({workflows:[workflow],active_runs:[],active_sessions:[],truncated:false});
+    }
+    throw Error(url);
+  });
+  assert.equal(page.elements.get('inventory-retry')?.hidden,false);
+  assert.match(page.elements.get('status')?.textContent||'',/temporary_unavailable/);
+  page.elements.get('feedback')!.textContent='Stop result is unknown';
+  page.elements.get('feedback')!.hidden=false;
+  await page.click(page.elements.get('inventory-retry')!);
+  assert.equal(page.elements.get('inventory-retry')?.hidden,true);
+  assert.equal(page.elements.get('status')?.textContent,'');
+  assert.equal(page.elements.get('feedback')?.textContent,'Stop result is unknown');
+});
+
+test('completed steps have no cancellation, but a held Session after successful Run remains actionable',async()=>{
+  const page=await runPage(async(url)=>{
+    if(url.endsWith('/inventory'))return Response.json({workflows:[workflow],active_runs:[],active_sessions:[],truncated:false});
+    if(url.endsWith('/workflow'))return Response.json(workflow);
+    if(url.endsWith('/status'))return Response.json({run_id:'run-old',status:'succeeded',steps:[{step_id:'send',status:'succeeded'},{step_id:'session',status:'succeeded'},{step_id:'ended',status:'succeeded'}],sessions:[{step_id:'session',recorded_state:'ready',session_mode:'temporary',session_url:'https://example.com/session'},{step_id:'ended',recorded_state:'terminated',session_mode:'temporary'}]});
+    throw Error(url);
+  });
+  await page.click(page.all.find(x=>x.dataset.workflowId==='wf-example')!);
+  await page.click(page.elements.get('run-history')!.children.find(x=>x.dataset.runId==='run-old')!);
+  assert.equal(page.elements.get('run-detail-title')?.textContent,'Run · Succeeded');
+  assert.equal(page.all.some(x=>x.textContent==='Session · Ready'),true);
+  assert.equal(page.all.some(x=>x.textContent==='Session · Terminated'),true);
+  assert.equal(page.all.some(x=>x.href==='https://example.com/session'),true);
+  assert.deepEqual(page.all.filter(x=>x.dataset.action?.startsWith('cancel:')).map(x=>x.dataset.action),['cancel:run-old:session']);
+});
+
+test('lost Stop receipt gives way to exact physical termination proof without discarding the receipt',async()=>{
+  const key='workflow-owner-stop:attempt-fixed:42:3';
+  for(const exact of [true,false]){
+    let requested=false;const commands:string[]=[];
+    const page=await runPage(async(url,init)=>{
+      const body=JSON.parse(String(init.body||'{}'));
+      if(url.endsWith('/inventory'))return Response.json({workflows:[fixedWorkflow],active_runs:[],active_sessions:[],truncated:false});
+      if(url.endsWith('/workflow'))return Response.json(requested?{...fixedWorkflow,session_runs:[],ubuntu_state:{session:null,slots:[]}}:fixedWorkflow);
+      if(url.endsWith('/session-command')){requested=true;commands.push(body.action);throw Error('device offline');}
+      if(url.endsWith('/status'))return Response.json({run_id:body.run_id,status:'succeeded',steps:[],sessions:[{...fixedSession,attempt_id:exact?'attempt-fixed':'other-attempt',recorded_state:'terminated'}]});
+      throw Error(url);
+    });
+    await page.click(page.all.find(x=>x.dataset.workflowId==='wf-example')!);
+    await page.click(page.all.find(x=>x.dataset.action==='stop-session')!);
+    assert.deepEqual(commands,['request-stop']);
+    assert.equal(JSON.parse(page.storage.get(key)!).state,'unknown');
+    assert.match(page.elements.get('feedback')?.textContent||'',exact?/^Session terminated\.$/:/Stop result is unknown/);
+    await page.click(page.elements.get('run-history')!.children.find(x=>x.dataset.runId==='run-active')!);
+    assert.equal(page.all.some(x=>x.textContent==='Session · Terminated'||x.textContent==='Ubuntu Session · Terminated'),true);
+    assert.equal(page.all.some(x=>x.textContent?.includes('Stop receipt: Unknown')),exact);
+  }
+});
+
+
+test('manual workflow refresh confirms the original Session termination after Stop initially remains unknown',async()=>{
+  let requested=false,terminated=false;const commands:string[]=[];
+  const page=await runPage(async(url,init)=>{
+    const body=JSON.parse(String(init.body||'{}'));
+    if(url.endsWith('/inventory'))return Response.json({workflows:[fixedWorkflow],active_runs:[],active_sessions:[],truncated:false});
+    if(url.endsWith('/workflow'))return Response.json(terminated?{...fixedWorkflow,session_runs:[],ubuntu_state:{session:null,slots:[]}}:fixedWorkflow);
+    if(url.endsWith('/session-command')){requested=true;commands.push(body.action);throw Error('device offline');}
+    if(url.endsWith('/status'))return Response.json({run_id:body.run_id,status:'succeeded',steps:[],sessions:[{...fixedSession,recorded_state:'terminated'}]});
+    throw Error(url);
+  });
+  await page.click(page.all.find(x=>x.dataset.workflowId==='wf-example')!);
+  await page.click(page.all.find(x=>x.dataset.action==='stop-session')!);
+  assert.ok(requested);
+  assert.match(page.elements.get('feedback')?.textContent||'',/Stop result is unknown/);
+  terminated=true;
+  await page.click(page.all.find(x=>x.dataset.action==='refresh')!);
+  assert.deepEqual(commands,['request-stop']);
+  assert.equal(page.elements.get('feedback')?.textContent,'Session terminated.');
 });

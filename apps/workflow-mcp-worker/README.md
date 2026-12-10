@@ -46,7 +46,7 @@ the selected Workflow or Run separately, with explicit return controls; desktop
 keeps the inventory beside the selected detail. Active work is discoverable
 before the inventory, Session connections precede Run admission, and recent
 Runs use recorded times and outcomes. Workflow IDs and the complete Run JSON
-remain available in options and technical details.
+remain available in options and technical details. Failed inventory reads offer\nRetry without replaying mutations. A Run result and its physical Session state\nare shown separately; an exact verified physical termination takes precedence\nover an unavailable Stop receipt, which remains available in technical details.
 
 Session details are joined by the exact Run, Step and signed Attempt evidence.
 The page displays only recorded or verified connection information. A held
