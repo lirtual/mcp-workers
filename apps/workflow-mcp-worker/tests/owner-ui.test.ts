@@ -270,6 +270,61 @@ test('lost normal Stop response reconciles the original operation ID',async()=>{
   assert.ok(requests.slice(1).every(x=>x.operation_id===original));
 });
 
+test('blocked normal Stop can be retried with a fresh request after the blocker is cleared',async()=>{
+  const calls:Array<Record<string,unknown>>=[],receipts=new Map<string,Record<string,unknown>>();let stopCount=0;
+  const page=await runPage(async(url,init)=>{
+    const path=new URL(url,'https://workflow.lirtual.dpdns.org').pathname,body=JSON.parse(String(init.body||'{}'));
+    if(path.endsWith('/inventory'))return Response.json({workflows:[fixedWorkflow],active_runs:[],active_sessions:[],truncated:false});
+    if(path.endsWith('/workflow'))return Response.json(fixedWorkflow);
+    if(path.endsWith('/session-command')){
+      calls.push(body);
+      if(body.action==='request-stop'){
+        const state=stopCount++===0?'blocked':'checking';
+        receipts.set(String(body.operation_id),{request_id:body.request_id,state,...(state==='blocked'?{reason:'ssh-busy'}:{})});
+        return Response.json({operation_id:body.operation_id,status:'completed',session_id:'123e4567-e89b-42d3-a456-426614174003'});
+      }
+      if(body.action==='read-output')return Response.json({status:'completed',eof:true,text:JSON.stringify(receipts.get(String(body.operation_id)))});
+      throw Error('unexpected command '+body.action);
+    }
+    throw Error(path);
+  });
+  await page.click(page.all.find(x=>x.dataset.workflowId==='wf-example')!);
+  await page.click(page.all.find(x=>x.dataset.action==='stop-session')!);
+  await page.click(page.all.find(x=>x.dataset.action==='stop-session')!);
+  const stops=calls.filter(x=>x.action==='request-stop');
+  assert.equal(stops.length,2);
+  assert.notEqual(stops[1]?.request_id,stops[0]?.request_id);
+  assert.notEqual(stops[1]?.operation_id,stops[0]?.operation_id);
+});
+
+test('blocked Check result permits a new request-stop instead of reusing stop-status',async()=>{
+  const calls:Array<Record<string,unknown>>=[],receipts=new Map<string,Record<string,unknown>>();
+  const page=await runPage(async(url,init)=>{
+    const path=new URL(url,'https://workflow.lirtual.dpdns.org').pathname,body=JSON.parse(String(init.body||'{}'));
+    if(path.endsWith('/inventory'))return Response.json({workflows:[fixedWorkflow],active_runs:[],active_sessions:[],truncated:false});
+    if(path.endsWith('/workflow'))return Response.json(fixedWorkflow);
+    if(path.endsWith('/session-command')){
+      calls.push(body);
+      if(body.action==='request-stop')receipts.set(String(body.operation_id),{request_id:body.request_id,state:'blocked',reason:'ssh-busy'});
+      if(body.action==='stop-status')receipts.set(String(body.operation_id),{request_id:body.request_id,state:'blocked',reason:'ssh-busy'});
+      if(body.action==='request-stop'||body.action==='stop-status')
+        return Response.json({operation_id:body.operation_id,status:'completed',session_id:'123e4567-e89b-42d3-a456-426614174003'});
+      if(body.action==='read-output')return Response.json({status:'completed',eof:true,text:JSON.stringify(receipts.get(String(body.operation_id)))});
+      throw Error('unexpected command '+body.action);
+    }
+    throw Error(path);
+  });
+  await page.click(page.all.find(x=>x.dataset.workflowId==='wf-example')!);
+  await page.click(page.all.find(x=>x.dataset.action==='stop-session')!);
+  await page.click(page.all.find(x=>x.dataset.action==='check-stop')!);
+  const previous=String(calls.find(x=>x.action==='request-stop')?.request_id);
+  await page.click(page.all.find(x=>x.dataset.action==='stop-session')!);
+  const stops=calls.filter(x=>x.action==='request-stop');
+  assert.equal(stops.length,2);
+  assert.notEqual(stops[1]?.request_id,previous);
+  assert.equal(calls.filter(x=>x.action==='stop-status').length,1);
+});
+
 test('existing fixed Ubuntu Session disables new Run admission and keeps its normal Stop action',async()=>{
   let runRequests=0;
   const page=await runPage(async(url)=>{
