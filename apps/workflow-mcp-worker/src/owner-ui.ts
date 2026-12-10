@@ -194,6 +194,12 @@ function renderSessions(w){
  $('session-empty').hidden=count>0;
 }
 function stopKey(session){return 'workflow-owner-stop:'+session.attempt_id+':'+session.github_run_id+':'+session.github_run_attempt;}
+function storedStopIntent(session){
+ const key=stopKey(session);let intent;
+ try{intent=JSON.parse(sessionStorage.getItem(key)||'null');}catch{return null;}
+ if(intent&&!intent.state){intent={...intent,state:'unknown'};sessionStorage.setItem(key,JSON.stringify(intent));}
+ return intent;
+}
 function stopTarget(){
  const session=selected?.ubuntu_state?.session,device=selected?.ubuntu_state?.device;
  if(!selected?.is_fixed_ubuntu||!session||device?.match_count!==1||device?.status!=='online'||device?.capability_hints?.shell!=='reported_enabled')return null;
@@ -259,8 +265,7 @@ async function cancelStep(runId,stepId){
 }
 async function stopSession(action){
  if(busy)return;const target=stopTarget();if(!target){show('The exact Ubuntu Session target is unavailable. Refresh before operating.');return;}
- const session=selected.ubuntu_state.session,key=stopKey(session);let intent;
- try{intent=JSON.parse(sessionStorage.getItem(key)||'null');}catch{}
+ const session=selected.ubuntu_state.session,key=stopKey(session);let intent=storedStopIntent(session);
  if(action==='request-stop'){
   if(intent?.state==='unknown'){await sendStopIntent(target,key,intent,true);return;}
   if(['pending','checking','stopping'].includes(intent?.state))
@@ -270,6 +275,7 @@ async function stopSession(action){
   if(intent)sessionStorage.setItem(key,JSON.stringify(intent));
  }
  if(action==='stop-status'){if(!intent){show('No original stop request is recorded.');return;}intent={request_id:intent.request_id,operation_id:'web-'+newId(),action};sessionStorage.setItem(key,JSON.stringify(intent));}
+ intent={...intent,state:'unknown'};sessionStorage.setItem(key,JSON.stringify(intent));
  await sendStopIntent(target,key,intent);
 }
 async function sendStopIntent(target,key,intent,reconcile=false){
@@ -292,7 +298,7 @@ async function sendStopIntent(target,key,intent,reconcile=false){
  finally{setBusy(false);await refreshSelected();}
 }
 async function reconcileStop(){
- const session=selected?.ubuntu_state?.session;if(!session)return;const key=stopKey(session),intent=JSON.parse(sessionStorage.getItem(key)||'null'),target=stopTarget();
+ const session=selected?.ubuntu_state?.session;if(!session)return;const key=stopKey(session),intent=storedStopIntent(session),target=stopTarget();
  if(!intent||!target){show('Refresh to restore the exact Session target and original stop request.');return;}
  await sendStopIntent(target,key,intent,true);
 }
@@ -307,7 +313,7 @@ function handleClick(event){
  if(action==='run-result')return loadRun(selectedRunId,'result');
  if(action.startsWith('cancel:')){const [,runId,stepId]=action.split(':');return cancelStep(runId,stepId);}
  if(action==='stop-session')return stopSession('request-stop');
- if(action==='check-stop'){const intent=JSON.parse(sessionStorage.getItem(stopKey(selected?.ubuntu_state?.session||{}))||'null');return intent?.state==='unknown'?reconcileStop():stopSession('stop-status');}
+ if(action==='check-stop'){const intent=storedStopIntent(selected?.ubuntu_state?.session||{});return intent?.state==='unknown'?reconcileStop():stopSession('stop-status');}
 }
 document.addEventListener('click',handleClick);
 $('search-form').addEventListener('submit',event=>{event.preventDefault();loadInventory($('search').value.trim());});
