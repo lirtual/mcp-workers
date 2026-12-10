@@ -261,7 +261,14 @@ async function stopSession(action){
  if(busy)return;const target=stopTarget();if(!target){show('The exact Ubuntu Session target is unavailable. Refresh before operating.');return;}
  const session=selected.ubuntu_state.session,key=stopKey(session);let intent;
  try{intent=JSON.parse(sessionStorage.getItem(key)||'null');}catch{}
- if(action==='request-stop'&&!intent){intent={request_id:newId(),operation_id:'web-'+newId(),action};sessionStorage.setItem(key,JSON.stringify(intent));}
+ if(action==='request-stop'){
+  if(intent?.state==='unknown'){await sendStopIntent(target,key,intent,true);return;}
+  if(['pending','checking','stopping'].includes(intent?.state))
+   intent={request_id:intent.request_id,operation_id:'web-'+newId(),action:'stop-status'};
+  else if(!intent||intent.state==='blocked')
+   intent={request_id:newId(),operation_id:'web-'+newId(),action:'request-stop'};
+  if(intent)sessionStorage.setItem(key,JSON.stringify(intent));
+ }
  if(action==='stop-status'){if(!intent){show('No original stop request is recorded.');return;}intent={request_id:intent.request_id,operation_id:'web-'+newId(),action};sessionStorage.setItem(key,JSON.stringify(intent));}
  await sendStopIntent(target,key,intent);
 }
