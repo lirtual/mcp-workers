@@ -68,6 +68,14 @@ async function runPage(
   const elements=new Map<string,Element>(),all:Element[]=[];
   const create=()=>new Element((id,element)=>elements.set(id,element));
   const get=(id:string)=>{if(!elements.has(id)){const element=create();element.idValue=id;all.push(element);}return elements.get(id)!;};
+  for(const match of html.matchAll(/<button\b([^>]*)>/g)){
+    const attributes=match[1]||'',element=create();
+    const id=attributes.match(/\bid="([^"]+)"/)?.[1];if(id)element.id=id;
+    element.type=attributes.match(/\btype="([^"]+)"/)?.[1]||'submit';
+    const action=attributes.match(/\bdata-action="([^"]+)"/)?.[1];if(action)element.dataset.action=action;
+    if(/\bdisabled(?:\s|>|$)/.test(attributes))element.disabled=true;
+    all.push(element);
+  }
   const listeners=new Map<string,(event:any)=>unknown>();
   const doc:any={hidden:false,getElementById:get,createElement:()=>{const element=create();all.push(element);return element;},
     querySelectorAll:(selector:string)=>selector==='button[data-action],button[type=submit]'?all.filter(x=>x.type==='button'||x.type==='submit'):[],
@@ -89,6 +97,12 @@ const workflow={workflow_id:'wf-example',name:'Daily report',state:'active',publ
   recent_runs:[{run_id:'run-old',published_version_id:'published-1',start_state:'started',recorded_outcome:'succeeded',created_at:1}],
   active_runs:[{run_id:'run-active',published_version_id:'published-1',start_state:'started',recorded_outcome:'running',updated_at:2}],
   session_runs:[],active_sessions:[],is_fixed_ubuntu:false};
+const fixedSession={run_id:'run-active',step_id:'ubuntu',recorded_state:'ready',session_mode:'fixed',
+  attempt_id:'attempt-fixed',github_run_id:42,github_run_attempt:3,private_hostname:'session-ubuntu'};
+const fixedWorkflow={...workflow,is_fixed_ubuntu:true,
+  session_runs:[{run_id:'run-active',sessions:[fixedSession]}],
+  ubuntu_state:{session:fixedSession,device:{device_id:'device-ubuntu',match_count:1,status:'online',
+    capability_hints:{shell:'reported_enabled'}},slots:[]}};
 
 test('signed-out Owner sees login prompt and no API call is made',async()=>{
   let requests=0;
@@ -140,6 +154,34 @@ test('a lost Run response is reconciled with its original idempotency key',async
   assert.equal(page.elements.get('run-history')?.children.some(x=>x.dataset.runId==='run-recovered'),true);
 });
 
+test('a confirmed Published Version conflict releases the rejected Run intent after checking recovery',async()=>{
+  const keys:string[]=[],workflowReads:Array<Record<string,unknown>>=[];let submitted=false;
+  const page=await runPage(async(url,init)=>{
+    const path=new URL(url,'https://workflow.lirtual.dpdns.org').pathname,body=JSON.parse(String(init.body||'{}'));
+    if(path.endsWith('/inventory'))return Response.json({workflows:[workflow],active_runs:[],active_sessions:[],truncated:false});
+    if(path.endsWith('/workflow')){
+      workflowReads.push(body);
+      const latest={...workflow,published_version_id:submitted?'published-2':'published-1'};
+      return Response.json({...latest,...(body.idempotency_key?{run_recovery:null}:{})});
+    }
+    if(path.endsWith('/run')){
+      keys.push(String(body.idempotency_key));
+      if(!submitted){submitted=true;return Response.json({error:'published_version_changed'},{status:409});}
+      return Response.json({run_id:'run-new',status:'admitted'});
+    }
+    throw Error(path);
+  });
+  await page.click(page.all.find(x=>x.dataset.workflowId==='wf-example')!);
+  await page.submit(page.elements.get('run-form')!);
+  const firstKey=keys[0];assert.ok(firstKey);
+  assert.equal(workflowReads.some(x=>x.idempotency_key===firstKey),true);
+  assert.equal(page.storage.has('workflow-owner-run:wf-example'),false);
+  assert.equal(page.elements.get('run-submit')?.disabled,false);
+  await page.submit(page.elements.get('run-form')!);
+  assert.equal(keys.length,2);
+  assert.notEqual(keys[1],firstKey);
+});
+
 test('unknown input fields stay explicit JSON and are not inferred from plan literals',async()=>{
   let submitted=false;
   const unknownWorkflow={...workflow,published_run_interface:{kind:'generic',inputs:{opaque:{type:'not_declared',required:'not_declared',default:'not_declared'}}}};
@@ -189,6 +231,73 @@ test('selected workflow can pause or resume new Run admission without implying a
   await page.click(page.all.find(x=>x.dataset.action==='pause')!);
   assert.deepEqual(calls,['pause']);
   assert.match(page.elements.get('feedback')?.textContent||'',/Existing Runs continue/);
+});
+
+test('Run remains disabled after rendering a paused workflow',async()=>{
+  const paused={...workflow,state:'paused'};
+  const page=await runPage(async(url)=>{
+    const path=new URL(url,'https://workflow.lirtual.dpdns.org').pathname;
+    if(path.endsWith('/inventory'))return Response.json({workflows:[paused],active_runs:[],active_sessions:[],truncated:false});
+    if(path.endsWith('/workflow'))return Response.json(paused);
+    throw Error(path);
+  });
+  await page.click(page.all.find(x=>x.dataset.workflowId==='wf-example')!);
+  assert.equal(page.elements.get('run-submit')?.disabled,true);
+});
+
+test('lost normal Stop response reconciles the original operation ID',async()=>{
+  const requests:Array<Record<string,unknown>>=[];let lose=true;
+  const page=await runPage(async(url,init)=>{
+    const path=new URL(url,'https://workflow.lirtual.dpdns.org').pathname,body=JSON.parse(String(init.body||'{}'));
+    if(path.endsWith('/inventory'))return Response.json({workflows:[fixedWorkflow],active_runs:[],active_sessions:[],truncated:false});
+    if(path.endsWith('/workflow'))return Response.json(fixedWorkflow);
+    if(path.endsWith('/session-command')){
+      requests.push(body);
+      if(body.action==='request-stop'&&lose){lose=false;throw Error('response lost after dispatch');}
+      if(body.action==='operation-status')return Response.json({operation_id:body.operation_id,status:'completed',
+        session_id:'123e4567-e89b-42d3-a456-426614174003'});
+      if(body.action==='read-output')return Response.json({status:'completed',eof:true,
+        text:JSON.stringify({request_id:requests[0]?.request_id,state:'stopping'})});
+      throw Error('unexpected command '+body.action);
+    }
+    throw Error(path);
+  });
+  await page.click(page.all.find(x=>x.dataset.workflowId==='wf-example')!);
+  await page.click(page.all.find(x=>x.dataset.action==='stop-session')!);
+  const original=String(requests[0]?.operation_id);assert.ok(original);
+  await page.click(page.all.find(x=>x.dataset.action==='check-stop')!);
+  assert.deepEqual(requests.map(x=>x.action),['request-stop','operation-status','read-output']);
+  assert.ok(requests.slice(1).every(x=>x.operation_id===original));
+});
+
+test('existing fixed Ubuntu Session disables new Run admission and keeps its normal Stop action',async()=>{
+  let runRequests=0;
+  const page=await runPage(async(url)=>{
+    const path=new URL(url,'https://workflow.lirtual.dpdns.org').pathname;
+    if(path.endsWith('/inventory'))return Response.json({workflows:[fixedWorkflow],active_runs:[],active_sessions:[],truncated:false});
+    if(path.endsWith('/workflow'))return Response.json(fixedWorkflow);
+    if(path.endsWith('/run')){runRequests++;return Response.json({run_id:'unexpected'});}
+    throw Error(path);
+  });
+  await page.click(page.all.find(x=>x.dataset.workflowId==='wf-example')!);
+  assert.equal(page.elements.get('run-submit')?.disabled,true);
+  assert.ok(page.all.some(x=>x.dataset.action==='stop-session'));
+  await page.submit(page.elements.get('run-form')!);
+  assert.equal(runRequests,0);
+});
+
+test('fixed Ubuntu Session step does not expose generic Run cancellation',async()=>{
+  const page=await runPage(async(url,init)=>{
+    const path=new URL(url,'https://workflow.lirtual.dpdns.org').pathname,body=JSON.parse(String(init.body||'{}'));
+    if(path.endsWith('/inventory'))return Response.json({workflows:[fixedWorkflow],active_runs:[],active_sessions:[],truncated:false});
+    if(path.endsWith('/workflow'))return Response.json(fixedWorkflow);
+    if(path.endsWith('/status'))return Response.json({run_id:body.run_id,status:'running',steps:[{step_id:'ubuntu',status:'running'}]});
+    throw Error(path);
+  });
+  await page.click(page.all.find(x=>x.dataset.workflowId==='wf-example')!);
+  await page.click(page.all.find(x=>x.dataset.runId==='run-active')!);
+  assert.equal(page.all.some(x=>x.dataset.action==='cancel:run-active:ubuntu'),false);
+  assert.equal(page.all.some(x=>x.textContent.includes('Use normal Stop for this Ubuntu Session.')),true);
 });
 
 test('Run status, result and cancellation are selected by Run ID and Step ID',async()=>{

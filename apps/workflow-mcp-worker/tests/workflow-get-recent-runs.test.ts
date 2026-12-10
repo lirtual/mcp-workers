@@ -129,6 +129,30 @@ test('Owner UI exposes unsettled Runs separately from bounded recent history',as
   assert.equal(detail.is_fixed_ubuntu,false);
 });
 
+test('Owner UI preserves an existing fixed Ubuntu Session instead of admitting another Run',async t=>{
+  const {db,service}=setup(t);
+  const workflow_id=await createPublished(service,'fixed Ubuntu reuse');
+  const version_id=db.prepare('SELECT active_version_id FROM workflows WHERE id=?')
+    .get(workflow_id)?.active_version_id as string;
+  const plan={version:1,inputs:{duration_minutes:300},steps:[{id:'ubuntu',uses:'github.run',with:{
+    capability:'github.action',action:{type:'session',workflowPath:'.github/workflows/ubuntu.yml',inputs:{session_mode:'fixed'}},
+  }}]};
+  db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify(plan),version_id);
+  const run_id='00000000-0000-4000-8000-000000000099';
+  addRun(db,workflow_id,version_id,run_id,1);
+  db.prepare(`INSERT INTO session_executions
+    (run_id,step_id,slot,state,created_at,updated_at,fixed_key)
+    VALUES (?,?,1,'ready',1,2,'fixed-ubuntu')`).run(run_id,'ubuntu');
+
+  assert.equal(await service.ownerExistingFixedUbuntuSessionRun(workflow_id),run_id);
+  assert.equal(await service.ownerIsActiveFixedUbuntuSessionStep(run_id,'ubuntu'),true);
+  assert.equal(await service.ownerIsActiveFixedUbuntuSessionStep(run_id,'other-step'),false);
+  db.prepare("UPDATE session_executions SET state='terminated' WHERE run_id=? AND step_id='ubuntu'")
+    .run(run_id);
+  assert.equal(await service.ownerExistingFixedUbuntuSessionRun(workflow_id),null);
+  assert.equal(await service.ownerIsActiveFixedUbuntuSessionStep(run_id,'ubuntu'),false);
+});
+
 test('fixed Ubuntu resource lookup remains available while its Workflow is paused',async t=>{
   const {db,service}=setup(t);
   const workflow_id=await createPublished(service,'fixed Ubuntu');
