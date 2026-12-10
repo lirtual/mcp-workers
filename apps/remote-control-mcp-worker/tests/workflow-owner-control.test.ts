@@ -24,14 +24,21 @@ function makeControl(){
 
 const target={device_id:deviceId,attempt_id:attemptId,run_id:42,run_attempt:3};
 
-test('Owner command preserves the native start_process arguments contract',async()=>{
+test('Owner normal Stop preserves the native start_process arguments contract',async()=>{
   const {control,calls}=makeControl();
-  const result=await control.startSessionCommand({...target,action:'browser-open',request_id:'req-1',operation_id:'op-1'}) as any;
+  const result=await control.startSessionCommand({...target,action:'request-stop',request_id:'req-1',operation_id:'op-1'}) as any;
   assert.equal(result.status,'completed');
   assert.equal(calls.length,1);
   assert.equal(calls[0]?.tool,'start_process');
   assert.equal(calls[0]?.operation_id,'op-1');
-  assert.deepEqual(calls[0]?.arguments,{command:'python3 "$RUNNER_TEMP/session-rca/browser-gui-tools/session_idle.py" browser-open',timeout_ms:1000});
+  assert.deepEqual(calls[0]?.arguments,{command:'python3 "$RUNNER_TEMP/session-rca/browser-gui-tools/session_idle.py" request-stop req-1',timeout_ms:1000});
+});
+
+test('Workflow Owner adapter no longer dispatches Chrome-specific operations',async()=>{
+  const {control,calls}=makeControl();
+  const result=await control.startSessionCommand({...target,action:'browser-open',request_id:'req-1',operation_id:'op-1'}) as any;
+  assert.deepEqual(result,{status:'bad_request'});
+  assert.equal(calls.length,0);
 });
 
 test('Owner operation recovery asks RCA for the original receipt by the same ID',async()=>{

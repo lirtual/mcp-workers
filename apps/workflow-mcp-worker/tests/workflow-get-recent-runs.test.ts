@@ -103,6 +103,64 @@ test('workflow_get returns only the bounded, deterministic, safe D1 Run snapshot
   assert.equal(writes.length,0);
 });
 
+test('Owner UI exposes unsettled Runs separately from bounded recent history',async t=>{
+  const {db,service}=setup(t);
+  const workflow_id=await createPublished(service,'owner generic workflow');
+  const version_id=db.prepare('SELECT active_version_id FROM workflows WHERE id=?')
+    .get(workflow_id)?.active_version_id as string;
+  for(let index=1;index<=6;index++)
+    addRun(db,workflow_id,version_id,`00000000-0000-4000-8000-00000000010${index}`,100+index);
+  const oldActive='00000000-0000-4000-8000-000000000099';
+  db.prepare(`INSERT INTO runs
+    (id,workflow_id,version_id,instance_id,request_digest,inputs,start_state,outcome,created_at,updated_at)
+    VALUES (?,?,?,?,?,'{"private_input":"do-not-return"}','started','running',1,2)`)
+    .run(oldActive,workflow_id,version_id,'instance-'+oldActive,'digest-active');
+
+  const inventory=await service.ownerUiInventory();
+  assert.ok(inventory.workflows.some((item:any)=>item.workflow_id===workflow_id));
+  assert.ok(inventory.active_runs.some((run:any)=>run.run_id===oldActive));
+  assert.equal(JSON.stringify(inventory).includes('private_input'),false);
+
+  const detail=await service.ownerUiWorkflow(workflow_id);
+  assert.equal(detail.recent_runs?.length,5);
+  assert.equal(detail.recent_runs?.some((run:any)=>run.run_id===oldActive),false);
+  assert.ok(detail.active_runs.some((run:any)=>run.run_id===oldActive));
+  assert.equal(JSON.stringify(detail).includes('private_input'),false);
+  assert.equal(detail.is_fixed_ubuntu,false);
+});
+
+test('fixed Ubuntu resource lookup remains available while its Workflow is paused',async t=>{
+  const {db,service}=setup(t);
+  const workflow_id=await createPublished(service,'fixed Ubuntu');
+  const version_id=db.prepare('SELECT active_version_id FROM workflows WHERE id=?')
+    .get(workflow_id)?.active_version_id as string;
+  const plan={version:1,inputs:{duration_minutes:300},steps:[{id:'ubuntu',uses:'github.run',with:{
+    capability:'github.action',action:{type:'session',workflowPath:'.github/workflows/ubuntu.yml',inputs:{session_mode:'fixed'}},
+  }}]};
+  db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify(plan),version_id);
+  await service.pause(workflow_id);
+
+  const snapshot=await service.ownerUbuntuSnapshot();
+  assert.equal(snapshot.workflow.workflow_id,workflow_id);
+  assert.equal(snapshot.workflow.state,'paused');
+  const generic=await service.ownerUiWorkflow(workflow_id);
+  assert.equal(generic.is_fixed_ubuntu,true);
+});
+
+test('Owner inventory reports the default limit and rejects oversized searches without truncating',async t=>{
+  const {db,service}=setup(t);
+  for(let index=0;index<101;index++)
+    db.prepare("INSERT INTO workflows(id,name,draft,draft_revision,state,created_at,updated_at) VALUES(?,?,'{}',1,'draft',?,?)")
+      .run('inventory-'+String(index).padStart(3,'0'),'Workflow '+index,index,index);
+  const inventory=await service.ownerUiInventory();
+  assert.equal(inventory.workflows.length,100);
+  assert.equal(inventory.truncated,true);
+  const exact=await service.ownerUiInventory('inventory-100');
+  assert.deepEqual(exact.workflows.map((workflow:any)=>workflow.workflow_id),['inventory-100']);
+  assert.equal(exact.truncated,false);
+  await fails(()=>service.ownerUiInventory('workflow'),'result_too_large');
+});
+
 test('Owner admission lookup recovers only the pinned Run receipt without exposing its key or inputs',async t=>{
   const {db,reads,writes,service}=setup(t);
   const workflow_id=await createPublished(service,'owner admission lookup');
@@ -124,6 +182,14 @@ test('Owner admission lookup recovers only the pinned Run receipt without exposi
   assert.equal(JSON.stringify(response).includes('private_input'),false);
   assert.equal(reads.length,1);assert.match(reads[0]!.sql,/WHERE workflow_id=\? AND parent_run_id IS NULL AND admission_key=\?/);
   assert.deepEqual(reads[0]!.args,[workflow_id,key]);assert.equal(writes.length,0);
+  reads.length=0;
+  const startLookup=await service.ownerRunStartByAdmissionKey(workflow_id,key);
+  assert.deepEqual(startLookup,{
+    run_id,published_version_id:version_id,start_state:'start_unknown',recorded_outcome:'queued',error_code:null});
+  assert.equal(JSON.stringify(startLookup).includes('ready'),false);
+  assert.equal(reads.length,1);assert.equal(writes.length,0);
+  assert.equal(await service.ownerRunStartByAdmissionKey(workflow_id,'unmatched-key'),null);
+  await fails(()=>service.ownerRunStartByAdmissionKey(workflow_id,'bad key!'),'invalid_idempotency_key');
   assert.equal(await service.ownerRunByAdmissionKey(workflow_id,'unmatched-key'),null);
   await fails(()=>service.ownerRunByAdmissionKey(workflow_id,'bad key!'),'invalid_idempotency_key');
 });

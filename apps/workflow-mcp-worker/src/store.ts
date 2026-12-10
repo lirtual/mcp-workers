@@ -228,11 +228,96 @@ export class WorkflowService {
       cron_scheduled_at:run.trigger_type==='cron'?cronScheduledAt(run.admission_key,run.created_at):null,
     }))};
   }
+  /** Bounded Owner UI read. Recent history and unsettled work are separate so
+   * an old still-running Run or held Session cannot disappear below history. */
+  async ownerUiWorkflow(workflow_id:string){
+    assertId(workflow_id);
+    const workflow=await this.get(workflow_id,5);
+    const activeRuns=(await this.db.prepare(`SELECT id AS run_id,version_id AS published_version_id,
+      start_state,outcome AS recorded_outcome,error_code,created_at,updated_at
+      FROM runs WHERE workflow_id=? AND
+        (outcome IN ('queued','running') OR start_state IN ('reserved','start_unknown'))
+      ORDER BY updated_at DESC,id DESC LIMIT 16`)
+      .bind(workflow_id).all()).results;
+    const activeRows=(await this.db.prepare(`SELECT s.run_id,s.step_id,s.slot,s.state AS recorded_state,
+      s.fixed_key,r.workflow_id
+      FROM session_executions s JOIN runs r ON r.id=s.run_id
+      WHERE r.workflow_id=? AND s.state!='terminated'
+      ORDER BY s.updated_at DESC,s.run_id,s.step_id LIMIT 5`)
+      .bind(workflow_id).all<{run_id:string;step_id:string;slot:number;recorded_state:string;fixed_key:string|null;workflow_id:string}>()).results;
+    const runIds=[...new Set(activeRows.map(row=>row.run_id))];
+    const sessionRuns=[];
+    for(const run_id of runIds){
+      try{
+        const snapshot=await this.status(run_id) as Record<string,unknown>;
+        const sessions=Array.isArray(snapshot.sessions)?snapshot.sessions:[];
+        sessionRuns.push({run_id,sessions:sessions.map((session:any)=>({
+          ...session,
+          slot:activeRows.find(row=>row.run_id===run_id&&row.step_id===session.step_id)?.slot,
+        }))});
+      }catch{
+        // A failure to inspect one physical Session does not hide the selected
+        // Workflow, its Run history, or the last durable Session facts.
+        sessionRuns.push({run_id,status:'unavailable',sessions:activeRows.filter(row=>row.run_id===run_id)
+          .map(row=>({step_id:row.step_id,recorded_state:row.recorded_state,
+            session_mode:row.fixed_key?'fixed':'temporary',slot:row.slot,status:'unavailable'}))});
+      }
+    }
+    let is_fixed_ubuntu=false;
+    const row=await this.db.prepare(`SELECT v.plan FROM workflows w
+      JOIN workflow_versions v ON v.workflow_id=w.id AND v.id=w.active_version_id
+      WHERE w.id=? AND w.deleted_at IS NULL`).bind(workflow_id).first<{plan:string}>();
+    if(row){try{is_fixed_ubuntu=isFixedUbuntuPlan(JSON.parse(row.plan));}catch{}}
+    return {...workflow,
+      active_runs:activeRuns,
+      active_sessions:activeRows.map(({workflow_id:_workflow_id,...session})=>session),
+      session_runs:sessionRuns,
+      is_fixed_ubuntu,
+    };
+  }
+  /** Owner UI inventory; unlike workflow_get, this carries list-limit evidence. */
+  async ownerUiInventory(query?:string){
+    if(query!==undefined&&(typeof query!=='string'||!query.trim()||query.length>128))
+      throw new StateError('invalid_query');
+    const columns='id,name,draft_revision,active_version_id,state';
+    const needle=query===undefined?undefined:asciiLower(query);
+    const base='SELECT '+columns+' FROM workflows WHERE deleted_at IS NULL';
+    const statement=needle===undefined
+      ?this.db.prepare(base+' ORDER BY updated_at DESC LIMIT 101')
+      :this.db.prepare(base+' AND (instr(lower(id),?)>0 OR instr(lower(name),?)>0)'+
+        ' ORDER BY CASE WHEN lower(id)=? THEN 0 WHEN lower(name)=? THEN 1 ELSE 2 END,id COLLATE BINARY LIMIT 101')
+        .bind(needle,needle,needle,needle);
+    const rows=await statement.all<Pick<WorkflowRow,'id'|'name'|'draft_revision'|'active_version_id'|'state'>>();
+    if(needle!==undefined&&rows.results.length>100)throw new StateError('result_too_large');
+    const truncated=needle===undefined&&rows.results.length>100;
+    const workflows=rows.results.slice(0,100).map(row=>({
+      workflow_id:row.id,name:row.name,draft_revision:row.draft_revision,
+      published_version_id:row.active_version_id,state:row.state,
+    }));
+    const activeRuns=(await this.db.prepare(`SELECT r.id AS run_id,r.workflow_id,w.name,
+      r.version_id AS published_version_id,r.start_state,r.outcome AS recorded_outcome,
+      r.error_code,r.created_at,r.updated_at
+      FROM runs r JOIN workflows w ON w.id=r.workflow_id
+      WHERE w.deleted_at IS NULL AND
+        (r.outcome IN ('queued','running') OR r.start_state IN ('reserved','start_unknown'))
+      ORDER BY r.updated_at DESC,r.id DESC LIMIT 16`).all()).results;
+    const activeSessions=(await this.db.prepare(`SELECT s.slot,s.run_id,r.workflow_id,w.name,
+      s.step_id,s.state AS recorded_state,s.fixed_key,s.updated_at,a.state AS attempt_state
+      FROM session_executions s JOIN runs r ON r.id=s.run_id
+      JOIN workflows w ON w.id=r.workflow_id
+      LEFT JOIN step_attempts a ON a.run_id=s.run_id AND a.step_id=s.step_id
+      WHERE w.deleted_at IS NULL AND s.state!='terminated'
+      ORDER BY s.slot LIMIT 4`).all<{slot:number;run_id:string;workflow_id:string;name:string;
+        step_id:string;recorded_state:string;fixed_key:string|null;updated_at:number;attempt_state:string|null}>()).results;
+    return {workflows,active_runs:activeRuns,
+      active_sessions:activeSessions.map(({fixed_key,...session})=>({...session,
+        session_mode:fixed_key?'fixed':'temporary'})),truncated};
+  }
   /** Owner UI view over the existing Published Plan, Run and Session records. */
   async ownerUbuntuSnapshot(){
     const rows=await this.db.prepare(`SELECT w.id,w.name,w.state,w.active_version_id,v.plan
       FROM workflows w JOIN workflow_versions v ON v.workflow_id=w.id AND v.id=w.active_version_id
-      WHERE w.deleted_at IS NULL AND w.state='active'`).all<{
+      WHERE w.deleted_at IS NULL`).all<{
         id:string;name:string;state:string;active_version_id:string;plan:string;
       }>();
     const plans=rows.results.filter(row=>{
@@ -291,6 +376,14 @@ export class WorkflowService {
     return limitResult({run_id:row.id,published_version_id:row.version_id,
       start_state:row.start_state,recorded_outcome:row.outcome,
       error_code:row.error_code,result},MAX_RESULT);
+  }
+  async ownerRunStartByAdmissionKey(workflow_id:string,admission_key:string){
+    assertId(workflow_id);
+    if(!safeId(admission_key))throw new StateError('invalid_idempotency_key');
+    const row=await this.db.prepare('SELECT id,version_id,start_state,outcome,error_code FROM runs WHERE workflow_id=? AND parent_run_id IS NULL AND admission_key=?')
+      .bind(workflow_id,admission_key).first<{id:string;version_id:string;start_state:string;outcome:string;error_code:string|null}>();
+    return row?{run_id:row.id,published_version_id:row.version_id,start_state:row.start_state,
+      recorded_outcome:row.outcome,error_code:row.error_code}:null;
   }
   private async row(id:string){const row=await this.db.prepare('SELECT * FROM workflows WHERE id=? AND deleted_at IS NULL').bind(id).first<WorkflowRow>();if(!row)throw new StateError('workflow_not_found');return row;}
   async create(definition:string){

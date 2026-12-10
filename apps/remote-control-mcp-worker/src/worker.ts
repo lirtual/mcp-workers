@@ -18,7 +18,7 @@ type WorkerEnv = Env & ClerkOwnerConfig & {
 };
 
 /** Narrow private adapter used only by the Workflow Owner page. It exposes
- * fixed Ubuntu Session controls, never arbitrary MCP or Shell forwarding. */
+ * fixed Ubuntu normal Stop, never browser controls or arbitrary Shell/MCP forwarding. */
 export class WorkflowOwnerControl extends WorkerEntrypoint<WorkerEnv> {
   private coordinator() {
     const ns=this.env.DEVICE_COORDINATOR;
@@ -47,7 +47,7 @@ export class WorkflowOwnerControl extends WorkerEntrypoint<WorkerEnv> {
   }
   async startSessionCommand(input:{device_id:string;attempt_id:string;run_id:number;run_attempt:number;
     action:string;request_id:string;operation_id:string}):Promise<unknown>{
-    const actions=new Set(['browser-open','browser-status','browser-close','request-stop','stop-status']);
+    const actions=new Set(['request-stop','stop-status']);
     if(!input||!actions.has(input.action)||!/^[-A-Za-z0-9_]{1,64}$/.test(input.request_id)||
        !/^[-A-Za-z0-9_]{1,128}$/.test(input.operation_id))return {status:'bad_request'};
     const device_id=await this.target(input);

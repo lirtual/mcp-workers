@@ -1,9 +1,9 @@
 import { CLERK_ACCOUNT_PORTAL, CLERK_BROWSER_SDK, CLERK_CONNECT_SOURCES,
-  CLERK_FRAME_SOURCES, CLERK_ISSUER, CLERK_PUBLISHABLE_KEY, CLERK_SCRIPT_SOURCES,
+  CLERK_FRAME_SOURCES, CLERK_PUBLISHABLE_KEY, CLERK_SCRIPT_SOURCES,
   CLERK_WORKER_SOURCES } from '@mcp-workers/portal-auth/clerk-public';
 import { verifyClerkOwner } from '@mcp-workers/portal-auth/clerk-owner';
 import { renderPage } from '@mcp-workers/ui';
-import { isOwnerUiId, ownerUiDuration, ownerUiSessionTargetMatches } from './owner-ui-contract.ts';
+import { isOwnerUiId, ownerUiSessionTargetMatches } from './owner-ui-contract.ts';
 import { WorkflowService, StateError, type Env } from './store.ts';
 
 export const WORKFLOW_OWNER_ORIGIN = 'https://workflow.lirtual.dpdns.org';
@@ -37,7 +37,7 @@ async function boundedBody(request: Request): Promise<unknown | null> {
       const { done, value } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > 4096) { await reader.cancel(); return null; }
+      if (size > 32768) { await reader.cancel(); return null; }
       chunks.push(value);
     }
     const bytes = new Uint8Array(size);
@@ -63,167 +63,254 @@ function page(): Response {
     key: CLERK_PUBLISHABLE_KEY, signIn: signInUrl(), api: base });
   const script = `
 const config=${config};
-const status=document.getElementById('status'),details=document.getElementById('details'),feedback=document.getElementById('feedback');
+const $=id=>document.getElementById(id),feedback=$('feedback'),status=$('status');
+let busy=false,selectedId='',selected=null,selectedRunId='',formSpec=null;
 const api=(path,body={})=>Clerk.session.getToken().then(token=>fetch(config.api+path,{method:'POST',redirect:'manual',credentials:'omit',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(15000)}));
-let busy=false,timer,observedState=null,canStart=false,chromeState='unchecked',chromeTimer=null,chromeChecks=0;
-function show(message){feedback.textContent=message;feedback.hidden=!message;}
-function showState(message){status.textContent=message;}
-function element(id,value){document.getElementById(id).textContent=value==null?'':String(value);}
-function chromePending(){return Object.keys(current().session_ops||{}).some(action=>action.startsWith('browser-'));}
-function chromeProgress(action){return action==='browser-open'?'Opening Chrome…':action==='browser-close'?'Closing Chrome…':'Checking Chrome…';}
-function setBusy(value){
- busy=value;
- for(const button of document.querySelectorAll('button[data-action]'))button.disabled=value||button.dataset.unavailable==='true'||(button.dataset.action?.startsWith('browser-')&&chromePending());
- document.getElementById('start-button').disabled=value||!canStart;
- document.getElementById('operation-reconcile').disabled=value;
-}
-function renderChrome(){
- const open=document.getElementById('browser-open'),check=document.getElementById('browser-status'),close=document.getElementById('browser-close');
- const allowed=document.getElementById('chrome').hidden===false;
- open.hidden=!allowed||chromeState!=='closed';
- check.hidden=!allowed||!['unchecked','starting','closing','unknown','failed','busy','unavailable'].includes(chromeState);
- close.hidden=!allowed||chromeState!=='ready';
-}
-function renderStop(){
- const pending=['pending','checking','stopping','unknown'].includes(current().last_stop_state);
- document.getElementById('normal-stop').hidden=pending;
- document.getElementById('stop-status').hidden=!current().last_stop_request;
-}
-function current(){return JSON.parse(sessionStorage.getItem('workflow-owner-session')||'{}');}
-function save(key,value){const data=current();data[key]=value;sessionStorage.setItem('workflow-owner-session',JSON.stringify(data));}
-function target(){const s=observedState?.session,d=observedState?.device;if(!s?.attempt_id||!Number.isSafeInteger(s.github_run_id)||!Number.isSafeInteger(s.github_run_attempt)||!d?.device_id)return null;return {attempt_id:s.attempt_id,github_run_id:s.github_run_id,github_run_attempt:s.github_run_attempt,device_id:d.device_id};}
-function targetKey(t){return t?[t.attempt_id,t.github_run_id,t.github_run_attempt,t.device_id].join(':'):'';}
-function bindSession(t){if(!t)return;const data=current(),key=targetKey(t);if(data.target_key!==key){clearTimeout(chromeTimer);chromeChecks=0;if(data.target_key)show('');data.target_key=key;data.session_ops={};delete data.last_stop_state;delete data.last_stop_request;chromeState='unchecked';sessionStorage.setItem('workflow-owner-session',JSON.stringify(data));}}
+function show(message){feedback.textContent=message||'';feedback.hidden=!message;}
 function newId(){return crypto.randomUUID().replaceAll('-','');}
-function pendingIntent(action){const data=current(),ops=data.session_ops||{},prior=ops[action];if(prior?.state==='unknown')return prior;const id=newId(),intent={request_id:id,operation_id:'web-'+id,state:'unknown'};ops[action]=intent;data.session_ops=ops;sessionStorage.setItem('workflow-owner-session',JSON.stringify(data));return intent;}
-function updateIntent(action,intent){const data=current(),ops=data.session_ops||{};ops[action]=intent;data.session_ops=ops;sessionStorage.setItem('workflow-owner-session',JSON.stringify(data));}
-function finishIntent(action){const data=current(),ops=data.session_ops||{};delete ops[action];data.session_ops=ops;sessionStorage.setItem('workflow-owner-session',JSON.stringify(data));}
-function clearOperation(action){const data=current(),ops=data.session_ops||{};delete ops[action];data.session_ops=ops;sessionStorage.setItem('workflow-owner-session',JSON.stringify(data));document.getElementById('operation-reconcile').hidden=Object.keys(ops).length===0;}
-function reconcileRunIntent(state,recovered){const data=current(),intent=data.run_intent;if(!intent)return recovered;const run=recovered||state.recent_runs?.find(x=>x.run_id===intent.run_id);if(run?.run_id){intent.run_id=run.run_id;intent.published_version_id=run.published_version_id;intent.start_state=run.start_state;intent.recorded_outcome=run.recorded_outcome;intent.error_code=run.error_code;intent.state='accepted';if(state.session?.run_id!==run.run_id&&['succeeded','failed','indeterminate','cancelled'].includes(run.recorded_outcome))delete data.run_intent;sessionStorage.setItem('workflow-owner-session',JSON.stringify(data));}return run||null;}
-async function refresh(){if(busy||document.hidden)return;setBusy(true);if(!observedState)showState('Checking Session…');try{
- const savedIntent=current().run_intent;const response=await api('/state',savedIntent?.key?{idempotency_key:savedIntent.key}:{});if(!response.ok)throw new Error('state_unavailable');const state=await response.json();
- const previous=current().target_key||'',priorLink=document.getElementById('browser-link');observedState=state;const activeTarget=target(),activeKey=targetKey(activeTarget);bindSession(activeTarget);const trackedStart=current().run_intent;const recoveredRun=reconcileRunIntent(state,state.run_recovery);
- const session=state.session,allowed=Boolean(activeTarget&&session?.recorded_state==='ready'&&state.device?.status==='online'&&state.device?.capability_hints?.shell==='reported_enabled');
- if(!activeTarget||previous!==activeKey||!allowed){priorLink.hidden=true;priorLink.removeAttribute('href');chromeState='unchecked';}
- const pendingOps=current().session_ops||{};document.getElementById('operation-reconcile').hidden=!activeTarget||Object.keys(pendingOps).length===0;
- details.hidden=false;
-
- if(recoveredRun&&trackedStart&&(!state.session||state.session.run_id===recoveredRun.run_id)&&(!feedback.textContent||feedback.textContent.startsWith('Start')||feedback.textContent.startsWith('Run outcome')))show(!state.session&&recoveredRun.recorded_outcome==='failed'?'Ubuntu failed to start.':'Start: '+recoveredRun.start_state+' / '+recoveredRun.recorded_outcome);
- document.getElementById('ssh').hidden=!session?.private_hostname;
- element('ssh-command',session?.private_hostname?'ssh runner@'+session.private_hostname:'');
- canStart=!session&&state.workflow?.state==='active';document.getElementById('start-wrap').hidden=!canStart;
- document.getElementById('duration-wrap').hidden=!canStart||!state.duration?.available;
- const durationInput=document.getElementById('duration');if(durationInput.dataset.initialized!=='true'){durationInput.value=String(state.duration?.default||300);durationInput.dataset.initialized='true';}
- durationInput.hidden=!state.duration?.available;
- document.getElementById('chrome').hidden=!allowed;document.getElementById('stop').hidden=!allowed;
- for(const id of ['browser-open','browser-status','browser-close','normal-stop','stop-status']){const button=document.getElementById(id);button.dataset.unavailable=String(!allowed);button.disabled=!allowed||busy;}
- renderChrome();renderStop();
- const slot=state.slots?.find(s=>s.run_id===session?.run_id&&(!session?.step_id||s.step_id===session.step_id));
- showState(session?(String(session.recorded_state||'unknown').replace(/^./,c=>c.toUpperCase())+' · RCA '+(state.device?.status||'unknown')+(slot?' · Slot #'+slot.slot+' / 4':'')):(state.workflow?.state==='active'?'No active Ubuntu Session':'Ubuntu Workflow unavailable.'));
- }catch{canStart=false;chromeState='unchecked';const link=document.getElementById('browser-link');link.hidden=true;link.removeAttribute('href');details.hidden=false;document.getElementById('start-wrap').hidden=true;document.getElementById('chrome').hidden=true;document.getElementById('stop').hidden=true;showState('Session state unavailable. Refresh before taking an action.');}finally{setBusy(false);followChrome();}}
-function displayCommand(action,text,status='completed',exitCode=0){
- const link=document.getElementById('browser-link');
- if(action==='browser-open'||action==='browser-status'||action==='browser-close'){
-  link.hidden=true;link.removeAttribute('href');
-  if(status==='failed'){chromeState='unknown';show('Chrome command failed (exit code '+exitCode+'). Check its status.');renderChrome();return;}
-  const value=String(text||'').trim();
-  if(value.startsWith('ready ')){
-   const raw=value.slice(6).trim();
-   try{
-    const url=new URL(raw);
-    if(url.protocol==='https:'&&url.origin===raw&&!url.username&&!url.password&&!url.port&&!url.search&&!url.hash&&url.pathname==='/'&&/^[a-z0-9-]+\\.trycloudflare\\.com$/.test(url.hostname)){
-     chromeState='ready';link.href=url.href;link.textContent='Open Chrome';link.hidden=false;show('Chrome is ready.');renderChrome();return;
-    }
-   }catch{}
-   chromeState='unknown';show('Chrome link could not be verified. Check Chrome status.');renderChrome();return;
+function node(tag,text,className){const e=document.createElement(tag);if(text!==undefined)e.textContent=String(text);if(className)e.className=className;return e;}
+function button(parent,label,action,className='button'){const b=node('button',label,className);b.type='button';b.dataset.action=action;parent.appendChild(b);return b;}
+function setBusy(value){busy=value;for(const b of document.querySelectorAll('button[data-action],button[type=submit]'))b.disabled=value;}
+async function call(path,body={}){const response=await api(path,body),result=await response.json();if(!response.ok)throw new Error(result.error||'request_failed');return result;}
+function workflowLabel(w){return w.name+' · '+w.state+(w.published_version_id?' · published':' · draft');}
+async function loadInventory(query=''){
+ setBusy(true);status.textContent='Loading workflows…';
+ try{const result=await call('/inventory',query?{query}:{});renderInventory(result);if(selectedId){try{await readSelected();}catch(e){$('workflow-detail').hidden=true;$('run-detail').hidden=true;show('Selected workflow details unavailable: '+String(e.message||e));}}status.textContent=result.truncated?'Showing the 100 most recently updated workflows. Search to find older workflows.':'Workflows loaded.';}
+ catch(e){status.textContent='Workflow inventory unavailable.';show(String(e.message||e));}
+ finally{setBusy(false);}
+}
+function renderInventory(result){
+ const host=$('workflow-list');host.replaceChildren();
+ for(const w of result.workflows||[]){const b=node('button',workflowLabel(w),'button workflow-choice');b.type='button';b.dataset.workflowId=w.workflow_id;b.setAttribute('aria-current',w.workflow_id===selectedId?'true':'false');host.appendChild(b);}
+ $('inventory-empty').hidden=(result.workflows||[]).length>0;
+ $('inventory-meta').textContent=result.truncated?'Showing the latest 100; search spans all workflows.':'';
+ $('active-inventory').replaceChildren();
+ const activeRuns=result.active_runs||[],activeSessions=result.active_sessions||[];
+ for(const item of activeRuns){const line=node('p',item.name+' · Run '+item.run_id+' · '+(item.recorded_outcome||item.start_state));$('active-inventory').appendChild(line);}
+ for(const item of activeSessions){const line=node('p',item.name+' · Session '+item.recorded_state+' · '+item.session_mode+(item.slot?' · Slot #'+item.slot:''));$('active-inventory').appendChild(line);}
+ $('active-panel').hidden=activeRuns.length+activeSessions.length===0;
+}
+async function selectWorkflow(id){
+ if(busy)return;selectedId=id;selected=null;selectedRunId='';show('');$('workflow-detail').hidden=true;$('run-detail').hidden=true;
+ setBusy(true);status.textContent='Loading workflow…';
+ try{await readSelected();status.textContent='Workflow details loaded.';}
+ catch(e){status.textContent='Workflow details unavailable.';show(String(e.message||e));}
+ finally{setBusy(false);}
+}
+async function readSelected(){
+ const storageKey='workflow-owner-run:'+selectedId;let intent;try{intent=JSON.parse(sessionStorage.getItem(storageKey)||'null');}catch{}
+ const body={workflow_id:selectedId};if(intent?.state==='unknown')body.idempotency_key=intent.key;
+ selected=await call('/workflow',body);
+ const recovered=selected.run_recovery;
+ if(recovered){
+  const terminal=['succeeded','failed','indeterminate','cancelled'].includes(recovered.recorded_outcome);
+  const unresolved=recovered.start_state==='start_unknown'||recovered.recorded_outcome==='indeterminate';
+  if(intent){if(terminal&&!unresolved)sessionStorage.removeItem(storageKey);else{intent.run_id=recovered.run_id;intent.state=unresolved?'unknown':'accepted';intent.recorded_outcome=recovered.recorded_outcome;sessionStorage.setItem(storageKey,JSON.stringify(intent));}}
+  selected.recent_runs=selected.recent_runs||[];
+  if(!selected.recent_runs.some(run=>run.run_id===recovered.run_id))selected.recent_runs.unshift({...recovered,created_at:Date.now(),updated_at:Date.now()});
+ }
+ renderWorkflow(selected);
+}
+function makeInputForm(w){
+ const host=$('run-inputs');host.replaceChildren();
+ const iface=w.published_run_interface,inputs=iface?.inputs&&typeof iface.inputs==='object'?iface.inputs:{};
+ const keys=Object.keys(inputs),known=[];
+ for(const key of keys){
+  const shape=inputs[key];
+  if(shape&&typeof shape==='object'&&shape.type==='integer'&&Number.isFinite(shape.minimum)&&Number.isFinite(shape.maximum)){
+   known.push({key,shape});
+   const wrap=node('label',key);wrap.htmlFor='input-'+key;
+   const input=node('input');input.id='input-'+key;input.type='number';input.min=String(shape.minimum);input.max=String(shape.maximum);
+   if(Number.isFinite(shape.default))input.value=String(shape.default);
+   if(shape.required===true)input.required=true;
+   wrap.appendChild(input);host.appendChild(wrap);
+  }else if(shape&&typeof shape==='object'&&shape.type==='boolean'){
+   known.push({key,shape});
+   const wrap=node('label',key);
+   if(shape.const===true)wrap.appendChild(node('span',' true'));
+   else{const input=node('select');input.id='input-'+key;input.required=shape.required===true;for(const [value,label] of [['','Not supplied'],['true','True'],['false','False']]){const option=node('option',label);option.value=value;input.appendChild(option);}wrap.appendChild(input);}
+   host.appendChild(wrap);
   }
-  chromeState=['starting','closing','closed','unknown','failed','busy','unavailable'].includes(value)?value:'unknown';
-  show(chromeState==='closed'?'Chrome is closed.':'Chrome status: '+chromeState+'.');renderChrome();return;
  }
- if(action==='request-stop'||action==='stop-status'){
-  if(status==='failed'){save('last_stop_state','unknown');show('Stop result is unknown. Check the original request.');renderStop();return;}
-  try{
-   const receipt=JSON.parse(String(text||'').trim());
-   if(receipt.request_id===current().last_stop_request&&['pending','checking','blocked','stopping'].includes(receipt.state)){
-    save('last_stop_state',receipt.state);show('Normal stop: '+receipt.state+(receipt.reason?' ('+receipt.reason+')':'')+'.');renderStop();return;
-   }
-  }catch{}
-  save('last_stop_state','unknown');show('Normal stop result is unavailable. Check the original request.');renderStop();return;
+ const unknown=keys.filter(key=>!known.some(x=>x.key===key));
+ if(unknown.length){
+  const label=node('label','Additional JSON inputs (only enter fields you know are supported)');
+  const area=node('textarea');area.id='json-inputs';area.rows=5;area.spellcheck=false;
+  area.placeholder='{}';label.appendChild(area);host.appendChild(label);
  }
- show(status==='failed'?'Operation failed (exit code '+exitCode+').':'Operation completed.');
+ const unavailableReason=iface?.top_level_file
+  ?'This workflow requires a file input that this page cannot provide. Use the existing Workflow MCP interface.'
+  :iface?.available===false?'This Published Workflow is unavailable here ('+(iface.reason||'unsupported interface')+').':'';
+ return {inputs,known,unknown,unavailable:Boolean(unavailableReason),unavailableReason};
 }
-async function recover(action,intent,t){if(busy)return;setBusy(true);show('Reconciling the original operation…');try{const response=await api('/session-command',{action:'operation-status',operation_id:intent.operation_id,...t});if(response.status===409){const failure=await response.json();if(failure.error==='session_target_changed'){clearOperation(action);show('The Session Attempt changed. Refresh before choosing another action.');return;}document.getElementById('operation-reconcile').hidden=false;show('The original operation is unresolved because the current device is unavailable. Its ID is retained; refresh and reconcile again.');return;}const result=await response.json();if(!response.ok||result.operation_id!==intent.operation_id)throw new Error();
- if(result.status==='running'||result.status==='admitted'){document.getElementById('operation-reconcile').hidden=false;show(action.startsWith('browser-')?chromeProgress(action):'The original operation is still running. Check again later.');return;}
- if(!['completed','failed'].includes(result.status)){document.getElementById('operation-reconcile').hidden=false;show('The original operation remains unresolved. Its ID is retained for another status check.');return;}
- const sessionId=result.session_id||result.receipt?.session_id;if(!sessionId){finishIntent(action);show('The original command finished without a process output session.');return;}
- const outputResponse=await api('/session-command',{action:'read-output',operation_id:intent.operation_id,session_id:sessionId,...t});const output=await outputResponse.json();if(!outputResponse.ok||!['completed','failed'].includes(output.status)||output.eof!==true)throw new Error();
- finishIntent(action);document.getElementById('operation-reconcile').hidden=true;
- if(action==='request-stop'){save('last_stop_request',intent.request_id);displayCommand(action,output.text,output.status,output.exit_code);}
- else displayCommand(action,output.text,output.status,output.exit_code);
- }catch{updateIntent(action,{...intent,state:'unknown'});document.getElementById('operation-reconcile').hidden=false;show('Operation result is still unknown. The same operation ID is retained.');}finally{setBusy(false);followChrome();}}
-async function operation(action){if(busy)return;const t=target();if(!t){show('Refresh to select the current Session Attempt before operating.');return;}const hadIntent=Boolean(current().session_ops?.[action]);const intent=pendingIntent(action);const data=current();if(data.target_key!==targetKey(t)){show('The Session Attempt changed. Refresh before operating.');return;}setBusy(true);show('Submitting '+action+'…');try{
- const response=await api('/session-command',{action,request_id:intent.request_id,operation_id:intent.operation_id,...t});const result=await response.json();if(response.status===409){if(result.error==='session_target_changed')clearOperation(action);else if(!hadIntent&&['session_device_unavailable','session_device_not_unique','ubuntu_session_not_ready'].includes(result.error))clearOperation(action);show(result.error==='session_target_changed'?'The Session Attempt changed. Refresh before operating.':'The device is temporarily unavailable. Refresh before retrying; an earlier operation ID is retained when its result may be unknown.');return;}if(!response.ok)throw new Error();
- if(['running','admitted'].includes(result.status)){document.getElementById('operation-reconcile').hidden=false;show(action.startsWith('browser-')?chromeProgress(action):'The original operation is running. Check its result.');return;}
- if(!['completed','failed'].includes(result.status)){document.getElementById('operation-reconcile').hidden=false;show('The operation result is unknown. Reconcile it by its existing ID.');return;}
- const sessionId=result.session_id||result.receipt?.session_id;if(!sessionId){finishIntent(action);displayCommand(action,result.status);return;}
- const outputResponse=await api('/session-command',{action:'read-output',operation_id:intent.operation_id,session_id:sessionId,...t});const output=await outputResponse.json();if(!outputResponse.ok||!['completed','failed'].includes(output.status)||output.eof!==true)throw new Error();
- finishIntent(action);document.getElementById('operation-reconcile').hidden=true;if(action==='request-stop')save('last_stop_request',intent.request_id);displayCommand(action,output.text,output.status,output.exit_code);
- }catch{updateIntent(action,{...intent,state:'unknown'});document.getElementById('operation-reconcile').hidden=false;show('Outcome is unknown. Reconcile the original operation before creating another intent.');}finally{setBusy(false);followChrome();}}
-function followChrome(){
- clearTimeout(chromeTimer);
- if(document.hidden||!target()||document.getElementById('chrome').hidden)return;
- const pending=chromePending(),changing=['starting','closing'].includes(chromeState);
- if(!pending&&!changing){chromeChecks=0;return;}
- if(chromeChecks>=12){
-  if(pending)document.getElementById('operation-reconcile').hidden=false;
-  show(pending?'Chrome result is still unknown. Use Check result.':'Chrome is still changing. Use Check to update its status.');
-  return;
- }
- chromeTimer=setTimeout(async()=>{
-  if(document.hidden)return;
-  if(busy){followChrome();return;}
-  chromeChecks++;
-  const entry=Object.entries(current().session_ops||{}).find(([action])=>action.startsWith('browser-'));
-  if(entry&&target())await recover(entry[0],entry[1],target());
-  else if(['starting','closing'].includes(chromeState))await operation('browser-status');
-  followChrome();
- },5000);
+function renderWorkflow(w){
+ $('workflow-detail').hidden=false;$('workflow-title').textContent=w.name||'Workflow';
+ $('workflow-state').textContent=(w.state||'unknown')+' · '+(w.published_version_id?'Published':'Not published');
+ $('workflow-id').textContent=w.workflow_id;
+ const actions=$('workflow-actions');actions.replaceChildren();
+ if(w.published_version_id&&['active','paused'].includes(w.state))button(actions,w.state==='active'?'Pause new Runs':'Resume new Runs',w.state==='active'?'pause':'resume','button');
+ const form=$('run-form'),inputs=makeInputForm(w);formSpec=inputs;const runnable=Boolean(w.published_version_id&&w.state==='active'&&!inputs.unavailable&&w.published_run_interface);
+ form.hidden=!w.published_version_id;$('run-submit').disabled=!runnable;
+ $('run-unavailable').hidden=!inputs.unavailable;$('run-unavailable').textContent=inputs.unavailableReason;
+ $('run-not-published').hidden=Boolean(w.published_version_id);
+ renderRuns(w);
+ renderSessions(w);
 }
-async function stop(){await operation('request-stop');}
-async function checkStop(){const requestId=current().last_stop_request;if(!requestId){show('No known normal-stop request is recorded.');return;}const intent=pendingIntent('stop-status');intent.request_id=requestId;updateIntent('stop-status',intent);await operation('stop-status');}
+function renderRuns(w){
+ const host=$('run-history');host.replaceChildren();const map=new Map();
+ for(const run of [...(w.recent_runs||[]),...(w.active_runs||[])])map.set(run.run_id,run);
+ const runs=[...map.values()].sort((a,b)=>(b.updated_at||b.created_at||0)-(a.updated_at||a.created_at||0));
+ $('run-empty').hidden=runs.length>0;
+ for(const run of runs){const state=run.recorded_outcome||run.start_state||'unknown';const b=node('button','Run '+run.run_id+' · '+state,'button');b.type='button';b.dataset.runId=run.run_id;host.appendChild(b);}
+}
+function renderSessions(w){
+ const host=$('session-list');host.replaceChildren();let count=0;
+ for(const run of w.session_runs||[])for(const session of run.sessions||[]){
+  if(w.is_fixed_ubuntu&&session.session_mode==='fixed')continue;
+  count++;const card=node('section');card.className='panel session-card';
+  card.appendChild(node('h3','Session · '+(session.recorded_state||'unknown')));
+  card.appendChild(node('p','Run '+run.run_id+' · Step '+session.step_id+' · '+session.session_mode+(session.slot?' · Slot #'+session.slot+' / 4':'')));
+  if(session.session_url){try{const url=new URL(session.session_url);if(url.protocol==='https:'&&!url.username&&!url.password){const a=node('a','Open verified Session','button primary');a.href=url.href;a.target='_blank';a.rel='noopener noreferrer';card.appendChild(a);}else card.appendChild(node('p',session.session_url));}catch{card.appendChild(node('p','Session URL could not be validated.'));}}
+  if(session.private_hostname)card.appendChild(node('code','ssh runner@'+session.private_hostname));
+  const device=session.device;
+  card.appendChild(node('p','RCA '+(device?.status||'unavailable')+(device?.match_count===1&&device.capability_hints?.shell==='reported_enabled'?' · Shell available':'')));
+  host.appendChild(card);
+ }
+ if(w.is_fixed_ubuntu&&w.ubuntu_state?.session){
+  const session=w.ubuntu_state.session,device=w.ubuntu_state.device;
+  const targetOk=Boolean(device?.match_count===1&&device?.status==='online'&&device?.capability_hints?.shell==='reported_enabled'&&session?.attempt_id&&session?.github_run_id&&session?.github_run_attempt);
+  const card=node('section');card.className='panel session-card';card.appendChild(node('h3','Ubuntu Session · '+(session.recorded_state||'unknown')));
+  card.appendChild(node('p','Run '+session.run_id+(w.ubuntu_state.slots?.find(x=>x.run_id===session.run_id)?.slot?' · Slot #'+w.ubuntu_state.slots.find(x=>x.run_id===session.run_id).slot+' / 4':'')));
+  if(session.private_hostname)card.appendChild(node('code','ssh runner@'+session.private_hostname));
+  card.appendChild(node('p','RCA '+(device?.status||'unavailable')+(device?.capability_hints?.shell==='reported_enabled'?' · Shell available':'')));
+  if(targetOk&&session.recorded_state==='ready')button(card,'Stop Ubuntu Session','stop-session','button');
+  if(targetOk&&sessionStorage.getItem(stopKey(session)))button(card,'Check stop result','check-stop','button');
+  host.appendChild(card);count++;
+ }
+ $('session-empty').hidden=count>0;
+}
+function stopKey(session){return 'workflow-owner-stop:'+session.attempt_id+':'+session.github_run_id+':'+session.github_run_attempt;}
+function stopTarget(){
+ const session=selected?.ubuntu_state?.session,device=selected?.ubuntu_state?.device;
+ if(!selected?.is_fixed_ubuntu||!session||device?.match_count!==1||device?.status!=='online'||device?.capability_hints?.shell!=='reported_enabled')return null;
+ return {attempt_id:session.attempt_id,github_run_id:session.github_run_id,github_run_attempt:session.github_run_attempt,device_id:device.device_id};
+}
+async function submitRun(event){
+ event.preventDefault();if(busy||!selected)return;if(formSpec?.unavailable){show(formSpec.unavailableReason);return;}
+ const form=formSpec||{known:[],unknown:[]},inputs=Object.create(null);
+ try{
+  for(const {key,shape} of form.known){const input=$('input-'+key);if(shape.type==='integer'){if(input.value!=='')inputs[key]=Number(input.value);}else if(shape.const===true){inputs[key]=true;}else if(input.value!=='')inputs[key]=input.value==='true';}
+  if(form.unknown.length){const raw=$('json-inputs').value.trim();if(raw){const parsed=JSON.parse(raw);if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw new Error('JSON inputs must be an object');if(Object.keys(parsed).some(key=>form.known.some(item=>item.key===key)))throw new Error('JSON inputs cannot replace a typed field');Object.assign(inputs,parsed);}}
+ }catch(e){show(String(e.message||'Invalid inputs'));return;}
+ const storageKey='workflow-owner-run:'+selected.workflow_id;let intent;
+ try{intent=JSON.parse(sessionStorage.getItem(storageKey)||'null');}catch{}
+ if(intent?.state==='unknown'&&intent.published_version_id!==selected.published_version_id){show('The original Run is unresolved against an earlier Published Version. Refresh and reconcile that intent before starting another.');return;}
+ if(!intent||intent.state==='accepted'){intent={key:newId(),published_version_id:selected.published_version_id,state:'unknown'};sessionStorage.setItem(storageKey,JSON.stringify(intent));}
+ setBusy(true);show('Submitting Run…');
+ try{const result=await call('/run',{workflow_id:selected.workflow_id,inputs,idempotency_key:intent.key,expected_published_version_id:selected.published_version_id});
+  if(result.run_id){selectedRunId=result.run_id;intent.run_id=result.run_id;intent.state=result.status==='start_unknown'?'unknown':'accepted';sessionStorage.setItem(storageKey,JSON.stringify(intent));}
+  show(result.status==='start_unknown'?'Run outcome is unknown. The same intent is retained.':'Run submitted. Refresh to observe its state.');
+ }catch(e){show('Run result may be unknown. Refresh before retrying; the original intent is retained. '+String(e.message||''));}
+ finally{setBusy(false);await refreshSelected();}
+}
+async function refreshSelected(){if(!selectedId||busy)return;try{await readSelected();}catch(e){show('Refresh failed: '+String(e.message||e));}}
+async function workflowAction(action){
+ if(busy||!selected)return;setBusy(true);show(action==='pause'?'Pausing new Run admission…':'Resuming Run admission…');
+ try{await call('/workflow-control',{workflow_id:selected.workflow_id,action});await loadInventory($('search').value.trim());show(action==='pause'?'New Run admission paused. Existing Runs continue.':'New Run admission resumed.');}
+ catch(e){show(String(e.message||e));}finally{setBusy(false);}
+}
+async function loadRun(runId,mode='status'){
+ if(busy)return;selectedRunId=runId;setBusy(true);show('');
+ try{const result=await call(mode==='result'?'/result':'/status',{run_id:runId});renderRun(result,mode);}
+ catch(e){show(String(e.message||e));}finally{setBusy(false);}
+}
+function renderRun(result,mode){
+ $('run-detail').hidden=false;$('run-detail-title').textContent='Run '+result.run_id+' · '+(result.status||result.recorded_outcome||'unknown');
+ $('run-detail-content').replaceChildren();
+ const pre=node('pre',JSON.stringify(result,null,2));$('run-detail-content').appendChild(pre);
+ const actions=$('run-detail-actions');actions.replaceChildren();
+ if(mode!=='result')button(actions,'View result','run-result','button');
+ for(const step of result.steps||[]){const row=node('div');row.className='actions';row.appendChild(node('span',step.step_id+' · '+step.status));
+  const cancel=button(row,'Request cancellation','cancel:'+result.run_id+':'+step.step_id,'button');cancel.title='The Workflow service decides whether this Run/Step can be cancelled.';
+  actions.appendChild(row);
+ }
+}
+async function cancelStep(runId,stepId){
+ if(busy)return;setBusy(true);show('Requesting cancellation…');
+ try{const result=await call('/cancel',{run_id:runId,step_id:stepId});show('Cancellation: '+(result.cancellation||result.status||'requested')+'. Physical termination remains separately verified.');}
+ catch(e){show(String(e.message||e));}finally{setBusy(false);}
+ await loadRun(runId);
+}
+async function stopSession(action){
+ if(busy)return;const target=stopTarget();if(!target){show('The exact Ubuntu Session target is unavailable. Refresh before operating.');return;}
+ const session=selected.ubuntu_state.session,key=stopKey(session);let intent;
+ try{intent=JSON.parse(sessionStorage.getItem(key)||'null');}catch{}
+ if(action==='request-stop'&&!intent){intent={request_id:newId(),operation_id:'web-'+newId(),action};sessionStorage.setItem(key,JSON.stringify(intent));}
+ if(action==='stop-status'){if(!intent){show('No original stop request is recorded.');return;}intent={request_id:intent.request_id,operation_id:'web-'+newId(),action};sessionStorage.setItem(key,JSON.stringify(intent));}
+ await sendStopIntent(target,key,intent);
+}
+async function sendStopIntent(target,key,intent,reconcile=false){
+ setBusy(true);show(reconcile?'Checking the original stop operation…':'Requesting normal Session stop…');
+ try{
+  let result;
+  if(reconcile){result=await call('/session-command',{action:'operation-status',operation_id:intent.operation_id,...target});}
+  else result=await call('/session-command',{action:intent.action,request_id:intent.request_id,operation_id:intent.operation_id,...target});
+  if(result.status==='running'||result.status==='admitted'){show('Stop command is still running. Check its result later.');return;}
+  if(!['completed','failed'].includes(result.status)){show('Stop outcome is unknown. Keep the original request and check again.');return;}
+  const sessionId=result.session_id||result.receipt?.session_id;if(!sessionId){show('Stop command finished without a readable receipt.');return;}
+  const output=await call('/session-command',{action:'read-output',operation_id:intent.operation_id,session_id,...target});
+  if(!['completed','failed'].includes(output.status)||output.eof!==true)throw new Error('stop_output_unavailable');
+  const receipt=JSON.parse(String(output.text||''));
+  if(receipt.request_id!==intent.request_id||!['pending','checking','blocked','stopping','stopped','unknown'].includes(receipt.state))throw new Error('stop_receipt_unverified');
+  if(receipt.state==='stopped')sessionStorage.removeItem(key);else sessionStorage.setItem(key,JSON.stringify({...intent,state:receipt.state}));
+  show('Normal stop: '+receipt.state+(receipt.reason?' · '+receipt.reason:'')+'. Physical termination is shown only after verified status.');
+ }catch(e){show('Stop result is unknown. The same operation ID is retained for reconciliation. '+String(e.message||''));}
+ finally{setBusy(false);await refreshSelected();}
+}
+async function reconcileStop(){
+ const session=selected?.ubuntu_state?.session;if(!session)return;const key=stopKey(session),intent=JSON.parse(sessionStorage.getItem(key)||'null'),target=stopTarget();
+ if(!intent||!target){show('Refresh to restore the exact Session target and original stop request.');return;}
+ await sendStopIntent(target,key,intent,true);
+}
+function handleClick(event){
+ const b=event.target.closest('button');if(!b)return;
+ if(b.dataset.workflowId)return selectWorkflow(b.dataset.workflowId);
+ if(b.dataset.runId)return loadRun(b.dataset.runId);
+ const action=b.dataset.action||'';
+ if(action==='refresh')return loadInventory($('search').value.trim());
+ if(action==='search')return loadInventory($('search').value.trim());
+ if(action==='pause'||action==='resume')return workflowAction(action);
+ if(action==='run-result')return loadRun(selectedRunId,'result');
+ if(action.startsWith('cancel:')){const [,runId,stepId]=action.split(':');return cancelStep(runId,stepId);}
+ if(action==='stop-session')return stopSession('request-stop');
+ if(action==='check-stop'){const intent=JSON.parse(sessionStorage.getItem(stopKey(selected?.ubuntu_state?.session||{}))||'null');return intent?.state==='unknown'?reconcileStop():stopSession('stop-status');}
+}
+document.addEventListener('click',handleClick);
+$('search-form').addEventListener('submit',event=>{event.preventDefault();loadInventory($('search').value.trim());});
+$('run-form').addEventListener('submit',submitRun);
 document.getElementById('signin').href=config.signIn;
-for(const button of document.querySelectorAll('button[data-action]'))button.addEventListener('click',()=>{
- const action=button.dataset.action;if(action==='refresh')return refresh();else if(action==='normal-stop')return stop();else if(action==='stop-status')return checkStop();if(action.startsWith('browser-'))chromeChecks=0;return operation(action);
-});
-document.getElementById('operation-reconcile').addEventListener('click',async()=>{const ops=current().session_ops||{},entry=Object.entries(ops)[0];const t=target();if(!entry||!t){show('Refresh to restore the original Session target before reconciliation.');return;}await recover(entry[0],entry[1],t);});
-document.getElementById('duration-form').addEventListener('submit',async event=>{event.preventDefault();if(busy||!canStart)return;const durationInput=document.getElementById('duration');const duration=document.getElementById('duration-wrap').open?Number(durationInput.value):undefined;const data=current();let intent=data.run_intent;let notice;
- if(intent&&['unknown','accepted'].includes(intent.state)&&intent.duration!==duration){show('The original start is unresolved or active. Wait for that Run to finish before changing duration.');return;}
- const retryingExistingIntent=Boolean(intent&&['unknown','accepted'].includes(intent.state));
- if(!intent||!['unknown','accepted'].includes(intent.state)){intent={key:newId(),duration,state:'unknown'};data.run_intent=intent;sessionStorage.setItem('workflow-owner-session',JSON.stringify(data));}
- setBusy(true);show('Starting or reusing the published Ubuntu plan…');try{const body={idempotency_key:intent.key};if(duration!==undefined)body.duration_minutes=duration;const response=await api('/start',body);const result=await response.json();if(!response.ok){if(response.status<500&&!retryingExistingIntent){const fresh=current();delete fresh.run_intent;sessionStorage.setItem('workflow-owner-session',JSON.stringify(fresh));notice='Start request was rejected ('+(result.error||response.status)+'). You can change the inputs and start a new intent.';}else{const fresh=current();fresh.run_intent={...intent,state:'unknown'};sessionStorage.setItem('workflow-owner-session',JSON.stringify(fresh));notice='Retry was rejected ('+(result.error||response.status)+'), but the original start outcome is still unknown. Its key is retained for reconciliation.';}}else{
- if(result.run_id){const fresh=current();fresh.run_intent={...intent,run_id:result.run_id,state:result.status==='start_unknown'?'unknown':'accepted'};sessionStorage.setItem('workflow-owner-session',JSON.stringify(fresh));}
- if(result.status==='existing_session'){const fresh=current();delete fresh.run_intent;sessionStorage.setItem('workflow-owner-session',JSON.stringify(fresh));}
- show(result.status==='start_unknown'?'Start result unknown. The original request is retained.':'Start submitted.');
- }}catch{const fresh=current();fresh.run_intent={...intent,state:'unknown'};sessionStorage.setItem('workflow-owner-session',JSON.stringify(fresh));notice='Run outcome is unknown. Reconcile the same start intent before changing duration or retrying.';}finally{setBusy(false);await refresh();if(notice&&!current().run_intent?.recorded_outcome)show(notice);}});
-function schedule(){clearTimeout(timer);if(!document.hidden)timer=setTimeout(()=>{refresh();schedule()},30000);}
-document.addEventListener('visibilitychange',()=>{clearTimeout(timer);clearTimeout(chromeTimer);if(!document.hidden){refresh().then(followChrome);schedule();}});
 const clerk=document.createElement('script');clerk.src=config.sdk;clerk.crossOrigin='anonymous';clerk.setAttribute('data-clerk-publishable-key',config.key);
-clerk.onerror=()=>showState('Clerk is unavailable.');clerk.onload=async()=>{try{await Clerk.load();if(Clerk.isSignedIn!==true){document.getElementById('signin-panel').hidden=false;showState('Sign in to manage Ubuntu Session.');return;}await refresh();followChrome();schedule();}catch{showState('Owner session could not be verified.');}};document.head.appendChild(clerk);
+clerk.onerror=()=>status.textContent='Clerk is unavailable.';
+clerk.onload=async()=>{try{await Clerk.load();if(Clerk.isSignedIn!==true){$('signin-panel').hidden=false;status.textContent='Sign in to manage workflows.';return;}await loadInventory();}catch{status.textContent='Owner session could not be verified.';}};
+document.head.appendChild(clerk);
 `;
-  const html = renderPage({ title: 'Ubuntu Workspace', label: 'Workspace', heading: 'Ubuntu Session', width: 'wide',
+  const html = renderPage({ title: 'Workflow Portal', label: 'Workflows', heading: 'Workflow runs', width: 'wide',
     nonce, noReferrer: true,
-    styles: `#signin-panel{margin:20px 0}#details{max-width:640px}#details .panel{margin:12px 0}#duration-wrap summary{cursor:pointer;color:var(--muted)}#duration{min-height:44px;width:100%;margin:8px 0;padding:8px;border:1px solid var(--control-border);border-radius:var(--radius);background:var(--bg);color:var(--fg)}#feedback{margin:12px 0;white-space:pre-wrap;overflow-wrap:anywhere}#browser-link{display:inline-block;margin:10px 0}#ssh{overflow-wrap:anywhere}`,
+    styles: `#signin-panel{margin:20px 0}#layout{display:grid;grid-template-columns:minmax(220px,1fr) minmax(0,2fr);gap:20px}#workflow-list,#run-history{display:grid;gap:8px}.workflow-choice{text-align:left}#workflow-detail .panel{margin:12px 0}#feedback{margin:12px 0;white-space:pre-wrap;overflow-wrap:anywhere}#run-inputs{display:grid;gap:10px;margin:12px 0}#run-inputs input,#run-inputs textarea,#run-inputs select{display:block;max-width:100%;width:100%;margin-top:5px;padding:8px;border:1px solid var(--control-border);border-radius:var(--radius);background:var(--bg);color:var(--fg)}#run-detail pre{white-space:pre-wrap;overflow-wrap:anywhere}#active-inventory p{margin:6px 0}.session-card code{display:block;overflow-wrap:anywhere}@media(max-width:760px){#layout{grid-template-columns:1fr}}`,
     content: `<section id="signin-panel" hidden><a class="button primary" id="signin">Sign in with Clerk</a></section>
-<p id="status" class="status" role="status" aria-live="polite">Checking Session…</p>
-<section id="details" hidden>
-<section id="ssh" class="panel" hidden><code id="ssh-command"></code></section>
-<section id="start-wrap" class="panel" hidden><form id="duration-form"><button id="start-button" class="button primary" type="submit">Start Ubuntu</button><details id="duration-wrap" hidden><summary>Options</summary><label for="duration">Duration (minutes)</label><input id="duration" type="number" min="1" max="300" value="300"></details></form></section>
-<section id="chrome" class="panel" hidden><h2>Chrome</h2><div class="actions"><button class="button primary" data-action="browser-open" id="browser-open" hidden>Open Chrome</button><button class="button" data-action="browser-status" id="browser-status">Check</button><button class="button" data-action="browser-close" id="browser-close" hidden>Close Chrome</button></div><a class="button primary" id="browser-link" hidden target="_blank" rel="noopener noreferrer">Open Chrome</a></section>
-<section id="stop" class="panel" hidden><div class="actions"><button class="button" data-action="normal-stop" id="normal-stop">Stop Session</button><button class="button" data-action="stop-status" id="stop-status" hidden>Check stop</button></div></section>
+<p id="status" class="status" role="status" aria-live="polite">Loading workflows…</p>
 <p id="feedback" role="status" aria-live="polite" hidden></p>
-<button class="button" id="operation-reconcile" hidden>Check result</button>
-<div class="actions"><button class="button" data-action="refresh" id="refresh">Refresh</button></div>
-</section>`, script });
+<main id="layout">
+<section class="panel"><h2>Workflows</h2><form id="search-form" class="actions"><label for="search">Search name or ID</label><input id="search" type="search"><button class="button" type="submit">Search</button></form><p id="inventory-meta"></p><div id="workflow-list"></div><p id="inventory-empty" hidden>No matching workflows.</p><div id="active-panel" hidden><h3>Active work</h3><div id="active-inventory"></div></div><button class="button" data-action="refresh">Refresh</button></section>
+ <section id="workflow-detail" hidden><section class="panel"><h2 id="workflow-title"></h2><p id="workflow-state"></p><code id="workflow-id"></code><div id="workflow-actions" class="actions"></div></section>
+  <section id="run-not-published" class="panel" hidden>This workflow has no Published Version and cannot be run here.</section>
+  <section id="run-unavailable" class="panel" hidden></section>
+  <form id="run-form" class="panel" hidden><h3>Run published workflow</h3><div id="run-inputs"></div><button id="run-submit" type="submit" class="button primary">Run</button></form>
+  <section class="panel"><h3>Recent and active Runs</h3><div id="run-history"></div><p id="run-empty" hidden>No recorded Runs.</p></section>
+  <section class="panel"><h3>Sessions</h3><div id="session-list"></div><p id="session-empty" hidden>No active Sessions.</p></section>
+  <section id="run-detail" class="panel" hidden><h3 id="run-detail-title"></h3><div id="run-detail-actions" class="actions"></div><div id="run-detail-content"></div></section>
+ </section>
+</main>`, script });
   const csp = ["default-src 'none'", "base-uri 'none'", "object-src 'none'", "frame-ancestors 'none'", "form-action 'self'",
     "script-src 'self' 'nonce-" + nonce + "' " + CLERK_SCRIPT_SOURCES,
     "connect-src 'self' " + CLERK_CONNECT_SOURCES, "style-src 'self' 'nonce-" + nonce + "'",
@@ -235,10 +322,13 @@ clerk.onerror=()=>showState('Clerk is unavailable.');clerk.onload=async()=>{try{
 function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
-
-export function isOwnerUiPath(path: string): boolean {
+function exactKeys(input:Record<string,unknown>,allowed:string[]):boolean {
+  return Object.keys(input).every(key=>allowed.includes(key));
+}
+function isOwnerUiPath(path: string): boolean {
   return path === '/' || path.startsWith(base + '/');
 }
+export { isOwnerUiPath };
 
 export async function handleOwnerUi(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
@@ -251,86 +341,106 @@ export async function handleOwnerUi(request: Request, env: Env): Promise<Respons
   if (!isObject(input)) return json(400, 'bad_request');
   const service = new WorkflowService(env);
   try {
-    if (url.pathname === base + '/state') {
-      if (Object.keys(input).some(key=>key!=='idempotency_key') ||
-          (Object.hasOwn(input,'idempotency_key')&&!isOwnerUiId(input.idempotency_key))) return json(400, 'bad_request');
-      const snapshot = await service.ownerUbuntuSnapshot();
+    if(url.pathname===base+'/inventory'){
+      if(!exactKeys(input,['query'])||(input.query!==undefined&&
+        (typeof input.query!=='string'||!input.query.trim()||input.query.length>128)))return json(400,'bad_request');
+      return Response.json(await service.ownerUiInventory(input.query as string|undefined),{headers});
+    }
+    if(url.pathname===base+'/workflow'){
+      if(!exactKeys(input,['workflow_id','idempotency_key'])||!isOwnerUiId(input.workflow_id)||
+        (input.idempotency_key!==undefined&&!isOwnerUiId(input.idempotency_key)))return json(400,'bad_request');
+      const snapshot=await service.ownerUiWorkflow(input.workflow_id);
+      const devices= snapshot.session_runs.length ? await env.REMOTE_CONTROL_OWNER?.listDevices().catch(()=>null)??null : null;
+      const session_runs=snapshot.session_runs.map((run:any)=>({...run,sessions:run.sessions.map((session:any)=>{
+        const matches=Array.isArray(devices)?devices.filter((device:any)=>device?.grant_type==='session'&&
+          device.session_attempt_id===session.attempt_id&&device.session_run_id===session.github_run_id&&
+          device.session_run_attempt===session.github_run_attempt):[];
+        const device=matches.length===1?matches[0]:null;
+        return {...session,device:device?{device_id:device.device_id,status:device.status,
+          capability_hints:device.capability_hints,match_count:matches.length}:{status:devices===null?'unavailable':'unmatched',match_count:matches.length}};
+      })}));
       const runRecovery=typeof input.idempotency_key==='string'
-        ?await service.ownerRunByAdmissionKey(snapshot.workflow.workflow_id,input.idempotency_key):null;
-      let devices: unknown = null;
-      try { devices = await env.REMOTE_CONTROL_OWNER?.listDevices() ?? null; } catch { /* Keep Workflow state and report RCA unknown. */ }
-      const candidates = Array.isArray(devices) ? devices.filter((device: any) => device?.grant_type === 'session' &&
-        device.session_attempt_id === snapshot.session?.attempt_id && device.session_run_id === snapshot.session?.github_run_id &&
-        device.session_run_attempt === snapshot.session?.github_run_attempt) : [];
-      const device = candidates.length === 1 ? candidates[0] : null;
-      return Response.json({ ...snapshot, ...(typeof input.idempotency_key==='string'?{run_recovery:runRecovery}:{}), device: device ? {
-        device_id: device.device_id, status: device.status, capability_hints: device.capability_hints,
-        session_attempt_id: device.session_attempt_id,
-      } : null,
-      message: devices === null ? 'RCA status unavailable; physical device state is unknown.' :
-        candidates.length > 1 ? 'More than one matching device; action is disabled.' : undefined }, { headers });
+        ?await service.ownerRunStartByAdmissionKey(input.workflow_id,input.idempotency_key):null;
+      const response:Record<string,unknown>={...snapshot,session_runs,
+        ...(typeof input.idempotency_key==='string'?{run_recovery:runRecovery}: {})};
+      if(snapshot.is_fixed_ubuntu){
+        const ubuntu=await service.ownerUbuntuSnapshot();
+        let device:null|Record<string,unknown>=null;
+        if(ubuntu.session){
+          const candidates=Array.isArray(devices)?devices.filter((x:any)=>x?.grant_type==='session'&&
+            x.session_attempt_id===ubuntu.session?.attempt_id&&x.session_run_id===ubuntu.session?.github_run_id&&
+            x.session_run_attempt===ubuntu.session?.github_run_attempt):[];
+          if(candidates.length===1){const x=candidates[0] as Record<string,unknown>;device={device_id:x.device_id,
+            status:x.status,capability_hints:x.capability_hints,match_count:1};}
+          else device={status:devices===null?'unavailable':'unmatched',match_count:candidates.length};
+        }
+        response.ubuntu_state={...ubuntu,device};
+      }
+      return Response.json(response,{headers});
     }
-    if (url.pathname === base + '/start') {
-      if (Object.keys(input).some(key => !['duration_minutes', 'idempotency_key'].includes(key)) ||
-          !isOwnerUiId(input.idempotency_key)) return json(400, 'bad_request');
- const duration = ownerUiDuration(input.duration_minutes);
- if (Object.hasOwn(input,'duration_minutes') && duration === undefined) return json(400, 'invalid_duration');
-      const snapshot = await service.ownerUbuntuSnapshot();
-      if (snapshot.session)
-        return Response.json({ status: 'existing_session', run_id: snapshot.session.run_id }, { headers });
-      if (Object.hasOwn(input,'duration_minutes') && !snapshot.duration.available) return json(409, 'duration_not_supported_by_published_plan');
-      const result = await service.start(snapshot.workflow.workflow_id,
-        duration === undefined ? {} : { duration_minutes: duration }, input.idempotency_key, undefined, false,
-        snapshot.workflow.published_version_id);
-      return Response.json(result, { headers });
+    if(url.pathname===base+'/run'){
+      if(!exactKeys(input,['workflow_id','inputs','idempotency_key','expected_published_version_id'])||
+        !isOwnerUiId(input.workflow_id)||!isOwnerUiId(input.idempotency_key)||
+        !isOwnerUiId(input.expected_published_version_id)||(input.inputs!==undefined&&!isObject(input.inputs)))return json(400,'bad_request');
+      const result=await service.start(input.workflow_id,input.inputs as Record<string,unknown>|undefined,
+        input.idempotency_key,undefined,false,input.expected_published_version_id);
+      return Response.json(result,{headers});
     }
-    if (url.pathname === base + '/session-command') {
+    if(url.pathname===base+'/workflow-control'){
+      if(!exactKeys(input,['workflow_id','action'])||!isOwnerUiId(input.workflow_id)||
+        !['pause','resume'].includes(String(input.action)))return json(400,'bad_request');
+      const result=input.action==='pause'?await service.pause(input.workflow_id):await service.resume(input.workflow_id);
+      return Response.json(result,{headers});
+    }
+    if(url.pathname===base+'/status'||url.pathname===base+'/result'){
+      if(!exactKeys(input,['run_id'])||!isOwnerUiId(input.run_id))return json(400,'bad_request');
+      const result=url.pathname===base+'/status'?await service.status(input.run_id):await service.result(input.run_id);
+      return Response.json(result,{headers});
+    }
+    if(url.pathname===base+'/cancel'){
+      if(!exactKeys(input,['run_id','step_id'])||!isOwnerUiId(input.run_id)||!isOwnerUiId(input.step_id))return json(400,'bad_request');
+      return Response.json(await service.cancel(input.run_id,input.step_id,false),{headers});
+    }
+    if(url.pathname===base+'/session-command'){
       const targetFields=['attempt_id','github_run_id','github_run_attempt','device_id'];
-      if (Object.keys(input).some(key => !['action', 'operation_id', 'request_id', 'session_id', ...targetFields].includes(key)) ||
-          !isOwnerUiId(input.operation_id)) return json(400, 'bad_request');
-      const actions = new Set(['browser-open', 'browser-status', 'browser-close', 'request-stop', 'stop-status', 'operation-status', 'read-output']);
-      const snapshot = await service.ownerUbuntuSnapshot();
-      const session = snapshot.session;
-      if (!session || session.recorded_state !== 'ready') return json(409, 'ubuntu_session_not_ready');
-      if (typeof session.attempt_id !== 'string' || typeof session.github_run_id !== 'number' ||
-          !Number.isSafeInteger(session.github_run_id) || typeof session.github_run_attempt !== 'number' ||
-          !Number.isSafeInteger(session.github_run_attempt)) return json(409, 'session_identity_unavailable');
-      if (!ownerUiSessionTargetMatches(input, session))
-        return json(409, 'session_target_changed');
-      const devices = await env.REMOTE_CONTROL_OWNER?.listDevices();
-      if (!Array.isArray(devices)) return json(503, 'rca_unavailable');
-      const matches = devices.filter((device: any) => device?.grant_type === 'session' &&
-        device.device_id === input.device_id &&
-        device.session_attempt_id === session.attempt_id && device.session_run_id === session.github_run_id &&
-        device.session_run_attempt === session.github_run_attempt);
-      if (matches.length !== 1) return json(409, 'session_device_not_unique');
-      const device = matches[0];
-      if (device.status !== 'online' || device.capability_hints?.shell !== 'reported_enabled') return json(409, 'session_device_unavailable');
-      if (input.action === 'operation-status') {
-        if (Object.keys(input).length !== 6) return json(400, 'bad_request');
-        const result = await env.REMOTE_CONTROL_OWNER?.sessionOperationStatus({device_id:device.device_id as string,
-          attempt_id:session.attempt_id,run_id:session.github_run_id,run_attempt:session.github_run_attempt,
-          operation_id:input.operation_id});
-        return Response.json(result ?? {status:'unavailable'}, {headers});
+      if(!exactKeys(input,['action','operation_id','request_id','session_id',...targetFields])||
+         !isOwnerUiId(input.operation_id))return json(400,'bad_request');
+      const allowedActions=new Set(['request-stop','stop-status','operation-status','read-output']);
+      if(!allowedActions.has(String(input.action)))return json(400,'bad_request');
+      const snapshot=await service.ownerUbuntuSnapshot();
+      const session=snapshot.session;
+      if(!session||session.recorded_state!=='ready'&&input.action==='request-stop')return json(409,'ubuntu_session_not_ready');
+      if(typeof session.attempt_id!=='string'||typeof session.github_run_id!=='number'||
+        !Number.isSafeInteger(session.github_run_id)||typeof session.github_run_attempt!=='number'||
+        !Number.isSafeInteger(session.github_run_attempt))return json(409,'session_identity_unavailable');
+      if(!ownerUiSessionTargetMatches(input,session))return json(409,'session_target_changed');
+      const devices=await env.REMOTE_CONTROL_OWNER?.listDevices();
+      if(!Array.isArray(devices))return json(503,'rca_unavailable');
+      const matches=devices.filter((device:any)=>device?.grant_type==='session'&&device.device_id===input.device_id&&
+        device.session_attempt_id===session.attempt_id&&device.session_run_id===session.github_run_id&&
+        device.session_run_attempt===session.github_run_attempt);
+      if(matches.length!==1)return json(409,'session_device_not_unique');
+      const device=matches[0];
+      if(device.status!=='online'||device.capability_hints?.shell!=='reported_enabled')return json(409,'session_device_unavailable');
+      const target={device_id:device.device_id as string,attempt_id:session.attempt_id,
+        run_id:session.github_run_id,run_attempt:session.github_run_attempt};
+      if(input.action==='operation-status'){
+        if(Object.keys(input).length!==6)return json(400,'bad_request');
+        return Response.json(await env.REMOTE_CONTROL_OWNER?.sessionOperationStatus({...target,operation_id:input.operation_id})??{status:'unavailable'},{headers});
       }
-      if (input.action === 'read-output') {
-        if (Object.keys(input).length !== 7 || typeof input.session_id !== 'string' ||
-            !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(input.session_id)) return json(400, 'bad_request');
-        const result = await env.REMOTE_CONTROL_OWNER?.readSessionCommand({ device_id: device.device_id as string,
-          attempt_id: session.attempt_id, run_id: session.github_run_id, run_attempt: session.github_run_attempt,
-          session_id: input.session_id });
-        return Response.json(result ?? { status: 'unavailable' }, { headers });
+      if(input.action==='read-output'){
+        if(Object.keys(input).length!==7||typeof input.session_id!=='string'||
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(input.session_id))return json(400,'bad_request');
+        return Response.json(await env.REMOTE_CONTROL_OWNER?.readSessionCommand({...target,session_id:input.session_id})??{status:'unavailable'},{headers});
       }
-      if (!actions.has(String(input.action)) || input.action==='operation-status' || input.action==='read-output' ||
-          !isOwnerUiId(input.request_id) || Object.keys(input).length!==7) return json(400, 'bad_request');
-      const result = await env.REMOTE_CONTROL_OWNER?.startSessionCommand({ device_id: device.device_id as string,
-        attempt_id: session.attempt_id, run_id: session.github_run_id, run_attempt: session.github_run_attempt,
-        action: String(input.action), request_id: input.request_id, operation_id: input.operation_id });
-      return Response.json(result ?? { status: 'unavailable' }, { headers });
+      if(!['request-stop','stop-status'].includes(String(input.action))||!isOwnerUiId(input.request_id)||Object.keys(input).length!==7)return json(400,'bad_request');
+      const result=await env.REMOTE_CONTROL_OWNER?.startSessionCommand({...target,action:String(input.action),
+        request_id:input.request_id,operation_id:input.operation_id});
+      return Response.json(result??{status:'unavailable'},{headers});
     }
-    return json(404, 'not_found');
-  } catch (error) {
-    if (error instanceof StateError) return json(409, error.code);
-    return json(503, 'workflow_state_unavailable');
+    return json(404,'not_found');
+  }catch(error){
+    if(error instanceof StateError)return json(409,error.code);
+    return json(503,'workflow_state_unavailable');
   }
 }

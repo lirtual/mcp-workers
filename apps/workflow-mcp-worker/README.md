@@ -32,19 +32,25 @@ Use `recorded_state` for the Session lifecycle (including verified termination);
 Ready is not a live connectivity check. Inspect the authorized device through
 Remote Control when its current connection or capability matters.
 
-### Owner Ubuntu Session page
+### Owner Workflow page
 
-The same-origin Owner page at `https://workflow.lirtual.dpdns.org/` reads the
-currently Published fixed Ubuntu Plan and existing Workflow/Session records.
-It can start or reuse that exact Published Version, show held slots and signed
-Ready Tailnet SSH details, and match the physical RCA device by its exact
-Session attempt and GitHub Run identity. It does not create Session state or
-grant general Shell/MCP access. Chrome open/status/close use the fixed Runner
-helper through a private RCA service binding. Stop requests use the existing
-normal activity-check, freeze, drain and Profile-save path; the page never
-force-cancels a Runner. Workflow Run admission, recorded Session state and
-RCA device connectivity remain distinct, with refresh required after an
-unknown result.
+The same-origin Owner page at `https://workflow.lirtual.dpdns.org/` discovers
+the current Workflow inventory, searches by name or ID, and shows a selected
+workflow's Published Run interface, recent and unsettled Runs, results and
+active Sessions. Run inputs come only from the immutable Published interface:
+declared simple types use native controls and undeclared types require explicit
+JSON; file inputs unsupported by the page remain available through the
+existing Workflow MCP interface. Pause/resume, status/result and cancellation
+use the existing Workflow service and its validation.
+
+Session details are joined by the exact Run, Step and signed Attempt evidence.
+The page displays only recorded or verified connection information. Fixed
+Ubuntu retains its existing Session start, SSH and normal Stop path, including
+activity checks, drain and Profile save. Chrome open/status/close controls are
+not part of the page; the independent Chrome workflow is discovered and
+managed through the same Run and Session views as other workflows. The page
+does not create Session state, grant general Shell/MCP access, force-cancel a
+Runner, or infer physical termination from a successful Run.
 
 ### Retired Litterbox Action
 
