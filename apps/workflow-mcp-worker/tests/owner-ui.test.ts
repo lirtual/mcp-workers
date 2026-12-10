@@ -923,3 +923,34 @@ test('leaving during the Ready device lookup cannot commit the obsolete Workflow
   assert.equal(page.elements.get('workflow-detail')?.hidden,true);
   assert.equal(page.timers.size,0);
 });
+
+test('a newer exact physical termination during Ready device lookup cannot be overwritten by Ready',async()=>{
+  for(const observedIn of ['session_runs','ubuntu_state']){
+    let reads=0,workflowReads=0,commands=0;
+    const starting={...fixedSession,recorded_state:'starting'};
+    const ended={...fixedSession,recorded_state:'terminated'};
+    const initial={...fixedWorkflow,session_runs:[{run_id:starting.run_id,sessions:[starting]}],
+      ubuntu_state:{session:starting,device:{status:'unmatched',match_count:0},slots:[]}};
+    const latest={...fixedWorkflow,session_runs:[{run_id:ended.run_id,sessions:[observedIn==='session_runs'?ended:fixedSession]}],
+      ubuntu_state:observedIn==='session_runs'?{session:null,device:null,slots:[]}:{session:ended,device:fixedWorkflow.ubuntu_state.device,slots:[]}};
+    const page=await runPage(async(url,init)=>{
+      const body=JSON.parse(String(init.body||'{}'));
+      if(url.endsWith('/inventory'))return Response.json({workflows:[fixedWorkflow],active_runs:[],active_sessions:[],truncated:false});
+      if(url.endsWith('/workflow'))return Response.json(++workflowReads===1?initial:latest);
+      if(url.endsWith('/status')){reads++;return Response.json({run_id:body.run_id,status:reads===1?'running':'succeeded',sessions:[reads===1?starting:fixedSession],steps:[]});}
+      if(url.endsWith('/session-command')){commands++;throw Error('unexpected command');}
+      throw Error(url);
+    });
+    await page.click(page.elements.get('workflow-list')!.children[0]!);
+    const [id,cb]=[...page.timers][0]!;page.timers.delete(id);await cb();
+    const card=page.elements.get('run-detail-content')!.children[0]!;
+    assert.equal(card.children[0]!.textContent,'Terminated',observedIn);
+    assert.equal(card.children.some(x=>x.dataset.action==='stop-session'),false);
+    assert.equal(page.elements.get('run-admission')?.hidden,false);
+    assert.equal(page.elements.get('run-submit')?.disabled,false);
+    assert.equal(page.timers.size,0);
+    assert.equal(workflowReads,2);
+    assert.equal(reads,2);
+    assert.equal(commands,0);
+  }
+});

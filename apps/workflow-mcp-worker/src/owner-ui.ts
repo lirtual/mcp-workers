@@ -130,7 +130,7 @@ function armLiveRefresh(){
    const result=await call('/status',{run_id:runId});
    if(!current())return;
    if(result.run_id!==runId)throw Error('run_status_mismatch');
-   if(await observeRun(result,'status',current)){status.textContent='';scheduleLiveRefresh(result);}
+   if(await observeRun(result,'status',current)){status.textContent='';scheduleLiveRefresh(visibleRun);}
   }catch(e){if(current()){status.textContent='Run details unavailable: '+String(e.message||e);stopLiveRefresh();}}
   finally{if(liveRead===read)liveRead=null;armLiveRefresh();}
  },12000);
@@ -390,7 +390,7 @@ async function loadRun(runId,mode='status',keepFeedback=false){
  if(busy)return;const changing=runId!==selectedRunId||visibleRun?.run_id!==runId;
  if(changing)selectRun(runId,mode,keepFeedback);
  setBusy(true);status.textContent='Loading run…';
- try{const result=await call(mode==='result'?'/result':'/status',{run_id:runId});if(result.run_id!==runId)throw Error('run_status_mismatch');selectedRunId=runId;runMode=mode;if(await observeRun(result,mode))scheduleLiveRefresh(result);}
+ try{const result=await call(mode==='result'?'/result':'/status',{run_id:runId});if(result.run_id!==runId)throw Error('run_status_mismatch');selectedRunId=runId;runMode=mode;if(await observeRun(result,mode))scheduleLiveRefresh(visibleRun);}
  catch(e){const snapshot=selected?.session_runs?.find(r=>r.run_id===runId);if(snapshot&&mode==='status'){selectedRunId=runId;runMode=mode;applyRunObservation({run_id:runId,status:'unknown',sessions:snapshot.sessions,steps:[]});renderRun(visibleRun,mode);}status.textContent='Run details unavailable: '+String(e.message||e);stopLiveRefresh();return;}finally{setBusy(false);}
  status.textContent='';
 }
@@ -402,19 +402,29 @@ async function observeRun(result,mode,current=()=>true){
   try{if(!await readSelected(current))return false;}catch{/* Ready remains known; normal Stop is unavailable until its exact device is known. */}
  }
  if(!current())return false;
- applyRunObservation(result);renderRun(result,mode);
+ applyRunObservation(result);renderRun(visibleRun,mode);
  return true;
 }
 function applyRunObservation(result){
+ // The device lookup also reconciles Session state. Exact termination is
+ // final for a physical Attempt, even when the earlier status read was Ready.
+ const prior=selected?.session_runs?.find(r=>r.run_id===result.run_id);
+ const held=selected?.ubuntu_state?.session;
+ const terminated=[...(prior?.sessions||[]),...(held?.run_id===result.run_id?[held]:[])]
+  .filter(s=>s.recorded_state==='terminated'&&s.attempt_id&&s.github_run_id&&s.github_run_attempt);
+ if(Array.isArray(result.sessions)&&terminated.length){
+  result={...result,sessions:result.sessions.map(s=>{
+   const ended=terminated.find(t=>sessionIdentity(result.run_id,t)===sessionIdentity(result.run_id,s));
+   return ended?{...s,...ended}:s;
+  })};
+ }
  visibleRun=result;confirmSessionTermination(result);
  const state=result.status||result.recorded_outcome||'unknown';
  const hasSessions=Array.isArray(result.sessions);
  // Update only the exact held physical Session; never substitute another attempt.
- const held=selected?.ubuntu_state?.session;
  const observedSession=held&&result.run_id===held.run_id&&(result.sessions||[]).find(s=>sessionIdentity(result.run_id,s)===sessionIdentity(held.run_id,held));
  if(observedSession)selected.ubuntu_state.session={...held,...observedSession};
  if(selected&&hasSessions){
-  const prior=(selected.session_runs||[]).find(r=>r.run_id===result.run_id);
   const sessions=result.sessions.map(s=>{
    const previous=prior?.sessions?.find(p=>sessionIdentity(result.run_id,p)===sessionIdentity(result.run_id,s));
    return {...(previous?{slot:previous.slot,device:previous.device}:{}),...s};
