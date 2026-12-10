@@ -60,6 +60,7 @@ class Element {
 async function runPage(
   fetchImpl:(url:string,init:RequestInit)=>Promise<Response>,
   signedIn=true,
+  initialStorage:Record<string,string>={},
 ){
   const response=await handleOwnerUi(new Request('https://workflow.lirtual.dpdns.org/'),emptyEnv);
   const html=await response.text();
@@ -81,7 +82,7 @@ async function runPage(
     querySelectorAll:(selector:string)=>selector==='button[data-action],button[type=submit]'?all.filter(x=>x.type==='button'||x.type==='submit'):[],
     addEventListener:(name:string,handler:(event:any)=>unknown)=>listeners.set(name,handler),
     head:{appendChild(node:Element){doc.clerkScript=node;}}};
-  const storage=new Map<string,string>();
+  const storage=new Map<string,string>(Object.entries(initialStorage));
   const context={document:doc,sessionStorage:{getItem:(key:string)=>storage.get(key)??null,setItem:(key:string,value:string)=>storage.set(key,value),removeItem:(key:string)=>storage.delete(key)},
     crypto,URL,AbortSignal,fetch:fetchImpl,Clerk:{session:{getToken:async()=> 'fixture-token'},load:async()=>{},isSignedIn:signedIn},console};
   vm.runInNewContext(script,context);
@@ -268,6 +269,68 @@ test('lost normal Stop response reconciles the original operation ID',async()=>{
   await page.click(page.all.find(x=>x.dataset.action==='check-stop')!);
   assert.deepEqual(requests.map(x=>x.action),['request-stop','operation-status','read-output']);
   assert.ok(requests.slice(1).every(x=>x.operation_id===original));
+});
+
+test('refresh before the Stop response returns restores Unknown and checks the original operation',async()=>{
+  const key='workflow-owner-stop:attempt-fixed:42:3',firstRequests:Array<Record<string,unknown>>=[],refreshRequests:Array<Record<string,unknown>>=[];
+  let releaseFirst:((response:Response)=>void)|undefined;
+  const first=await runPage(async(url,init)=>{
+    const path=new URL(url,'https://workflow.lirtual.dpdns.org').pathname,body=JSON.parse(String(init.body||'{}'));
+    if(path.endsWith('/inventory'))return Response.json({workflows:[fixedWorkflow],active_runs:[],active_sessions:[],truncated:false});
+    if(path.endsWith('/workflow'))return Response.json(fixedWorkflow);
+    if(path.endsWith('/session-command')){
+      firstRequests.push(body);
+      if(body.action==='request-stop')return new Promise<Response>(resolve=>{releaseFirst=resolve;});
+      if(body.action==='read-output')return Response.json({status:'completed',eof:true,
+        text:JSON.stringify({request_id:firstRequests[0]?.request_id,state:'pending'})});
+    }
+    throw Error(path);
+  });
+  await first.click(first.all.find(x=>x.dataset.workflowId==='wf-example')!);
+  const pendingClick=first.click(first.all.find(x=>x.dataset.action==='stop-session')!);
+  await new Promise(resolve=>setImmediate(resolve));
+  const original=firstRequests[0];assert.ok(original);
+  const saved=first.storage.get(key);assert.ok(saved);
+  assert.equal(JSON.parse(saved).state,'unknown');
+
+  const refreshed=await runPage(async(url,init)=>{
+    const path=new URL(url,'https://workflow.lirtual.dpdns.org').pathname,body=JSON.parse(String(init.body||'{}'));
+    if(path.endsWith('/inventory'))return Response.json({workflows:[fixedWorkflow],active_runs:[],active_sessions:[],truncated:false});
+    if(path.endsWith('/workflow'))return Response.json(fixedWorkflow);
+    if(path.endsWith('/session-command')){
+      refreshRequests.push(body);
+      if(body.action==='operation-status')return Response.json({operation_id:body.operation_id,status:'running'});
+    }
+    throw Error(path);
+  },true,{[key]:saved});
+  await refreshed.click(refreshed.all.find(x=>x.dataset.workflowId==='wf-example')!);
+  await refreshed.click(refreshed.all.find(x=>x.dataset.action==='check-stop')!);
+  assert.deepEqual(refreshRequests.map(x=>x.action),['operation-status']);
+  assert.equal(refreshRequests[0]?.operation_id,original.operation_id);
+
+  releaseFirst?.(Response.json({operation_id:original.operation_id,status:'completed',
+    session_id:'123e4567-e89b-42d3-a456-426614174003'}));
+  await pendingClick;
+});
+
+test('legacy Stop intent without a state is restored as Unknown',async()=>{
+  const key='workflow-owner-stop:attempt-fixed:42:3',original={request_id:'original-request',operation_id:'original-operation',action:'request-stop'};
+  const requests:Array<Record<string,unknown>>=[];
+  const page=await runPage(async(url,init)=>{
+    const path=new URL(url,'https://workflow.lirtual.dpdns.org').pathname,body=JSON.parse(String(init.body||'{}'));
+    if(path.endsWith('/inventory'))return Response.json({workflows:[fixedWorkflow],active_runs:[],active_sessions:[],truncated:false});
+    if(path.endsWith('/workflow'))return Response.json(fixedWorkflow);
+    if(path.endsWith('/session-command')){
+      requests.push(body);
+      if(body.action==='operation-status')return Response.json({operation_id:body.operation_id,status:'running'});
+    }
+    throw Error(path);
+  },true,{[key]:JSON.stringify(original)});
+  await page.click(page.all.find(x=>x.dataset.workflowId==='wf-example')!);
+  await page.click(page.all.find(x=>x.dataset.action==='check-stop')!);
+  assert.deepEqual(requests.map(x=>x.action),['operation-status']);
+  assert.equal(requests[0]?.operation_id,original.operation_id);
+  assert.equal(JSON.parse(page.storage.get(key)!).state,'unknown');
 });
 
 test('blocked normal Stop can be retried with a fresh request after the blocker is cleared',async()=>{
