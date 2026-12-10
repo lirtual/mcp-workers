@@ -41,22 +41,21 @@ active Sessions. Run inputs come only from the immutable Published interface:
 declared simple types use native controls and undeclared types require explicit
 JSON; file inputs unsupported by the page remain available through the
 existing Workflow MCP interface. Pause/resume, status/result and cancellation
-use the existing Workflow service and its validation. The mobile view opens
-the selected Workflow or Run separately, with explicit return controls; desktop
-keeps the inventory beside the selected detail. Active work is discoverable
-before the inventory, Session connections precede Run admission, and recent
-Runs use recorded times and outcomes. Workflow IDs and the complete Run JSON
-remain available in options and technical details. Failed inventory reads offer
-Retry without replaying mutations. A Run result and its physical Session state
-are shown separately; an exact verified physical termination takes precedence
-over an unavailable Stop receipt, which remains available in technical details.
-The selected Run foregrounds its workflow name, physical Session state and
-applicable connection/stop action; history and internal steps are disclosed on
-demand. A visible transitional Session Run refreshes its exact status at most every
-12 seconds for six minutes, stopping when it leaves the transition or view.
-This uses existing status reconciliation, not a new scheduler or repeated
-admission, cancellation or Stop request. Background reads do not block navigation
-or overwrite a newer selection.
+use the existing Workflow service and its validation. The inventory shows each Workflow once, ordering active resources first and
+including active work outside the search window. On mobile the selected
+Workflow has one operation view; on desktop the inventory remains beside it.
+A single active Run opens directly in that view; multiple active Runs remain
+individually selectable. Current state, connection, admission and Stop share
+the view with on-demand history, results and diagnostics. Optional declared
+defaults are collapsed; required and undeclared inputs remain explicit.
+An exact verified physical termination takes precedence over an unavailable
+Stop receipt, which remains available in technical details. Failed inventory
+reads offer Retry without replaying mutations. A visible transitional Session
+Run refreshes its exact status at most every 12 seconds for six minutes,
+stopping when it leaves the transition or view. This uses existing status
+reconciliation, not a new scheduler or repeated admission, cancellation or
+Stop request. Background reads do not block navigation or overwrite a newer
+selection.
 
 Session details are joined by the exact Run, Step and signed Attempt evidence.
 The page displays only recorded or verified connection information. A held
