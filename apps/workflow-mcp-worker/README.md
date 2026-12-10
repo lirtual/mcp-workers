@@ -55,7 +55,10 @@ Run refreshes its exact status at most every 12 seconds for six minutes,
 stopping when it leaves the transition or view. This uses existing status
 reconciliation, not a new scheduler or repeated admission, cancellation or
 Stop request. Background reads do not block navigation or overwrite a newer
-selection.
+selection. A newly Ready fixed Ubuntu Session can read its existing Workflow
+snapshot once to resolve the exact device; normal Stop stays bound to the
+physical identity shown by the selected Run. Run observations update status
+without replacing the authoritative recent history members.
 
 Session details are joined by the exact Run, Step and signed Attempt evidence.
 The page displays only recorded or verified connection information. A held

@@ -153,6 +153,7 @@ test('a lost Run response is reconciled with its original idempotency key',async
     if(path.endsWith('/inventory'))return Response.json({workflows:[workflow],active_runs:[],active_sessions:[],truncated:false});
     if(path.endsWith('/workflow')){workflowReads.push(body);return Response.json({...workflow,...(body.idempotency_key?{run_recovery:recovered}:{})});}
     if(path.endsWith('/run')){keys.push(String(body.idempotency_key));throw new Error('acknowledgment lost');}
+    if(path.endsWith('/status')){assert.equal(body.run_id,'run-recovered');return Response.json({run_id:body.run_id,status:'running',start_state:'started',steps:[]});}
     throw Error(path);
   });
   await page.click(page.all.find(x=>x.dataset.workflowId==='wf-example')!);
@@ -160,7 +161,9 @@ test('a lost Run response is reconciled with its original idempotency key',async
   assert.equal(keys.length,1);
   assert.equal(workflowReads.length,2);
   assert.equal(workflowReads[1]?.idempotency_key,keys[0]);
-  assert.equal(page.elements.get('run-history')?.children.some(x=>x.dataset.runId==='run-recovered'),true);
+  assert.equal(page.elements.get('run-history')?.children.some(x=>x.dataset.runId==='run-recovered'),false);
+  assert.match(page.elements.get('run-technical')?.children[0]?.textContent||'',/run-recovered/);
+  assert.equal(page.elements.get('run-primary-state')?.textContent,'Running');
 });
 
 test('a confirmed Published Version conflict releases the rejected Run intent after checking recovery',async()=>{
@@ -771,4 +774,152 @@ test('an unavailable historical Run cannot leave actions for the previously sele
   assert.equal(page.elements.get('run-detail')?.hidden,true);
   assert.match(page.elements.get('status')?.textContent||'',/temporary_unavailable/);
   assert.equal(page.elements.get('layout')?.dataset.view,'workflow');
+});
+
+test('normal Stop cannot follow a replacement Session while the old Run is selected',async()=>{
+ const newer={...fixedSession,run_id:'run-replacement',attempt_id:'attempt-replacement',github_run_id:99,private_hostname:'session-replacement'};
+ let changed=false;const commands:any[]=[];
+ const page=await runPage(async(url,init)=>{
+  const b=JSON.parse(String(init.body||'{}'));
+  if(url.endsWith('/inventory'))return Response.json({workflows:[fixedWorkflow],active_runs:[],active_sessions:[],truncated:false});
+  if(url.endsWith('/workflow-control')){changed=true;return Response.json({state:'paused'});}
+  if(url.endsWith('/workflow'))return Response.json(changed?{...fixedWorkflow,state:'paused',session_runs:[{run_id:newer.run_id,sessions:[newer]}],ubuntu_state:{session:newer,device:{...fixedWorkflow.ubuntu_state.device,device_id:'replacement-device'}}}:fixedWorkflow);
+  if(url.endsWith('/status'))return Response.json({run_id:b.run_id,status:'succeeded',sessions:[{...(b.run_id===newer.run_id?newer:fixedSession),recorded_state:changed&&b.run_id!==newer.run_id?'terminated':'ready'}],steps:[]});
+  if(url.endsWith('/session-command')){commands.push(b);return Response.json({status:'running',operation_id:b.operation_id});}
+  throw Error(url);
+ });
+ await page.click(page.elements.get('workflow-list')!.children[0]!);
+ const oldStop=page.elements.get('run-detail-content')!.children[0]!.children.find(x=>x.dataset.action==='stop-session')!;
+ await page.click(page.elements.get('workflow-actions')!.children.find(x=>x.dataset.action==='pause')!);
+ // Even a click on the old control must never target the replacement.
+ await page.click(oldStop);
+ assert.equal(commands.length,0);
+ const replacement=page.elements.get('current-runs')!.children.find(x=>x.dataset.runId===newer.run_id)!;
+ assert.ok(replacement);
+ await page.click(replacement);
+ await page.click(oldStop);
+ assert.equal(commands.length,0);
+ const stop=page.elements.get('run-detail-content')!.children[0]!.children.find(x=>x.dataset.action==='stop-session')!;
+ assert.ok(stop);
+ await page.click(stop);
+ assert.equal(commands.length,1);
+ assert.equal(commands[0]?.attempt_id,'attempt-replacement');
+ assert.equal(commands[0]?.github_run_id,99);
+ assert.equal(commands[0]?.device_id,'replacement-device');
+});
+
+test('fixed Ubuntu starts from empty inventory and becomes Ready before workflow metadata is refreshed',async()=>{
+ let started=false,ready=false,reads=0,workflowReads=0;
+ const idle={...workflow,is_fixed_ubuntu:true,ubuntu_state:{session:null,slots:[]},session_runs:[]};
+ const page=await runPage(async(url,init)=>{
+  const b=JSON.parse(String(init.body||'{}'));
+  if(url.endsWith('/inventory'))return Response.json({workflows:[idle],active_runs:[],active_sessions:[],truncated:false});
+  if(url.endsWith('/workflow')){workflowReads++;return Response.json(ready?fixedWorkflow:started?{...idle,active_runs:[activeRun]}:idle);}
+  if(url.endsWith('/run')){started=true;return Response.json({run_id:'run-active',status:'admitted'});}
+  if(url.endsWith('/status')){reads++;ready=reads>1;return Response.json({run_id:b.run_id,status:reads===1?'running':'succeeded',sessions:reads===1?[]:[fixedSession],steps:[]});}
+  throw Error(url);
+ });
+ await page.click(page.elements.get('workflow-list')!.children[0]!);
+ await page.submit(page.elements.get('run-form')!);
+ const [id,cb]=[...page.timers][0]!;page.timers.delete(id);await cb();
+ const card=page.elements.get('run-detail-content')!.children[0]!;
+ assert.equal(card.children.some(x=>x.dataset.action==='stop-session'),true);
+ assert.equal(page.elements.get('new-run')?.hidden,true);
+ assert.equal(page.timers.size,0);
+ assert.equal(workflowReads,3);
+});
+
+test('Unknown new admission never presents the previous Run result',async()=>{
+ let started=false;let runRequests=0;
+ const recovery={...activeRun,run_id:'run-new',start_state:'start_unknown',recorded_outcome:'queued'};
+ const page=await runPage(async(url,init)=>{
+  const b=JSON.parse(String(init.body||'{}'));
+  if(url.endsWith('/inventory'))return Response.json({workflows:[workflow],active_runs:[],active_sessions:[],truncated:false});
+  if(url.endsWith('/workflow'))return Response.json(started?{...workflow,active_runs:[recovery],run_recovery:recovery}:workflow);
+  if(url.endsWith('/status'))return Response.json({run_id:b.run_id,status:b.run_id==='run-new'?'start_unknown':'succeeded',...(b.run_id==='run-new'?{start_state:'start_unknown'}:{}),steps:[]});
+  if(url.endsWith('/result'))return Response.json({run_id:b.run_id,status:'succeeded',result:{value:'OLD_RESULT'},steps:[]});
+  if(url.endsWith('/run')){started=true;runRequests++;return Response.json({run_id:'run-new',status:'start_unknown'});}
+  throw Error(url);
+ });
+ await page.click(page.elements.get('workflow-list')!.children[0]!);
+ await page.click(page.elements.get('run-history')!.children.find(x=>x.dataset.runId==='run-old')!);
+ await page.click(page.elements.get('run-detail-actions')!.children.find(x=>x.dataset.action==='run-result')!);
+ await page.submit(page.elements.get('run-form')!);
+ assert.equal(runRequests,1);
+ assert.equal(page.elements.get('run-detail')?.hidden,false);
+ assert.match(page.elements.get('run-primary-state')?.textContent||'',/unknown/i);
+ assert.match(page.elements.get('run-technical')?.children[0]?.textContent||'',/run-new/);
+ assert.doesNotMatch(page.elements.get('run-technical')?.children[0]?.textContent||'',/OLD_RESULT/);
+ assert.match(page.elements.get('feedback')?.textContent||'',/unknown/i);
+ assert.equal(JSON.parse(page.storage.get('workflow-owner-run:wf-example')!).state,'unknown');
+});
+
+test('observing an older active Run preserves the five authoritative recent history members',async()=>{
+ const recent_runs=Array.from({length:5},(_,i)=>({run_id:'r'+i,recorded_outcome:'succeeded',created_at:100-i,updated_at:100-i}));
+ const page=await runPage(async(url,init)=>{
+  const b=JSON.parse(String(init.body||'{}'));
+  if(url.endsWith('/inventory'))return Response.json({workflows:[workflow],active_runs:[],active_sessions:[],truncated:false});
+  if(url.endsWith('/workflow'))return Response.json({...workflow,recent_runs,active_runs:[{...activeRun,run_id:'active-older',updated_at:1}]});
+  if(url.endsWith('/status'))return Response.json({run_id:b.run_id,status:b.run_id==='active-older'?'running':'succeeded',steps:[]});
+  throw Error(url);
+ });
+ await page.click(page.elements.get('workflow-list')!.children[0]!);
+ assert.deepEqual(page.elements.get('run-history')!.children.map(x=>x.dataset.runId),['r0','r1','r2','r3','r4']);
+ assert.equal(page.elements.get('run-primary-state')?.textContent,'Running');
+});
+
+test('a reserved Ubuntu Session refreshes the initially unmatched device once when Ready',async()=>{
+  for(const deviceAvailable of [true,false]){
+    let reads=0,workflowReads=0;
+    const starting={...fixedSession,recorded_state:'starting'};
+    const pending={...fixedWorkflow,session_runs:[{run_id:starting.run_id,sessions:[starting]}],
+      ubuntu_state:{session:starting,device:{status:'unmatched',match_count:0},slots:[]}};
+    const page=await runPage(async(url,init)=>{
+      const body=JSON.parse(String(init.body||'{}'));
+      if(url.endsWith('/inventory'))return Response.json({workflows:[fixedWorkflow],active_runs:[],active_sessions:[],truncated:false});
+      if(url.endsWith('/workflow')){workflowReads++;if(workflowReads===1)return Response.json(pending);if(!deviceAvailable)throw Error('device snapshot unavailable');return Response.json(fixedWorkflow);}
+      if(url.endsWith('/status')){if(body.run_id==='run-old')return Response.json({run_id:body.run_id,status:'succeeded',steps:[]});reads++;return Response.json({run_id:body.run_id,status:reads===1?'running':'succeeded',sessions:[reads===1?starting:fixedSession],steps:[]});}
+      throw Error(url);
+    });
+    await page.click(page.elements.get('workflow-list')!.children[0]!);
+    assert.equal(page.timers.size,1);
+    const [id,cb]=[...page.timers][0]!;page.timers.delete(id);await cb();
+    const card=page.elements.get('run-detail-content')!.children[0]!;
+    assert.equal(card.children[0]!.textContent,'Ready');
+    assert.equal(card.children.some(x=>x.dataset.action==='stop-session'),deviceAvailable);
+    assert.equal(page.elements.get('new-run')?.hidden,true);
+    assert.equal(workflowReads,2);
+    assert.equal(page.timers.size,0);
+    if(!deviceAvailable){
+      await page.click(page.elements.get('run-history')!.children.find(x=>x.dataset.runId==='run-old')!);
+      assert.equal(page.elements.get('run-admission')?.hidden,true);
+      assert.equal(page.elements.get('new-run')?.hidden,true);
+      assert.equal(page.elements.get('current-runs')?.hidden,false);
+    }
+  }
+});
+
+test('leaving during the Ready device lookup cannot commit the obsolete Workflow snapshot',async()=>{
+  let reads=0,workflowReads=0,entered!:()=>void,release!:()=>void;
+  const started=new Promise<void>(r=>{entered=r;}),blocked=new Promise<void>(r=>{release=r;});
+  const starting={...fixedSession,recorded_state:'starting'};
+  const pending={...fixedWorkflow,session_runs:[{run_id:starting.run_id,sessions:[starting]}],
+    ubuntu_state:{session:starting,device:{status:'unmatched',match_count:0},slots:[]}};
+  const page=await runPage(async(url,init)=>{
+    const body=JSON.parse(String(init.body||'{}'));
+    if(url.endsWith('/inventory'))return Response.json({workflows:[fixedWorkflow],active_runs:[],active_sessions:[],truncated:false});
+    if(url.endsWith('/workflow')){if(++workflowReads===1)return Response.json(pending);entered();await blocked;return Response.json(fixedWorkflow);}
+    if(url.endsWith('/status')){reads++;return Response.json({run_id:body.run_id,status:reads===1?'running':'succeeded',sessions:[reads===1?starting:fixedSession],steps:[]});}
+    throw Error(url);
+  });
+  await page.click(page.elements.get('workflow-list')!.children[0]!);
+  const [id,cb]=[...page.timers][0]!;page.timers.delete(id);const observing=cb();await started;
+  const back=page.all.find(x=>x.dataset.action==='back-inventory')!;
+  assert.equal(back.disabled,false);
+  await page.click(back);
+  assert.equal(page.elements.get('layout')?.dataset.view,'inventory');
+  release();await observing;
+  assert.equal(page.elements.get('layout')?.dataset.view,'inventory');
+  assert.equal(page.elements.get('workflow-detail')?.hidden,true);
+  assert.equal(page.timers.size,0);
 });
