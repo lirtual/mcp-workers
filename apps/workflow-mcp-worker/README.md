@@ -44,13 +44,15 @@ existing Workflow MCP interface. Pause/resume, status/result and cancellation
 use the existing Workflow service and its validation.
 
 Session details are joined by the exact Run, Step and signed Attempt evidence.
-The page displays only recorded or verified connection information. Fixed
-Ubuntu retains its existing Session start, SSH and normal Stop path, including
-activity checks, drain and Profile save. Chrome open/status/close controls are
-not part of the page; the independent Chrome workflow is discovered and
-managed through the same Run and Session views as other workflows. The page
-does not create Session state, grant general Shell/MCP access, force-cancel a
-Runner, or infer physical termination from a successful Run.
+The page displays only recorded or verified connection information. A held
+fixed Ubuntu Session is reused instead of admitting another Run, and its
+Session step cannot be cancelled through the generic Run control. Ubuntu keeps
+its normal Stop path, including activity checks, drain and Profile save. Chrome
+open/status/close controls are not part of the page; the independent Chrome
+workflow is discovered and managed through the same Run and Session views as
+other workflows. The page does not create Session state, grant general
+Shell/MCP access, force-cancel a Runner, or infer physical termination from a
+successful Run.
 
 ### Retired Litterbox Action
 

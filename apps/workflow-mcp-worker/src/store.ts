@@ -22,6 +22,7 @@ import {observeInstance, recordNativeTerminalObservation, type InstanceObservati
 import YAML from 'yaml';
 import {reviewedActionDeployment,cloudflareActionManifest,hasRetiredWeixinAction} from './cloudflare-action-contract.ts';
 import {publishedRunInterface} from './published-run-interface.ts';
+import {isFixedUbuntuPlan} from './owner-ui-contract.ts';
 import {cloudflareSelectedFilePlan} from './cloudflare-selected-file.ts';
 import {hasRetiredGitHubFileAction} from './github-file-retirement.ts';
 import {recordRuntimeApproval} from './runtime-approval.ts';
@@ -39,7 +40,6 @@ function draftName(definition:string):string {
 import type { Plan, Step, ReadonlyOperation } from './plan.ts';
 import {httpOperation,type HttpOperation} from './http-action.ts';
 import {httpAuthorization,changeHttpAuthorization} from './http-authorization.ts';
-import {isFixedUbuntuPlan} from './owner-ui-contract.ts';
 
 export type Env = {
   DB: D1Database;
@@ -274,6 +274,32 @@ export class WorkflowService {
       session_runs:sessionRuns,
       is_fixed_ubuntu,
     };
+  }
+  /** Existing fixed Ubuntu holders are reused by the Owner page and may only
+   * leave through the normal Session Stop lifecycle. */
+  async ownerExistingFixedUbuntuSessionRun(workflow_id:string):Promise<string|null>{
+    assertId(workflow_id);
+    const row=await this.db.prepare(`SELECT v.plan FROM workflows w
+      JOIN workflow_versions v ON v.workflow_id=w.id AND v.id=w.active_version_id
+      WHERE w.id=? AND w.deleted_at IS NULL`).bind(workflow_id).first<{plan:string}>();
+    if(!row)return null;
+    let fixed=false;try{fixed=isFixedUbuntuPlan(JSON.parse(row.plan));}catch{}
+    if(!fixed)return null;
+    const sessions=await this.db.prepare(`SELECT s.run_id FROM session_executions s
+      JOIN runs r ON r.id=s.run_id WHERE r.workflow_id=? AND s.state!='terminated'
+      ORDER BY s.updated_at DESC,s.run_id LIMIT 2`).bind(workflow_id).all<{run_id:string}>();
+    if(sessions.results.length>1)throw new StateError('fixed_ubuntu_session_ambiguous');
+    return sessions.results[0]?.run_id??null;
+  }
+  /** Prevent the Owner UI's generic cancellation control from bypassing the
+   * normal Stop path for a still-held fixed Ubuntu Session. */
+  async ownerIsActiveFixedUbuntuSessionStep(run_id:string,step_id:string):Promise<boolean>{
+    assertId(run_id);assertId(step_id);
+    const row=await this.db.prepare(`SELECT s.state,v.plan FROM session_executions s
+      JOIN runs r ON r.id=s.run_id JOIN workflow_versions v ON v.id=r.version_id
+      WHERE s.run_id=? AND s.step_id=?`).bind(run_id,step_id).first<{state:string;plan:string}>();
+    if(!row||row.state==='terminated')return false;
+    try{return isFixedUbuntuPlan(JSON.parse(row.plan));}catch{return false;}
   }
   /** Owner UI inventory; unlike workflow_get, this carries list-limit evidence. */
   async ownerUiInventory(query?:string){
