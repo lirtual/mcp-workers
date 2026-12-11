@@ -747,7 +747,7 @@ function workflowTerminalProjectionSql(){
  return 'SELECT '+runProjection+',v.plan AS immutable_plan,r.execution_terminal_proof AS execution_terminal_proof,'+fields.join(',')+
    ' FROM runs r JOIN workflow_versions v ON v.id=r.version_id AND v.workflow_id=r.workflow_id WHERE r.id=?';
 }
-/** v23 facts are the only supported release contract. A malformed or conflicting
+/** v24 facts are the only supported release contract. A malformed or conflicting
  * persisted fact is never replaced by a guess. */
 export async function readWorkflowTerminalEvidence(query,id,{observe,observeRelated,depth=0}){
  invariant(typeof id==='string'&&id.length>0&&depth<=1,'Workflow terminal evidence projection invalid lineage');
@@ -891,7 +891,7 @@ function strictWorkflowReleaseInventorySql(){
 }
 
 // The one-time v22 migration is complete. All release paths require the exact
-// current v23 structure; future schema changes need a separately reviewed migration.
+// current v24 structure; future schema changes need a separately reviewed migration.
 async function verifyTerminalReleaseSchema(query){
  const tables=['workflows','workflow_versions','runs','run_steps','callback_receipts','step_attempts',
   'session_executions','github_action_cancellations','child_cancellations','wait_event_receipts',
@@ -899,17 +899,18 @@ async function verifyTerminalReleaseSchema(query){
   'runtime_approvals','portal_connection_auth','mcp_dispatch_fences','http_connection_auth',
   'cloudflare_action_gate','drop_claim_receipts'];
  const columns={runs:['native_complete_seen_at','capacity_weight','parent_run_id','parent_step_id','execution_terminal_proof'],
-  session_executions:['session_url','fixed_key','rca_duration_minutes'],step_attempts:['resolved_sha'],
+  session_executions:['session_url','fixed_key','rca_duration_minutes','deadline_at'],step_attempts:['resolved_sha'],
   workflows:['deleted_at'],child_cancellations:['termination_attempted_at']};
  const checks=[...tables.map(t=>"(SELECT count(*) FROM sqlite_master WHERE type='table' AND name='"+t+"')=1"),
   ...Object.entries(columns).flatMap(([t,cols])=>cols.map(c=>"(SELECT count(*) FROM pragma_table_info('"+t+"') WHERE name='"+c+"')=1")),
   "(SELECT count(*) FROM pragma_table_info('runs') WHERE name='execution_terminal_proof' AND type='TEXT' AND [notnull]=0)=1",
+  "(SELECT count(*) FROM pragma_table_info('session_executions') WHERE name='deadline_at' AND type='INTEGER' AND [notnull]=0)=1",
   "(SELECT count(*) FROM sqlite_master WHERE type='table' AND name='session_runtime_data')=0",
   "(SELECT count(*) FROM sqlite_master WHERE type='index' AND name='session_active_fixed_keys')=1",
   "(SELECT count(*) FROM sqlite_master WHERE type='index' AND name='runs_one_awaited_child_per_step')=1",
   "(SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name='runs_top_level_capacity_guard')=1"];
  const rows=await query('SELECT ('+checks.join(' AND ')+') AS schema_ok',[]);
- invariant(Array.isArray(rows)&&rows.length===1&&rows[0].schema_ok===1,'Workflow exact v23 schema structure drift');
+ invariant(Array.isArray(rows)&&rows.length===1&&rows[0].schema_ok===1,'Workflow exact v24 schema structure drift');
 }
 
 /** D1 half of the release gate. Strict callers additionally prove ingress
@@ -919,9 +920,9 @@ export async function verifyWorkflowReleaseInventory(query,{mode,sourceFiles,obs
  invariant(mode==='strict'||mode==='compatible','Unsupported Workflow release operation');
  const migrations=await query('SELECT name FROM d1_migrations ORDER BY name',[]);
  const selection=selectWorkflowSchemaRelease([{success:true,results:migrations}],sourceFiles);
- invariant(selection.source===23&&selection.applied===23,
-   'Workflow release requires exact v23 schema and complete migration inventory');
- const schema=23;
+ invariant(selection.source===24&&selection.applied===24,
+   'Workflow release requires exact v24 schema and complete migration inventory');
+ const schema=24;
  await verifyTerminalReleaseSchema(query);
  const rows=await query(mode==='strict'?strictWorkflowReleaseInventorySql():currentWorkflowExecutionSql(),[]);
  const row=rows?.[0];
@@ -1502,11 +1503,11 @@ export async function workflowReleaseProof(mode,io,env=process.env){
  }
  const schemaRows=await io.query('SELECT name FROM d1_migrations ORDER BY name',[]);
  const selected=selectWorkflowSchemaRelease([{success:true,results:schemaRows}],io.sourceFiles);
- invariant(selected.source===23&&selected.applied===23,
-   'Workflow release requires exact v23 schema and complete migration inventory');
+ invariant(selected.source===24&&selected.applied===24,
+   'Workflow release requires exact v24 schema and complete migration inventory');
  const result=await verifyWorkflowReleaseInventory(io.query,{mode:strict?'strict':'compatible',
    sourceFiles:io.sourceFiles,observe:io.observe,observeRelated:io.observeRelated});
- invariant(result.schema===23,'Workflow schema changed during proof');
+ invariant(result.schema===24,'Workflow schema changed during proof');
  if(strict)await io.maintenance(freezing?'maintenance':'frozen');
  else await io.nativeDrain(result.ready_instances);
  return result;
