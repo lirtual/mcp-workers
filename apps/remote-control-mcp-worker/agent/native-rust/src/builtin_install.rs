@@ -687,6 +687,8 @@ enum ChildHome {
     // Windows Chrome must resolve its genuine OS known folders to prove
     // the explicit browser data directory is not the default profile.
     BrowserPrivate,
+    #[cfg(target_os = "linux")]
+    FixedUbuntuBrowser,
 }
 fn command(
     executable: &Path,
@@ -703,12 +705,26 @@ fn command(
         // Do not pass inherited Agent credentials, NODE_OPTIONS or npm config.
         let home = text(home)?;
         let work = text(work)?;
-        let _ = home_policy;
+        #[cfg(target_os = "linux")]
+        let prefix = if matches!(home_policy, ChildHome::FixedUbuntuBrowser) {
+            // The existing managed supervisor owns both MCP and its display.
+            // xvfb-run selects an unused display and creates private Xauthority.
+            // Keep diagnostics off the protocol stdout.
+            "/usr/bin/xvfb-run -a -e /dev/stderr "
+        } else {
+            ""
+        };
+        #[cfg(not(target_os = "linux"))]
+        let prefix = {
+            let _ = home_policy;
+            ""
+        };
         Ok(format!(
-            "cd {} && exec /usr/bin/env -i PATH={} HOME={} TMPDIR=/tmp CI=1 LANG=C.UTF-8 {} {}",
+            "cd {} && exec /usr/bin/env -i PATH={} HOME={} TMPDIR=/tmp CI=1 LANG=C.UTF-8 {}{} {}",
             quote(work),
             quote(&path),
             quote(home),
+            prefix,
             quote(text(executable)?),
             argv
         ))
@@ -1538,13 +1554,32 @@ fn launch(dir: &Path, config: Config, slot: &Slot, probe: bool) -> Result<String
         args.push("--headless".into());
     }
     let home = browser_launch_args(dir, config, probe, probe_home, &mut args)?;
-    command(
+    managed_browser_command(
         &slot.runtime.node,
-        &args,
+        &mut args,
         &home,
         &base,
-        ChildHome::BrowserPrivate,
+        config.session_browser_root.is_some(),
+        probe,
     )
+}
+
+fn managed_browser_command(
+    node: &Path,
+    args: &mut Vec<String>,
+    home: &Path,
+    work: &Path,
+    fixed_session: bool,
+    probe: bool,
+) -> Result<String> {
+    #[cfg(target_os = "linux")]
+    if fixed_session && !probe {
+        args.retain(|arg| arg != "--headless");
+        return command(node, args, home, work, ChildHome::FixedUbuntuBrowser);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (fixed_session, probe);
+    command(node, args, home, work, ChildHome::BrowserPrivate)
 }
 /// A previous manual service may outlive the MCP instance or the RCA
 /// process. Its private resource paths are a recovery fence, not a receipt.
@@ -2610,12 +2645,12 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn all_managed_browser_launches_remain_headless() {
+    fn only_fixed_ubuntu_managed_launch_uses_virtual_display() {
         let root = Path::new("/tmp/session-browser");
         let mut config = CHROME;
         for (fixed, probe) in [(false, false), (true, true), (true, false)] {
             config.session_browser_root = fixed.then_some(root);
-            let args: Vec<String> = (if probe {
+            let mut args: Vec<String> = (if probe {
                 config.probe_args
             } else {
                 config.launch_args
@@ -2623,16 +2658,19 @@ mod tests {
             .iter()
             .map(|arg| arg.to_string())
             .collect();
-            let cmd = command(
+            let cmd = managed_browser_command(
                 Path::new("/usr/bin/node"),
-                &args,
+                &mut args,
                 root,
                 root,
-                ChildHome::BrowserPrivate,
+                fixed,
+                probe,
             )
             .unwrap();
+            let headed = fixed && !probe;
+            assert_eq!(cmd.contains("/usr/bin/xvfb-run -a -e /dev/stderr "), headed);
             assert!(!cmd.contains(" DISPLAY="));
-            assert!(args.iter().any(|arg| arg == "--headless"));
+            assert_eq!(args.iter().any(|arg| arg == "--headless"), !headed);
             if !probe {
                 for required in [
                     "--categoryPwa",
@@ -3080,7 +3118,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "requires disposable Linux runner, official npm and Chrome"]
-    fn real_fixed_ubuntu_headless_launch() {
+    fn real_fixed_ubuntu_headful_launch() {
         ordinary_account().unwrap();
         let temp = tempfile::tempdir().unwrap();
         let runtime = fs::canonicalize(temp.path()).unwrap();
@@ -3142,7 +3180,10 @@ mod tests {
         assert_ne!(page["isError"], true);
         assert!(!root.join("browser-gui").exists());
         assert!(!prepared.command.contains(" DISPLAY="));
-        assert!(prepared.command.contains("--headless"));
+        assert!(prepared
+            .command
+            .contains("/usr/bin/xvfb-run -a -e /dev/stderr "));
+        assert!(!prepared.command.contains("--headless"));
         let page_id = |result: &serde_json::Value, needle: &str| {
             result["structuredContent"]["pages"]
                 .as_array()
@@ -3258,8 +3299,13 @@ mod tests {
         )
         .unwrap();
         assert!(browser.closed(), "Chrome process and lock released");
+        assert_eq!(
+            sessions.get(&started.session_id).unwrap().cleanup,
+            Some(crate::linux_supervisor::CleanupState::Confirmed),
+            "supervisor must reap the MCP and its display descendants"
+        );
         crate::session_browser::mark_closed(&profile).unwrap();
-        println!("Official MCP {}: same full catalog ({} tools), screenshot, host file/localhost, no GUI and verified clean close", prepared.version, actual.len());
+        println!("Official MCP {}: same full catalog ({} tools), screenshot, host file/localhost, private virtual display and verified clean close", prepared.version, actual.len());
     }
 
     #[cfg(target_os = "linux")]
