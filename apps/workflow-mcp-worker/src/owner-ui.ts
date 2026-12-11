@@ -326,7 +326,7 @@ function renderInventory(result){
    const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
    svg.setAttribute('class','run-icon');svg.setAttribute('viewBox','0 0 16 16');svg.setAttribute('aria-hidden','true');svg.setAttribute('focusable','false');
    const path=document.createElementNS('http://www.w3.org/2000/svg','path');
-   path.setAttribute('d','M5 3 L12 7 Q13.6 8 12 9 L5 13 Q3.5 13.9 3.5 12.2 V3.8 Q3.5 2.1 5 3 Z');
+   path.setAttribute('d','M6.1 2.8 C4.2 1.8 2.8 3 2.8 5 V11 C2.8 13 4.2 14.2 6.1 13.2 L12.1 9.8 C13.8 8.8 13.8 7.2 12.1 6.2 Z');
    path.setAttribute('fill','currentColor');svg.appendChild(path);action.appendChild(svg);
   }
   if(unknown||pending||transitional||stopIntent?.state==='blocked'||held.length>1||(!w.is_singleton_session&&held.length)||!w.state){
@@ -917,7 +917,7 @@ dialog:not([open]){display:none}
 .switch-capsule:not([data-pending=true]):not([data-unknown=true])::after{box-shadow:0 1px 3px #0003}
 .switch-capsule[aria-checked=true]::after{left:21px}
 .run-capsule:not([data-pending=true]):not([data-unknown=true])::after{content:none}
-.run-icon{position:absolute;left:15px;top:14px;width:16px;height:16px;pointer-events:none}
+.run-icon{position:absolute;left:14px;top:13px;width:18px;height:18px;pointer-events:none}
 .capsule[data-pending=true] .run-icon,.capsule[data-unknown=true] .run-icon{display:none}
 .capsule[data-pending=true]::after{left:14px;top:13px;width:18px;height:18px;box-sizing:border-box;border-radius:50%;clip-path:none;background:none;border:2px solid var(--fg);border-right-color:transparent;animation:turn 1s linear infinite}
 .capsule[data-pending=true]:disabled{opacity:1}
