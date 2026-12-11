@@ -1347,30 +1347,30 @@ async function readNativeVersion(account,token,id,versionId,includeModules=false
   invariant(v.id===versionId,'Workflow native Version identity mismatch');
   return v;
 }
-// A newly uploaded, exact candidate may not be immediately readable. Retry
-// only its GET on 404; neither uploads, activation nor validation are retried.
-export async function readWorkflowCandidateVersion(account,token,id,candidate,pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))){
+// A newly uploaded or activated exact Version may not be immediately readable.
+// Only retry its GET on 404; uploads, activation and validation are not retried.
+export async function readNewWorkflowVersion(account,token,id,versionId,includeModules,pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))){
   const deadline=Date.now()+30_000;
   for(let attempt=0;attempt<8;attempt++){
     const remaining=deadline-Date.now();
     if(remaining<=0)break;
     try{
-      return await readNativeVersion(account,token,id,candidate,true,Math.min(15_000,remaining));
+      return await readNativeVersion(account,token,id,versionId,includeModules,Math.min(15_000,remaining));
     }catch(error){
       if(error.status!==404)throw error;
       if(attempt===7||Date.now()>=deadline)break;
-      console.warn('Workflow candidate readback HTTP 404; retrying exact GET for '+candidate+' (attempt '+(attempt+2)+'/8)');
+      console.warn('Workflow new version readback HTTP 404; retrying exact GET for '+versionId+' (attempt '+(attempt+2)+'/8)');
       await pause(Math.min(4000,Math.max(0,deadline-Date.now())));
     }
   }
-  throw Error('Workflow candidate readback HTTP 404 after bounded wait; candidate '+candidate+' was not activated; check actual state before retry');
+  throw Error('Workflow new version readback HTTP 404 after bounded wait; version '+versionId+'; check actual deployment state before retry');
 }
 async function verifyActiveBaseline(account,worker,token,previous){
   const active=activeVersion(await cfGet(account,worker,token,'/deployments?per_page=1'));
   invariant(active.version_id===previous.version_id&&active.deployment_id===previous.deployment_id,
     'Workflow active production baseline changed');
 }
-async function current(account, worker, token, options) {
+export async function current(account, worker, token, options) {
   const [settings, secrets, deployments, scriptSettings] = await Promise.all([
     cfGet(account, worker, token, "/settings"),
     cfGet(account, worker, token, "/secrets"),
@@ -1381,7 +1381,14 @@ async function current(account, worker, token, options) {
   if(worker==="workflow-mcp-worker") {
     const active=activeVersion(deployments);
     workflowNativeWorkerId=await workflowWorkerId(account,token);
-    const version=await readNativeVersion(account,token,workflowNativeWorkerId,active.version_id);
+    // First establish the exact intended deployment. Do not apply the new-version
+    // exception to a different active version or to preflight.
+    if(options.mode==='readback')
+      invariant(active.version_id===options.expectedVersionId,
+        "Active Worker version does not match the Wrangler-published version");
+    const version=options.mode==='readback'
+      ? await readNewWorkflowVersion(account,token,workflowNativeWorkerId,active.version_id,false)
+      : await readNativeVersion(account,token,workflowNativeWorkerId,active.version_id);
     invariant(Array.isArray(version.bindings),'Workflow active Version bindings unavailable');
     // Script Settings can belong to a staged but undeployed candidate. Verify
     // the actual 100% active Version, never the latest uploaded candidate.
@@ -1645,7 +1652,7 @@ async function main() {
     invariant(/^[a-f0-9-]{36}$/i.test(candidate??'')&&candidate!==previous.version_id&&
       candidate===previous.candidateId&&configurationSync===previous.configurationSync,
       'Invalid Workflow candidate version or operation');
-    const version=await readWorkflowCandidateVersion(account,token,id,candidate);
+    const version=await readNewWorkflowVersion(account,token,id,candidate,true);
     verifyWorkflowCandidate(previous,version,candidate,previous.candidateSource);
     if(!configurationSync)verifyWorkflowUnchangedDeclaration(sourceConfig,version);
     await verifyActiveBaseline(account,worker,token,previous);
@@ -1681,6 +1688,7 @@ async function main() {
     const observed = await current(account, worker, token, {
       mode: mode==="identity-recheck" ? "preflight" : mode,
       sourceConfig,configurationSync,
+      expectedVersionId: mode==="readback" ? process.env.EXPECTED_VERSION_ID : undefined,
       requireExistingSecrets: worker==="workflow-mcp-worker",
       databaseConnections: worker === "database-mcp-worker" ? process.env.DATABASE_CONNECTIONS : undefined,
       databaseVariables: {DB_HOST:process.env.DB_HOST},
