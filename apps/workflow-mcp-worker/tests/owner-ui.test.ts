@@ -15,7 +15,7 @@ test('Owner page is a same-origin generic workflow manager with no Chrome-specif
   assert.match(html, /<h1>Workflows<\/h1>/);
   assert.match(html, /Search name or ID/);
   assert.match(html, /<summary>History<\/summary>/);
-  assert.doesNotMatch(html,/data-action="back-workflow"|id="active-inventory"|id="workflow-main"/);
+  assert.doesNotMatch(html,/data-action="back-workflow"|id="active-inventory"|id="workflow-main"|id="workflow-options"|id="workflow-id"|id="run-technical-details"|id="run-technical"|id="new-run"/);
   assert.doesNotMatch(html, /browser-open|browser-status|browser-close|Open Chrome|Close Chrome/);
   assert.doesNotMatch(html, /Ubuntu Workspace|Start Ubuntu/);
   assert.doesNotMatch(html, /MCP_ACCESS_TOKEN|WORKFLOW_GITHUB_DISPATCH_TOKEN|CLOUDFLARE_API_TOKEN/);
@@ -105,7 +105,7 @@ const fixedSession={run_id:'run-active',step_id:'ubuntu',recorded_state:'ready',
   attempt_id:'attempt-fixed',github_run_id:42,github_run_attempt:3,private_hostname:'session-ubuntu'};
 const activeRun={run_id:'run-active',published_version_id:'published-1',start_state:'started',recorded_outcome:'running',updated_at:2};
 const activeWorkflow={...workflow,active_runs:[activeRun]};
-const fixedWorkflow={...workflow,is_fixed_ubuntu:true,recent_runs:[...workflow.recent_runs,{...activeRun,recorded_outcome:'succeeded',created_at:2}],
+const fixedWorkflow={...workflow,is_fixed_ubuntu:true,is_singleton_session:true,recent_runs:[...workflow.recent_runs,{...activeRun,recorded_outcome:'succeeded',created_at:2}],
   session_runs:[{run_id:'run-active',sessions:[fixedSession]}],
   ubuntu_state:{session:fixedSession,device:{device_id:'device-ubuntu',match_count:1,status:'online',
     capability_hints:{shell:'reported_enabled'}},slots:[]}};
@@ -162,7 +162,7 @@ test('a lost Run response is reconciled with its original idempotency key',async
   assert.equal(workflowReads.length,2);
   assert.equal(workflowReads[1]?.idempotency_key,keys[0]);
   assert.equal(page.elements.get('run-history')?.children.some(x=>x.dataset.runId==='run-recovered'),false);
-  assert.match(page.elements.get('run-technical')?.children[0]?.textContent||'',/run-recovered/);
+  assert.equal(JSON.parse(page.storage.get('workflow-owner-run:wf-example')!).run_id,'run-recovered');
   assert.equal(page.elements.get('run-primary-state')?.textContent,'Running');
 });
 
@@ -230,21 +230,16 @@ test('file-capable workflow is discoverable but the page does not submit an unsu
   assert.equal(submitted,false);
 });
 
-test('selected workflow can pause or resume new Run admission without implying active Runs were cancelled',async()=>{
-  const calls:string[]=[];
-  const page=await runPage(async(url,init)=>{
-    const path=new URL(url,'https://workflow.lirtual.dpdns.org').pathname,body=JSON.parse(String(init.body||'{}'));
-    if(path.endsWith('/inventory'))return Response.json({workflows:[workflow],active_runs:[],active_sessions:[],truncated:false});
-    if(path.endsWith('/workflow'))return Response.json({...workflow,state:body.workflow_id?'active':'active'});
-    if(path.endsWith('/workflow-control')){calls.push(String(body.action));return Response.json({state:body.action==='pause'?'paused':'active'});}
-    throw Error(path);
-  });
-  await page.click(page.all.find(x=>x.dataset.workflowId==='wf-example')!);
-  await page.click(page.all.find(x=>x.dataset.action==='pause')!);
-  assert.deepEqual(calls,['pause']);
-  assert.match(page.elements.get('feedback')?.textContent||'',/Existing Runs continue/);
+test('Portal omits admission administration and keeps ordinary Run available',async()=>{
+ const page=await runPage(async(url)=>{
+  if(url.endsWith('/inventory'))return Response.json({workflows:[workflow],active_runs:[],active_sessions:[],truncated:false});
+  if(url.endsWith('/workflow'))return Response.json(workflow);
+  throw Error(url);
+ });
+ await page.click(page.all.find(x=>x.dataset.workflowId==='wf-example')!);
+ assert.equal(page.all.some(x=>['pause','resume','new-run'].includes(x.dataset.action)),false);
+ assert.equal(page.elements.get('run-submit')?.disabled,false);
 });
-
 test('Run remains disabled after rendering a paused workflow',async()=>{
   const paused={...workflow,state:'paused'};
   const page=await runPage(async(url)=>{
@@ -426,17 +421,18 @@ test('fixed Ubuntu Session step does not expose generic Run cancellation',async(
   await page.click(page.all.find(x=>x.dataset.workflowId==='wf-example')!);
   await page.click(page.elements.get('run-history')!.children.find(x=>x.dataset.runId==='run-active')!);
   assert.equal(page.all.some(x=>x.dataset.action==='cancel:run-active:ubuntu'),false);
-  assert.equal(page.all.some(x=>x.textContent.includes('Use normal Stop for this Ubuntu Session.')),true);
+  assert.ok(page.elements.get('run-detail-content')!.children[0]!.children.some(x=>x.dataset.action==='stop-session'));
 });
 
 test('Run status, result and cancellation are selected by Run ID and Step ID',async()=>{
+  let cancelled=false;
   const requests:Array<{path:string;body:Record<string,unknown>}>=[],page=await runPage(async(url,init)=>{
     const path=new URL(url,'https://workflow.lirtual.dpdns.org').pathname,body=JSON.parse(String(init.body||'{}'));requests.push({path,body});
     if(path.endsWith('/inventory'))return Response.json({workflows:[workflow],active_runs:[],active_sessions:[],truncated:false});
     if(path.endsWith('/workflow'))return Response.json(workflow);
-    if(path.endsWith('/status'))return Response.json({run_id:body.run_id,status:'running',steps:[{step_id:'send',status:'running'}]});
+    if(path.endsWith('/status'))return Response.json({run_id:body.run_id,status:cancelled?'cancelled':'running',steps:[{step_id:'send',status:cancelled?'cancelled':'running'}]});
     if(path.endsWith('/result'))return Response.json({run_id:body.run_id,status:'succeeded',result:{ok:true}});
-    if(path.endsWith('/cancel'))return Response.json({run_id:body.run_id,step_id:body.step_id,cancellation:'requested',physical_terminated:false});
+    if(path.endsWith('/cancel')){cancelled=true;return Response.json({run_id:body.run_id,step_id:body.step_id,cancellation:'requested',physical_terminated:false});}
     throw Error(path);
   });
   await page.click(page.all.find(x=>x.dataset.workflowId==='wf-example')!);
@@ -469,8 +465,8 @@ test('history and results stay inside the same operation view with a single back
   assert.equal(view(),'workflow');
   assert.equal(page.elements.get('run-detail')?.hidden,false);
   assert.equal(page.elements.get('run-admission')?.hidden,false);
-  assert.equal(page.elements.get('run-technical-details')?.open,false);
-  assert.match(page.elements.get('run-technical')!.children[0]!.textContent,/run-old/);
+  assert.equal(page.elements.get('run-technical-details'),undefined);
+  assert.equal(page.elements.get('run-primary-state')?.textContent,'Succeeded');
   await page.click(page.elements.get('run-detail-actions')!.children.find(x=>x.dataset.action==='run-result')!);
   assert.equal(view(),'workflow');
   await page.click(page.all.find(x=>x.dataset.action==='back-inventory')!);
@@ -491,7 +487,7 @@ test('inventory has one row per workflow; active items outside the search window
   });
   const rows=page.elements.get('workflow-list')!.children;
   assert.deepEqual(rows.map(x=>x.dataset.workflowId),['wf-example','wf-hidden','wf-other']);
-  assert.equal(rows[0]!.children[0]!.children[1]!.textContent,'Ready');
+  assert.equal(rows[0]!.children[0]!.children[1]!.className,'session-dot');
   assert.equal(rows[2]!.children[0]!.children.length,1);
   await page.click(rows[0]!);
   assert.equal(page.elements.get('layout')?.dataset.view,'workflow');
@@ -557,7 +553,7 @@ test('lost Stop receipt gives way to exact physical termination proof without di
     assert.match(page.elements.get('feedback')?.textContent||'',exact?/^Session terminated\.$/:/Stop result is unknown/);
     await page.click(page.elements.get('run-history')!.children.find(x=>x.dataset.runId==='run-active')!);
     assert.equal(page.all.some(x=>x.textContent==='Terminated'),true);
-    assert.equal(page.all.some(x=>x.textContent?.includes('Stop receipt: Unknown')),exact);
+    assert.equal(page.storage.has(key),true);
   }
 });
 
@@ -599,7 +595,7 @@ test('a visible starting Session refreshes its exact Run then stops on Ready wit
   page.doc.hidden=false;await page.listeners.get('visibilitychange')?.({});
   assert.equal(page.timers.size,1);assert.equal(reads,1);
   assert.equal(page.elements.get('run-primary-state')?.textContent,'');
-  assert.equal(page.elements.get('run-technical-details')?.open,false);
+  assert.equal(page.elements.get('run-technical-details'),undefined);
   assert.ok(page.elements.get('run-detail-content')!.children[0]!.children.some(e=>e.textContent==='Starting'));
   assert.ok(page.elements.get('run-detail-content')!.children[0]!.children.every(e=>!e.href));
   const [id,callback]=[...page.timers.entries()][0]!;page.timers.delete(id);await callback();
@@ -693,7 +689,7 @@ test('late normal Stop termination supersedes the old receipt on the same Run on
   });
   await page.click(page.elements.get('workflow-list')!.children[0]!);
   await page.click(page.elements.get('run-detail-content')!.children[0]!.children.find(x=>x.dataset.action==='stop-session')!);
-  assert.equal(page.elements.get('run-detail-content')!.children[0]!.children[0]?.textContent,'Stopping');
+  assert.equal(page.elements.get('run-detail-content')!.children[0]!.children.find(x=>x.attributes.role==='switch')?.textContent,'Stopping');
   assert.match(page.elements.get('feedback')?.textContent||'',/Normal stop: pending/);
   assert.equal(page.timers.size,1);
   const [id,cb]=[...page.timers][0]!;page.timers.delete(id);await cb();
@@ -790,7 +786,8 @@ test('normal Stop cannot follow a replacement Session while the old Run is selec
  });
  await page.click(page.elements.get('workflow-list')!.children[0]!);
  const oldStop=page.elements.get('run-detail-content')!.children[0]!.children.find(x=>x.dataset.action==='stop-session')!;
- await page.click(page.elements.get('workflow-actions')!.children.find(x=>x.dataset.action==='pause')!);
+ changed=true;
+ await page.click(page.all.find(x=>x.dataset.action==='refresh')!);
  // Even a click on the old control must never target the replacement.
  await page.click(oldStop);
  assert.equal(commands.length,0);
@@ -810,7 +807,7 @@ test('normal Stop cannot follow a replacement Session while the old Run is selec
 
 test('fixed Ubuntu starts from empty inventory and becomes Ready before workflow metadata is refreshed',async()=>{
  let started=false,ready=false,reads=0,workflowReads=0;
- const idle={...workflow,is_fixed_ubuntu:true,ubuntu_state:{session:null,slots:[]},session_runs:[]};
+ const idle={...workflow,is_fixed_ubuntu:true,is_singleton_session:true,ubuntu_state:{session:null,slots:[]},session_runs:[]};
  const page=await runPage(async(url,init)=>{
   const b=JSON.parse(String(init.body||'{}'));
   if(url.endsWith('/inventory'))return Response.json({workflows:[idle],active_runs:[],active_sessions:[],truncated:false});
@@ -824,7 +821,7 @@ test('fixed Ubuntu starts from empty inventory and becomes Ready before workflow
  const [id,cb]=[...page.timers][0]!;page.timers.delete(id);await cb();
  const card=page.elements.get('run-detail-content')!.children[0]!;
  assert.equal(card.children.some(x=>x.dataset.action==='stop-session'),true);
- assert.equal(page.elements.get('new-run')?.hidden,true);
+ assert.equal(page.elements.get('new-run'),undefined);
  assert.equal(page.timers.size,0);
  assert.equal(workflowReads,3);
 });
@@ -848,8 +845,8 @@ test('Unknown new admission never presents the previous Run result',async()=>{
  assert.equal(runRequests,1);
  assert.equal(page.elements.get('run-detail')?.hidden,false);
  assert.match(page.elements.get('run-primary-state')?.textContent||'',/unknown/i);
- assert.match(page.elements.get('run-technical')?.children[0]?.textContent||'',/run-new/);
- assert.doesNotMatch(page.elements.get('run-technical')?.children[0]?.textContent||'',/OLD_RESULT/);
+ assert.equal(JSON.parse(page.storage.get('workflow-owner-run:wf-example')!).run_id,'run-new');
+ assert.equal(page.elements.get('run-detail-content')!.children.some(x=>x.className==='result-section'),false);
  assert.match(page.elements.get('feedback')?.textContent||'',/unknown/i);
  assert.equal(JSON.parse(page.storage.get('workflow-owner-run:wf-example')!).state,'unknown');
 });
@@ -885,15 +882,15 @@ test('a reserved Ubuntu Session refreshes the initially unmatched device once wh
     assert.equal(page.timers.size,1);
     const [id,cb]=[...page.timers][0]!;page.timers.delete(id);await cb();
     const card=page.elements.get('run-detail-content')!.children[0]!;
-    assert.equal(card.children[0]!.textContent,'Ready');
+    assert.equal(card.children.find(x=>x.attributes.role==='switch')?.attributes['aria-checked'],'true');
     assert.equal(card.children.some(x=>x.dataset.action==='stop-session'),deviceAvailable);
-    assert.equal(page.elements.get('new-run')?.hidden,true);
+    assert.equal(page.elements.get('new-run'),undefined);
     assert.equal(workflowReads,2);
     assert.equal(page.timers.size,0);
     if(!deviceAvailable){
       await page.click(page.elements.get('run-history')!.children.find(x=>x.dataset.runId==='run-old')!);
       assert.equal(page.elements.get('run-admission')?.hidden,true);
-      assert.equal(page.elements.get('new-run')?.hidden,true);
+      assert.equal(page.elements.get('new-run'),undefined);
       assert.equal(page.elements.get('current-runs')?.hidden,false);
     }
   }
@@ -953,4 +950,50 @@ test('a newer exact physical termination during Ready device lookup cannot be ov
     assert.equal(reads,2);
     assert.equal(commands,0);
   }
+});
+
+test('inventory uses upper-case display names and a global four-position Slot strip without capacity text',async()=>{
+ const a={...workflow,workflow_id:'first',name:'code-server'},b={...workflow,workflow_id:'second',name:'Chrome'};
+ const page=await runPage(async(url)=>{
+  if(url.endsWith('/inventory'))return Response.json({workflows:[a,b],active_runs:[],active_sessions:[{slot:3,workflow_id:'second',name:b.name,run_id:'run-held',recorded_state:'ready'}],truncated:false});
+  throw Error(url);
+ });
+ const rows=page.elements.get('workflow-list')!.children;
+ assert.deepEqual(rows.map(r=>r.dataset.workflowId),['second','first']);
+ assert.equal(rows[0]!.children[0]!.children[0]!.textContent,'CHROME');
+ assert.equal(rows[1]!.children[0]!.children[0]!.textContent,'CODE-SERVER');
+ assert.equal(rows[0]!.children[0]!.children[1]!.className,'session-dot');
+ const strip=page.elements.get('session-slots')!;
+ assert.deepEqual(strip.children.map(x=>x.dataset.occupied),['false','false','true','false']);
+ assert.ok(strip.children.every(x=>x.textContent===''));
+});
+
+test('a singleton uses an off/on switch derived from Published capability and preserves the exact active target',async()=>{
+ let started=false,cancels=0,runs=0,ended=false;const requests:any[]=[];
+ const session={...fixedSession,step_id:'web',private_hostname:null,session_url:'https://example.com/session'};
+ const idle={...workflow,is_singleton_session:true,published_run_interface:{kind:'generic',inputs:{duration_minutes:{type:'integer',required:false,default:300,minimum:1,maximum:300}}}};
+ const page=await runPage(async(url,init)=>{
+  const body=JSON.parse(String(init.body||'{}'));requests.push({url,body});
+  if(url.endsWith('/inventory'))return Response.json({workflows:[idle],active_runs:[],active_sessions:[],truncated:false});
+  if(url.endsWith('/workflow'))return Response.json(started&&!ended?{...idle,session_runs:[{run_id:session.run_id,sessions:[session]}]}:idle);
+  if(url.endsWith('/run')){runs++;started=true;return Response.json({run_id:session.run_id,status:'admitted'});}
+  if(url.endsWith('/status'))return Response.json({run_id:body.run_id,status:'succeeded',sessions:body.run_id===session.run_id?[{...session,recorded_state:ended?'terminated':'ready'}]:[],steps:[]});
+  if(url.endsWith('/cancel')){cancels++;ended=true;return Response.json({cancellation:'terminal_confirmed'});}
+  throw Error(url);
+ });
+ await page.click(page.elements.get('workflow-list')!.children[0]!);
+ const start=page.elements.get('run-submit')!;
+ assert.equal(start.attributes.role,'switch');assert.equal(start.attributes['aria-checked'],'false');
+ await page.submit(page.elements.get('run-form')!);
+ const card=page.elements.get('run-detail-content')!.children[0]!;
+ const stop=card.children.find(e=>e.attributes.role==='switch')!;
+ assert.equal(stop.attributes['aria-checked'],'true');
+ assert.ok(card.children.some(e=>e.href==='https://example.com/session'));
+ assert.equal(page.elements.get('run-admission')?.hidden,true);
+ await page.click(page.elements.get('run-history')!.children.find(r=>r.dataset.runId==='run-old')!);
+ await page.click(stop);assert.equal(cancels,0);
+ await page.click(page.elements.get('current-runs')!.children.find(r=>r.dataset.runId===session.run_id)!);
+ await page.click(page.elements.get('run-detail-content')!.children[0]!.children.find(e=>e.attributes.role==='switch')!);
+ assert.equal(cancels,1);assert.equal(runs,1);assert.equal(start.attributes['aria-checked'],'false');
+ assert.equal(page.elements.get('run-admission')?.hidden,false);
 });

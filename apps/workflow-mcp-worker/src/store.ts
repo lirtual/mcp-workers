@@ -9,7 +9,7 @@ import {cancelAwaitedChild} from './child-cancel.ts';
 import {ACTIVE_CAPACITY_UNITS_SQL,capacityAdmissionPredicate} from './child-capacity.ts';
 import { PRODUCTION_PORTAL_ENDPOINT } from './mcp-public-fetch.ts';
 import {reconcilePersistedGitHubActionAttempt} from './github-action-attempt-reconcile.ts';
-import {releaseVerifiedSessionSlot,releaseNeverDispatchedSessionSlot} from './github-action-session.ts';
+import {releaseVerifiedSessionSlot,releaseNeverDispatchedSessionSlot,isSingletonSessionPlan} from './github-action-session.ts';
 import { discoverGitHubActions } from './github-action-discovery.ts';
 import { verifyActionDispatchRef } from './github-action-dispatch-ref.ts';
 import {containsDynamicForeachTaskInputs,validateForeachTaskInputTemplate,isSessionDurationInputRef} from './github-action-inputs.ts';
@@ -263,16 +263,16 @@ export class WorkflowService {
             session_mode:row.fixed_key?'fixed':'temporary',slot:row.slot,status:'unavailable'}))});
       }
     }
-    let is_fixed_ubuntu=false;
+    let is_fixed_ubuntu=false,is_singleton_session=false;
     const row=await this.db.prepare(`SELECT v.plan FROM workflows w
       JOIN workflow_versions v ON v.workflow_id=w.id AND v.id=w.active_version_id
       WHERE w.id=? AND w.deleted_at IS NULL`).bind(workflow_id).first<{plan:string}>();
-    if(row){try{is_fixed_ubuntu=isFixedUbuntuPlan(JSON.parse(row.plan));}catch{}}
+    if(row){try{const plan=JSON.parse(row.plan);is_fixed_ubuntu=isFixedUbuntuPlan(plan);is_singleton_session=isSingletonSessionPlan(plan);}catch{}}
     return {...workflow,
       active_runs:activeRuns,
       active_sessions:activeRows.map(({workflow_id:_workflow_id,...session})=>session),
       session_runs:sessionRuns,
-      is_fixed_ubuntu,
+      is_fixed_ubuntu,is_singleton_session,
     };
   }
   /** Existing fixed Ubuntu holders are reused by the Owner page and may only

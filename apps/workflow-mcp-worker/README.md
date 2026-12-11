@@ -40,16 +40,25 @@ workflow's Published Run interface, recent and unsettled Runs, results and
 active Sessions. Run inputs come only from the immutable Published interface:
 declared simple types use native controls and undeclared types require explicit
 JSON; file inputs unsupported by the page remain available through the
-existing Workflow MCP interface. Pause/resume, status/result and cancellation
-use the existing Workflow service and its validation. The inventory shows each Workflow once, ordering active resources first and
-including active work outside the search window. On mobile the selected
-Workflow has one operation view; on desktop the inventory remains beside it.
-A single active Run opens directly in that view; multiple active Runs remain
-individually selectable. Current state, connection, admission and Stop share
-the view with on-demand history, results and diagnostics. Optional declared
-defaults are collapsed; required and undeclared inputs remain explicit.
-An exact verified physical termination takes precedence over an unavailable
-Stop receipt, which remains available in technical details. Failed inventory
+existing Workflow MCP interface. The inventory shows each Workflow once, with
+upper-case display names, stable ordering within active/inactive groups, and
+global four-position Session occupancy. The strip spans the available width,
+keeps the actual occupied slot positions, and uses neutral occupied/empty
+colors where authoritative expiration is not available. Search includes active
+work outside the search window. Mobile uses native browser refresh; desktop
+also has a refresh control. On mobile the selected Workflow has one operation
+view; on desktop inventory remains beside it. A single physically singleton
+Session is derived from the immutable Published Plan and the existing Session
+admission predicate; its switch starts or requests the existing Stop path.
+Transitional and unknown states remain explicit. Other Workflows retain the
+ordinary Run form and individually selectable Runs. History, business result
+and actionable exceptions share the operation view. Connection URLs are
+rendered from the returned resource, not a Workflow name. Admission pause/resume,
+technical identifiers and full diagnostics remain available through Workflow MCP,
+not the ordinary Portal. Optional declared defaults are collapsed; required
+and undeclared inputs remain explicit. Exact physical termination takes
+precedence over unavailable Stop receipts; receipts remain durable in their
+existing records. Failed inventory
 reads offer Retry without replaying mutations. A visible transitional Session
 Run refreshes its exact status at most every 12 seconds for six minutes,
 stopping when it leaves the transition or view. This uses existing status
