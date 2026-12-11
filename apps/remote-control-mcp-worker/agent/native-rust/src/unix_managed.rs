@@ -404,7 +404,7 @@ impl UnixManagedSessions {
     }
 
     pub(crate) fn start_owned(&self, command: &str) -> Result<SessionSnapshot, LaunchError> {
-        self.start_inner(command, None, self.lifetime, STOP_GRACE)
+        self.start_inner(command, None, self.lifetime, STOP_GRACE, false)
             .map(|(snapshot, _)| snapshot)
     }
 
@@ -416,7 +416,7 @@ impl UnixManagedSessions {
         deadline: Instant,
     ) -> Result<(SessionSnapshot, ProtocolIo), LaunchError> {
         let (snapshot, protocol) =
-            self.start_inner(command, Some(deadline), self.lifetime, STOP_GRACE)?;
+            self.start_inner(command, Some(deadline), self.lifetime, STOP_GRACE, false)?;
         Ok((
             snapshot,
             protocol.expect("protocol start returns its exclusive pipes"),
@@ -434,6 +434,7 @@ impl UnixManagedSessions {
             Some(deadline),
             SESSION_SERVICE_LIFETIME,
             STOP_GRACE,
+            true,
         )?;
         Ok((snapshot, protocol.expect("exclusive browser protocol")))
     }
@@ -450,6 +451,7 @@ impl UnixManagedSessions {
             None,
             SESSION_SERVICE_LIFETIME,
             SESSION_SERVICE_STOP_GRACE,
+            false,
         )
         .map(|(snapshot, _)| snapshot)
     }
@@ -460,6 +462,7 @@ impl UnixManagedSessions {
         protocol_deadline: Option<Instant>,
         lifetime: Duration,
         stop_grace: Duration,
+        browser_close_first: bool,
     ) -> Result<(SessionSnapshot, Option<ProtocolIo>), LaunchError> {
         if !valid_command_text(command) {
             return Err(io::Error::new(ErrorKind::InvalidInput, "invalid command text").into());
@@ -551,7 +554,7 @@ impl UnixManagedSessions {
             }
         };
         let protocol = if let Some(deadline) = protocol_deadline {
-            let mut workers = ProtocolWorkers::new(Arc::clone(&entry.stop));
+            let mut workers = ProtocolWorkers::new(Arc::clone(&entry.stop), browser_close_first);
             let pipes = (|| {
                 let stdout = supervisor
                     .take_stdout()
@@ -849,6 +852,76 @@ impl Drop for UnixManagedSessions {
 #[cfg(all(test, target_os = "linux"))]
 mod session_service_tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires disposable Linux Runner and native C helper"]
+    fn protocol_timeout_defers_only_fixed_browser_process_stop() {
+        use std::io::Read;
+        let helper = std::env::var("RCA_NATIVE_SUPERVISOR_BIN").unwrap();
+        let sessions = UnixManagedSessions::new(
+            Path::new(&helper),
+            Path::new("/bin/sh"),
+            Duration::from_secs(30),
+        )
+        .unwrap();
+        let wait = |id: &str| {
+            let end = Instant::now() + Duration::from_secs(10);
+            loop {
+                let state = sessions.get(id).unwrap();
+                if state.state != SessionState::Running {
+                    assert_eq!(state.cleanup, Some(CleanupState::Confirmed));
+                    break;
+                }
+                assert!(Instant::now() < end, "owned cleanup");
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+        for fixed in [false, true] {
+            let deadline = Instant::now() + Duration::from_secs(1);
+            let (started, mut io) = if fixed {
+                sessions.start_session_browser("exec sleep 20", deadline)
+            } else {
+                sessions.start_protocol("exec sleep 20", deadline)
+            }
+            .unwrap();
+            let id = &started.session_id;
+            assert!(sessions.protocol_supervisor(id).is_some());
+            let mut byte = [0u8; 1];
+            assert_eq!(
+                io.reader.read(&mut byte).unwrap_err().kind(),
+                std::io::ErrorKind::TimedOut
+            );
+            assert!(
+                io.deadline
+                    .set(Instant::now() + Duration::from_secs(1))
+                    .is_err(),
+                "failed exchange is not reusable"
+            );
+            assert_eq!(sessions.protocol_supervisor(id).is_some(), fixed);
+            drop(io);
+            if fixed {
+                assert!(
+                    sessions.protocol_supervisor(id).is_some(),
+                    "owner retained through client drop"
+                );
+                assert!(sessions.request_stop(id));
+            }
+            wait(id);
+        }
+        let (live, mut io) = sessions
+            .start_session_browser("exec sleep 20", Instant::now() + Duration::from_secs(10))
+            .unwrap();
+        assert_eq!(
+            sessions.stop_all(Duration::from_secs(10)),
+            CleanupState::Confirmed
+        );
+        assert!(sessions.protocol_supervisor(&live.session_id).is_none());
+        assert_eq!(
+            io.reader.read(&mut [0u8; 1]).unwrap_err().kind(),
+            std::io::ErrorKind::BrokenPipe
+        );
+        wait(&live.session_id);
+    }
 
     #[test]
     #[ignore = "requires disposable Linux Runner and native C helper"]

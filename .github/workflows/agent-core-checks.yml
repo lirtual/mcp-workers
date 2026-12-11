@@ -77,7 +77,7 @@ jobs:
             --locked --test linux_managed secure_stdin_suppresses_echo_and_preserves_unrelated_output -- --ignored
           RCA_NATIVE_SUPERVISOR_BIN="$GITHUB_WORKSPACE/apps/remote-control-mcp-worker/agent/.build/session-supervisor" \
             cargo test --manifest-path apps/remote-control-mcp-worker/agent/native-rust/Cargo.toml \
-            --locked --lib manual_ingress_stop_waits_for_normal_drain -- --ignored
+            --locked --lib session_service_tests:: -- --ignored
           RCA_NATIVE_SUPERVISOR_BIN="$GITHUB_WORKSPACE/apps/remote-control-mcp-worker/agent/.build/session-supervisor" \
             cargo test --manifest-path apps/remote-control-mcp-worker/agent/native-rust/Cargo.toml \
             --locked --lib unknown_install_command_preserves_safe_phase_and_owned_session -- --ignored
