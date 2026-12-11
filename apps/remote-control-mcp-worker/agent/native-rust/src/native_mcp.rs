@@ -2292,6 +2292,246 @@ exec sleep 600
     }
 
     #[test]
+    #[ignore = "requires disposable Linux runner, official MCP, Chrome and supervisor"]
+    fn real_session_browser_timeout_closes_and_recovers_without_replay() {
+        use std::io::{Read, Write};
+        use std::sync::atomic::AtomicUsize;
+        let temp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(temp.path()).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let helper = std::env::var("RCA_NATIVE_SUPERVISOR_BIN").unwrap();
+        let sessions = Arc::new(
+            ManagedSessions::new(
+                Path::new(&helper),
+                Path::new("/bin/sh"),
+                Duration::from_secs(120),
+            )
+            .unwrap(),
+        );
+        let device = "123e4567-e89b-42d3-a456-426614174000";
+        builtin_install::enable(&root, device, CHROME_DEVTOOLS.id).unwrap();
+        let mut mcp = NativeMcp::new(
+            Arc::clone(&sessions),
+            vec![BuiltinMcpLaunch::Installed {
+                builtin: CHROME_DEVTOOLS,
+                identity_parent: root.clone(),
+                device_id: device.into(),
+            }],
+            true,
+        )
+        .unwrap();
+        let mut receipts = ReceiptStore::open(&root.join("receipts")).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let lease = ExecutionLease::test_live(&stop);
+        let deadline = || Instant::now() + Duration::from_secs(10);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let dispatched = Arc::new(AtomicUsize::new(0));
+        let hits = Arc::clone(&dispatched);
+        let done = Arc::new(AtomicBool::new(false));
+        let server_done = Arc::clone(&done);
+        let server = std::thread::spawn(move || {
+            let end = Instant::now() + Duration::from_secs(90);
+            while !server_done.load(Ordering::Acquire) && Instant::now() < end {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        stream
+                            .set_read_timeout(Some(Duration::from_secs(1)))
+                            .unwrap();
+                        let mut request = [0; 4096];
+                        if let Ok(n) = stream.read(&mut request) {
+                            if request[..n].starts_with(b"GET /started ") {
+                                hits.fetch_add(1, Ordering::Release);
+                            }
+                            let body = "<title>RCA-timeout-fixture</title>";
+                            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10))
+                    }
+                    Err(e) => panic!("fixture server: {e}"),
+                }
+            }
+        });
+        let wait = |mcp: &mut NativeMcp, receipts: &mut ReceiptStore, op: &str, expected: &str| {
+            let end = Instant::now() + Duration::from_secs(60);
+            loop {
+                mcp.reconcile(receipts).unwrap();
+                let r = receipts.get(op).unwrap().unwrap();
+                if !matches!(r.state.as_str(), "running" | "admitted") {
+                    assert_eq!(r.state, expected, "{r:?}");
+                    break;
+                }
+                assert!(Instant::now() < end, "{op}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let start = json!({"mcp_id": CHROME_DEVTOOLS.id});
+        let invoke = |mcp: &mut NativeMcp,
+                      receipts: &mut ReceiptStore,
+                      op: &str,
+                      instance: &str,
+                      name: &str,
+                      arguments: Value| {
+            let args = json!({"mcp_id":CHROME_DEVTOOLS.id,"instance_id":instance,"name":name,"arguments":arguments});
+            assert_eq!(
+                mcp.execute(receipts, op, CALL, &args, &lease, deadline())
+                    .unwrap()["status"],
+                "running"
+            );
+            wait(mcp, receipts, op, "completed");
+            let result = mcp.result(receipts, &json!({"operation_id":op})).unwrap();
+            assert_eq!(result["status"], "available");
+            assert_ne!(result["result"]["isError"], true, "{result}");
+            result["result"].clone()
+        };
+        let page_id = |result: Value| -> u64 {
+            result["structuredContent"]["pages"]
+                .as_array()
+                .and_then(|pages| {
+                    pages.iter().find(|p| {
+                        p["url"]
+                            .as_str()
+                            .is_some_and(|u| u.contains(&address.to_string()))
+                    })
+                })
+                .and_then(|p| p["id"].as_u64())
+                .or_else(|| {
+                    result["content"]
+                        .as_array()?
+                        .iter()
+                        .filter_map(|x| x["text"].as_str())
+                        .flat_map(str::lines)
+                        .find_map(|line| {
+                            let (id, desc) = line.split_once(": ")?;
+                            (desc.contains(&address.to_string()) && desc.contains("[selected]"))
+                                .then(|| id.parse::<u64>().ok())
+                                .flatten()
+                        })
+                })
+                .expect("fixture page id")
+        };
+        let quiesce = |mcp: &mut NativeMcp, receipts: &mut ReceiptStore| {
+            let end = deadline();
+            while !mcp.is_quiescent() {
+                mcp.reconcile(receipts).unwrap();
+                assert!(Instant::now() < end, "browser cleanup");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        assert_eq!(
+            mcp.execute(&mut receipts, "start", START, &start, &lease, deadline())
+                .unwrap()["status"],
+            "running"
+        );
+        wait(&mut mcp, &mut receipts, "start", "completed");
+        let active = mcp.instances[0].active.as_ref().unwrap();
+        let old = active.instance.clone();
+        let call_deadline = active.deadline.clone();
+        let page = page_id(invoke(
+            &mut mcp,
+            &mut receipts,
+            "page",
+            &old,
+            "new_page",
+            json!({"url":format!("http://{address}/")}),
+        ));
+        invoke(
+            &mut mcp,
+            &mut receipts,
+            "seed",
+            &old,
+            "evaluate_script",
+            json!({"pageId":page,"function":"() => {document.cookie='rca_fixture=persist; Max-Age=3600; Path=/';localStorage.setItem('rca_fixture','persist');localStorage.setItem('rca_calls','0');return 'seeded'}"}),
+        );
+        let args = json!({"mcp_id":CHROME_DEVTOOLS.id,"instance_id":old,"name":"evaluate_script","arguments":{"pageId":page,"function":"async () => {localStorage.setItem('rca_calls',String(Number(localStorage.getItem('rca_calls'))+1));await fetch('/started');await new Promise(r=>setTimeout(r,30000));return 'late'}"}});
+        assert_eq!(
+            mcp.execute(&mut receipts, "timeout", CALL, &args, &lease, deadline())
+                .unwrap()["status"],
+            "running"
+        );
+        let end = deadline();
+        while dispatched.load(Ordering::Acquire) == 0 {
+            assert!(Instant::now() < end, "real tool dispatch");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Shorten this already-dispatched exchange only; production CALL_LIMIT is unchanged.
+        call_deadline
+            .set(Instant::now() + Duration::from_millis(100))
+            .unwrap();
+        wait(&mut mcp, &mut receipts, "timeout", "unknown");
+        assert_eq!(
+            mcp.result(&receipts, &json!({"operation_id":"timeout"}))
+                .unwrap()["status"],
+            "result_unavailable"
+        );
+        quiesce(&mut mcp, &mut receipts);
+        let snapshot = sessions.get(&old).unwrap();
+        assert_eq!(snapshot.cleanup, Some(CleanupState::Confirmed));
+        let profile = root.join("browser-data/browser-profile");
+        assert!(
+            crate::session_browser::marker(&profile).is_file(),
+            "timeout must retain verified normal close evidence"
+        );
+        assert!(std::fs::symlink_metadata(profile.join("SingletonLock"))
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound));
+        let replay = mcp
+            .execute(&mut receipts, "timeout", CALL, &args, &lease, deadline())
+            .unwrap();
+        assert_eq!(replay["status"], "unavailable");
+        assert_eq!(replay["receipt"]["state"], "unknown");
+        assert_eq!(
+            mcp.execute(&mut receipts, "resume", START, &start, &lease, deadline())
+                .unwrap()["status"],
+            "running"
+        );
+        wait(&mut mcp, &mut receipts, "resume", "completed");
+        let new = mcp.instances[0].active.as_ref().unwrap().instance.clone();
+        assert_ne!(old, new);
+        let page = page_id(invoke(
+            &mut mcp,
+            &mut receipts,
+            "resumed-page",
+            &new,
+            "new_page",
+            json!({"url":format!("http://{address}/")}),
+        ));
+        let mut rebound = args.clone();
+        rebound["instance_id"] = json!(new);
+        rebound["arguments"]["pageId"] = json!(page);
+        let replay = mcp
+            .execute(&mut receipts, "timeout", CALL, &rebound, &lease, deadline())
+            .unwrap();
+        assert_eq!(replay["status"], "conflict");
+        assert_eq!(receipts.get("timeout").unwrap().unwrap().state, "unknown");
+        let result = invoke(
+            &mut mcp,
+            &mut receipts,
+            "readback",
+            &new,
+            "evaluate_script",
+            json!({"pageId":page,"function":"() => [document.cookie,localStorage.getItem('rca_fixture'),localStorage.getItem('rca_calls')].join('|')"}),
+        );
+        assert!(
+            result.to_string().contains("rca_fixture=persist|persist|1"),
+            "{result}"
+        );
+        assert_eq!(dispatched.load(Ordering::Acquire), 1);
+        mcp.instances[0].idle_since = Instant::now() - IDLE_LIMIT;
+        quiesce(&mut mcp, &mut receipts);
+        assert!(crate::session_browser::marker(&profile).is_file());
+        assert!(sessions.list().iter().all(
+            |s| s.state != SessionState::Running && s.cleanup == Some(CleanupState::Confirmed)
+        ));
+        done.store(true, Ordering::Release);
+        server.join().unwrap();
+        println!("Real MCP timeout: Unknown without replay, verified close, new instance, persistent Cookie/LocalStorage and confirmed cleanup");
+    }
+
+    #[test]
     #[ignore = "requires disposable Linux runner and native supervisor"]
     fn idle_instance_releases_upgrade_gate_and_restarts_without_replay() {
         let root = tempfile::tempdir().unwrap();

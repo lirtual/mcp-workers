@@ -38,19 +38,35 @@ impl LaunchError {
 #[derive(Clone)]
 pub struct ProtocolDeadline {
     stop: Arc<AtomicBool>,
+    process_stop: Arc<AtomicBool>,
     deadline: Arc<Mutex<Instant>>,
 }
 impl ProtocolDeadline {
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Acquire) || self.process_stop.load(Ordering::Acquire)
+    }
+
+    // A poisoned fixed-Ubuntu protocol must never dispatch again, but keep
+    // the owned pipes open for the verified CDP close. Explicit process stop
+    // and physical supervisor cleanup still interrupt the pipes immediately.
+    fn hold_pipe_for_browser_close(&self) {
+        if !Arc::ptr_eq(&self.stop, &self.process_stop) {
+            while !self.process_stop.load(Ordering::Acquire) {
+                thread::sleep(POLL);
+            }
+        }
+    }
+
     /// Set once before each serialized exchange, never to resume a stopped pipe.
     pub fn set(&self, deadline: Instant) -> io::Result<()> {
-        if self.stop.load(Ordering::Acquire) {
+        if self.stopped() {
             return Err(io::Error::new(ErrorKind::BrokenPipe, "protocol stopped"));
         }
         *self.deadline.lock().unwrap_or_else(|e| e.into_inner()) = deadline;
         Ok(())
     }
     fn check(&self) -> io::Result<Duration> {
-        if self.stop.load(Ordering::Acquire) {
+        if self.stopped() {
             return Err(io::Error::new(ErrorKind::BrokenPipe, "protocol stopped"));
         }
         let remaining = self
@@ -193,6 +209,7 @@ impl ProtocolIo {
 }
 pub(crate) struct ProtocolWorkers {
     stop: Arc<AtomicBool>,
+    process_stop: Arc<AtomicBool>,
     workers: Vec<JoinHandle<()>>,
 }
 
@@ -206,8 +223,8 @@ pub(crate) fn nonblocking<T: std::os::fd::AsRawFd>(pipe: &T) -> io::Result<()> {
     Ok(())
 }
 
-fn send<T>(tx: &SyncSender<T>, mut value: T, stop: &AtomicBool) {
-    while !stop.load(Ordering::Acquire) {
+fn send<T>(tx: &SyncSender<T>, mut value: T, control: &ProtocolDeadline) {
+    while !control.stopped() {
         match tx.try_send(value) {
             Ok(()) | Err(TrySendError::Disconnected(_)) => break,
             Err(TrySendError::Full(v)) => {
@@ -217,9 +234,13 @@ fn send<T>(tx: &SyncSender<T>, mut value: T, stop: &AtomicBool) {
         }
     }
 }
-fn read_chunk(reader: &mut impl Read, bytes: &mut [u8], stop: &AtomicBool) -> io::Result<usize> {
+fn read_chunk(
+    reader: &mut impl Read,
+    bytes: &mut [u8],
+    control: &ProtocolDeadline,
+) -> io::Result<usize> {
     loop {
-        if stop.load(Ordering::Acquire) {
+        if control.stopped() {
             return Err(io::Error::new(ErrorKind::Interrupted, "protocol stopped"));
         }
         match reader.read(bytes) {
@@ -229,9 +250,13 @@ fn read_chunk(reader: &mut impl Read, bytes: &mut [u8], stop: &AtomicBool) -> io
         }
     }
 }
-fn write_chunk(writer: &mut impl Write, mut bytes: &[u8], stop: &AtomicBool) -> io::Result<()> {
+fn write_chunk(
+    writer: &mut impl Write,
+    mut bytes: &[u8],
+    control: &ProtocolDeadline,
+) -> io::Result<()> {
     while !bytes.is_empty() {
-        if stop.load(Ordering::Acquire) {
+        if control.stopped() {
             return Err(io::Error::new(ErrorKind::Interrupted, "protocol stopped"));
         }
         match writer.write(bytes) {
@@ -251,9 +276,15 @@ fn write_chunk(writer: &mut impl Write, mut bytes: &[u8], stop: &AtomicBool) -> 
     Ok(())
 }
 impl ProtocolWorkers {
-    pub(crate) fn new(stop: Arc<AtomicBool>) -> Self {
+    pub(crate) fn new(process_stop: Arc<AtomicBool>, browser_close_first: bool) -> Self {
+        let stop = if browser_close_first {
+            Arc::new(AtomicBool::new(false))
+        } else {
+            Arc::clone(&process_stop)
+        };
         Self {
             stop,
+            process_stop,
             workers: Vec::new(),
         }
     }
@@ -267,46 +298,48 @@ impl ProtocolWorkers {
         mut stderr: impl Read + Send + 'static,
         deadline: Instant,
     ) -> io::Result<ProtocolIo> {
-        let stop = Arc::clone(&self.stop);
         let control = ProtocolDeadline {
-            stop: Arc::clone(&stop),
+            stop: Arc::clone(&self.stop),
+            process_stop: Arc::clone(&self.process_stop),
             deadline: Arc::new(Mutex::new(deadline)),
         };
         let (out_tx, out_rx) = sync_channel(4);
         let (in_tx, in_rx) = sync_channel::<Vec<u8>>(1);
         let (ack_tx, ack_rx) = sync_channel(1);
-        let s = Arc::clone(&stop);
+        let worker_control = control.clone();
         self.workers.push(
             thread::Builder::new()
                 .name("rca-protocol-stdout".into())
                 .spawn(move || {
                     let mut buf = vec![0; CHUNK];
-                    while !s.load(Ordering::Acquire) {
-                        match read_chunk(&mut stdout, &mut buf, &s) {
+                    while !worker_control.stopped() {
+                        match read_chunk(&mut stdout, &mut buf, &worker_control) {
                             Ok(0) => {
-                                send(&out_tx, Ok(Vec::new()), &s);
+                                send(&out_tx, Ok(Vec::new()), &worker_control);
                                 break;
                             }
-                            Ok(n) => send(&out_tx, Ok(buf[..n].to_vec()), &s),
+                            Ok(n) => send(&out_tx, Ok(buf[..n].to_vec()), &worker_control),
                             Err(e) => {
-                                send(&out_tx, Err(e), &s);
+                                send(&out_tx, Err(e), &worker_control);
                                 break;
                             }
                         }
                     }
+                    worker_control.hold_pipe_for_browser_close();
+                    drop(stdout);
                 })?,
         );
-        let s = Arc::clone(&stop);
+        let worker_control = control.clone();
         self.workers.push(
             thread::Builder::new()
                 .name("rca-protocol-stdin".into())
                 .spawn(move || {
-                    while !s.load(Ordering::Acquire) {
+                    while !worker_control.stopped() {
                         match in_rx.recv_timeout(POLL) {
                             Ok(bytes) => {
-                                let result = write_chunk(&mut stdin, &bytes, &s);
+                                let result = write_chunk(&mut stdin, &bytes, &worker_control);
                                 let failed = result.is_err();
-                                send(&ack_tx, result, &s);
+                                send(&ack_tx, result, &worker_control);
                                 if failed {
                                     break;
                                 }
@@ -315,9 +348,11 @@ impl ProtocolWorkers {
                             Err(RecvTimeoutError::Disconnected) => break,
                         }
                     }
+                    worker_control.hold_pipe_for_browser_close();
+                    drop(stdin);
                 })?,
         );
-        let s = Arc::clone(&stop);
+        let worker_control = control.clone();
         let diagnostics = Arc::new(Mutex::new(Vec::new()));
         let captured = Arc::clone(&diagnostics);
         self.workers.push(
@@ -327,7 +362,7 @@ impl ProtocolWorkers {
                     // Keep a bounded launch diagnostic excerpt and keep draining.
                     // Never mix diagnostics into JSON-RPC stdout or public Shell pages.
                     let mut buf = [0; CHUNK];
-                    while let Ok(n) = read_chunk(&mut stderr, &mut buf, &s) {
+                    while let Ok(n) = read_chunk(&mut stderr, &mut buf, &worker_control) {
                         if n == 0 {
                             break;
                         }
@@ -335,6 +370,8 @@ impl ProtocolWorkers {
                         let take = CHUNK.saturating_sub(bytes.len()).min(n);
                         bytes.extend_from_slice(&buf[..take]);
                     }
+                    worker_control.hold_pipe_for_browser_close();
+                    drop(stderr);
                 })?,
         );
         Ok(ProtocolIo {
@@ -354,6 +391,7 @@ impl ProtocolWorkers {
     }
     pub(crate) fn finish(&mut self) -> bool {
         self.stop.store(true, Ordering::Release);
+        self.process_stop.store(true, Ordering::Release);
         let deadline = Instant::now() + Duration::from_millis(900);
         while self.workers.iter().any(|w| !w.is_finished()) && Instant::now() < deadline {
             #[cfg(windows)]

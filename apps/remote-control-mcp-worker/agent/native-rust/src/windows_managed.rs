@@ -355,7 +355,7 @@ impl WindowsManagedSessions {
             }
         };
         let protocol = if let Some(deadline) = protocol_deadline {
-            let mut workers = ProtocolWorkers::new(Arc::clone(&entry.stop));
+            let mut workers = ProtocolWorkers::new(Arc::clone(&entry.stop), false);
             match workers.attach(pipes.stdin, pipes.stdout, pipes.stderr, deadline) {
                 Ok(io) => {
                     *lock(&entry.protocol_workers) = Some(workers);

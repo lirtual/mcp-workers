@@ -66,9 +66,11 @@ The executable implementation, tests, [Agent skill](../../apps/remote-control-mc
   ingress and container cleanup and a clean Profile close are confirmed. Rediscover
   MCP after handoff; the old browser instance and page IDs are not retained. Normal Session stop coordinates RCA, GUI and SSH, closes
   Chrome via verified local CDP, then stops the display before encrypted Cache
-  save. When a tool exchange fails, attempt the same verified host close before
-  stopping the owned instance. After confirmed managed cleanup with no manual
-  service, host Chrome may recover its own same-host singleton lock whose PID
+  save. When a tool exchange fails, the fixed Ubuntu browser's stdio becomes
+  unusable without requesting immediate process termination. Its owned pipes
+  remain open until the same verified host close is attempted and the supervisor
+  settles cleanup; explicit revocation and the physical deadline still stop it.
+  After confirmed managed cleanup with no manual service, host Chrome may recover its own same-host singleton lock whose PID
   is absent; RCA never deletes it or treats it as clean-close evidence. Manual
   handoff and snapshot requirements are unchanged. Independent Chrome Session
   is disposable and may coexist; there is no

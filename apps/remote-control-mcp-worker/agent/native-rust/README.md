@@ -198,6 +198,7 @@ node tests/fixtures/chrome-mcp-probe.mjs --isolated-local-test
 # From agent/native-rust
 export RCA_NATIVE_SUPERVISOR_BIN="$(realpath ../.build/session-supervisor)"
 cargo test --locked --lib builtin_install::tests::real_ -- --ignored --nocapture
+cargo test --locked --lib real_session_browser_timeout_closes_and_recovers_without_replay -- --ignored --nocapture
 cargo test --locked --lib builtin_install::tests::abrupt_install_restart -- --ignored --nocapture
 cargo test --locked --test builtin_install_wss -- --ignored --nocapture
 cargo test --locked --test mcp_client official_mcp_uses_owned_protocol_stream_and_effect_receipts -- --ignored --nocapture
