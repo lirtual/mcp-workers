@@ -44,7 +44,7 @@ declared simple types use native controls and undeclared types require explicit
 JSON; file inputs unsupported by the page remain available through the
 existing Workflow MCP interface. The inventory shows each Workflow once, with upper-case display names and
 stable ordering within active/inactive groups. One list serves every viewport.
-The header only offers search; native browser refresh reloads the inventory.
+The header only offers inline search: the search icon expands and focuses the input; typing filters after a short debounce and closing restores the full inventory. Native browser refresh reloads the inventory.
 The right-hand 46 × 28 px capsule uses one shared neutral track and geometry:
 a white thumb switch for a physically singleton Session, derived from the
 Published Plan and existing admission predicate, or a centered play icon for
@@ -57,7 +57,7 @@ not admit a Run.
 A parameterless ordinary Workflow runs directly. Stop uses the existing exact
 physical Session operation without a redundant confirmation. Clicking the
 name opens the same native dialog for status, Run history, results and
-actionable recovery. The list uses stable single-line rows; controls convey
+actionable recovery. Selected Workflow and Run reads show loading and read failures in the dialog; non-Session cancellable steps use a collapsed Steps disclosure that stays expanded during updates of the same Run. Session controls remain directly visible. The list uses stable single-line rows; controls convey
 activity and unavailable states, with details on demand. Connection links
 and raw SSH commands remain outside this management UI. No second navigation
 view is retained.

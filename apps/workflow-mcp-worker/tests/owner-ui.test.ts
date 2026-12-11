@@ -14,6 +14,9 @@ test('Owner page is a same-origin generic workflow manager with no Chrome-specif
   assert.match(response.headers.get('content-security-policy') ?? '', /frame-ancestors 'none'/);
   assert.match(html, /<h1>Workflows<\/h1>/);
   assert.match(html, /Search name or ID/);
+  assert.match(html, /id="search-toggle"[^>]*data-action="open-search"/);
+  assert.match(html, /id="search-form"[^>]*hidden/);
+  assert.doesNotMatch(html, /<button[^>]*>Search<\/button>/);
   assert.match(html, /<summary>History<\/summary>/);
   assert.doesNotMatch(html,/data-action="back-workflow"|id="active-inventory"|id="workflow-main"|id="workflow-options"|id="workflow-id"|id="run-technical-details"|id="run-technical"|id="new-run"/);
   assert.doesNotMatch(html, /browser-open|browser-status|browser-close|Open Chrome|Close Chrome/);
@@ -42,7 +45,7 @@ test('Owner UI routing does not capture the existing MCP endpoint', () => {
 
 class Element {
   hidden = false; disabled = false; dataset:Record<string,string>={}; textContent=''; href=''; value='';
-  checked=false; type=''; private _id=''; name=''; title=''; className=''; rel=''; target=''; placeholder='';
+  checked=false; focused=false; type=''; private _id=''; name=''; title=''; className=''; rel=''; target=''; placeholder='';
   rows=0; spellcheck=true; required=false; min=''; max=''; open=false; htmlFor='';
   children:Element[]=[]; listeners=new Map<string,(event:any)=>unknown>(); attributes:Record<string,string>={};
   private readonly register:(id:string,element:Element)=>void;
@@ -57,6 +60,7 @@ class Element {
   removeAttribute(name:string){delete this.attributes[name];if(name==='href')this.href='';}
   showModal(){this.open=true;}
   close(){this.open=false;}
+  focus(){this.focused=true;}
   closest(selector:string){if(selector==='button'&&this.type==='button')return this;return null;}
 }
 
@@ -81,6 +85,11 @@ async function runPage(
     if(/\bhidden(?:\s|>|$)/.test(attributes))element.hidden=true;
     all.push(element);
   }
+  const searchFormMarkup=html.match(/<form\b[^>]*\bid="search-form"[^>]*>/)?.[0]||'';
+  if(/\bhidden(?:\s|>|$)/.test(searchFormMarkup))get('search-form').hidden=true;
+  const searchInputMarkup=html.match(/<input\b[^>]*\bid="search"[^>]*>/)?.[0]||'';
+  get('search').type=searchInputMarkup.match(/\btype="([^"]+)"/)?.[1]||'';
+  get('search').placeholder=searchInputMarkup.match(/\bplaceholder="([^"]+)"/)?.[1]||'';
   const listeners=new Map<string,(event:any)=>unknown>();
   const doc:any={hidden:false,getElementById:get,createElement:()=>{const element=create();all.push(element);return element;},
     querySelectorAll:(selector:string)=>selector==='button[data-action],button[data-workflow-id],button[data-control-workflow],button[data-run-id],button[type=submit]'?all.filter(x=>x.type==='button'||x.type==='submit'):[],
@@ -95,7 +104,8 @@ async function runPage(
   await doc.clerkScript.onload();
   const click=async(element:Element)=>{await listeners.get('click')?.({target:element});};
   const submit=async(element:Element)=>{await element.listeners.get('submit')?.({preventDefault(){}});};
-  return {doc,elements,all,storage,click,submit,listeners,timers,inventory:(context as any).__inventoryTest,advance:(ms:number)=>{clock+=ms;}};
+  const input=async(element:Element)=>{await element.listeners.get('input')?.({target:element});};
+  return {doc,elements,all,storage,click,submit,input,listeners,timers,inventory:(context as any).__inventoryTest,advance:(ms:number)=>{clock+=ms;}};
 }
 
 function deferred<T>(){
@@ -125,6 +135,105 @@ test('signed-out Owner sees login prompt and no API call is made',async()=>{
   assert.equal(elements.get('signin-panel')?.hidden,false);
   assert.equal(elements.get('status')?.textContent,'Sign in to manage workflows.');
   assert.equal(requests,0);
+});
+
+test('search expands in the header, focuses immediately and filters on debounced input',async()=>{
+ const requests:Array<Record<string,unknown>>=[],chrome={...workflow,workflow_id:'wf-chrome',name:'Chrome'},other={...workflow,workflow_id:'wf-other',name:'Daily report'};
+ const page=await runPage(async(url,init)=>{
+  const path=new URL(url,'https://workflow.lirtual.dpdns.org').pathname,body=JSON.parse(String(init.body||'{}'));
+  if(path.endsWith('/inventory')){requests.push(body);return Response.json({workflows:body.query==='Chrome'?[chrome]:[chrome,other],active_runs:[],active_sessions:[],truncated:false});}
+  throw Error(path);
+ });
+ const toggle=page.elements.get('search-toggle')!,form=page.elements.get('search-form')!,search=page.elements.get('search')!;
+ assert.equal(form.hidden,true);
+ await page.click(toggle);
+ const title=page.elements.get('inventory-title')!;
+ assert.equal(title.hidden,true);assert.equal(toggle.hidden,true);assert.equal(form.hidden,false);assert.equal(search.focused,true);
+ search.value='Ch';await page.input(search);assert.equal(page.timers.size,1);
+ search.value='Chrome';await page.input(search);assert.equal(page.timers.size,1);
+ const [timerId,runSearch]=[...page.timers.entries()][0]!;page.timers.delete(timerId);await runSearch();
+ assert.deepEqual(requests.at(-1),{query:'Chrome'});
+ assert.deepEqual(page.elements.get('workflow-list')!.children.map(row=>row.children[0]!.children[0]!.children[0]!.textContent),['CHROME']);
+ await page.click(page.all.find(e=>e.dataset.action==='close-search')!);
+ assert.equal(form.hidden,true);assert.equal(title.hidden,false);assert.equal(toggle.hidden,false);assert.equal(search.value,'');
+ assert.deepEqual(requests.at(-1),{});
+});
+
+test('search cannot race an operation, and closing a pending search restores the full inventory',async()=>{
+ const calls:any[]=[],pending=deferred<Response>();
+ const page=await runPage(async(url,init)=>{
+  const body=JSON.parse(String(init.body||'{}'));calls.push({url,body});
+  if(url.endsWith('/inventory'))return body.query?pending.promise:Response.json({workflows:[workflow],active_runs:[],active_sessions:[]});
+  throw Error(url);
+ });
+ await page.click(page.elements.get('search-toggle')!);
+ const search=page.elements.get('search')!;
+ search.value='Daily';await page.input(search);
+ const row=page.elements.get('workflow-list')!.children[0]!.children[1]!;
+ assert.equal(row.disabled,true);await page.click(row);assert.equal(calls.length,1);
+ const [id,callback]=[...page.timers.entries()][0]!;page.timers.delete(id);const reading=callback();
+ await Promise.resolve();await Promise.resolve();
+ search.value='';await page.input(search);
+ await page.click(page.all.find(e=>e.dataset.action==='close-search')!);
+ pending.resolve(Response.json({workflows:[],active_runs:[],active_sessions:[]}));
+ await reading;
+ assert.equal(page.elements.get('workflow-list')!.children.length,1);
+ assert.equal(row.disabled,false);
+ assert.equal(page.elements.get('search-form')!.hidden,true);
+ assert.deepEqual(calls.at(-1).body,{});
+});
+
+test('workflow and Run loading feedback stays inside the dialog without adding inventory status text',async()=>{
+ const workflowRead=deferred<Response>(),runRead=deferred<Response>();let runStarted!:()=>void;
+ const runStartedPromise=new Promise<void>(resolve=>{runStarted=resolve;});
+ const page=await runPage(async(url)=>{
+  const path=new URL(url,'https://workflow.lirtual.dpdns.org').pathname;
+  if(path.endsWith('/inventory'))return Response.json({workflows:[workflow],active_runs:[{...activeRun,workflow_id:workflow.workflow_id,name:workflow.name}],active_sessions:[],truncated:false});
+  if(path.endsWith('/workflow'))return workflowRead.promise;
+  if(path.endsWith('/status')){runStarted();return runRead.promise;}
+  throw Error(path);
+ });
+ const selecting=page.click(page.all.find(e=>e.dataset.workflowId==='wf-example')!);
+ assert.equal(page.elements.get('workflow-detail')?.open,true);
+ assert.equal(page.elements.get('workflow-detail')?.dataset.mode,'loading');
+ assert.equal(page.elements.get('dialog-feedback')?.textContent,'Loading workflow…');
+ assert.equal(page.elements.get('status')?.textContent,'');
+ workflowRead.resolve(Response.json(activeWorkflow));
+ await runStartedPromise;
+ assert.equal(page.elements.get('workflow-detail')?.dataset.mode,'details');
+ assert.equal(page.elements.get('dialog-feedback')?.textContent,'Loading run…');
+ assert.equal(page.elements.get('status')?.textContent,'');
+ runRead.resolve(Response.json({run_id:'run-active',status:'running',sessions:[],steps:[]}));
+ await selecting;
+ assert.equal(page.elements.get('dialog-feedback')?.textContent,'');
+ assert.equal(page.elements.get('status')?.textContent,'');
+ assert.equal(page.elements.get('run-primary-state')?.textContent,'Starting…');
+});
+
+test('non-Session Step cancellation is grouped in a collapsed Steps disclosure',async()=>{
+ const cancellations:Array<Record<string,unknown>>=[];
+ const page=await runPage(async(url,init)=>{
+  const path=new URL(url,'https://workflow.lirtual.dpdns.org').pathname,body=JSON.parse(String(init.body||'{}'));
+  if(path.endsWith('/inventory'))return Response.json({workflows:[workflow],active_runs:[{...activeRun,workflow_id:workflow.workflow_id,name:workflow.name}],active_sessions:[],truncated:false});
+  if(path.endsWith('/workflow'))return Response.json(activeWorkflow);
+  if(path.endsWith('/status'))return Response.json({run_id:body.run_id,status:cancellations.length?'cancelled':'running',sessions:[],steps:[{step_id:'notify_bark',status:cancellations.length?'cancelled':'waiting'}]});
+  if(path.endsWith('/cancel')){cancellations.push(body);return Response.json({run_id:body.run_id,step_id:body.step_id,cancellation:'requested'});}
+  throw Error(path);
+ });
+ await page.click(page.all.find(e=>e.dataset.workflowId==='wf-example')!);
+ const content=page.elements.get('run-detail-content')!,details=content.children.find(e=>e.className.includes('step-details'))!;
+ assert.ok(details);assert.equal(details.open,false);assert.equal(details.children[0]?.textContent,'Steps (1)');
+ const cancel=details.children[1]?.children[0]?.children.find(e=>e.dataset.action==='cancel:run-active:notify_bark');
+ assert.ok(cancel);assert.equal(cancel.textContent,'Cancel');assert.equal(cancel.title,'Request cancellation');
+ details.open=true;
+ const timer=[...page.timers.entries()][0]!;
+ page.timers.delete(timer[0]);await timer[1]();
+ const refreshed=content.children.find(e=>e.className.includes('step-details'))!;
+ assert.equal(refreshed.open,true);
+ assert.equal(page.elements.get('run-detail-actions')?.children.some(e=>e.textContent.includes('notify bark')),false);
+ await page.click(refreshed.children[1]!.children[0]!.children[1]!);
+ assert.deepEqual(cancellations,[{run_id:'run-active',step_id:'notify_bark'}]);
+ assert.equal(page.elements.get('run-detail-content')?.children.some(e=>e.className.includes('step-details')),false);
 });
 
 test('Owner dynamically selects a workflow and submits only its declared interface inputs',async()=>{
@@ -780,7 +889,7 @@ test('an unavailable historical Run cannot leave actions for the previously sele
   assert.equal(page.elements.get('run-detail')?.hidden,false);
   await page.click(page.elements.get('run-history')!.children.find(r=>r.dataset.runId==='other')!);
   assert.equal(page.elements.get('run-detail')?.hidden,true);
-  assert.match(page.elements.get('status')?.textContent||'',/temporary_unavailable/);
+  assert.match(page.elements.get('dialog-feedback')?.textContent||'',/temporary_unavailable/);
   assert.equal(page.elements.get('workflow-detail')?.open,true);
 });
 
