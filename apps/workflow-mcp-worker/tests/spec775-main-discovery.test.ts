@@ -14,7 +14,7 @@ function api(requests:string[]){return async(request:Request)=>{
  const url=new URL(request.url),path=url.pathname;
  requests.push(path);
  if(path===`/repos/${repo}`)return Response.json({id:repoId,full_name:repo,default_branch:'main'});
- if(path===`/repos/${repo}/commits/main`)return Response.json({sha});
+ if(path===`/repos/${repo}/commits/main`)return new Response(sha);
  if(path===`/repos/${repo}/actions/workflows`)return Response.json({workflows:[
   {path:publicPath,id:810,state:'active'},{path:maintenancePath,id:811,state:'active'},
   {path:retiredDropPath,id:812,state:'active'},

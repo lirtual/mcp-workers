@@ -203,7 +203,7 @@ test('Portal-authenticated MCP -> validate -> approve -> Publish -> Run -> Resul
       const path=new URL(request.url).pathname;
       if(path===`/repos/${repo}`)return Response.json({id:1430925009,full_name:repo,default_branch:'main'});
       if(path.endsWith('/git/ref/heads/main'))return Response.json({ref:'refs/heads/main',object:{sha:'a'.repeat(40),type:'commit'}});
-      if(path.endsWith('/commits/main')||path.endsWith('/commits/'+'a'.repeat(40)))return Response.json({sha:'a'.repeat(40)});
+      if(path.endsWith('/commits/main')||path.endsWith('/commits/'+'a'.repeat(40)))return new Response('a'.repeat(40));
       if(path.endsWith('/actions/workflows/ci.yml/runs'))return Response.json({workflow_runs:[{
         id:900,workflow_id:901,event:'push',head_branch:'main',head_sha:'a'.repeat(40),
         status:'completed',conclusion:'success',path:'.github/workflows/ci.yml',
