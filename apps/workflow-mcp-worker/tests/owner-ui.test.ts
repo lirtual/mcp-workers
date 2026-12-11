@@ -1177,7 +1177,7 @@ test('single-list controls use matching capsule geometry, with no second page or
  assert.doesNotMatch(html,/clip-path:polygon/);
  assert.match(html,/\.workflow-row\{[^}]*height:48px;[^}]*border-radius:16px;background:color-mix/);
  assert.match(html,/#workflow-list\{display:flex;flex-direction:column;gap:4px\}/);
- assert.match(html,/\.run-icon\{[^}]*left:15px;top:14px;width:16px;height:16px;pointer-events:none/);
+ assert.match(html,/\.run-icon\{[^}]*left:14px;top:13px;width:18px;height:18px;pointer-events:none/);
  assert.match(html,/\.capsule\[data-pending=true\] \.run-icon,\.capsule\[data-unknown=true\] \.run-icon\{display:none\}/);
  assert.match(html,/\.capsule\[data-pending=true\]::after\{[^}]*left:14px;top:13px;width:18px;height:18px;box-sizing:border-box;[^}]*border:2px solid var\(--fg\)/);
  assert.match(html,/\.capsule\[data-pending=true\]:disabled\{opacity:1\}/);
@@ -1199,7 +1199,7 @@ test('single-list controls use matching capsule geometry, with no second page or
  assert.equal(icon.attributes['aria-hidden'],'true');
  assert.equal(icon.attributes.focusable,'false');
  assert.equal(icon.children[0]?.attributes.fill,'currentColor');
- assert.match(icon.children[0]?.attributes.d||'',/Q/);
+ assert.equal(icon.children[0]?.attributes.d,'M6.1 2.8 C4.2 1.8 2.8 3 2.8 5 V11 C2.8 13 4.2 14.2 6.1 13.2 L12.1 9.8 C13.8 8.8 13.8 7.2 12.1 6.2 Z');
  assert.equal(controls[0]!.children.length,0);
  assert.equal(controls[0]?.attributes['aria-checked'],'false');
  await page.click(controls[0]!);
