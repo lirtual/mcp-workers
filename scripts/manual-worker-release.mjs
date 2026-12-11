@@ -1321,12 +1321,16 @@ export function verifyWorkflowCandidate(previous,version,expectedId,sourceSha){
     'Workflow candidate code modules differ from staged source');
   return true;
 }
-async function workflowVersionAPI(account,token,path,body){
+async function workflowVersionAPI(account,token,path,body,timeoutMs=body?120_000:15_000){
   const response=await fetch('https://api.cloudflare.com/client/v4/accounts/'+encodeURIComponent(account)+
     '/workers/'+path,{method:body?'POST':'GET',redirect:'error',
     headers:{Authorization:'Bearer '+token,Accept:'application/json',...(body?{'Content-Type':'application/json'}:{})},
-    ...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(body?120_000:15_000)});
-  invariant(response.ok,'Workflow version API HTTP '+response.status+'; check actual state before retry');
+    ...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(timeoutMs)});
+  if(!response.ok){
+    const error=new Error('Workflow version API '+(body?'POST':'GET')+' '+path+' HTTP '+response.status+'; check actual state before retry');
+    error.status=response.status;
+    throw error;
+  }
   const doc=await response.json();
   invariant(doc?.success===true&&doc.result!=null,'Workflow version API failed; check actual state before retry');
   return doc.result;
@@ -1337,11 +1341,29 @@ async function workflowWorkerId(account,token){
     'Workflow native Worker identity unavailable');
   return worker.id;
 }
-async function readNativeVersion(account,token,id,versionId,includeModules=false){
+async function readNativeVersion(account,token,id,versionId,includeModules=false,timeoutMs=15_000){
   const v=await workflowVersionAPI(account,token,'workers/'+id+'/versions/'+versionId+
-    (includeModules?'?include=modules,sourcemaps':''));
+    (includeModules?'?include=modules,sourcemaps':''),undefined,timeoutMs);
   invariant(v.id===versionId,'Workflow native Version identity mismatch');
   return v;
+}
+// A newly uploaded, exact candidate may not be immediately readable. Retry
+// only its GET on 404; neither uploads, activation nor validation are retried.
+export async function readWorkflowCandidateVersion(account,token,id,candidate,pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))){
+  const deadline=Date.now()+30_000;
+  for(let attempt=0;attempt<8;attempt++){
+    const remaining=deadline-Date.now();
+    if(remaining<=0)break;
+    try{
+      return await readNativeVersion(account,token,id,candidate,true,Math.min(15_000,remaining));
+    }catch(error){
+      if(error.status!==404)throw error;
+      if(attempt===7||Date.now()>=deadline)break;
+      console.warn('Workflow candidate readback HTTP 404; retrying exact GET for '+candidate+' (attempt '+(attempt+2)+'/8)');
+      await pause(Math.min(4000,Math.max(0,deadline-Date.now())));
+    }
+  }
+  throw Error('Workflow candidate readback HTTP 404 after bounded wait; candidate '+candidate+' was not activated; check actual state before retry');
 }
 async function verifyActiveBaseline(account,worker,token,previous){
   const active=activeVersion(await cfGet(account,worker,token,'/deployments?per_page=1'));
@@ -1623,7 +1645,7 @@ async function main() {
     invariant(/^[a-f0-9-]{36}$/i.test(candidate??'')&&candidate!==previous.version_id&&
       candidate===previous.candidateId&&configurationSync===previous.configurationSync,
       'Invalid Workflow candidate version or operation');
-    const version=await readNativeVersion(account,token,id,candidate,true);
+    const version=await readWorkflowCandidateVersion(account,token,id,candidate);
     verifyWorkflowCandidate(previous,version,candidate,previous.candidateSource);
     if(!configurationSync)verifyWorkflowUnchangedDeclaration(sourceConfig,version);
     await verifyActiveBaseline(account,worker,token,previous);

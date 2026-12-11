@@ -95,6 +95,63 @@ test("Workflow deployment readback retries only bounded propagation or read-only
   assert.equal(exhausted,6);
 });
 
+test("fresh Workflow candidate retries only exact GET 404 and fails closed on other outcomes", async t => {
+  const {readWorkflowCandidateVersion}=await import('./manual-worker-release.mjs');
+  const candidate='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const worker='b'.repeat(32),account='c'.repeat(32);
+  const calls=[],pauses=[];
+  let responses=[];
+  const fetchMock=t.mock.method(globalThis,'fetch',async(url,options)=>{
+    calls.push({url,method:options.method,body:options.body});
+    const next=responses.shift();
+    if(next instanceof Error)throw next;
+    assert.ok(next,'unexpected request');
+    return next;
+  });
+  const missing=()=>new Response('',{status:404});
+  const good=()=>Response.json({success:true,result:{id:candidate,modules:[]}});
+  const read=()=>readWorkflowCandidateVersion(account,'fixture-token',worker,candidate,async ms=>{pauses.push(ms);});
+  responses=[missing(),missing(),good()];
+  assert.deepEqual(await read(),{id:candidate,modules:[]});
+  assert.equal(calls.length,3);
+  assert.deepEqual(pauses,[4000,4000]);
+  assert.ok(calls.every(c=>c.method==='GET'&&c.body===undefined&&c.url.endsWith('/workers/'+worker+'/versions/'+candidate+'?include=modules,sourcemaps')));
+  for(const status of [401,403,429,500]){
+    calls.length=pauses.length=0;responses=[new Response('',{status}),good()];
+    await assert.rejects(read(),new RegExp('GET .* HTTP '+status));
+    assert.equal(calls.length,1);
+    assert.equal(pauses.length,0);
+  }
+  for(const response of [Response.json({success:false,result:null}),Response.json({success:true,result:{id:'different'}}),new Error('network unavailable')]){
+    calls.length=pauses.length=0;responses=[response,good()];
+    await assert.rejects(read());
+    assert.equal(calls.length,1);
+    assert.equal(pauses.length,0);
+  }
+  calls.length=pauses.length=0;responses=Array.from({length:8},missing);
+  await assert.rejects(read(),/candidate readback HTTP 404 after bounded wait/);
+  assert.equal(calls.length,8);
+  assert.equal(pauses.length,7);
+  assert.equal(fetchMock.mock.callCount(),18);
+});
+
+test("candidate readback time budget includes time spent on requests", async t => {
+  const {readWorkflowCandidateVersion}=await import('./manual-worker-release.mjs');
+  let now=0,calls=0;
+  const pauses=[];
+  t.mock.method(Date,'now',()=>now);
+  t.mock.method(globalThis,'fetch',async()=>{
+    calls++;now+=12_000;
+    return new Response('',{status:404});
+  });
+  await assert.rejects(readWorkflowCandidateVersion('a'.repeat(32),'fixture-token','b'.repeat(32),
+    'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',async ms=>{pauses.push(ms);now+=ms;}),
+    /candidate readback HTTP 404 after bounded wait/);
+  assert.equal(calls,2);
+  assert.deepEqual(pauses,[4000,2000]);
+  assert.equal(now,30_000);
+});
+
 test("preflight accepts absent old runtime Secret bindings; readback does not",()=>{
  assert.equal(verifyBindings("raindrop-mcp-worker",goodSettings,[],{mode:"preflight"}),true);
  assert.throws(()=>verifyBindings("raindrop-mcp-worker",goodSettings,[],{mode:"readback"}),
@@ -330,7 +387,7 @@ test("Workflow release stages GitHub credentials, while config sync copies activ
   await import('./manual-worker-release.mjs');
  const workflow=readFileSync(new URL("../.github/workflows/release.yml",import.meta.url),"utf8");
  const releaseSource=readFileSync(new URL('./manual-worker-release.mjs',import.meta.url),'utf8');
- assert.match(releaseSource,/readNativeVersion\(account,token,id,candidate,true\)/);
+ assert.match(releaseSource,/const version=await readWorkflowCandidateVersion\(account,token,id,candidate\);/);
  assert.match(workflow,/inputs.operation == 'sync'/);
  assert.match(workflow,/always\(\) && !cancelled\(\)/);
  assert.match(workflow,/\?include=modules|RELEASE_OPERATION/);
