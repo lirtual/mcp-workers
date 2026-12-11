@@ -275,7 +275,7 @@ function renderInventory(result){
   const row=node('div',undefined,'workflow-row');host.appendChild(row);
   const name=node('button',undefined,'button workflow-name');name.type='button';name.dataset.workflowId=w.workflow_id;
   const copy=node('span',undefined,'row-copy');copy.appendChild(node('span',String(w.name).toUpperCase(),'row-title'));
-  if(activity||admission)copy.appendChild(node('span',[activity,admission].filter(Boolean).join(' · '),'row-subtitle'));
+  if(activity||admission)name.setAttribute('aria-label',[String(w.name).toUpperCase(),activity,admission].filter(Boolean).join(' · '));
   name.appendChild(copy);row.appendChild(name);if(runIds.length===1)name.dataset.runId=runIds[0];
   const action=node('button',undefined,'capsule');action.type='button';action.dataset.controlWorkflow=w.workflow_id;action.dataset.mode='start';
   if(w.is_singleton_session===true){
@@ -286,14 +286,14 @@ function renderInventory(result){
   }else{action.className+=' run-capsule';action.setAttribute('aria-label','Run '+w.name);}
   if(unknown||pending||transitional||held.length>1||!w.state){
    action.dataset.mode='details';action.dataset.pending=String(Boolean(transitional&&!unknown&&observed));action.setAttribute('aria-label','Check '+w.name);
-   if(unknown)action.dataset.unknown='true';
+   if(unknown||stopIntent?.state==='blocked'||!observed&&transitional||held.length>1||!w.state)action.dataset.unknown='true';
   }
   const unavailable=action.dataset.mode==='start'&&(w.state!=='active'||!w.published_version_id);
   action.dataset.unavailable=String(unavailable);action.disabled=busy||unavailable;
   if(runIds.length===1)action.dataset.runId=runIds[0];
   row.appendChild(action);
  }
- $('inventory-empty').hidden=rows.length===0;
+ $('inventory-empty').hidden=rows.length!==0;
  $('inventory-meta').textContent=result.truncated?'Showing the latest 100; search spans all workflows.':$('search').value.trim()?'Search: '+$('search').value.trim()+(rows.some(w=>!w.state)?' · active work included':''):'';
  armLiveRefresh();
 }
@@ -470,11 +470,9 @@ function renderRuns(w){
  $('run-empty').hidden=runs.length>0;
  for(const run of runs){const state=run.recorded_outcome||run.start_state||'unknown';const b=rowButton(host,runLabel(run),friendlyState(state));b.dataset.runId=run.run_id;b.dataset.history='true';}
 }
-function sessionCard(session,device,fixed=false,useSwitch=false){
+function sessionCard(session,device,fixed=false){
  const card=node('section',undefined,'session-card');
- if(!useSwitch)card.appendChild(node('h3',friendlyState(session.recorded_state)));
- if(session.session_url&&session.recorded_state==='ready'){try{const url=new URL(session.session_url);if(url.protocol==='https:'&&!url.username&&!url.password){const a=node('a','Open','button primary');a.href=url.href;a.target='_blank';a.rel='noopener noreferrer';card.appendChild(a);}else card.appendChild(node('p',session.session_url));}catch{card.appendChild(node('p','Session URL could not be validated.'));}}
- if(session.private_hostname&&session.recorded_state==='ready')card.appendChild(node('code','ssh runner@'+session.private_hostname));
+ card.appendChild(node('h3',friendlyState(session.recorded_state)));
  if(device&&device.status!=='online'&&session.recorded_state!=='terminated')card.appendChild(node('p','Remote control '+friendlyState(device.status||'unavailable'),'warning'));
  if(fixed&&device?.status==='online'&&device.capability_hints?.shell!=='reported_enabled')card.appendChild(node('p','Remote shell unavailable','warning'));
  return card;
@@ -627,7 +625,7 @@ function renderRun(result,mode){
    content.appendChild(node('p','Current Session needs verification. Refresh to check it.','warning'));
    continue;
   }
-  const card=sessionCard(displayed,fixed?selected.ubuntu_state.device:session.private_hostname?snapshot?.device:null,fixed,false);
+  const card=sessionCard(displayed,fixed?selected.ubuntu_state.device:session.private_hostname?snapshot?.device:null,fixed);
   if(sessions.length>1)card.children[0].textContent=session.step_id+' · '+friendlyState(displayed.recorded_state);
   if(normalStop){
    if(fixed&&stopTarget(key)){
@@ -775,9 +773,8 @@ body>main>header{display:none}
 #run-primary-state:empty{display:none}
 #layout[hidden],#current-runs[hidden],#run-admission[hidden]{display:none}
 #run-detail-content .session-card{background:transparent;padding:16px 0;text-align:center}
-#run-detail-content .session-card h3{font-size:26px;margin-bottom:16px}
-#run-detail-content .session-card .primary{display:flex;width:100%;justify-content:center;min-height:44px}
-#run-detail-content .session-card button{min-height:44px}
+#run-detail-content .session-card h3{font-size:15px;font-weight:500;color:var(--muted);margin-bottom:12px}
+#run-detail-content .session-card button{display:flex;width:100%;justify-content:center;min-height:44px}
 #inventory-retry{margin:0 0 16px;border-radius:999px}
 #signin-panel{margin:16px 0}#layout{max-width:560px;margin:0 auto}
 dialog{width:min(500px,calc(100% - 32px));max-height:calc(100% - 32px);overflow:auto;padding:20px;border:1px solid var(--border);border-radius:20px;background:var(--bg);color:var(--fg)}
@@ -809,7 +806,7 @@ dialog:not([open]){display:none}
 .slot-segment[data-tone=green]{background:#22a65b}
 .slot-segment[data-tone=yellow]{background:#dba719}
 .slot-segment[data-tone=red]{background:#e34c4c}
-.workflow-row{display:flex;align-items:center;gap:12px;min-height:48px}
+.workflow-row{display:flex;align-items:center;gap:12px;height:48px}
 .workflow-name.button{flex:1;min-width:0;display:flex;text-align:left;justify-content:flex-start;border:0;background:transparent;min-height:44px;padding:10px 8px;border-radius:10px}
 .workflow-name:hover{background:var(--surface)}
 .capsule{position:relative;width:46px;min-width:46px;height:44px;border:0;padding:0;background:transparent;cursor:pointer;border-radius:999px;color:var(--fg)}
@@ -823,11 +820,11 @@ dialog:not([open]){display:none}
 .capsule[data-unknown=true]::after{content:'?';left:0;top:8px;width:46px;height:28px;line-height:28px;text-align:center;color:white;background:none;clip-path:none;border-radius:0}
 @keyframes turn{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){.capsule[data-pending=true]::after{animation:none}}
-#workflow-list .row-copy{display:grid;gap:2px}
-#workflow-list .row-title{flex:1;min-width:0}
+#workflow-list .row-copy{display:block;overflow:hidden}
+#workflow-list .row-title{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #inventory .toolbar h2{flex:1}
 #inventory .toolbar{gap:12px}
-.row-title{font-size:15px;line-height:1.4}.row-subtitle{font-size:13px;color:var(--muted)}.row-subtitle.warning{color:var(--warning)}.row-arrow{color:var(--muted);font-size:20px;flex:none}
+.row-title{font-size:15px;line-height:1.4}
 #workflow-title{font-size:24px;letter-spacing:-.025em;line-height:1.3;margin:0}
 #search-options{position:relative;flex:none}
 #search-options>summary{display:flex;align-items:center;justify-content:center;list-style:none;min-height:44px;min-width:44px;border-radius:999px;font-size:20px;color:var(--fg)}
@@ -839,8 +836,8 @@ dialog:not([open]){display:none}
 #run-form input,#run-form textarea,#run-form select{display:block;max-width:100%;width:100%;margin:6px 0;padding:12px;border:1px solid var(--control-border);border-radius:var(--radius);background:var(--bg);color:var(--fg);min-height:44px}
 #run-form .primary{border-radius:999px;width:100%;min-height:44px}
 .session-card{background:var(--surface);border-radius:16px;padding:14px;margin:8px 0}
-.session-card h3{margin:0 0 6px}.session-card p{margin:6px 0}.session-card code{display:block;overflow-wrap:anywhere;font-size:13px;margin:8px 0}
-.session-card .button{margin:8px 8px 0 0;border-radius:999px}.session-card details{margin:4px 0}
+.session-card h3{margin:0 0 6px}.session-card p{margin:6px 0}
+.session-card .button{margin:8px 0 0;border-radius:999px}.session-card details{margin:4px 0}
 #run-detail pre{white-space:pre-wrap;overflow-wrap:anywhere}
 #workflow-title{flex:1;text-align:left}#run-admission{padding:8px 0}#current-runs{margin-bottom:16px}#run-inputs:empty{display:none}
 #run-detail-actions{margin:0 0 10px}
@@ -860,7 +857,7 @@ dialog:not([open]){display:none}
   <div id="session-slots" role="img" aria-label="Session capacity"></div><p id="inventory-meta" class="subtle"></p><div id="workflow-list"></div><p id="inventory-empty" hidden>No matching workflows.</p>
  </nav>
  <dialog id="workflow-detail" aria-labelledby="workflow-title">
-   <div class="toolbar"><h2 id="workflow-title" tabindex="-1"></h2><button type="button" class="icon-button" data-action="close-dialog" aria-label="Close">×</button></div>
+   <div class="toolbar"><h2 id="workflow-title"></h2><button type="button" class="icon-button" data-action="close-dialog" aria-label="Close" autofocus>×</button></div>
    <p id="dialog-feedback" role="status" aria-live="polite"></p>
    <p id="workflow-state" class="subtle"></p>
    <div id="current-runs" hidden></div>

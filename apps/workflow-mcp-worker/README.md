@@ -49,8 +49,11 @@ or a Run button for an ordinary Workflow. Start opens one parameter dialog
 using the actual Published interface; closing it does not admit a Run.
 A parameterless ordinary Workflow runs directly. Stop uses the existing exact
 physical Session operation without a redundant confirmation. Clicking the
-name opens the same native dialog for connections, Run history, results and
-actionable recovery. No second navigation view is retained.
+name opens the same native dialog for status, Run history, results and
+actionable recovery. The list uses stable single-line rows; controls convey
+activity and unavailable states, with details on demand. Connection links
+and raw SSH commands remain outside this management UI. No second navigation
+view is retained.
 
 The four equally wide Slot segments preserve actual slot positions. An empty
 slot is gray; an occupied slot with unknown deadline is distinctly neutral.
@@ -77,7 +80,7 @@ available through Workflow MCP. Existing signed Attempt identity, idempotency
 and exact device verification are retained.
 
 Session details are joined by the exact Run, Step and signed Attempt evidence.
-The page displays only recorded or verified connection information. A held
+Connection information is available through the existing Workflow MCP interface; the management page does not display Open links or SSH commands. A held
 fixed Ubuntu Session is reused instead of admitting another Run, and its
 Session step cannot be cancelled through the generic Run control. Ubuntu keeps
 its normal Stop path, including activity checks, drain and Profile save. Chrome
