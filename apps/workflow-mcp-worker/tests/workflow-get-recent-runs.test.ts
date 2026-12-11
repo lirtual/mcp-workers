@@ -276,3 +276,19 @@ test('Owner UI derives singleton control from the Published Session plan, not th
   assert.equal((await service.ownerUiWorkflow(id)).is_singleton_session,expected);
  }
 });
+
+test('Owner result affordance is derived from each pinned Run, independently of singleton and current publication',async t=>{
+ const {db,service}=setup(t);
+ const id=await createPublished(service,'result semantics');
+ const version=db.prepare('SELECT active_version_id FROM workflows WHERE id=?').get(id)?.active_version_id as string;
+ const session={id:'web',uses:'github.run',needs:[],with:{capability:'github.action',action:{type:'session',workflowPath:'.github/workflows/chrome.yml',inputs:{}}}};
+ const bark={id:'notify',uses:'action.run',needs:['web'],with:{executor:'cloudflare',provider:'bark',action:'bark.send_notification',input:{session_step_id:'web',notification:{body:'Completed'}}}};
+ const report={id:'report',uses:'result.emit',needs:['web'],with:{data:'business result'}};
+ const run='00000000-0000-4000-8000-000000000199';
+ addRun(db,id,version,run,1);
+ for(const [steps,expected] of [[[session],false],[[session,bark],false],[[session,report],true],[[report],true]] as const){
+  db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify({version:1,steps}),version);
+  assert.equal((await service.status(run,true)).has_business_result,expected);
+  assert.equal(Object.hasOwn(await service.status(run),'has_business_result'),false);
+ }
+});

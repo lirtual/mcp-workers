@@ -65,7 +65,7 @@ function page(): Response {
 const config=${config};
 const $=id=>document.getElementById(id),feedback=$('feedback'),status=$('status');
 let busy=false,selectedId='',selected=null,selectedRunId='',formSpec=null,view='inventory',runMode='status',historySelected=false;
-let refreshTimer=null,refreshTarget='',refreshUntil=0,liveRead=null,visibleRun=null;
+let refreshTimer=null,refreshTarget='',refreshUntil=0,liveRead=null,visibleRun=null,inventorySnapshot=null;
 const pendingStops=new Map();let stopFeedbackKey='';
 const api=(path,body={})=>Clerk.session.getToken().then(token=>fetch(config.api+path,{method:'POST',redirect:'manual',credentials:'omit',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(15000)}));
 function show(message){stopFeedbackKey='';feedback.textContent=message||'';feedback.hidden=!message;}
@@ -189,6 +189,7 @@ function updateAdmission(){
  submit.textContent=singleton()?'Session':'Run';
  if(singleton())sessionSwitch(submit,false);else{submit.className='button primary';submit.removeAttribute('role');submit.removeAttribute('aria-checked');submit.removeAttribute('aria-label');}
  submit.dataset.unavailable=String(!runnable);submit.disabled=busy||!runnable;
+ $('run-capacity').hidden=!(runnable&&singleton()&&inventorySnapshot&&new Set((inventorySnapshot.active_sessions||[]).map(s=>s.slot)).size===4);
  $('run-admission').hidden=Boolean(existing||!selected?.published_version_id);
  // Ordinary workflows can admit another independent Run through the same form.
  // A held singleton never exposes another admission, even while viewing history.
@@ -196,12 +197,15 @@ function updateAdmission(){
  $('current-runs').hidden=ids.every(id=>id===selectedRunId);
 }
 async function loadInventory(query=''){
+ let refreshed=false;
  setBusy(true);$('inventory-retry').hidden=true;status.textContent='Loading workflows…';
- try{const result=await call('/inventory',query?{query}:{});renderInventory(result);if(selectedId){try{await readSelected();}catch(e){selectedId='';selected=null;selectedRunId='';setView('inventory');status.textContent='Selected workflow details unavailable: '+String(e.message||e);return;}}status.textContent=result.truncated?'Showing the 100 most recently updated workflows. Search to find older workflows.':'';}
- catch(e){status.textContent='Workflow inventory unavailable: '+String(e.message||e);$('inventory-retry').hidden=false;}
+ try{const result=await call('/inventory',query?{query}:{});renderInventory(result);if(selectedId){try{await readSelected();}catch(e){selectedId='';selected=null;selectedRunId='';setView('inventory');status.textContent='Selected workflow details unavailable: '+String(e.message||e);return;}}status.textContent=result.truncated?'Showing the 100 most recently updated workflows. Search to find older workflows.':'';refreshed=true;}
+ catch(e){inventorySnapshot=null;status.textContent='Workflow inventory unavailable: '+String(e.message||e);$('inventory-retry').hidden=false;if(selected)updateAdmission();}
  finally{setBusy(false);}
+ if(refreshed)await refreshVisibleRun();
 }
 function renderInventory(result){
+ inventorySnapshot=result;
  $('layout').hidden=false;$('inventory-retry').hidden=true;
  const host=$('workflow-list');host.replaceChildren();
  const slots=$('session-slots');slots.replaceChildren();
@@ -228,6 +232,31 @@ function renderInventory(result){
  }
  $('inventory-empty').hidden=rows.length>0;
  $('inventory-meta').textContent=result.truncated?'Showing the latest 100; search spans all workflows.':$('search').value.trim()?'Search: '+$('search').value.trim()+(rows.some(w=>!w.state)?' · active work included':''):'';
+}
+async function refreshInventoryProjection(current=()=>true){
+ try{
+  const query=$('search').value.trim(),result=await call('/inventory',query?{query}:{});
+  if(!current())return;
+  renderInventory(result);
+ }catch{
+  if(!current())return;
+  inventorySnapshot=null;
+  $('inventory-meta').textContent='Session capacity unavailable. Refresh workflows.';
+ }
+ if(selected)updateAdmission();
+}
+async function refreshVisibleRun(){
+ if(view!=='workflow'||!selected)return;
+ const ids=activeRunIds(selected);
+ const runId=historySelected?selectedRunId:selected.run_recovery?.run_id||(singleton()&&ids.length===1?ids[0]:selectedRunId);
+ if(runId)await loadRun(runId,runId===selectedRunId?runMode:'status',true);
+}
+function inventoryNeedsSessionRefresh(result){
+ if(!Array.isArray(result.sessions))return false;
+ const projection=sessions=>JSON.stringify(sessions.filter(s=>s.recorded_state!=='terminated')
+  .map(s=>[s.step_id,s.recorded_state]).sort((a,b)=>String(a[0]).localeCompare(String(b[0]))));
+ const prior=(inventorySnapshot?.active_sessions||[]).filter(s=>s.run_id===result.run_id);
+ return !inventorySnapshot||projection(prior)!==projection(result.sessions);
 }
 async function selectWorkflow(id,preferredRun=''){
  if(busy)return;selectedId=id;selected=null;selectedRunId='';visibleRun=null;runMode='status';historySelected=false;show('');setView('inventory');
@@ -411,7 +440,8 @@ async function observeRun(result,mode,current=()=>true){
  }
  if(!current())return false;
  applyRunObservation(result);renderRun(visibleRun,mode);
- return true;
+ if(inventoryNeedsSessionRefresh(visibleRun))await refreshInventoryProjection(current);
+ return current();
 }
 function applyRunObservation(result){
  // The device lookup also reconciles Session state. Exact termination is
@@ -505,14 +535,14 @@ function renderRun(result,mode){
  if(mode==='result'&&result.result!==undefined&&result.result!==null){
   const section=node('section',undefined,'result-section');section.appendChild(node('h3','Result'));section.appendChild(node('pre',typeof result.result==='string'?result.result:JSON.stringify(result.result,null,2)));content.appendChild(section);
  }
- if(mode!=='result'&&!singleton()&&['succeeded','failed','cancelled','indeterminate'].includes(state))button(actions,'View result','run-result','button');
+ if(mode!=='result'&&result.has_business_result!==false&&['succeeded','failed','cancelled','indeterminate'].includes(state))button(actions,'View result','run-result','button');
  for(const step of result.steps||[]){
   if(step.error_code)content.appendChild(node('p',friendlyState(step.error_code),'warning'));
   if(!sessions.some(session=>session.step_id===step.step_id)&&!['succeeded','failed','cancelled','indeterminate'].includes(state)&&['waiting','waiting_approval','running'].includes(step.status)){
    const cancel=button(actions,'Cancel '+step.step_id.replaceAll('_',' '),'cancel:'+result.run_id+':'+step.step_id,'button');cancel.title='Request cancellation';
   }
  }
- if(singleton()&&!historySelected&&!hasHeldSingleton()&&sessions.length&&sessions.every(s=>s.recorded_state==='terminated')&&
+ if(singleton()&&result.has_business_result===false&&!historySelected&&!hasHeldSingleton()&&sessions.length&&sessions.every(s=>s.recorded_state==='terminated')&&
   ['succeeded','cancelled'].includes(state)&&!result.error_code&&!(result.steps||[]).some(s=>s.error_code))$('run-detail').hidden=true;
 }
 async function cancelStep(runId,stepId){
@@ -581,7 +611,13 @@ async function handleClick(event){
  const action=b.dataset.action||'';
  if(action==='back-inventory')return backToInventory();
  if(action==='retry-inventory'||action==='refresh-inventory')return loadInventory($('search').value.trim());
- if(action==='refresh'){if(await refreshSelected()){const runId=selectedRunId||selected?.run_recovery?.run_id;if(runId)await loadRun(runId,runMode,true);}return;}
+ if(action==='refresh'){
+  if(await refreshSelected()){
+   setBusy(true);try{await refreshInventoryProjection();}finally{setBusy(false);}
+   await refreshVisibleRun();
+  }
+  return;
+ }
  if(action==='search')return loadInventory($('search').value.trim());
  if(action==='run-result')return loadRun(selectedRunId,'result');
  if(action.startsWith('cancel:')){
@@ -699,6 +735,7 @@ body>main>header{display:none}
    </section>
    <p id="run-not-published" class="warning" hidden>This workflow is not published and cannot be run here.</p>
    <p id="run-unavailable" class="warning" hidden></p>
+   <p id="run-capacity" class="warning" hidden>All session slots occupied.</p>
    <section id="run-admission"><form id="run-form" hidden><div id="run-inputs"></div><button id="run-submit" type="submit" class="button primary">Run</button><details id="run-default-options" hidden><summary id="run-default-summary">Options</summary><div id="run-defaults"></div></details></form></section>
    <details class="section" id="run-history-details"><summary>History</summary><div id="run-history"></div><p id="run-empty" class="subtle" hidden>No recorded runs.</p></details>
  </section>
@@ -788,7 +825,7 @@ export async function handleOwnerUi(request: Request, env: Env): Promise<Respons
     }
     if(url.pathname===base+'/status'||url.pathname===base+'/result'){
       if(!exactKeys(input,['run_id'])||!isOwnerUiId(input.run_id))return json(400,'bad_request');
-      const result=url.pathname===base+'/status'?await service.status(input.run_id):await service.result(input.run_id);
+      const result=url.pathname===base+'/status'?await service.status(input.run_id,true):await service.result(input.run_id,true);
       return Response.json(result,{headers});
     }
     if(url.pathname===base+'/cancel'){
