@@ -127,6 +127,7 @@ test('Owner UI exposes unsettled Runs separately from bounded recent history',as
   assert.ok(detail.active_runs.some((run:any)=>run.run_id===oldActive));
   assert.equal(JSON.stringify(detail).includes('private_input'),false);
   assert.equal(detail.is_fixed_ubuntu,false);
+  assert.equal(detail.is_singleton_session,false);
 });
 
 test('Owner UI preserves an existing fixed Ubuntu Session instead of admitting another Run',async t=>{
@@ -169,6 +170,7 @@ test('fixed Ubuntu resource lookup remains available while its Workflow is pause
   assert.equal(snapshot.workflow.state,'paused');
   const generic=await service.ownerUiWorkflow(workflow_id);
   assert.equal(generic.is_fixed_ubuntu,true);
+  assert.equal(generic.is_singleton_session,true);
 });
 
 test('Owner inventory reports the default limit and rejects oversized searches without truncating',async t=>{
@@ -256,4 +258,21 @@ test('workflow_get validates limits and supports Draft, Paused, and deleted work
 
   await service.delete(draft.workflow_id,1);
   await fails(()=>service.get(draft.workflow_id,5),'workflow_not_found');
+});
+
+test('Owner UI derives singleton control from the Published Session plan, not the Workflow name',async t=>{
+ const {db,service}=setup(t);
+ const id=await createPublished(service,'unrelated display name');
+ const version=db.prepare('SELECT active_version_id FROM workflows WHERE id=?').get(id)?.active_version_id as string;
+ const step=(path:string,mode?:string)=>({id:'session',uses:'github.run',with:{capability:'github.action',action:{type:'session',workflowPath:path,inputs:mode?{session_mode:mode}:{}}}});
+ for(const [steps,expected] of [
+  [[step('.github/workflows/chrome.yml')],true],
+  [[step('.github/workflows/openlist.yml')],true],
+  [[step('.github/workflows/other.yml','fixed')],true],
+  [[step('.github/workflows/other.yml','temporary')],false],
+  [[step('.github/workflows/chrome.yml'),{...step('.github/workflows/windows.yml'),id:'second'}],false],
+ ] as const){
+  db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify({version:1,steps}),version);
+  assert.equal((await service.ownerUiWorkflow(id)).is_singleton_session,expected);
+ }
 });

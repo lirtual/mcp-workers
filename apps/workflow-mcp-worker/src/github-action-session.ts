@@ -23,6 +23,22 @@ const WEB_PATHS=new Set(['.github/workflows/chrome.yml',
 // Keep this separate from the Runner's Tailnet hostname choice.
 const SINGLETON_PATHS=new Set([...WEB_PATHS,
   '.github/workflows/ubuntu.yml','.github/workflows/windows.yml']);
+function hasSingletonSessionKey(path:string,inputs:Record<string,unknown>):boolean{
+ return inputs.session_mode==='fixed'||SINGLETON_PATHS.has(path);
+}
+/** Only a Published Plan containing a single physically singleton Session can
+ * use a resource switch. Multiple Sessions remain independently operable. */
+export function isSingletonSessionPlan(plan:Plan):boolean{
+ if(!Array.isArray(plan.steps))return false;
+ const sessions=plan.steps.filter(step=>step?.uses==='github.run'&&
+   step.with?.capability==='github.action'&&
+   (step.with.action as {type?:unknown}|undefined)?.type==='session');
+ if(sessions.length!==1)return false;
+ const action=sessions[0]!.with.action as {workflowPath?:unknown;inputs?:Record<string,unknown>};
+ return typeof action.workflowPath==='string'&&!!action.inputs&&
+   hasSingletonSessionKey(action.workflowPath,action.inputs);
+}
+
 // During cutover, an admitted old shared Profile writer still fences Ubuntu
 // until its physical terminal state is verified. Never allocate a shared key.
 function sessionKeys(repositoryId:number|string,path:string,inputs:Record<string,string>):
@@ -32,7 +48,7 @@ function sessionKeys(repositoryId:number|string,path:string,inputs:Record<string
  if(path===CHROME_ACTION_PATH)return [prefix+path,null,null,ubuntu];
  if(path==='.github/workflows/ubuntu.yml')
   return [ubuntu,'session:shared',prefix+CHROME_ACTION_PATH+':shared',null];
- return [inputs.session_mode==='fixed'||SINGLETON_PATHS.has(path)?prefix+path:null,null,null,null];
+ return [hasSingletonSessionKey(path,inputs)?prefix+path:null,null,null,null];
 }
 // Historical holders remain fenced until verified termination during cutover.
 // The fourth key is checked only for independent Chrome during transition
