@@ -55,8 +55,14 @@ export async function checkNativeWorkflowRelease(account,headers,allowedIds,fetc
    '/workflows/workflow-mcp-orchestrator/instances');
   url.searchParams.set('status',status);
   url.searchParams.set('per_page','100');
-  const res=await fetcher(url,{redirect:'manual',headers,signal:AbortSignal.timeout(15000)});
-  if(!res.ok)fail('native status inventory request failed');
+  let res;
+  try{res=await fetcher(url,{redirect:'manual',headers,signal:AbortSignal.timeout(30000)});}
+  catch(error){
+   if(error?.name==='TimeoutError'||error?.name==='AbortError')
+    fail('native status inventory request timed out for '+status);
+   throw error;
+  }
+  if(!res.ok)fail('native status inventory request failed for '+status);
   verifyNativeInstanceResponse(status,await res.json(),allowedIds);
  }
  return true;

@@ -1446,9 +1446,17 @@ export function workflowReleaseIO(env=process.env,request=fetch){
    /^[a-f0-9-]{36}$/.test(db[0].database_id),'Workflow D1 target unavailable');
  const base='https://api.cloudflare.com/client/v4/accounts/'+account;
  const headers={Authorization:'Bearer '+token,Accept:'application/json'};
+ const requestEvidence=async(url,init,label)=>{
+   try{return await request(url,{...init,signal:AbortSignal.timeout(30000)});}
+   catch(error){
+     if(error?.name==='TimeoutError'||error?.name==='AbortError')
+       throw Error(label+' timed out at '+new URL(url).pathname);
+     throw error;
+   }
+ };
  const api=async(url,auth,body)=>{
-   const response=await request(url,{redirect:'manual',headers:{...auth,...(body?{'Content-Type':'application/json'}:{})},
-    ...(body?{method:'POST',body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(15000)});
+   const response=await requestEvidence(url,{redirect:'manual',headers:{...auth,...(body?{'Content-Type':'application/json'}:{})},
+    ...(body?{method:'POST',body:JSON.stringify(body)}:{})},'Workflow release evidence request');
    const target=new URL(url);
    invariant(response.ok,'Workflow release evidence API unavailable (HTTP '+response.status+' '+target.host+target.pathname+')');
    return response.json();
@@ -1468,7 +1476,7 @@ export function workflowReleaseIO(env=process.env,request=fetch){
  const observe=async run=>{
    invariant(/^[a-f0-9-]{36}$/i.test(run.instance_id),'Workflow instance identity malformed');
    const url=base+'/workflows/workflow-mcp-orchestrator/instances/'+run.instance_id;
-   const response=await request(url,{redirect:'manual',headers,signal:AbortSignal.timeout(15000)});
+   const response=await requestEvidence(url,{redirect:'manual',headers},'Workflow native observation');
    if(response.status===404)return null;
    invariant(response.ok,'Workflow native observation unavailable (HTTP '+response.status+')');
    const data=await response.json(),native=data?.result;
