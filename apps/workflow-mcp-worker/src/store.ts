@@ -1,4 +1,4 @@
-import {REVIEWED_DISPATCH_TOOL,reviewedWriteArguments} from './mcp-write-contract.ts';
+import {REVIEWED_DISPATCH_TOOL,reviewedDispatchReceipt,reviewedWriteArguments} from './mcp-write-contract.ts';
 import {asciiLower} from './discovery-query.ts';
 import {cronScheduledAt} from './cron.ts';
 import {resolvePublicActionDefinition} from './public-action-definition.ts';
@@ -1637,21 +1637,8 @@ throw new StateError('reserved_idempotency_key');
     let result:unknown=null;
     if(receipt?.status==='succeeded'&&receipt.output){
       try{
-        const raw=JSON.parse(receipt.output);
-        const body=raw?.content;
-        if(Array.isArray(body)&&body.length===1&&body[0]?.type==='text'&&typeof body[0].text==='string'){
-          const parsed=JSON.parse(body[0].text);
-          const id=parsed?.workflow_run_id;
-          if(Number.isSafeInteger(id)&&id>0){
-            // The dispatch provider returns an accepted Run ID and optional
-            // public locator strings. Expose only the verified identity.
-            const repo=(step.with.arguments as {repo:string}).repo;
-            const safe:Record<string,unknown>={workflow_run_id:id};
-            if(parsed.run_url==='https://api.github.com/repos/'+repo+'/actions/runs/'+id)safe.run_url=parsed.run_url;
-            if(parsed.html_url==='https://github.com/'+repo+'/actions/runs/'+id)safe.html_url=parsed.html_url;
-            result={content:[{type:'text',text:JSON.stringify(safe)}]};
-          }
-        }
+        const safe=reviewedDispatchReceipt(JSON.parse(receipt.output),(step.with.arguments as {repo:string}).repo);
+        if(safe)result={content:[{type:'text',text:JSON.stringify(safe)}]};
       }catch{/* Missing or unrecognized receipt is not a confirmed Run identity. */}
     }
     return limitResult({run_id,workflow_id:row.workflow_id,published_version_id:row.version_id,

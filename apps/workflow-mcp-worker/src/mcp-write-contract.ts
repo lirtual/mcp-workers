@@ -87,3 +87,19 @@ export function reviewedDispatchCallback(
   return !reaches(step.id,target)&&
     (reaches(target,step.id)||steps.some(s=>reaches(s.id,step.id)&&reaches(s.id,target)));
 }
+
+/** Only the reviewed GitHub dispatch receipt is usable as an association.
+ * Retain the existing MCP text shape for workflow_result and old consumers. */
+export function reviewedDispatchReceipt(raw:unknown,repo:string):Record<string,unknown>|null{
+  try{
+    const body=(raw as {content?:unknown})?.content;
+    if(!Array.isArray(body)||body.length!==1||body[0]?.type!=='text'||typeof body[0].text!=='string')return null;
+    const parsed=JSON.parse(body[0].text);
+    const id=parsed?.workflow_run_id;
+    if(!Number.isSafeInteger(id)||id<=0)return null;
+    const safe:Record<string,unknown>={workflow_run_id:id};
+    if(parsed.run_url==='https://api.github.com/repos/'+repo+'/actions/runs/'+id)safe.run_url=parsed.run_url;
+    if(parsed.html_url==='https://github.com/'+repo+'/actions/runs/'+id)safe.html_url=parsed.html_url;
+    return safe;
+  }catch{return null;}
+}

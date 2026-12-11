@@ -148,7 +148,7 @@ function refCheck(ref: string, step?: {id:string;needs:string[]}, allowItem=fals
   const parts=ref.split('.');
   if(parts.length<2 || parts.slice(1).some(p=>!SAFE_ID.test(p)||['__proto__','constructor','prototype'].includes(p))) throw new PlanError('invalid_reference',path);
   if(parts[0]==='inputs') return;
-  if(allowTrigger&&ref==='trigger.type')return;
+  if(allowTrigger&&['trigger.type','trigger.utc_date'].includes(ref))return;
   if(allowItem&&parts[0]==='item'&&['value','index'].includes(parts[1])&&
      (parts[1]==='value'||parts.length===2))return;
   if(parts[0]==='steps' && step && step.needs.includes(parts[1]) && parts.length>=3 && ['status','output'].includes(parts[2])) return;
@@ -264,7 +264,7 @@ export async function validateStaticOutputReferences(steps:Step[],trustedManifes
   };
   for(const [index,s] of steps.entries()){
     const path='/steps/'+index;
-    if(s.uses==='result.emit')visit(s.with.data,path+'/with/data');
+    if(s.uses==='result.emit'){visit(s.with.data,path+'/with/data');if(s.with.require!==undefined)visit(s.with.require,path+'/with/require');}
     else if(s.uses==='mcp.call')visit(s.with.arguments,path+'/with/arguments');
     else if(s.uses==='github.run')visit((s.with.action as Record<string,unknown>).inputs,path+'/with/action/inputs');
     else if(s.uses==='flow.child')visit(s.with.inputs,path+'/with/inputs');
@@ -310,24 +310,24 @@ export async function toolSchemaDigest(inputSchema:unknown, outputSchema?:unknow
   const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(serial));
   return [...new Uint8Array(hash)].map(v=>v.toString(16).padStart(2,'0')).join('');
 }
-export function evaluateExpression(v: unknown, ctx: {inputs:Record<string,unknown>;steps:Record<string,{status:string;output?:unknown}>;item?:{value:unknown;index:number};trigger?:{type:'cron'|'manual'|'other'}}): any {
-  if(Array.isArray(v))return v.map(x=>evaluateExpression(x,ctx));
+export function evaluateExpression(v: unknown, ctx: {inputs:Record<string,unknown>;steps:Record<string,{status:string;output?:unknown}>;item?:{value:unknown;index:number};trigger?:{type:'cron'|'manual'|'other';utc_date?:string}},requireResolvedRefs=false): any {
+  if(Array.isArray(v))return v.map(x=>evaluateExpression(x,ctx,requireResolvedRefs));
   if(v===null||typeof v!=='object')return v;
   const o=v as Record<string,unknown>;
   if(Object.keys(o).length===1){
-    if('ref' in o) {let parts=String(o.ref).split('.');let value:any=parts[0]==='inputs'?ctx.inputs:parts[0]==='item'?ctx.item:parts[0]==='steps'?ctx.steps:parts[0]==='trigger'?ctx.trigger:undefined; for(const p of parts.slice(1)) {if(value===null||(typeof value!=='object'&&typeof value!=='function')||!Object.hasOwn(value,p))return undefined;value=value[p];}return value;}
-    if('eq' in o) {const [a,b]=(o.eq as unknown[]).map(x=>evaluateExpression(x,ctx));return a===b;}
-    if('ne' in o) {const [a,b]=(o.ne as unknown[]).map(x=>evaluateExpression(x,ctx));return a!==b;}
-    if('gt' in o) {const [a,b]=(o.gt as unknown[]).map(x=>evaluateExpression(x,ctx));return typeof a==='number'&&typeof b==='number'&&a>b;}
-    if('lt' in o) {const [a,b]=(o.lt as unknown[]).map(x=>evaluateExpression(x,ctx));return typeof a==='number'&&typeof b==='number'&&a<b;}
-    if('and' in o)return (o.and as unknown[]).every(x=>evaluateCondition(x,ctx));
-    if('or' in o)return (o.or as unknown[]).some(x=>evaluateCondition(x,ctx));
-    if('not' in o)return !evaluateCondition(o.not,ctx);
+    if('ref' in o) {let parts=String(o.ref).split('.');let value:any=parts[0]==='inputs'?ctx.inputs:parts[0]==='item'?ctx.item:parts[0]==='steps'?ctx.steps:parts[0]==='trigger'?ctx.trigger:undefined; for(const p of parts.slice(1)) {if(value===null||(typeof value!=='object'&&typeof value!=='function')||!Object.hasOwn(value,p)){if(requireResolvedRefs)throw new PlanError('unresolved_required_reference');return undefined;}value=value[p];}if(value===undefined&&requireResolvedRefs)throw new PlanError('unresolved_required_reference');return value;}
+    if('eq' in o) {const [a,b]=(o.eq as unknown[]).map(x=>evaluateExpression(x,ctx,requireResolvedRefs));return a===b;}
+    if('ne' in o) {const [a,b]=(o.ne as unknown[]).map(x=>evaluateExpression(x,ctx,requireResolvedRefs));return a!==b;}
+    if('gt' in o) {const [a,b]=(o.gt as unknown[]).map(x=>evaluateExpression(x,ctx,requireResolvedRefs));return typeof a==='number'&&typeof b==='number'&&a>b;}
+    if('lt' in o) {const [a,b]=(o.lt as unknown[]).map(x=>evaluateExpression(x,ctx,requireResolvedRefs));return typeof a==='number'&&typeof b==='number'&&a<b;}
+    if('and' in o)return (o.and as unknown[]).every(x=>evaluateCondition(x,ctx,requireResolvedRefs));
+    if('or' in o)return (o.or as unknown[]).some(x=>evaluateCondition(x,ctx,requireResolvedRefs));
+    if('not' in o)return !evaluateCondition(o.not,ctx,requireResolvedRefs);
   }
-  return Object.fromEntries(Object.entries(o).map(([k,x])=>[k,evaluateExpression(x,ctx)]));
+  return Object.fromEntries(Object.entries(o).map(([k,x])=>[k,evaluateExpression(x,ctx,requireResolvedRefs)]));
 }
-export function evaluateCondition(condition: unknown, ctx: {inputs:Record<string,unknown>;steps:Record<string,{status:string;output?:unknown}>;item?:{value:unknown;index:number};trigger?:{type:'cron'|'manual'|'other'}}): boolean {
-  const value=evaluateExpression(condition,ctx);
+export function evaluateCondition(condition: unknown, ctx: {inputs:Record<string,unknown>;steps:Record<string,{status:string;output?:unknown}>;item?:{value:unknown;index:number};trigger?:{type:'cron'|'manual'|'other';utc_date?:string}},requireResolvedRefs=false): boolean {
+  const value=evaluateExpression(condition,ctx,requireResolvedRefs);
   if(typeof value!=='boolean')throw new PlanError('non_boolean_condition');
   return value;
 }
@@ -960,7 +960,7 @@ if(withData.executor!==manifest.executor||withData.provider!==manifest.provider|
       // Only explicit, bounded expected schema objects may be pinned; never a
       // dynamic expression or network-fetched schema silently approved later.
       await toolSchemaDigest(withData.input_schema,withData.output_schema);
-    }else keys(withData,['data'],stepPath+'/with');
+    }else keys(withData,['data','require'],stepPath+'/with');
     let compensate:Step['compensate'];
     if(s.compensate!==undefined){
       const policy=object(s.compensate,'invalid_compensation');
@@ -1113,6 +1113,13 @@ if(s.uses==='action.run'&&s.with.provider==='bark'&&
       }
     } else if(s.uses==='action.run'&&s.with.provider==='bark') {
       expression((s.with.input as {notification:unknown}).notification,s,0,true,false,'/steps/'+steps.indexOf(s)+'/with/input/notification');
+    } else if(s.uses==='result.emit'&&s.with.require!==undefined){
+      const path='/steps/'+steps.indexOf(s)+'/with';
+      expression(s.with.data,s,0,false,false,path+'/data');
+      expression(s.with.require,s,0,false,false,path+'/require',true);
+      const op=s.with.require&&typeof s.with.require==='object'&&!Array.isArray(s.with.require)?Object.keys(s.with.require):[];
+      if(typeof s.with.require!=='boolean'&&!(op.length===1&&['ref','eq','ne','gt','lt','and','or','not'].includes(op[0])))
+        throw new PlanError('invalid_condition',path+'/require');
     } else expression(s.with,s,0,false,false,'/steps/'+steps.indexOf(s)+'/with');
     if(s.if!==undefined){
       expression(s.if,s,0,false,false,'/steps/'+steps.indexOf(s)+'/if',true);

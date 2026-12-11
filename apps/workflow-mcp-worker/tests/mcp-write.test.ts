@@ -140,3 +140,13 @@ test('only top-level step conditions can reference trusted admission type',async
   await assert.rejects(()=>compilePlan({...base,steps:[{id:'gate',uses:'result.emit',with:{data:{ref:'trigger.type'}}}]}),/invalid_step_reference/);
   await assert.rejects(()=>compilePlan({...base,steps:[{...base.steps[0],if:{eq:[{ref:'trigger.schedule'},'cron']}}]}),/invalid_step_reference/);
 });
+
+test('result requirements use only bounded trusted conditions without changing ordinary result or nested templates',async()=>{
+  const base={version:1,name:'Required receipt',steps:[{id:'gate',uses:'result.emit',with:{data:null,require:{eq:[{ref:'trigger.utc_date'},'2026-12-10']}}}]};
+  assert.deepEqual((await compilePlan(base)).plan.steps[0].with,base.steps[0].with);
+  for(const require of ['false',null,{eq:[{ref:'trigger.id'},'x']},{eq:[{ref:'steps.unrelated.output'},'x']}]){
+    await assert.rejects(()=>compilePlan({...base,steps:[{...base.steps[0],with:{data:null,require}}]}));
+  }
+  await assert.rejects(()=>compilePlan({...base,steps:[{...base.steps[0],with:{data:{ref:'trigger.utc_date'}}}]}),/invalid_step_reference/);
+  await assert.rejects(()=>compilePlan({...base,steps:[{id:'loop',flow:'while',max_iterations:2,condition:true,template:{uses:'result.emit',with:{data:0,require:false}}}]}),/unsupported_field/);
+});
