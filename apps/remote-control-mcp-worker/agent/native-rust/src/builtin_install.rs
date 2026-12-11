@@ -1783,12 +1783,14 @@ fn browser_launch_args(
         #[cfg(target_os = "linux")]
         if config.session_browser_root.is_some() {
             let identity = dir.parent().ok_or(InstallError::State)?;
-            if session_access_pending(identity)
-                || !matches!(fs::symlink_metadata(profile.join("SingletonLock")),
-                    Err(error) if error.kind() == io::ErrorKind::NotFound)
-            {
+            if session_access_pending(identity) {
                 return Err(InstallError::ManagedBrowser(
                     "manual browser ownership unresolved",
+                ));
+            }
+            if !crate::session_browser::host_lock_available(&profile) {
+                return Err(InstallError::ManagedBrowser(
+                    "host browser ownership unresolved",
                 ));
             }
             if !config.browser.is_some_and(|browser| {
@@ -3230,6 +3232,21 @@ mod tests {
             .iter()
             .any(|item| item["type"] == "image"
                 && item["data"].as_str().is_some_and(|s| !s.is_empty())));
+        let screenshot_file = root.join("fixture.png");
+        let screenshot = client
+            .call_tool(
+                "take_screenshot",
+                json!({
+                    "pageId": page_id(&page, "RCA1119-official-MCP"),
+                    "filePath": screenshot_file,
+                    "format": "png"
+                }),
+            )
+            .unwrap();
+        assert_ne!(screenshot["isError"], true, "{screenshot}");
+        assert!(fs::read(&screenshot_file)
+            .unwrap()
+            .starts_with(b"\x89PNG\r\n\x1a\n"));
         let local_file = root.join("fixture.html");
         fs::write(&local_file, "<title>RCA1119-local-file</title>").unwrap();
         let file_url = url::Url::from_file_path(&local_file).unwrap();
@@ -3309,7 +3326,100 @@ mod tests {
             "supervisor must reap the MCP and its display descendants"
         );
         crate::session_browser::mark_closed(&profile).unwrap();
-        println!("Official MCP {}: same full catalog ({} tools), screenshot, host file/localhost, private virtual display and verified clean close", prepared.version, actual.len());
+        // Crash only the verified Chrome process in this disposable Profile.
+        // Its real stale lock must not prevent another managed host launch.
+        let (crashed, io) = sessions
+            .start_protocol(&prepared.command, Instant::now() + PROBE_LIMIT)
+            .unwrap();
+        let mut client =
+            Client::connect(CHROME_DEVTOOLS, BufReader::new(io.reader), io.writer).unwrap();
+        client.list_tools().unwrap();
+        let page = client
+            .call_tool(
+                "new_page",
+                json!({"url":"data:text/html,<title>crash-fixture</title>"}),
+            )
+            .unwrap();
+        assert_ne!(page["isError"], true);
+        assert!(!crate::session_browser::marker(&profile).exists());
+        let browser = crate::session_browser::Browser::connect_target(
+            &profile,
+            sessions.protocol_supervisor(&crashed.session_id).unwrap(),
+        )
+        .unwrap();
+        browser.crash_test_browser();
+        drop(client);
+        sessions.request_stop(&crashed.session_id);
+        settled(
+            &sessions,
+            &crashed.session_id,
+            Instant::now() + Duration::from_secs(7),
+            "crash cleanup",
+        )
+        .unwrap();
+        assert_eq!(
+            sessions.get(&crashed.session_id).unwrap().cleanup,
+            Some(crate::linux_supervisor::CleanupState::Confirmed)
+        );
+        let lock = profile.join("SingletonLock");
+        let stale = fs::read_link(&lock).expect("real crash leaves stale singleton lock");
+        assert!(!crate::session_browser::marker(&profile).exists());
+        let recovered = prepare_selected(
+            &root,
+            DEVICE,
+            CHROME_DEVTOOLS.id,
+            &selection,
+            None,
+            &sessions,
+            || true,
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_link(&lock).unwrap(),
+            stale,
+            "RCA must not remove lock"
+        );
+        let (started, io) = sessions
+            .start_protocol(&recovered.command, Instant::now() + PROBE_LIMIT)
+            .unwrap();
+        let mut client =
+            Client::connect(CHROME_DEVTOOLS, BufReader::new(io.reader), io.writer).unwrap();
+        client.list_tools().unwrap();
+        let reply = client
+            .call_tool(
+                "new_page",
+                json!({"url":"data:text/html,<title>recovered-fixture</title>"}),
+            )
+            .unwrap();
+        assert_ne!(reply["isError"], true, "{reply}");
+        assert_ne!(
+            fs::read_link(&lock).unwrap(),
+            stale,
+            "Chrome acquired its own lock"
+        );
+        assert!(!crate::session_browser::marker(&profile).exists());
+        let browser = crate::session_browser::Browser::connect_target(
+            &profile,
+            sessions.protocol_supervisor(&started.session_id).unwrap(),
+        )
+        .unwrap();
+        assert!(browser.close());
+        drop(client);
+        sessions.request_stop(&started.session_id);
+        settled(
+            &sessions,
+            &started.session_id,
+            Instant::now() + Duration::from_secs(7),
+            "recovered cleanup",
+        )
+        .unwrap();
+        assert!(browser.closed());
+        assert_eq!(
+            sessions.get(&started.session_id).unwrap().cleanup,
+            Some(crate::linux_supervisor::CleanupState::Confirmed)
+        );
+        crate::session_browser::mark_closed(&profile).unwrap();
+        println!("Official MCP {}: same full catalog ({} tools), image/file screenshot, host file/localhost, private virtual display, crash recovery and verified clean close", prepared.version, actual.len());
     }
 
     #[cfg(target_os = "linux")]

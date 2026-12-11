@@ -168,6 +168,15 @@ impl Browser {
             .is_some_and(|inode| owns_listener(self.process, self.owner, &self.profile, &inode))
     }
 
+    #[cfg(test)]
+    pub(crate) fn crash_test_browser(&self) {
+        assert!(self.verified(), "isolated test browser ownership");
+        assert_eq!(
+            unsafe { libc::kill(self.process.pid as libc::pid_t, libc::SIGKILL) },
+            0
+        );
+    }
+
     pub(crate) fn closed(&self) -> bool {
         !self.process.alive()
             && matches!(fs::symlink_metadata(self.profile.join("SingletonLock")),
@@ -222,6 +231,36 @@ impl Browser {
         }
         false
     }
+}
+
+/// Chrome can recover its own stale local singleton lock on launch. Never
+/// unlink it here, and never treat this as a clean close or a manual-handoff
+/// receipt. The caller must already have settled its managed writer and any
+/// manual service.
+pub(crate) fn host_lock_available(profile: &Path) -> bool {
+    let lock = profile.join("SingletonLock");
+    match fs::symlink_metadata(&lock) {
+        Err(error) => return error.kind() == io::ErrorKind::NotFound,
+        Ok(meta) if meta.file_type().is_symlink() && meta.uid() == unsafe { libc::geteuid() } => {}
+        _ => return false,
+    }
+    let Ok(hostname) = fs::read_to_string("/proc/sys/kernel/hostname") else {
+        return false;
+    };
+    let Ok(target) = fs::read_link(&lock) else {
+        return false;
+    };
+    let Some((host, pid)) = target.to_str().and_then(|s| s.rsplit_once('-')) else {
+        return false;
+    };
+    let Ok(pid) = pid.parse::<libc::pid_t>() else {
+        return false;
+    };
+    host == hostname.trim_end_matches('\n')
+        && !host.is_empty()
+        && pid > 0
+        && unsafe { libc::kill(pid, 0) } == -1
+        && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
 }
 
 pub(crate) fn marker(profile: &Path) -> PathBuf {
@@ -346,6 +385,35 @@ mod version_tests {
 #[cfg(test)]
 mod close_evidence_tests {
     use super::*;
+
+    #[test]
+    fn host_lock_recovery_leaves_chrome_singleton_and_close_evidence_untouched() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let profile = root.path();
+        let lock = profile.join("SingletonLock");
+        assert!(host_lock_available(profile));
+        let host = fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
+        let host = host.trim_end_matches('\n');
+        let mut child = std::process::Command::new("/bin/true").spawn().unwrap();
+        let dead = child.id();
+        child.wait().unwrap();
+        for (target, expected) in [
+            (format!("{host}-{dead}"), true),
+            (format!("{host}-{}", std::process::id()), false),
+            (format!("{host}-0"), false),
+            (format!("{host}-invalid"), false),
+            (format!("{host}-other-{dead}"), false),
+        ] {
+            symlink(&target, &lock).unwrap();
+            assert_eq!(host_lock_available(profile), expected, "{target}");
+            assert_eq!(fs::read_link(&lock).unwrap(), PathBuf::from(target));
+            assert!(!marker(profile).exists());
+            fs::remove_file(&lock).unwrap();
+        }
+        fs::write(&lock, "unrecognized lock").unwrap();
+        assert!(!host_lock_available(profile));
+    }
 
     #[test]
     fn missing_or_crashed_preferences_cannot_authorize_handoff() {
