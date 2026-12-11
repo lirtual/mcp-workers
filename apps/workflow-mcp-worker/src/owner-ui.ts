@@ -408,11 +408,14 @@ function makeInputForm(w){
   const shape=inputs[key];
   if(shape&&typeof shape==='object'&&shape.type==='integer'&&Number.isFinite(shape.minimum)&&Number.isFinite(shape.maximum)){
    known.push({key,shape});
-   const wrap=node('label',key==='duration_minutes'?'Duration (minutes)':key);wrap.htmlFor='input-'+key;
+   const wrap=node('label',key==='duration_minutes'?'Duration':key);wrap.htmlFor='input-'+key;
    const input=node('input');input.id='input-'+key;input.type='number';input.min=String(shape.minimum);input.max=String(shape.maximum);
    if(Number.isFinite(shape.default))input.value=String(shape.default);
    if(shape.required===true)input.required=true;
-   wrap.appendChild(input);wrap.appendChild(node('small',shape.minimum+'–'+shape.maximum+(key==='duration_minutes'?' min':'')));host.appendChild(wrap);
+   const field=node('span',undefined,'bounded-input');
+   const range=node('small',shape.minimum+'–'+shape.maximum+(key==='duration_minutes'?' min':''));
+   range.id='range-'+key;input.setAttribute('aria-describedby',range.id);
+   field.appendChild(input);field.appendChild(range);wrap.appendChild(field);host.appendChild(wrap);
   }else if(shape&&typeof shape==='object'&&shape.type==='boolean'){
    known.push({key,shape});
    const wrap=node('label',key);
@@ -780,6 +783,7 @@ body>main>header{display:none}
 dialog{width:min(500px,calc(100% - 32px));max-height:calc(100% - 32px);overflow:auto;padding:20px;border:1px solid var(--border);border-radius:20px;background:var(--bg);color:var(--fg)}
 dialog::backdrop{background:rgba(0,0,0,.48)}
 dialog:not([open]){display:none}
+#workflow-title:focus{outline:none}
 #workflow-detail .toolbar{gap:12px;margin-bottom:16px}
 #dialog-feedback{white-space:pre-wrap;overflow-wrap:anywhere}
 #dialog-feedback:empty,body:has(dialog[open]) #feedback{display:none}
@@ -811,13 +815,13 @@ dialog:not([open]){display:none}
 .workflow-name:hover{background:var(--surface)}
 .capsule{position:relative;width:46px;min-width:46px;height:44px;border:0;padding:0;background:transparent;cursor:pointer;border-radius:999px;color:var(--fg)}
 .capsule:disabled{opacity:.45;cursor:default}
-.capsule::before{content:'';position:absolute;left:0;top:8px;width:46px;height:28px;border-radius:99px;background:#505050}
-.capsule::after{content:'';position:absolute;top:11px;left:3px;width:22px;height:22px;border-radius:50%;background:#aaa}
-.switch-capsule[aria-checked=true]::before{background:#269a60}
+.capsule::before{content:'';position:absolute;left:0;top:8px;width:46px;height:28px;border-radius:99px;background:var(--surface);border:1px solid var(--control-border)}
+.capsule::after{content:'';position:absolute;top:11px;left:3px;width:22px;height:22px;border-radius:50%;background:var(--muted)}
+.switch-capsule[aria-checked=true]:not([data-pending=true]):not([data-unknown=true])::before{background:#269a60;border-color:#269a60}
 .switch-capsule[aria-checked=true]::after{left:21px;background:#fff}
-.run-capsule::after{left:18px;top:15px;width:13px;height:14px;clip-path:polygon(0 0,100% 50%,0 100%);border-radius:0;background:#e4e4e4}
-.capsule[data-pending=true]::after{left:16px;top:15px;width:14px;height:14px;border-radius:50%;clip-path:none;background:none;border:2px solid #ddd;border-right-color:transparent;animation:turn 1s linear infinite}
-.capsule[data-unknown=true]::after{content:'?';left:0;top:8px;width:46px;height:28px;line-height:28px;text-align:center;color:white;background:none;clip-path:none;border-radius:0}
+.run-capsule::after{left:18px;top:15px;width:13px;height:14px;clip-path:polygon(0 0,100% 50%,0 100%);border-radius:0;background:var(--fg)}
+.capsule[data-pending=true]::after{left:16px;top:15px;width:14px;height:14px;border-radius:50%;clip-path:none;background:none;border:2px solid var(--muted);border-right-color:transparent;animation:turn 1s linear infinite}
+.capsule[data-unknown=true]::after{content:'?';left:0;top:8px;width:46px;height:28px;line-height:28px;text-align:center;color:var(--fg);background:none;clip-path:none;border-radius:0}
 @keyframes turn{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){.capsule[data-pending=true]::after{animation:none}}
 #workflow-list .row-copy{display:block;overflow:hidden}
@@ -834,6 +838,9 @@ dialog:not([open]){display:none}
 .options-menu .button{width:100%;justify-content:flex-start;border:0;background:transparent}.options-menu .button:hover{background:var(--surface)}
 #run-inputs{display:grid;gap:12px;margin:8px 0 14px}#run-inputs label{display:block;font-size:14px}
 #run-form input,#run-form textarea,#run-form select{display:block;max-width:100%;width:100%;margin:6px 0;padding:12px;border:1px solid var(--control-border);border-radius:var(--radius);background:var(--bg);color:var(--fg);min-height:44px}
+#run-form .bounded-input{display:flex;align-items:center;gap:8px;border:1px solid var(--control-border);border-radius:var(--radius);margin:6px 0;background:var(--bg);padding-right:12px}
+#run-form .bounded-input input{flex:1;min-width:0;width:0;border:0;margin:0;background:transparent}
+#run-form .bounded-input small{flex:none;max-width:60%;overflow-wrap:anywhere;text-align:right}
 #run-form .primary{border-radius:999px;width:100%;min-height:44px}
 .session-card{background:var(--surface);border-radius:16px;padding:14px;margin:8px 0}
 .session-card h3{margin:0 0 6px}.session-card p{margin:6px 0}
@@ -857,7 +864,7 @@ dialog:not([open]){display:none}
   <div id="session-slots" role="img" aria-label="Session capacity"></div><p id="inventory-meta" class="subtle"></p><div id="workflow-list"></div><p id="inventory-empty" hidden>No matching workflows.</p>
  </nav>
  <dialog id="workflow-detail" aria-labelledby="workflow-title">
-   <div class="toolbar"><h2 id="workflow-title"></h2><button type="button" class="icon-button" data-action="close-dialog" aria-label="Close" autofocus>×</button></div>
+   <div class="toolbar"><h2 id="workflow-title" tabindex="-1" autofocus></h2><button type="button" class="icon-button" data-action="close-dialog" aria-label="Close">×</button></div>
    <p id="dialog-feedback" role="status" aria-live="polite"></p>
    <p id="workflow-state" class="subtle"></p>
    <div id="current-runs" hidden></div>
