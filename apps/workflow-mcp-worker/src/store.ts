@@ -305,21 +305,23 @@ export class WorkflowService {
   async ownerUiInventory(query?:string){
     if(query!==undefined&&(typeof query!=='string'||!query.trim()||query.length>128))
       throw new StateError('invalid_query');
-    const columns='id,name,draft_revision,active_version_id,state';
+    const columns='w.id,w.name,w.draft_revision,w.active_version_id,w.state,v.plan';
     const needle=query===undefined?undefined:asciiLower(query);
-    const base='SELECT '+columns+' FROM workflows WHERE deleted_at IS NULL';
+    const base='SELECT '+columns+' FROM workflows w LEFT JOIN workflow_versions v ON v.id=w.active_version_id AND v.workflow_id=w.id WHERE w.deleted_at IS NULL';
     const statement=needle===undefined
-      ?this.db.prepare(base+' ORDER BY updated_at DESC LIMIT 101')
-      :this.db.prepare(base+' AND (instr(lower(id),?)>0 OR instr(lower(name),?)>0)'+
-        ' ORDER BY CASE WHEN lower(id)=? THEN 0 WHEN lower(name)=? THEN 1 ELSE 2 END,id COLLATE BINARY LIMIT 101')
+      ?this.db.prepare(base+' ORDER BY w.updated_at DESC LIMIT 101')
+      :this.db.prepare(base+' AND (instr(lower(w.id),?)>0 OR instr(lower(w.name),?)>0)'+
+        ' ORDER BY CASE WHEN lower(w.id)=? THEN 0 WHEN lower(w.name)=? THEN 1 ELSE 2 END,w.id COLLATE BINARY LIMIT 101')
         .bind(needle,needle,needle,needle);
-    const rows=await statement.all<Pick<WorkflowRow,'id'|'name'|'draft_revision'|'active_version_id'|'state'>>();
+    const rows=await statement.all<Pick<WorkflowRow,'id'|'name'|'draft_revision'|'active_version_id'|'state'>&{plan:string|null}>();
     if(needle!==undefined&&rows.results.length>100)throw new StateError('result_too_large');
     const truncated=needle===undefined&&rows.results.length>100;
-    const workflows=rows.results.slice(0,100).map(row=>({
-      workflow_id:row.id,name:row.name,draft_revision:row.draft_revision,
-      published_version_id:row.active_version_id,state:row.state,
-    }));
+    const workflows=rows.results.slice(0,100).map(row=>{
+      let is_singleton_session=false;
+      if(row.plan)try{is_singleton_session=isSingletonSessionPlan(JSON.parse(row.plan));}catch{}
+      return {workflow_id:row.id,name:row.name,draft_revision:row.draft_revision,
+        published_version_id:row.active_version_id,state:row.state,is_singleton_session};
+    });
     const activeRuns=(await this.db.prepare(`SELECT r.id AS run_id,r.workflow_id,w.name,
       r.version_id AS published_version_id,r.start_state,r.outcome AS recorded_outcome,
       r.error_code,r.created_at,r.updated_at
@@ -328,13 +330,13 @@ export class WorkflowService {
         (r.outcome IN ('queued','running') OR r.start_state IN ('reserved','start_unknown'))
       ORDER BY r.updated_at DESC,r.id DESC LIMIT 16`).all()).results;
     const activeSessions=(await this.db.prepare(`SELECT s.slot,s.run_id,r.workflow_id,w.name,
-      s.step_id,s.state AS recorded_state,s.fixed_key,s.updated_at,a.state AS attempt_state
+      s.step_id,s.state AS recorded_state,s.fixed_key,s.updated_at,s.deadline_at,a.state AS attempt_state,a.attempt_id,a.owner_run_id AS github_run_id,a.owner_run_attempt AS github_run_attempt
       FROM session_executions s JOIN runs r ON r.id=s.run_id
       JOIN workflows w ON w.id=r.workflow_id
       LEFT JOIN step_attempts a ON a.run_id=s.run_id AND a.step_id=s.step_id
       WHERE w.deleted_at IS NULL AND s.state!='terminated'
       ORDER BY s.slot LIMIT 4`).all<{slot:number;run_id:string;workflow_id:string;name:string;
-        step_id:string;recorded_state:string;fixed_key:string|null;updated_at:number;attempt_state:string|null}>()).results;
+        step_id:string;recorded_state:string;fixed_key:string|null;updated_at:number;deadline_at:number|null;attempt_state:string|null;attempt_id:string|null;github_run_id:number|null;github_run_attempt:number|null}>()).results;
     return {workflows,active_runs:activeRuns,
       active_sessions:activeSessions.map(({fixed_key,...session})=>({...session,
         session_mode:fixed_key?'fixed':'temporary'})),truncated};

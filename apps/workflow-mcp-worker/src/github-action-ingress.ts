@@ -40,6 +40,7 @@ export async function handleGithubActionClaimRequest(
  let taskResult:Record<string,unknown>|undefined;
  let sessionUrl:string|undefined;
  let sessionDurationMinutes:number|undefined;
+ let sessionDeadlineAt:number|undefined;
  try{
   // Read at most 8 KiB, even when Content-Length is absent or incorrect.
   // Never buffer an entire caller-controlled HTTP stream before checking it.
@@ -65,6 +66,7 @@ export async function handleGithubActionClaimRequest(
   const keys=Object.keys(raw).sort().join(',');
   const readyKeys=new Set(['attemptId','attemptId,sessionUrl',
     'attemptId,durationMinutes','attemptId,durationMinutes,sessionUrl']);
+  for(const key of [...readyKeys])readyKeys.add(key.split(',').concat('deadlineAt').sort().join(','));
   const allowed=route==='/github/action/result'?'attemptId,result':
     route==='/github/action/ready'&&readyKeys.has(keys)?keys:'attemptId';
   if(keys!==allowed)return result(400,'invalid_request');
@@ -89,6 +91,11 @@ export async function handleGithubActionClaimRequest(
     if(typeof minutes!=='number'||!Number.isSafeInteger(minutes)||minutes<1||minutes>300)
       return result(400,'invalid_session_duration');
     sessionDurationMinutes=minutes;
+  }
+  if(route==='/github/action/ready'&&Object.hasOwn(raw,'deadlineAt')){
+    const deadline=(raw as {deadlineAt?:unknown}).deadlineAt;
+    // This optional observation never changes physical admission or release.
+    if(typeof deadline==='number'&&Number.isSafeInteger(deadline)&&deadline>0)sessionDeadlineAt=deadline;
   }
   taskResult=route==='/github/action/result' ?
     (raw as {result:Record<string,unknown>}).result:undefined;
@@ -126,7 +133,7 @@ export async function handleGithubActionClaimRequest(
   if(!env.WORKFLOW_GITHUB_DISPATCH_TOKEN)return result(503,'ready_unavailable');
   const ready=await recordSignedSessionReady(env.DB,attemptId,credential,
     env.WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE,env.WORKFLOW_GITHUB_DISPATCH_TOKEN,keys,inspect,
-    sessionUrl,sessionDurationMinutes);
+    sessionUrl,sessionDurationMinutes,sessionDeadlineAt);
   if(ready==='physical_unconfirmed')return result(503,'physical_unconfirmed');
   if(ready==='denied')return result(403,'ready_denied');
   if(ready==='ready'&&env.WORKFLOW){

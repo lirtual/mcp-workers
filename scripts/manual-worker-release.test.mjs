@@ -1235,8 +1235,7 @@ test('#1046 v22 to v23 adds only the nullable bounded terminal proof column',()=
   try{
     const dir=new URL('../apps/workflow-mcp-worker/migrations/',import.meta.url);
     const files=readdirSync(dir).filter(f=>/^\d{4}_.+\.sql$/.test(f)).sort();
-    assert.equal(files.length,23);
-    assert.equal(files.at(-1),'0023_execution_terminal_proof.sql');
+    assert.equal(files[22],'0023_execution_terminal_proof.sql');
     for(const name of files.slice(0,22))db.exec(readFileSync(new URL(name,dir),'utf8'));
     db.prepare("INSERT INTO workflows(id,name,draft,created_at,updated_at) VALUES('wf','test','{}',1,1)").run();
     db.prepare("INSERT INTO workflow_versions(id,workflow_id,digest,plan,created_at) VALUES('v','wf','d','{}',1)").run();
@@ -1246,7 +1245,7 @@ test('#1046 v22 to v23 adds only the nullable bounded terminal proof column',()=
     const originalSteps=db.prepare('SELECT * FROM run_steps').all();
     const schema=()=>db.prepare("SELECT type,name FROM sqlite_master ORDER BY type,name").all();
     const before=schema();
-    db.exec(readFileSync(new URL(files.at(-1),dir),'utf8'));
+    db.exec(readFileSync(new URL(files[22],dir),'utf8'));
     assert.deepEqual(schema(),before);
     const after=db.prepare('SELECT * FROM runs').all();
     assert.equal(after[0].execution_terminal_proof,null);
@@ -1470,7 +1469,7 @@ test('#1175 compatible inventory selects execution risk, not ended business Unkn
   const query=async(sql,params=[])=>{seen.push({sql,params});return db.prepare(sql).all(...params);};
   const result=await verifyWorkflowReleaseInventory(query,{mode:'compatible',sourceFiles:files,
    observe:async()=>{throw Error('unexpected external observation');}});
-  assert.equal(result.schema,23);assert.equal(result.run_count,402);assert.equal(result.ready_sessions,1);
+  assert.equal(result.schema,24);assert.equal(result.run_count,402);assert.equal(result.ready_sessions,1);
   assert.deepEqual(Object.keys(result.proofs),[]);
   assert.equal(seen.filter(q=>q.params.includes(fact.instance_id)).length,0,
     'historical business Unknown alone does not trigger a physical proof read');
@@ -1517,9 +1516,9 @@ test('#1175 compatible inventory selects execution risk, not ended business Unkn
   db.exec("UPDATE runs SET outcome='running' WHERE id='litterbox-shape'; INSERT INTO cloudflare_action_cancellations(run_id,step_id,created_at) VALUES('litterbox-shape','session',20)");
   await assert.rejects(()=>workflowReleaseProof('workflow-check',io,{}),/terminal|unresolved|active/i);
   db.exec("UPDATE runs SET outcome='indeterminate' WHERE id='litterbox-shape'; DELETE FROM cloudflare_action_cancellations");
-  db.exec("DELETE FROM d1_migrations WHERE name='0023_execution_terminal_proof.sql'");
+  db.exec("DELETE FROM d1_migrations WHERE name='0024_session_deadline.sql'");
   for(const mode of ['strict','compatible'])
-   await assert.rejects(()=>verifyWorkflowReleaseInventory(query,{mode,sourceFiles:files}),/exact v23/);
+   await assert.rejects(()=>verifyWorkflowReleaseInventory(query,{mode,sourceFiles:files}),/exact v24/);
   db.prepare('INSERT INTO d1_migrations VALUES(?)').run(files.at(-1));
   db.exec("DELETE FROM d1_migrations WHERE name='0022_drop_claim_receipts.sql'");
   await assert.rejects(()=>verifyWorkflowReleaseInventory(query,{mode:'compatible',sourceFiles:files}),/inventory|prefix/);

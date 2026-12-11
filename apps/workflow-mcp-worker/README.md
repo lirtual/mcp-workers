@@ -40,34 +40,34 @@ workflow's Published Run interface, recent and unsettled Runs, results and
 active Sessions. Run inputs come only from the immutable Published interface:
 declared simple types use native controls and undeclared types require explicit
 JSON; file inputs unsupported by the page remain available through the
-existing Workflow MCP interface. The inventory shows each Workflow once, with
-upper-case display names, stable ordering within active/inactive groups, and
-global four-position Session occupancy. The strip spans the available width,
-keeps the actual occupied slot positions, and uses neutral occupied/empty
-colors where authoritative expiration is not available. The existing Inventory is refreshed after observed Session occupancy changes and explicit refresh; a full pool warns before starting an idle singleton but does not change backend admission. Unavailable capacity reads do not imply released slots. Search includes active
-work outside the search window. Mobile uses native browser refresh; desktop
-also has a refresh control. On mobile the selected Workflow has one operation
-view; on desktop inventory remains beside it. A single physically singleton
-Session is derived from the immutable Published Plan and the existing Session
-admission predicate; its switch starts or requests the existing Stop path.
-Transitional and unknown states remain explicit. Explicit refresh follows the unique active singleton unless the user selected history or an unresolved Run needs reconciliation. The pinned Run determines whether independent business output is available. Other Workflows retain the
-ordinary Run form and individually selectable Runs. History, business result
-and actionable exceptions share the operation view. Connection URLs are
-rendered from the returned resource, not a Workflow name. Admission pause/resume,
-technical identifiers and full diagnostics remain available through Workflow MCP,
-not the ordinary Portal. Optional declared defaults are collapsed; required
-and undeclared inputs remain explicit. Exact physical termination takes
-precedence over unavailable Stop receipts; receipts remain durable in their
-existing records. Failed inventory
-reads offer Retry without replaying mutations. A visible transitional Session
-Run refreshes its exact status at most every 12 seconds for six minutes,
-stopping when it leaves the transition or view. This uses existing status
-reconciliation, not a new scheduler or repeated admission, cancellation or
-Stop request. Background reads do not block navigation or overwrite a newer
-selection. A newly Ready fixed Ubuntu Session can read its existing Workflow
-snapshot once to resolve the exact device; normal Stop stays bound to the
-physical identity shown by the selected Run. Run observations update status
-without replacing the authoritative recent history members.
+existing Workflow MCP interface. The inventory shows each Workflow once, with upper-case display names and
+stable ordering within active/inactive groups. One list serves every viewport.
+The header only offers search; native browser refresh reloads the inventory.
+The right-hand 46 × 28 px capsule is a switch for a physically singleton
+Session, derived from the Published Plan and existing admission predicate,
+or a Run button for an ordinary Workflow. Start opens one parameter dialog
+using the actual Published interface; closing it does not admit a Run.
+A parameterless ordinary Workflow runs directly. Stop uses the existing exact
+physical Session operation without a redundant confirmation. Clicking the
+name opens the same native dialog for connections, Run history, results and
+actionable recovery. No second navigation view is retained.
+
+The four equally wide Slot segments preserve actual slot positions. An empty
+slot is gray; an occupied slot with unknown deadline is distinctly neutral.
+A known Runner deadline uses green above 30 minutes, yellow at 10–30 minutes,
+and red below 10 minutes (including overdue occupied slots). The clock changes
+color locally without additional network requests. The optional deadline is
+recorded on the existing signed Ready receipt; it never determines whether a
+slot is released. Old receipts remain valid. A full pool warns without changing
+backend admission. Search retains active work outside the search window.
+
+Inventory is refreshed after observed transitions; bounded exact Run status
+reads track visible transitions at most every 12 seconds for six minutes,
+without replaying admission or Stop. History remains pinned to the chosen Run
+and physical termination takes precedence over an unavailable Stop receipt.
+Admission pause/resume, technical identifiers and full diagnostics remain
+available through Workflow MCP. Existing signed Attempt identity, idempotency
+and exact device verification are retained.
 
 Session details are joined by the exact Run, Step and signed Attempt evidence.
 The page displays only recorded or verified connection information. A held

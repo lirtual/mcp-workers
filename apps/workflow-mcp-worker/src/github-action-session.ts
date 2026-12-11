@@ -228,7 +228,7 @@ export async function recordSignedSessionReady(
  db:Db,attemptId:string,jwt:string,audience:string,token:string,
  keys?:GithubActionKeys,
  inspect:typeof inspectPersistedGitHubActionAttempt=inspectPersistedGitHubActionAttempt,
- sessionUrl?:string,sessionDurationMinutes?:number,
+ sessionUrl?:string,sessionDurationMinutes?:number,sessionDeadlineAt?:number,
 ):Promise<SessionReadyResult>{
  const verified=await verifyPinnedGitHubActionIdentity(
    db,attemptId,jwt,audience,keys,true);
@@ -250,7 +250,7 @@ export async function recordSignedSessionReady(
   return physical.state==='unknown'||physical.state==='queued'
    ?'physical_unconfirmed':'denied';
  const updated=await db.prepare(`UPDATE session_executions
-   SET state='ready',session_url=?,rca_duration_minutes=?,updated_at=?
+   SET state='ready',session_url=?,rca_duration_minutes=?,deadline_at=?,updated_at=?
    WHERE run_id=? AND step_id=? AND state IN ('queued','starting')
    AND EXISTS (
      SELECT 1 FROM step_attempts a
@@ -266,7 +266,8 @@ export async function recordSignedSessionReady(
    ) AND EXISTS (
      SELECT 1 FROM runs r WHERE r.id=session_executions.run_id
        AND r.outcome IN ('queued','running')
-   )`).bind(sessionUrl??null,sessionDurationMinutes??null,Date.now(),row.run_id,row.step_id,attemptId,
+   )`).bind(sessionUrl??null,sessionDurationMinutes??null,
+   Number.isSafeInteger(sessionDeadlineAt)&&(sessionDeadlineAt??0)>0?sessionDeadlineAt:null,Date.now(),row.run_id,row.step_id,attemptId,
    row.candidate_run_id,row.candidate_run_attempt,attemptId).run();
  if(updated.meta.changes===1)return 'ready';
  const state=await db.prepare(`SELECT state,session_url,rca_duration_minutes FROM session_executions

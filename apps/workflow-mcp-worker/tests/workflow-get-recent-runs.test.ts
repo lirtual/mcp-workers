@@ -18,7 +18,7 @@ function setup(t:test.TestContext){
     '0006_action_attempt_capabilities','0007_session_executions',
     '0008_session_locator','0009_fixed_sessions','0010_session_runtime_data',
     '0011_awaited_child_capacity','0012_event_wait_receipts',
-    '0013_cloudflare_action_invocations','0014_workflow_deletion'];
+    '0013_cloudflare_action_invocations','0014_workflow_deletion','0024_session_deadline'];
   for(const name of migrations)
     db.exec(readFileSync(new URL('../migrations/'+name+'.sql',import.meta.url),'utf8'));
   const reads:{sql:string;args:unknown[]}[]=[],writes:string[]=[];

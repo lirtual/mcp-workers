@@ -40,7 +40,7 @@ function fixture(){
  }
  db.exec(readFileSync(new URL('../migrations/0005_github_workflow_check.sql',import.meta.url),'utf8'));
  db.exec('BEGIN');
- for(const name of ['0006_action_attempt_capabilities.sql','0007_session_executions.sql','0008_session_locator.sql','0009_fixed_sessions.sql','0011_awaited_child_capacity.sql','0019_session_rca_duration.sql','0020_github_action_main_sha.sql']){
+ for(const name of ['0006_action_attempt_capabilities.sql','0007_session_executions.sql','0008_session_locator.sql','0009_fixed_sessions.sql','0011_awaited_child_capacity.sql','0019_session_rca_duration.sql','0020_github_action_main_sha.sql','0024_session_deadline.sql']){
   db.exec(readFileSync(new URL('../migrations/'+name,import.meta.url),'utf8'));
  }
  db.exec('COMMIT');
@@ -497,6 +497,29 @@ test('signed Ready must own the exact claimed physical running GitHub Session; d
   assert.equal(checked,2);
   assert.equal(f.db.prepare('SELECT state FROM session_executions').get()?.state,'ready');
   assert.equal(f.db.prepare('SELECT state FROM step_attempts').get()?.state,'claimed');
+  assert.equal(await releaseVerifiedSessionSlot(f.adapter,run(1),'launch'),'held');
+ }finally{f.db.close();}
+});
+test('signed Ready freezes the display deadline and never changes it on replay',async()=>{
+ const f=fixture();
+ try{
+  assert.equal(await reservePublishedSessionSlot(f.adapter,run(1),'launch'),'reserved');
+  f.claim(1,'claimed',true);
+  const {jwt,publicKey}=await signedReady();
+  const env={DB:f.adapter,WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:audience,
+   WORKFLOW_GITHUB_DISPATCH_TOKEN:'token'} as Env;
+  const inspect=async()=>({state:'running' as const});
+  const request=(deadlineAt?:number)=>new Request('https://worker.example/github/action/ready',{
+   method:'POST',headers:{authorization:'Bearer '+jwt},
+   body:JSON.stringify({attemptId:run(11),deadlineAt}),
+  });
+  const deadline=Date.now()+9*60_000;
+  assert.deepEqual(await (await handleGithubActionClaimRequest(request(deadline),env,publicKey,inspect)).json(),{result:'ready'});
+  assert.equal(f.db.prepare('SELECT deadline_at FROM session_executions').get()?.deadline_at,deadline);
+  for(const replay of [deadline+60000,undefined]){
+   assert.deepEqual(await (await handleGithubActionClaimRequest(request(replay),env,publicKey,inspect)).json(),{result:'already_ready'});
+   assert.equal(f.db.prepare('SELECT deadline_at FROM session_executions').get()?.deadline_at,deadline);
+  }
   assert.equal(await releaseVerifiedSessionSlot(f.adapter,run(1),'launch'),'held');
  }finally{f.db.close();}
 });
