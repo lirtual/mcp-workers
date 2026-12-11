@@ -1556,7 +1556,7 @@ fn launch(dir: &Path, config: Config, slot: &Slot, probe: bool) -> Result<String
     let home = browser_launch_args(dir, config, probe, probe_home, &mut args)?;
     managed_browser_command(
         &slot.runtime.node,
-        &mut args,
+        &args,
         &home,
         &base,
         config.session_browser_root.is_some(),
@@ -1566,7 +1566,7 @@ fn launch(dir: &Path, config: Config, slot: &Slot, probe: bool) -> Result<String
 
 fn managed_browser_command(
     node: &Path,
-    args: &mut Vec<String>,
+    args: &[String],
     home: &Path,
     work: &Path,
     fixed_session: bool,
@@ -1574,8 +1574,12 @@ fn managed_browser_command(
 ) -> Result<String> {
     #[cfg(target_os = "linux")]
     if fixed_session && !probe {
-        args.retain(|arg| arg != "--headless");
-        return command(node, args, home, work, ChildHome::FixedUbuntuBrowser);
+        let args = args
+            .iter()
+            .filter(|arg| *arg != "--headless")
+            .cloned()
+            .collect::<Vec<_>>();
+        return command(node, &args, home, work, ChildHome::FixedUbuntuBrowser);
     }
     #[cfg(not(target_os = "linux"))]
     let _ = (fixed_session, probe);
@@ -2650,7 +2654,7 @@ mod tests {
         let mut config = CHROME;
         for (fixed, probe) in [(false, false), (true, true), (true, false)] {
             config.session_browser_root = fixed.then_some(root);
-            let mut args: Vec<String> = (if probe {
+            let args: Vec<String> = (if probe {
                 config.probe_args
             } else {
                 config.launch_args
@@ -2660,7 +2664,7 @@ mod tests {
             .collect();
             let cmd = managed_browser_command(
                 Path::new("/usr/bin/node"),
-                &mut args,
+                &args,
                 root,
                 root,
                 fixed,
@@ -2670,7 +2674,7 @@ mod tests {
             let headed = fixed && !probe;
             assert_eq!(cmd.contains("/usr/bin/xvfb-run -a -e /dev/stderr "), headed);
             assert!(!cmd.contains(" DISPLAY="));
-            assert_eq!(args.iter().any(|arg| arg == "--headless"), !headed);
+            assert_eq!(cmd.contains("--headless"), !headed);
             if !probe {
                 for required in [
                     "--categoryPwa",
