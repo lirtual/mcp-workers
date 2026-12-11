@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {validateStaticOutputReferences,type Step} from '../src/plan.ts';
-import { parseGitHubAction } from '../src/github-action-contract.ts';
+import { parseGitHubAction,githubActionInputSchema } from '../src/github-action-contract.ts';
+import {validateGitHubActionInputs,validateForeachTaskInputTemplate} from '../src/github-action-inputs.ts';
+import {reviewedGitHubAction} from '../src/github-action-review.ts';
 import {reviewedGitHubOutputSource} from '../src/github-action-discovery.ts';
 
 const valid = `name: Linux test
@@ -168,4 +170,100 @@ test('dispatchable input names match declaration parsing',()=>{
  const withField=(name:string)=>valid.replace('      mode:',`      ${name}:\n        type: string\n        required: false\n      mode:`);
  for(const name of ['file-name','_filename'])assert.throws(()=>parseGitHubAction(withField(name)));
  for(const name of ['file_name','filename'])assert.equal(Object.hasOwn(parseGitHubAction(withField(name)).inputs,name),true);
+});
+
+
+const task=valid.replace('WORKFLOW_ACTION_TYPE: session','WORKFLOW_ACTION_TYPE: task')
+ .replace('      mode:', `      links:
+        type: string
+        required: true
+      day:
+        type: string
+        required: false
+      enabled:
+        type: boolean
+        default: false
+      mode:`);
+const rules={duration_minutes:{type:'integer',minimum:1,maximum:300},
+ links:{type:'array',items:{type:'string',minLength:1},minItems:1,maxItems:2},
+ day:{format:'date'}};
+const withRules=(value:unknown,yaml=task)=>yaml.replace('WORKFLOW_ACTION_TYPE: task',
+ "WORKFLOW_ACTION_TYPE: task\n  WORKFLOW_ACTION_INPUT_RULES: '"+JSON.stringify(value)+"'");
+
+test('native input rules only extend native declarations and are enforced before encoding',()=>{
+ const contract=parseGitHubAction(withRules(rules));
+ const schema=githubActionInputSchema(contract) as any;
+ assert.deepEqual(schema.properties.duration_minutes,{type:'integer',default:10,minimum:1,maximum:300});
+ assert.deepEqual(schema.properties.links,rules.links);
+ assert.deepEqual(schema.properties.mode,{type:'string',enum:['smoke','build'],default:'smoke'});
+ assert.deepEqual(schema.required,['links']);
+ const inputs={links:['https://example.com/a','magnet:?xt=example'],day:'2028-02-29',enabled:false};
+ assert.deepEqual({...validateGitHubActionInputs(contract,inputs)},{
+  duration_minutes:'10',links:JSON.stringify(inputs.links),day:'2028-02-29',enabled:'false',mode:'smoke',
+ });
+ for(const duration_minutes of [1,300])
+  assert.equal(validateGitHubActionInputs(contract,{...inputs,duration_minutes}).duration_minutes,String(duration_minutes));
+ for(const invalid of [
+  {links:[]},{links:['']},{links:['a','b','c']},{links:['a',false]},{links:'["a"]'},
+  {duration_minutes:0},{duration_minutes:301},{duration_minutes:1.5},
+  {day:'2026-02-29'},{day:'2026-04-31'},{day:'2026-1-01'},{enabled:'false'},
+  {links:['x'.repeat(4096)]},{attempt_id:'forged'},
+ ])assert.throws(()=>validateGitHubActionInputs(contract,{...inputs,...invalid}));
+});
+
+test('Foreach publication validates real literals, not fabricated dynamic values',()=>{
+ const contract=parseGitHubAction(withRules(rules));
+ const template={links:{ref:'item.value.links'},duration_minutes:{ref:'item.value.minutes'},
+  day:{ref:'item.value.day'},enabled:false};
+ assert.doesNotThrow(()=>validateForeachTaskInputTemplate(contract,template));
+ assert.throws(()=>validateForeachTaskInputTemplate(contract,{...template,duration_minutes:0}),/invalid_constraint/);
+ assert.throws(()=>validateForeachTaskInputTemplate(contract,{...template,day:{ref:'item.index'}}),/wrong_type/);
+ assert.throws(()=>validateForeachTaskInputTemplate(contract,{...template,links:{ref:'inputs.urls'}}),/invalid_dynamic_input/);
+ assert.throws(()=>validateForeachTaskInputTemplate(contract,{...template,missing:{ref:'item.value'}}),/unknown_input/);
+ assert.throws(()=>validateForeachTaskInputTemplate(contract,{duration_minutes:1}),/required_input/);
+ assert.throws(()=>validateGitHubActionInputs(contract,template),/wrong_type|invalid_duration/);
+});
+
+test('input rule declarations reject duplicate native semantics, impossible ranges and invalid defaults',()=>{
+ for(const bad of [
+  {duration_minutes:{type:'integer',minimum:1,maximum:0}},
+  {duration_minutes:{type:'integer',minimum:0.2,maximum:0.8}},
+  {duration_minutes:{type:'integer',minimum:11}},
+  {duration_minutes:{type:'string'}},
+  {duration_minutes:{minimum:1,default:2}},
+  {mode:{enum:['smoke']}},
+  {links:{type:'array',items:{type:'number'}}},
+  {links:{type:'array',items:{type:'string'},minItems:-1}},
+  {day:{format:'unimplemented'}},
+  {day:{pattern:'['}},
+  {attempt_id:{minLength:1}},
+  {unknown:{minLength:1}},
+ ])assert.throws(()=>parseGitHubAction(withRules(bad)),/invalid_input_rules|invalid_default/);
+ const withDefault=task.replace('      links:\n        type: string\n        required: true',
+  '      links:\n        type: string\n        required: false\n        default: \'["a"]\'');
+ const parsed=parseGitHubAction(withRules(rules,withDefault));
+ assert.deepEqual((githubActionInputSchema(parsed) as any).properties.links.default,['a']);
+ assert.equal(validateGitHubActionInputs(parsed,{}).links,'["a"]');
+ assert.throws(()=>parseGitHubAction(withRules(rules,withDefault.replace('["a"]','[]'))),/invalid_default/);
+ const shadow=withRules(rules).replace('- run: echo hello',
+  '- run: echo hello\n        env:\n          WORKFLOW_ACTION_INPUT_RULES: "{}"');
+ assert.throws(()=>parseGitHubAction(shadow),/shadowed_type/);
+});
+
+test('unchanged Session contract advertises the existing duration rule without changing its digest',async()=>{
+ const contract=parseGitHubAction(valid);
+ assert.deepEqual((githubActionInputSchema(contract) as any).properties.duration_minutes,
+  {type:'integer',minimum:1,maximum:300,default:10});
+ const source={repository:'lirtual/actions',repositoryId:123,workflowId:456,
+  workflowPath:'.github/workflows/ubuntu.yml',commitSha:'a'.repeat(40)};
+ // Exact historical hash for this unchanged native contract.
+ const review=await reviewedGitHubAction({...source,contract});
+ const native=JSON.stringify({inputs:{duration_minutes:{default:10,required:false,type:'number'},
+  mode:{default:'smoke',options:['smoke','build'],required:false,type:'choice'}},name:'Linux test',type:'session'});
+ const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(native))),
+  byte=>byte.toString(16).padStart(2,'0')).join('');
+ assert.equal(review.contractDigest,hash);
+ const first=await reviewedGitHubAction({...source,contract:parseGitHubAction(task)});
+ const changed=await reviewedGitHubAction({...source,contract:parseGitHubAction(withRules(rules))});
+ assert.notEqual(changed.contractDigest,first.contractDigest);
 });

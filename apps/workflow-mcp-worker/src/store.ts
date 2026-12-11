@@ -14,7 +14,7 @@ import {releaseVerifiedSessionSlot,releaseNeverDispatchedSessionSlot,isSingleton
 import { discoverGitHubActions } from './github-action-discovery.ts';
 import { verifyActionDispatchRef } from './github-action-dispatch-ref.ts';
 import {containsDynamicForeachTaskInputs,validateForeachTaskInputTemplate,isSessionDurationInputRef} from './github-action-inputs.ts';
-import { reviewedGitHubAction, assertReviewedGitHubAction, type ReviewedGitHubAction } from './github-action-review.ts';
+import { reviewedGitHubAction, assertReviewedGitHubAction, assertReviewedGitHubActionIdentity, type ReviewedGitHubAction } from './github-action-review.ts';
 import { currentExecutorRepository } from './github-action-catalog.ts';
 import {hasHistoricalTaggedGitHubAction,isDynamicMainAction} from './github-action-main.ts';
 import { compilePublicPlan, assertPublicActionSyntax, PlanError, canonicalJsonString, validateStaticOutputReferences } from './plan.ts';
@@ -470,12 +470,16 @@ export class WorkflowService {
       try{
         const given=raw.inputs as Record<string,unknown>;
         const isDynamic=path.includes('/template/steps/0/')&&containsDynamicForeachTaskInputs(given);
-        const validated=isDynamic?validateForeachTaskInputTemplate(candidate.contract,given):
-          expected.type==='session'?{
+        if(isDynamic){
+          await assertReviewedGitHubActionIdentity(expected,candidate,this.env.WORKFLOW_GITHUB_ACTION_IDENTITY);
+          validateForeachTaskInputTemplate(candidate.contract,given);
+        }else{
+          const validated=expected.type==='session'?{
             ...given,
-            ...(isSessionDurationInputRef(given.duration_minutes)?{duration_minutes:300}:{}),
+            ...(isSessionDurationInputRef(given.duration_minutes)?{duration_minutes:plan.inputs?.duration_minutes}:{}),
           }:given;
-        await assertReviewedGitHubAction(expected,candidate,this.env.WORKFLOW_GITHUB_ACTION_IDENTITY,validated);
+          await assertReviewedGitHubAction(expected,candidate,this.env.WORKFLOW_GITHUB_ACTION_IDENTITY,validated);
+        }
         if(!isDynamic){
           // Only a source re-fetched at the reviewed GitHub SHA supplies output fields.
           plan.github_dynamic_input_contracts??={};

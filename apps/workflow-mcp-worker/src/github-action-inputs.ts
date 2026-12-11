@@ -1,4 +1,4 @@
-import {githubActionInputSchema, type DiscoveredAction} from './github-action-contract.ts';
+import {githubActionInputSchema,githubActionDefault, type DiscoveredAction} from './github-action-contract.ts';
 import {validateActionInputValues} from './action-input-schema.ts';
 
 // Only explicitly reviewed runtime GitHub Session overrides. An immutable Plan opts
@@ -49,6 +49,13 @@ export function validateGitHubActionInputs(
   action: DiscoveredAction,
   supplied: Record<string, unknown>,
 ): Record<string, string> {
+  return validateAndEncodeGitHubActionInputs(action,supplied);
+}
+
+function validateAndEncodeGitHubActionInputs(
+  action:DiscoveredAction,supplied:Record<string,unknown>,
+  isDynamicRef?: (value:unknown)=>boolean,
+):Record<string,string>{
   if (!supplied || typeof supplied !== 'object' || Array.isArray(supplied))
     throw Error('github_action_invalid_inputs');
   for (const key of Object.keys(supplied)) {
@@ -59,29 +66,28 @@ export function validateGitHubActionInputs(
     if(forbidden(name))throw Error('github_action_reserved_input');
   const values:Record<string,unknown>={};
   for(const [name,field] of Object.entries(action.inputs)){
-    const value=Object.hasOwn(supplied,name)?supplied[name]:field.default;
+    const value=Object.hasOwn(supplied,name)?supplied[name]:githubActionDefault(field);
     if(value!==undefined)values[name]=value;
   }
-  const issue=validateActionInputValues(githubActionInputSchema(action.inputs),values);
+  const issue=validateActionInputValues(githubActionInputSchema(action),values,isDynamicRef);
   if(issue?.kind==='schema')throw Error('github_action_invalid_inputs');
   if(issue?.kind==='unknown')throw Error('github_action_unknown_input');
   if(issue?.kind==='required')throw Error('github_action_required_input');
   if(issue?.kind==='invalid_choice')throw Error('github_action_invalid_choice');
+  if(issue?.field==='duration_minutes'&&action.type==='session'&&
+     (issue.kind==='constraint'||issue.kind==='wrong_type'))
+    throw Error('github_action_invalid_duration');
+  if(issue?.kind==='constraint')throw Error('github_action_invalid_constraint');
   if(issue)throw Error('github_action_wrong_type');
   const result:Record<string,string>=Object.create(null) as Record<string,string>;
   for(const [name,value] of Object.entries(values)){
-    const encoded=String(value);
+    if(isDynamicRef?.(value))continue;
+    const encoded=Array.isArray(value)?JSON.stringify(value):String(value);
     if(new TextEncoder().encode(encoded).byteLength>4096)
       throw Error('github_action_input_too_large');
     result[name]=encoded;
   }
-  // Keep Session lifetime and Runner protection as platform-specific rules.
-  if (action.type === 'session' && Object.hasOwn(action.inputs, 'duration_minutes')) {
-    const duration = Number(result.duration_minutes);
-    if (!Number.isSafeInteger(duration) || duration < 1 || duration > 300)
-      throw Error('github_action_invalid_duration');
-  }
-  if (Object.keys(result).length > 10) throw Error('github_action_too_many_inputs');
+  if (Object.keys(values).length > 10) throw Error('github_action_too_many_inputs');
   return result;
 }
 
@@ -105,20 +111,17 @@ export function containsDynamicForeachTaskInputs(inputs:Record<string,unknown>):
  */
 export function validateForeachTaskInputTemplate(
  action:DiscoveredAction,inputs:Record<string,unknown>,
-):Record<string,unknown>{
+):void{
   if(!inputs||typeof inputs!=='object'||Array.isArray(inputs))
     throw Error('github_action_invalid_inputs');
-  const projected:Record<string,unknown>={};
+  if(action.type!=='task')throw Error('github_action_invalid_dynamic_input');
+  const schema=githubActionInputSchema(action).properties as Record<string,{type?:unknown}>;
   for(const [key,value] of Object.entries(inputs)){
-    if(value!==null&&typeof value==='object'){
-      if(!isForeachTaskInputRef(value))
-        throw Error('github_action_invalid_dynamic_input');
-      const field=action.inputs[key];
-      if(!field)throw Error('github_action_unknown_input');
-      projected[key]=field.type==='boolean'?false:field.type==='number'?0:
-        field.type==='choice'?field.options?.[0]:'';
-    }else projected[key]=value;
+    if(isForeachTaskInputRef(value)&&value.ref==='item.index'&&
+       Object.hasOwn(schema,key)&&!['integer','number'].includes(String(schema[key]?.type)))
+      throw Error('github_action_wrong_type');
+    if(value!==null&&typeof value==='object'&&!Array.isArray(value)&&!isForeachTaskInputRef(value))
+      throw Error('github_action_invalid_dynamic_input');
   }
-  validateGitHubActionInputs(action,projected);
-  return projected;
+  validateAndEncodeGitHubActionInputs(action,inputs,isForeachTaskInputRef);
 }

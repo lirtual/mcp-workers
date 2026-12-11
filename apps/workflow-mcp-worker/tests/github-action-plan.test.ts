@@ -94,7 +94,7 @@ test('source-reviewed types, choice membership and required fields apply before 
  }};
  const template={outcome:{ref:'item.value.outcome'},enabled:{ref:'item.value.enabled'},
   attempts:{ref:'item.index'}};
- assert.ok(validateForeachTaskInputTemplate(contract,template));
+ assert.doesNotThrow(()=>validateForeachTaskInputTemplate(contract,template));
  assert.deepEqual({...checkedFrozenTaskInputs(contract,
   {outcome:'success',enabled:true,attempts:2})},
   {outcome:'success',enabled:'true',attempts:'2'});
