@@ -1,4 +1,4 @@
-import {admittedTriggerType} from './cron.ts';
+import {admittedTriggerType,cronScheduledAt} from './cron.ts';
 import {runPublishedCloudflareAction} from './cloudflare-action-executor.ts';
 import {cloudflareSelectedFilePlan} from './cloudflare-selected-file.ts';
 import {recordedCloudflareFileStep} from './cloudflare-selected-file-ingress.ts';
@@ -9,7 +9,7 @@ import {canonicalJsonString} from './plan.ts';
 import {eventTypeForStep,payloadDigest,EVENT_WAIT_UUID} from './event-wait.ts';
 import {waitForRuntimeApproval} from './runtime-approval.ts';
 import {reservePortalCall} from './portal-authorization.ts';
-import {reviewedWriteTool,reviewedWriteArguments,reviewedDispatchCallback} from './mcp-write-contract.ts';
+import {reviewedWriteTool,reviewedWriteArguments,reviewedDispatchCallback,reviewedDispatchReceipt} from './mcp-write-contract.ts';
 import {callApprovedHttp,HttpDispatchError} from './http-action.ts';
 import { runPublishedGitHubActionTask } from './github-action-task.ts';
 import {dynamicForeachTaskInputs,reviewedForeachTaskContract,checkedFrozenTaskInputs,frozenTaskInputDigest} from './github-action-foreach-inputs.ts';
@@ -112,6 +112,12 @@ async function callApprovedMcp(env:Env,plan:Plan,step:Step,args:Record<string,un
     try{
       const output=await client.callTool({name:tool,arguments:args});
       if(output.isError)throw Error('remote_tool_failed');
+      if(step.callback_step!==undefined){
+        const safe=reviewedDispatchReceipt(output,args.repo as string);
+        if(!safe)throw Error('dispatch_receipt_unconfirmed');
+        return limitResult({content:[{type:'text',text:JSON.stringify(safe)}],
+          workflow_run_id:String(safe.workflow_run_id)});
+      }
       return limitResult(output);
     }catch{throw Error('external_outcome_unknown');}
   }finally{
@@ -863,8 +869,10 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
     // Native wake/restore must never run an immutable Weixin Plan. Do not
     // rewrite its previous step/terminal facts or attempt a replacement send.
     if(hasRetiredWeixinAction(plan))throw Error('weixin_action_retired');
+    const triggerType=admittedTriggerType(plan.triggers,row.admission_key,row.created_at,row.parent_run_id);
+    const scheduledAt=triggerType==='cron'?cronScheduledAt(row.admission_key,row.created_at):null;
     const ctx={inputs:JSON.parse(row.inputs) as Record<string,unknown>,steps:{} as Record<string,Outcome>,
-      trigger:{type:admittedTriggerType(plan.triggers,row.admission_key,row.created_at,row.parent_run_id)}};
+      trigger:{type:triggerType,...(scheduledAt===null?{}:{utc_date:new Date(scheduledAt).toISOString().slice(0,10)})}};
     if(row.outcome==='queued'){
       // A native child create can become visible AFTER a cancellation request
       // (e.g. when create() loses its ACK). Fence the first business step with
@@ -998,8 +1006,15 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
               // Exhaustive runtime dispatch is required even for a pinned plan
               // read from D1. Never reinterpret a future/unknown capability as
               // a successful result.emit operation.
-              if(s.uses==='result.emit')
+              if(s.uses==='result.emit'){
+                if(s.with.require!==undefined){
+                  try{
+                    if(!evaluateCondition(s.with.require,ctx,true))
+                      return {status:'failed',error_code:'result_condition_failed'};
+                  }catch{return {status:'failed',error_code:'result_condition_failed'};}
+                }
                 return {status:'succeeded',output:limitResult(evaluateArguments(s.with.data,ctx))};
+              }
               if(s.uses==='http.request'){
                 try{
                   const body=Object.hasOwn(s.with,'body')?evaluateArguments(s.with.body,ctx):undefined;

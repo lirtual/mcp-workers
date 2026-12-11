@@ -2777,7 +2777,7 @@ test('unified daily report Plan joins cron and explicit replay at one reviewed e
   const {service,env,sqlite}=setup(t);
   const target=ECHO_GRANT.endpoint;
   let calls=0,buffered:unknown=null,loseAck=false,activeRun='';
-  let wake=deferred(),event:Record<string,unknown>={},mailCalls=0,mailFailure=false,manual=false,timeout=false;
+  let wake=deferred(),event:Record<string,unknown>={},mailCalls=0,mailFailure=false,manual=false,timeout=false,missingReceipt=false;
   for(const file of ['0013_cloudflare_action_invocations.sql','0018_cloudflare_action_migration_fence.sql'])
     sqlite.exec(readFileSync(new URL('../migrations/'+file,import.meta.url),'utf8'));
   (env as any).WORKFLOW={create:async()=>{},get:async()=>({
@@ -2795,7 +2795,7 @@ test('unified daily report Plan joins cron and explicit replay at one reviewed e
       assert.equal(args.inputs?.workflow_event_path,'/events/'+activeRun+'/signal');
       assert.equal(args.inputs?.mode,'better_stack_daily');
       if(!timeout)assert.equal((await handleWaitEvent(signalRequest(activeRun,event),env)).status,202);
-      return {content:[{type:'text',text:JSON.stringify({workflow_run_id:777})}]};
+      return {content:[{type:'text',text:JSON.stringify(missingReceipt?{}:{workflow_run_id:777})}]};
     });
     return server;
   };
@@ -2836,18 +2836,28 @@ test('unified daily report Plan joins cron and explicit replay at one reviewed e
       return {status:'accepted',message_id:'fixture-receipt',input_digest:payload.input_digest};}};
   const cron={eq:[{ref:'trigger.type'},'cron']};
   const replay={and:[{eq:[{ref:'trigger.type'},'manual']},{eq:[{ref:'inputs.resend'},true]}]};
-  const definition={version:1,name:'Unified daily report fixture',inputs:{resend:false},
-    triggers:[{type:'cron',schedule:'* * * * *'}],steps:[
+  const definition={version:1,name:'Unified daily report fixture',inputs:{resend:false,day:'',source_run_id:'',source_run_attempt:''},
+    triggers:[{type:'cron',schedule:'15 23 * * *'}],steps:[
       {id:'gate',uses:'result.emit',if:{or:[cron,replay]},with:{data:null}},
       {id:'dispatch',uses:'mcp.call',needs:['gate'],if:cron,callback_step:'signal',with:{endpoint:target,
         tool:'github-actions_workflow_dispatch',scope:'write',input_schema:schema,
         arguments:{repo:'ray-workspace/scrape_relay',workflow:'439099141',ref:'main',inputs:{mode:'better_stack_daily'}}}},
       {id:'signal',flow:'wait_event',needs:['gate'],timeout_seconds:30,token_sha256:EVENT_SHA},
-      {id:'email',uses:'action.run',needs:['dispatch','signal'],needs_policy:'allow_skipped',
-        if:{and:[{eq:[{ref:'steps.signal.status'},'succeeded']},
+      {id:'validate_report',uses:'result.emit',needs:['dispatch','signal'],needs_policy:'allow_skipped',
+        with:{data:null,require:{and:[{eq:[{ref:'steps.signal.status'},'succeeded']},
           {or:['Pass','Partial','Fail'].map(status=>({eq:[{ref:'steps.signal.output.statistics_status'},status]}))},
-          {or:[{and:[cron,{eq:[{ref:'steps.dispatch.status'},'succeeded']},{eq:[{ref:'steps.signal.output.manual'},false]}]},
-               {and:[replay,{eq:[{ref:'steps.dispatch.status'},'skipped']},{eq:[{ref:'steps.signal.output.manual'},true]}]}]}]},
+          {or:[{and:[cron,{eq:[{ref:'steps.dispatch.status'},'succeeded']},
+                  {eq:[{ref:'steps.signal.output.manual'},false]},
+                  {eq:[{ref:'steps.signal.output.github_run_id'},{ref:'steps.dispatch.output.workflow_run_id'}]},
+                  {eq:[{ref:'steps.signal.output.day'},{ref:'trigger.utc_date'}]}]},
+               {and:[replay,{eq:[{ref:'steps.dispatch.status'},'skipped']},
+                  {eq:[{ref:'steps.signal.output.manual'},true]},
+                  ...['day','source_run_id','source_run_attempt'].flatMap(name=>[
+                    {ne:[{ref:'inputs.'+name},'']},{ne:[{ref:'inputs.'+name},null]}]),
+                  {eq:[{ref:'steps.signal.output.day'},{ref:'inputs.day'}]},
+                  {eq:[{ref:'steps.signal.output.github_run_id'},{ref:'inputs.source_run_id'}]},
+                  {eq:[{ref:'steps.signal.output.github_run_attempt'},{ref:'inputs.source_run_attempt'}]}]}]}]}}},
+      {id:'email',uses:'action.run',needs:['validate_report','signal'],
         with:{action_id:'email.send',input:{to:'agent@example.invalid',subject:{ref:'steps.signal.output.subject'},
           text:{ref:'steps.signal.output.text'},html:{ref:'steps.signal.output.html'}}}},
       {id:'receipt',uses:'result.emit',needs:['email'],with:{data:{ref:'steps.email.output'}}},
@@ -2856,31 +2866,55 @@ test('unified daily report Plan joins cron and explicit replay at one reviewed e
   const created=await service.create(JSON.stringify(definition));
   await service.publish(created.workflow_id,1,[grant],true,false,[],[],[{executor:'cloudflare',provider:'email',action:'email.send',contract_digest:pin,deployment_id:deployment}],true,[],false,true);
   const version=(sqlite.prepare('SELECT active_version_id FROM workflows WHERE id=?').get(created.workflow_id) as {active_version_id:string}).active_version_id;
-  const minute=Math.floor(Date.now()/60000);
+  const firstDay=Math.floor(Date.now()/86400000)-1;
+  const dateFor=(offset:number)=>new Date((firstDay-offset)*86400000).toISOString().slice(0,10);
+  const minute=firstDay*1440+23*60+15;
   const execute=async(run_id:string)=>{activeRun=run_id;buffered=null;wake=deferred();
     const step={do:async(_name:unknown,_opts:unknown,cb:()=>Promise<unknown>)=>cb(),
       waitForEvent:async()=>{if(timeout)throw Error('timeout');if(manual){assert.equal((await handleWaitEvent(signalRequest(activeRun,event),env)).status,202);}
         await wake.promise;return buffered;}} as unknown as WorkflowStep;
     await new WorkflowOrchestrator({} as ExecutionContext,env).run({payload:{run_id}} as WorkflowEvent<{run_id:string}>,step);};
-  const report=(isManual:boolean,status='Pass')=>({manual:isManual,statistics_status:status,day:'2026-12-10',github_run_id:'777',github_run_attempt:'1',code_sha:'a'.repeat(40),subject:'日报',text:'正文',html:'<p>正文</p>'});
-  const runNatural=async(offset:number)=>service.start(created.workflow_id,{},'cron-'+(minute-offset).toString(36),version);
+  const report=(isManual:boolean,status='Pass',offset=0)=>({manual:isManual,statistics_status:status,day:dateFor(offset),github_run_id:'777',github_run_attempt:'1',code_sha:'a'.repeat(40),subject:'日报',text:'正文',html:'<p>正文</p>'});
+  const runNatural=async(offset:number)=>service.start(created.workflow_id,{},'cron-'+(minute-offset*1440).toString(36),version);
   let started=await service.start(created.workflow_id,{trigger:{type:'cron'},resend:false});
   await execute(started.run_id);assert.equal(calls,0);assert.equal(mailCalls,0);
   assert.equal((await service.result(started.run_id)).result,null);
   assert.equal((await service.result(started.run_id)).steps.find(s=>s.step_id==='email')?.status,'skipped');
-  event=report(false);started=await runNatural(0);await execute(started.run_id);
+  event=report(false);started=await service.start(created.workflow_id,{day:'1999-01-01',trigger:{utc_date:'1999-01-01'}},'cron-'+minute.toString(36),version);await execute(started.run_id);
   assert.deepEqual((await service.result(started.run_id)).result,{status:'accepted',message_id:'fixture-receipt'});
   assert.equal(calls,1);assert.equal(mailCalls,1);
-  manual=true;event=report(true,'Partial');started=await service.start(created.workflow_id,{resend:true},'manual-fixture');await execute(started.run_id);
+  manual=true;event=report(true,'Partial');started=await service.start(created.workflow_id,{resend:true,day:dateFor(0),source_run_id:'777',source_run_attempt:'1'},'manual-fixture');await execute(started.run_id);
   assert.equal(calls,1);assert.equal(mailCalls,2);assert.equal((await service.result(started.run_id)).steps.find(s=>s.step_id==='dispatch')?.status,'skipped');
   assert.deepEqual((await service.result(started.run_id)).result,{status:'accepted',message_id:'fixture-receipt'});
-  manual=false;event=report(false);mailFailure=true;started=await runNatural(1);await execute(started.run_id);
+  manual=false;event=report(false,'Pass',1);mailFailure=true;started=await runNatural(1);await execute(started.run_id);
   assert.equal((await service.result(started.run_id)).status,'indeterminate');assert.equal((await service.result(started.run_id)).result,null);
   assert.equal((await service.stepResult(started.run_id,'dispatch')).status,'succeeded');
   await execute(started.run_id);assert.equal(mailCalls,3);
-  mailFailure=false;loseAck=true;started=await runNatural(2);await execute(started.run_id);
+  mailFailure=false;loseAck=true;event=report(false,'Pass',2);started=await runNatural(2);await execute(started.run_id);
   assert.equal((await service.result(started.run_id)).status,'indeterminate');assert.equal(mailCalls,3);
-  loseAck=false;event=report(true);started=await runNatural(3);await execute(started.run_id);assert.equal(mailCalls,3);
-  event=report(false,'Unknown');started=await runNatural(4);await execute(started.run_id);assert.equal(mailCalls,3);
-  timeout=true;started=await runNatural(5);await execute(started.run_id);assert.equal(mailCalls,3);
+  const expectRejected=async(run_id:string)=>{
+    await execute(run_id);
+    const result=await service.result(run_id);
+    assert.equal(result.status,'failed');
+    assert.equal(result.result,null);
+    assert.equal(result.steps.find(s=>s.step_id==='validate_report')?.status,'failed');
+    assert.equal((sqlite.prepare('SELECT error_code FROM run_steps WHERE run_id=? AND step_id=?').get(run_id,'validate_report') as {error_code:string}).error_code,'result_condition_failed');
+    assert.equal(result.steps.find(s=>s.step_id==='email')?.status,'skipped');
+    assert.equal(mailCalls,3);
+  };
+  loseAck=false;event=report(true,'Pass',3);started=await runNatural(3);await expectRejected(started.run_id);
+  event=report(false,'Unknown',4);started=await runNatural(4);await expectRejected(started.run_id);
+  event={...report(false,'Pass',5),github_run_id:'999'};started=await runNatural(5);await expectRejected(started.run_id);
+  event=report(false,'Pass',7);started=await runNatural(6);await expectRejected(started.run_id);
+  manual=true;event={...report(true),github_run_attempt:'2'};
+  started=await service.start(created.workflow_id,{resend:true,day:dateFor(0),source_run_id:'777',source_run_attempt:'1'},'manual-wrong-attempt');
+  await expectRejected(started.run_id);
+  event={manual:true,statistics_status:'Pass',subject:'日报',text:'正文',html:'<p>正文</p>'};
+  started=await service.start(created.workflow_id,{resend:true},'manual-missing-selection');
+  await expectRejected(started.run_id);
+  manual=false;event=report(false,'Pass',8);missingReceipt=true;started=await runNatural(8);await execute(started.run_id);
+  assert.equal((await service.result(started.run_id)).status,'indeterminate');assert.equal(mailCalls,3);
+  assert.equal((await service.stepResult(started.run_id,'dispatch')).result,null);
+  missingReceipt=false;timeout=true;started=await runNatural(9);await execute(started.run_id);
+  assert.equal((await service.result(started.run_id)).status,'failed');assert.equal(mailCalls,3);
 });
