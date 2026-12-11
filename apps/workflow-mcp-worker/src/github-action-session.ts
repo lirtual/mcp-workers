@@ -366,7 +366,7 @@ export async function runPublishedGitHubActionSession(
   return {status:'failed',error_code:'github_session_admission_denied'};
  if(dispatched.status==='rejected'){
   await releaseRejectedSessionSlot(db,runId,stepPlan.id);
-  return {status:'failed',error_code:'github_session_dispatch_rejected'};
+  return {status:'failed',error_code:dispatched.error_code??'github_session_dispatch_rejected'};
  }
  if(dispatched.status!=='confirmed')
   return {status:'indeterminate',error_code:'github_session_dispatch_unknown'};

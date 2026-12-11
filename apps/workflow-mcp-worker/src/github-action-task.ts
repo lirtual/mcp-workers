@@ -69,7 +69,7 @@ export async function runPublishedGitHubActionTask(
  });
  if(dispatched.status==='source_missing')
   return {status:'failed',error_code:'github_action_source_not_available'};
- if(dispatched.status==='rejected')return {status:'failed',error_code:'github_action_dispatch_rejected'};
+ if(dispatched.status==='rejected')return {status:'failed',error_code:dispatched.error_code??'github_action_dispatch_rejected'};
  if(dispatched.status!=='confirmed')return {status:'indeterminate',error_code:'github_action_dispatch_unknown'};
  const attemptId=dispatched.attemptId;
  for(let i=0;i<MAX_TASK_POLLS;i++){

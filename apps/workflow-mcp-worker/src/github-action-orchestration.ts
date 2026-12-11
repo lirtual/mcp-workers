@@ -4,7 +4,7 @@ import { dispatchReviewedGitHubAction } from './github-action-dispatch.ts';
 import {isDynamicMainAction} from './github-action-main.ts';
 import {hasRetiredGitHubFileAction} from './github-file-retirement.ts';
 import {isCurrentWorkflowGitHubAction,type WorkflowGitHubExecutor} from './workflow-github-executor.ts';
-import {resolveApprovedMainAction} from './github-action-main-preflight.ts';
+import {resolveApprovedMainAction,mainPreflightErrorCode} from './github-action-main-preflight.ts';
 import { recordGithubDispatchResult } from './github-claim.ts';
 import type { DispatchOutcome } from './github-dispatch.ts';
 import {isPublishedGitHubActionApproved,type ReviewedGitHubAction as PublishedAction} from './github-action-review.ts';
@@ -115,10 +115,10 @@ export async function registerAndDispatchGitHubAction(
   throw Error('github_action_publication_missing');
  // Freeze the selected SHA before any physical dispatch.
  let runtimeAction=identity;
- let preflightDenied=false;
+ let preflightError:string|undefined;
  if(moving){
   try{runtimeAction=await resolveApprovedMainAction(identity,data.token,data.executorIdentity!,http);}
-  catch{preflightDenied=true;}
+  catch(error){preflightError=mainPreflightErrorCode(error);}
  }
  const saved=await db.prepare(`INSERT OR IGNORE INTO step_attempts
  (attempt_id,run_id,step_id,capability_id,dispatch_id,state,repository,
@@ -128,13 +128,13 @@ export async function registerAndDispatchGitHubAction(
   .bind(data.attemptId,data.runId,data.stepId,data.dispatchId,
    data.action.repository,String(data.action.repositoryId),
    data.action.repository+'/'+data.action.workflowPath+'@'+data.ref,
-   data.ref,moving&&!preflightDenied?runtimeAction.commitSha:null,
+   data.ref,moving&&!preflightError?runtimeAction.commitSha:null,
    Date.now(),Date.now(),data.runId).run();
  if(saved.meta.changes!==1)throw Error('github_action_attempt_not_registered');
  let outcome:DispatchOutcome;
- if(preflightDenied){
+ if(preflightError){
   // This is definite pre-dispatch denial, not an Unknown POST outcome.
-  outcome={status:'rejected',httpStatus:422,reason:'policy'};
+  outcome={status:'rejected',httpStatus:422,reason:'policy',error_code:preflightError};
  }else try{
   outcome=await dispatchReviewedGitHubAction(runtimeAction,data.ref,data.token,
    {attemptId:data.attemptId,dispatchId:data.dispatchId},data.inputs,http);

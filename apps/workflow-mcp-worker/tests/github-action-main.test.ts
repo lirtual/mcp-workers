@@ -6,7 +6,7 @@ import {generateKeyPair,SignJWT} from 'jose';
 import {parseGitHubAction} from '../src/github-action-contract.ts';
 import {reviewedGitHubAction} from '../src/github-action-review.ts';
 import {isDynamicMainAction,actionForAttempt,DYNAMIC_MAIN_REF} from '../src/github-action-main.ts';
-import {resolveApprovedMainAction} from '../src/github-action-main-preflight.ts';
+import {resolveApprovedMainAction,mainPreflightErrorCode} from '../src/github-action-main-preflight.ts';
 import {registerAndDispatchGitHubAction} from '../src/github-action-orchestration.ts';
 import {verifyAndClaimPinnedGitHubAction} from '../src/github-action-oidc-claim.ts';
 import {inspectPersistedGitHubActionAttempt} from '../src/github-action-attempt-inspection.ts';
@@ -39,10 +39,12 @@ const dispatch={runId:RID,stepId:'ubuntu',attemptId:AID,dispatchId:DID,
 
 function fake(o:{ci?:'success'|'failure'|'absent';changed?:boolean;
  moved?:boolean;throwPost?:boolean;onPost?:()=>void;
- sourceYaml?:string;sourcePath?:string;sourceWorkflowId?:number}={}){
+ sourceYaml?:string;sourcePath?:string;sourceWorkflowId?:number;sourceState?:string}={}){
  let posts=0;
+ const requests:string[]=[];
  const http=async(req:Request):Promise<Response>=>{
   const u=new URL(req.url);
+  requests.push(u.pathname+u.search);
   assert.equal(req.redirect,'manual');
   assert.equal(u.host,'api.github.com');
   if(req.method==='POST'){
@@ -56,6 +58,8 @@ function fake(o:{ci?:'success'|'failure'|'absent';changed?:boolean;
    return Response.json({id:REPO_ID,full_name:REPO,default_branch:'main'});
   if(u.pathname==='/repos/'+REPO+'/commits/main')
    return Response.json({sha:HEAD});
+  if(u.pathname==='/repos/'+REPO+'/actions/workflows/'+WF_ID)
+   return Response.json({id:o.sourceWorkflowId??WF_ID,path:o.sourcePath??PATH,state:o.sourceState??'active'});
   if(u.pathname==='/repos/'+REPO+'/actions/workflows')
    return Response.json({workflows:[{id:o.sourceWorkflowId??WF_ID,
     path:o.sourcePath??PATH,state:'active'}]});
@@ -73,7 +77,7 @@ function fake(o:{ci?:'success'|'failure'|'absent';changed?:boolean;
     sha:o.moved?'d'.repeat(40):HEAD}});
   throw Error('unexpected endpoint: '+u.pathname);
  };
- return {http,posts:()=>posts};
+ return {http,posts:()=>posts,requests};
 }
 
 function setup(){
@@ -118,6 +122,24 @@ test('moving main is restricted to one trusted owner repository and valid Workfl
  assert.equal((await compilePlan({version:1,name:'ubuntu',steps:plan.steps})).plan.steps.length,1);
 });
 
+test('main dispatch preflight reads only the approved active workflow at the resolved main SHA',async()=>{
+ const apis=Array.from({length:4},()=>fake());
+ await Promise.all(apis.map(api=>resolveApprovedMainAction(approved,'token',executorIdentity,api.http)));
+ for(const api of apis){
+  assert.equal(api.requests.filter(p=>p.includes('/contents/')).length,1);
+  assert.ok(api.requests.includes('/repos/'+REPO+'/contents/'+PATH+'?ref='+HEAD));
+  assert.ok(api.requests.includes('/repos/'+REPO+'/actions/workflows/'+WF_ID));
+  assert.equal(api.requests.some(p=>p.includes('/actions/workflows?')),false);
+  assert.equal(api.requests.length,6);
+ }
+ for(const invalid of [{sourceWorkflowId:WF_ID+1},{sourcePath:'.github/workflows/other.yml'},{sourceState:'disabled_manually'}]){
+  const api=fake(invalid);
+  await assert.rejects(()=>resolveApprovedMainAction(approved,'token',executorIdentity,api.http));
+  assert.equal(api.requests.some(p=>p.includes('/contents/')),false);
+  assert.equal(api.posts(),0);
+ }
+});
+
 test('main preflight requires complete successful CI, matching contract and branch SHA',async()=>{
  assert.equal((await resolveApprovedMainAction(approved,'token',executorIdentity,fake().http)).commitSha,HEAD);
  for(const invalid of [{ci:'failure' as const},{ci:'absent' as const},
@@ -148,11 +170,11 @@ test('Attempt stores exact approved HEAD before single dispatch, rejects subsequ
 });
 
 test('invalid CI/contract/HEAD is a no-POST rejection and remains unowned',async()=>{
- for(const invalid of [{ci:'failure' as const},{changed:true},{moved:true}]){
+ for(const [invalid,code] of [[{ci:'failure' as const},'github_action_main_ci_not_successful'],[{changed:true},'github_action_main_contract_changed'],[{moved:true},'github_action_ref_mismatch']] as const){
   const {db,adapter}=setup();
   try{
    const api=fake(invalid);
-   assert.equal((await registerAndDispatchGitHubAction(adapter,dispatch,api.http)).status,'rejected');
+   assert.deepEqual(await registerAndDispatchGitHubAction(adapter,dispatch,api.http),{status:'rejected',httpStatus:422,reason:'policy',error_code:code});
    assert.equal(api.posts(),0);
    const row=db.prepare('SELECT state,resolved_sha,candidate_run_id FROM step_attempts' ).get() as {state:string;resolved_sha:null;candidate_run_id:null};
    assert.equal(row.state,'rejected');
@@ -236,4 +258,10 @@ test('retired Drop sealed Attempt cannot pass publication or reach GitHub dispat
  },api.http),/github_file_action_retired/);
  assert.equal(api.posts(),0);
  assert.equal(db.prepare('SELECT count(*) AS count FROM step_attempts').get()?.count,0);
+});
+
+test('preflight diagnostic never publishes arbitrary upstream exception text',()=>{
+ assert.equal(mainPreflightErrorCode(Error('Too many subrequests.')),'github_action_main_subrequests_exhausted');
+ assert.equal(mainPreflightErrorCode(Error('Authorization: Bearer synthetic-secret')),'github_action_main_preflight_unavailable');
+ assert.equal(mainPreflightErrorCode('github_action_main_not_allowed'),'github_action_main_preflight_unavailable');
 });

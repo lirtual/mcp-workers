@@ -19,6 +19,7 @@ export async function resolveApprovedMainAction(
     throw Error('github_action_main_not_allowed');
   const source=(await discoverGitHubActions({
     repository:identity.repository,repositoryId:identity.repositoryId,token,
+    workflowId:baseline.workflowId,workflowPath:baseline.workflowPath,
   },http)).find(s=>s.workflowId===baseline.workflowId&&
      s.workflowPath===baseline.workflowPath);
   if(!source||source.contract.publicMain!==true||!SHA.test(source.commitSha))
@@ -64,4 +65,24 @@ export async function resolveApprovedMainAction(
   }))throw Error('github_action_main_ci_not_successful');
   await verifyActionDispatchRef(current,DYNAMIC_MAIN_REF,token,http);
   return current;
+}
+
+// Only fixed, local diagnostic codes are allowed to reach the Run receipt.
+// Never copy an arbitrary upstream exception, response body or credential.
+const PREFLIGHT_CODES=new Set([
+ 'github_action_main_not_allowed','github_action_main_unverified',
+ 'github_action_main_contract_changed','github_action_main_ci_unavailable',
+ 'github_action_main_ci_not_successful','github_discovery_invalid_grant',
+ 'github_discovery_repository_mismatch','github_discovery_invalid_default_branch',
+ 'github_discovery_revision_mismatch','github_discovery_github_unavailable',
+ 'github_discovery_oversized_response','github_discovery_invalid_response',
+ 'github_discovery_invalid_contents','github_action_ref_invalid',
+ 'github_action_ref_unconfirmed','github_action_ref_mismatch',
+]);
+export function mainPreflightErrorCode(error:unknown):string {
+ const message=error instanceof Error?error.message:'';
+ if(PREFLIGHT_CODES.has(message))return message;
+ if(message==='Too many subrequests.'||message==='Too many subrequests')
+  return 'github_action_main_subrequests_exhausted';
+ return 'github_action_main_preflight_unavailable';
 }
