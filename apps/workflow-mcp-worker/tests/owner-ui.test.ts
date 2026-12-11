@@ -1679,3 +1679,56 @@ test('bounded integer inputs use generic empty placeholders without changing Pub
  await page.submit(page.elements.get('run-form')!);
  assert.equal(received.inputs.duration_minutes,23);
 });
+
+test('typed Run controls use native values and recover a confirmed parameter rejection',async()=>{
+ const typed={...workflow,published_run_interface:{kind:'generic',undeclared_input_policy:'reject',inputs:{
+  urls:{type:'array',items:{type:'string'},minItems:1,required:true},
+  path:{type:'string',required:true,minLength:1},
+  tool:{type:'string',enum:['aria2','PikPak'],default:'aria2'},
+  minutes:{type:'integer',minimum:1,maximum:300,default:60},
+  ratio:{type:'number',default:0},
+  date:{type:'string',format:'date'},
+  enabled:{type:'boolean',default:false},
+  note:{type:'string'},
+ }}};
+ const sent:any[]=[];
+ const page=await runPage(async(url,init)=>{
+  const b=JSON.parse(String(init.body||'{}'));
+  if(url.endsWith('/inventory'))return Response.json({workflows:[typed],active_runs:[],active_sessions:[]});
+  if(url.endsWith('/workflow'))return Response.json({...typed,...(b.idempotency_key?{run_recovery:null}:{})});
+  if(url.endsWith('/run')){
+   sent.push(b);
+   if(sent.length===1)return Response.json({error:'invalid_input_constraint',field:'urls'},{status:422});
+   return Response.json({run_id:'new',status:'queued'});
+  }
+  if(url.endsWith('/status'))return Response.json({run_id:'new',status:'running',steps:[]});
+  throw Error(url);
+ });
+ await page.click(control(page));
+ const field=(key:string)=>page.elements.get('input-'+key)!;
+ assert.equal(page.elements.get('json-inputs'),undefined);
+ assert.equal(field('urls').tagName,'TEXTAREA');
+ assert.equal(field('tool').tagName,'SELECT');
+ assert.equal(field('minutes').min,'1');
+ assert.equal(field('minutes').max,'300');
+ assert.equal(field('date').type,'date');
+ field('urls').value='https://example.test/a\nhttps://example.test/b';
+ field('path').value='/download';
+ field('tool').value='2';
+ field('date').value='2028-02-29';
+ await page.input(field('note')); // explicitly supplied empty string
+ await page.submit(page.elements.get('run-form')!);
+ assert.deepEqual(sent[0].inputs,{urls:['https://example.test/a','https://example.test/b'],
+  path:'/download',tool:'PikPak',minutes:60,ratio:0,date:'2028-02-29',enabled:false,note:''});
+ assert.equal(field('urls').value,'https://example.test/a\nhttps://example.test/b');
+ assert.equal(field('urls').disabled,false);
+ assert.equal(field('urls').getAttribute('aria-invalid'),'true');
+ assert.match(page.elements.get('dialog-feedback')!.textContent,/urls:/);
+ field('urls').value='https://example.test/c';
+ await page.input(field('urls'));
+ assert.equal(field('urls').getAttribute('aria-invalid'),null);
+ await page.submit(page.elements.get('run-form')!);
+ assert.equal(sent.length,2);
+ assert.notEqual(sent[1].idempotency_key,sent[0].idempotency_key);
+ assert.deepEqual(sent[1].inputs,{...sent[0].inputs,urls:['https://example.test/c']});
+});

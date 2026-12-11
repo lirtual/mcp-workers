@@ -1,3 +1,4 @@
+import {WorkflowInputError} from './workflow-parameters.ts';
 import {createRemoteJWKSet,jwtVerify,type JWTPayload} from 'jose';
 import {WorkflowService,StateError,type Env} from './store.ts';
 import type {GithubEventTrigger,Plan} from './plan.ts';
@@ -111,6 +112,7 @@ export async function handleGithubEvent(
         headers:{'cache-control':'no-store'},
       });
     }catch(error){
+      if(error instanceof WorkflowInputError)return Response.json({error:error.code,...(error.field?{field:error.field}:{})},{status:422,headers:{'cache-control':'no-store'}});
       if(error instanceof StateError){
         if(['workflow_not_active','published_version_changed','idempotency_conflict'].includes(error.code))
           return response(409,error.code);

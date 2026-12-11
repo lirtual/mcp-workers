@@ -1,3 +1,4 @@
+import {WorkflowInputError} from './workflow-parameters.ts';
 import {WorkflowService, StateError, type Env} from './store.ts';
 import type {Plan} from './plan.ts';
 
@@ -82,7 +83,7 @@ export async function handleWorkflowWebhook(request:Request,env:Env):Promise<Res
     catch(error){return response(error instanceof StateError&&error.code==='payload_too_large'?413:400,'invalid_payload');}
     if(!inputs)return response(400,'invalid_payload');
     const defined=plan.inputs??{};
-    if(Object.keys(inputs).some(key=>!Object.hasOwn(defined,key)))
+    if(plan.parameters===undefined&&Object.keys(inputs).some(key=>!Object.hasOwn(defined,key)))
       return response(422,'unknown_input');
     const key='webhook-'+(eventId===null?crypto.randomUUID():await sha256(eventId));
     try{
@@ -92,6 +93,7 @@ export async function handleWorkflowWebhook(request:Request,env:Env):Promise<Res
         headers:{'cache-control':'no-store'},
       });
     }catch(error){
+      if(error instanceof WorkflowInputError)return Response.json({error:error.code,...(error.field?{field:error.field}:{})},{status:422,headers:{'cache-control':'no-store'}});
       if(error instanceof StateError){
         if(['workflow_not_active','published_version_changed','idempotency_conflict'].includes(error.code))
           return response(409,error.code);

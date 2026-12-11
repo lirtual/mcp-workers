@@ -1,3 +1,4 @@
+import {materializeCloudflarePublicInput} from './cloudflare-public-inputs.ts';
 import type {Env} from './store.ts';
 import {type Plan,type Step} from './plan.ts';
 import {reviewedActionDeployment,canonical,cloudflareActionManifest,TRUSTED_BARK_SESSION_WORKFLOW_PATHS} from './cloudflare-action-contract.ts';
@@ -196,7 +197,7 @@ export async function runBarkAction(env:Env,plan:Plan,action:Step,runId:string,
    const evaluated=evaluateArguments(source,ctx) as unknown;
    if(!evaluated||typeof evaluated!=='object'||Array.isArray(evaluated))
     throw Error('invalid_bark_notification');
-   const values=evaluated as Record<string,unknown>;
+   const values=plan.parameters!==undefined&&!ready&&!download?materializeCloudflarePublicInput(source as Record<string,unknown>,ctx.inputs,evaluated as Record<string,unknown>):evaluated as Record<string,unknown>;
    if(download&&(Object.keys(values).length!==1||values.body!==DOWNLOAD_COMPLETED_TEXT))
     throw Error('untrusted_download_notification');
    if(ready){

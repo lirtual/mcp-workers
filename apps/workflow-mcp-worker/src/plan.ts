@@ -1,3 +1,5 @@
+import {cloudflareBusinessInput} from './cloudflare-public-inputs.ts';
+import {normalizeParameterContract,publicInputReference,type ParameterContract} from './workflow-parameters.ts';
 import {validateJsonActionInput} from './action-input-schema.ts';
 import YAML from 'yaml';
 import {DOWNLOAD_COMPLETED_TEXT} from './download-notification-executor.ts';
@@ -123,7 +125,7 @@ export const GITHUB_EVENT_PATTERNS=Object.freeze({
   workflow_path:/^\.github\/workflows\/(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9_.-]{0,100}\.ya?ml$/,
 });
 export type WorkflowTrigger = CronTrigger | WebhookTrigger | GithubEventTrigger;
-export type Plan = { version: 1; name: string; steps: Step[]; saga?:{on:('failure'|'cancel')[]}; saga_compensation_approved?:true; inputs?: Record<string, unknown>; triggers?: WorkflowTrigger[]; mcp_approvals?: ReadonlyOperation[]; mcp_target_risks_accepted?: true; mcp_write_execution_approved?:true; mcp_connection_generation?: number; http_approvals?:HttpOperation[]; http_execution_approved?:true; http_connection_generation?:number; github_execution_approved?: true; cloudflare_execution_approved?: true; cloudflare_action_approvals?:Array<{executor:'cloudflare';provider:string;action:string;contract_digest:string;deployment_id:string}>;  github_action_approvals?: Array<{repository:string;repositoryId:number;workflowId:number;workflowPath:string;commitSha:string;type:'task'|'session';contractDigest:string}>; github_dynamic_input_contracts?:Record<string,DiscoveredAction>; child_approvals?:Array<{workflow_id:string;version_id:string;digest:string}>; cloudflare_action_contracts?:Record<string,Record<string,unknown>> };
+export type Plan = { version: 1; name: string; steps: Step[]; saga?:{on:('failure'|'cancel')[]}; saga_compensation_approved?:true; inputs?: Record<string, unknown>; parameters?:ParameterContract; triggers?: WorkflowTrigger[]; mcp_approvals?: ReadonlyOperation[]; mcp_target_risks_accepted?: true; mcp_write_execution_approved?:true; mcp_connection_generation?: number; http_approvals?:HttpOperation[]; http_execution_approved?:true; http_connection_generation?:number; github_execution_approved?: true; cloudflare_execution_approved?: true; cloudflare_action_approvals?:Array<{executor:'cloudflare';provider:string;action:string;contract_digest:string;deployment_id:string}>;  github_action_approvals?: Array<{repository:string;repositoryId:number;workflowId:number;workflowPath:string;commitSha:string;type:'task'|'session';contractDigest:string}>; github_dynamic_input_contracts?:Record<string,DiscoveredAction>; child_approvals?:Array<{workflow_id:string;version_id:string;digest:string}>; cloudflare_action_contracts?:Record<string,Record<string,unknown>> };
 const SAFE_ID = /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const OBJECT_PROTOTYPE_KEYS = new Set(['constructor','toString','toLocaleString','valueOf','hasOwnProperty','isPrototypeOf','propertyIsEnumerable']);
@@ -374,7 +376,7 @@ export function publishedGitHubActionStep(plan:Plan,stepId:string):Step|undefine
   return undefined;
 }
 
-function checkGitHubActionWith(withData:Record<string,unknown>,path:string):void{
+function checkGitHubActionWith(withData:Record<string,unknown>,path:string,parameters?:ParameterContract):void{
   keys(withData,['capability','action'],path);
   if(withData.capability!=='github.action')
     throw new PlanError('unsupported_github_capability',path+'/capability');
@@ -398,7 +400,7 @@ function checkGitHubActionWith(withData:Record<string,unknown>,path:string):void
     if(typeof value==='string'||typeof value==='boolean'||
        (typeof value==='number'&&Number.isFinite(value)))continue;
     if(action.type==='session'&&name==='duration_minutes'&&
-       isSessionDurationInputRef(value))continue;
+       (parameters===undefined?isSessionDurationInputRef(value):publicInputReference(value)!==null))continue;
     // Foreach Task templates have their own exact item-ref validator,
     // preserving its detailed fail-closed rejection errors.
     if(action.type==='task')continue;
@@ -427,7 +429,9 @@ export async function compilePlan(source: string|unknown, publicDefinition=false
     catch{throw new PlanError('invalid_yaml_or_json');}
   }
   validateFiniteNumbers(raw);
-  const o=object(raw,'invalid_definition');keys(o,['version','name','inputs','triggers','steps','saga']);
+  const o=object(raw,'invalid_definition');keys(o,['version','name','inputs','parameters','triggers','steps','saga']);
+  const parameters=o.parameters===undefined?undefined:normalizeParameterContract(o.parameters);
+  if(parameters!==undefined&&o.inputs!==undefined)throw new PlanError('legacy_inputs_with_parameters','/inputs');
   let saga:{on:('failure'|'cancel')[]}|undefined;
   if(o.saga!==undefined){
     const spec=object(o.saga,'invalid_saga');
@@ -453,6 +457,7 @@ if(!Array.isArray(spec.on)||spec.on.length<1||spec.on.length>2||
       keys(item,['type','schedule'],'/triggers/0');
       try{parseUtcCron(item.schedule);}
       catch{throw new PlanError('invalid_cron_schedule','/triggers/0/schedule');}
+      if(parameters&&Object.values(parameters).some(rule=>rule.required))throw new PlanError('cron_required_parameters','/parameters');
       triggers=[{type:'cron',schedule:item.schedule as string}];
     }else if(item.type==='webhook'){
       keys(item,['type','token_sha256'],'/triggers/0');
@@ -471,9 +476,10 @@ if(!Array.isArray(spec.on)||spec.on.length<1||spec.on.length>2||
       const workflow=typeof item.workflow_path==='string'&&
         GITHUB_EVENT_PATTERNS.workflow_path.test(item.workflow_path);
       if(!workflow)throw new PlanError('invalid_github_event_workflow','/triggers/0/workflow_path');
-      if(!o.inputs||typeof o.inputs!=='object'||Array.isArray(o.inputs)||
-         !Object.hasOwn(o.inputs,'github'))
+      if(parameters===undefined&&(!o.inputs||typeof o.inputs!=='object'||Array.isArray(o.inputs)||
+         !Object.hasOwn(o.inputs,'github')))
         throw new PlanError('invalid_github_event_inputs','/inputs/github');
+      if(parameters&&Object.values(parameters).some(rule=>rule.required))throw new PlanError('github_event_required_parameters','/parameters');
       triggers=[{type:'github_event',repository:item.repository as string,
         repository_id:item.repository_id as number,event:'push',
         ref:item.ref as string,workflow_path:item.workflow_path as string}];
@@ -746,12 +752,13 @@ if(!Array.isArray(spec.on)||spec.on.length<1||spec.on.length>2||
         if(action.type!=='task')
           throw new PlanError('unsupported_foreach_action',target+'/action/type');
         const inputs=action.inputs as Record<string,unknown>;
-        // Only current-item ref objects or strict JSON primitives are
+        // Only current-item ref objects, string arrays or strict JSON primitives are
         // permitted. Publish checks provider types; Run checks all frozen
         // resolved values and pins the digest before any GitHub POST.
         for(const value of Object.values(inputs))
           if(typeof value!=='string'&&typeof value!=='boolean'&&
              (typeof value!=='number'||!Number.isFinite(value))&&
+             !(Array.isArray(value)&&value.every(v=>typeof v==='string'))&&
              !isForeachTaskInputRef(value))
             throw new PlanError('unsupported_foreach_inputs',target+'/action/inputs');
       }else keys(args,['data'],path+'/template/steps/0/with');
@@ -930,14 +937,25 @@ if(withData.executor!==manifest.executor||withData.provider!==manifest.provider|
           (typeof input.session_step_id!=='string'||!SAFE_ID.test(input.session_step_id)))
           throw new PlanError('invalid_trusted_session_reference',stepPath+'/with/input/session_step_id');
       }
+      if(parameters!==undefined){
+        const source=manifest.provider==='bark'?object(input.notification,'invalid_bark_notification'):input;
+        if(manifest.action==='email.send'&&typeof source.to!=='string')
+          throw new PlanError('fixed_action_recipient_required',stepPath+'/with/input/to');
+        for(const [key,value] of Object.entries(source)){
+          if(publicInputReference(value)&&(!trustedManifests[String(s.id)]||
+             !cloudflareBusinessInput(String(manifest.action),String(manifest.side_effect),key)||
+             (manifest.provider==='bark'&&(input.session_step_id!==undefined||input.download_step_id!==undefined))))
+            throw new PlanError('unsupported_parameter_binding',stepPath+'/with/input/'+key);
+        }
+      }
     }else if(s.uses==='github.run'){
-      checkGitHubActionWith(withData,stepPath+'/with');
+      checkGitHubActionWith(withData,stepPath+'/with',parameters);
       const action=withData.action as Record<string,unknown>;
       const actionInputs=action.inputs as Record<string,unknown>;
-      if(action.type==='session'&&isSessionDurationInputRef(actionInputs.duration_minutes)){
+      if(action.type==='session'&&(parameters===undefined?isSessionDurationInputRef(actionInputs.duration_minutes):publicInputReference(actionInputs.duration_minutes)!==null)){
         // Runtime variation is limited to this one reviewed numeric field.
         // Every such Plan has the same default and an explicit expiry mode.
-        if((o.inputs as Record<string,unknown>|undefined)?.duration_minutes!==300||
+        if((parameters===undefined&&(o.inputs as Record<string,unknown>|undefined)?.duration_minutes!==300)||
            actionInputs.duration_mode!=='explicit')
           throw new PlanError('invalid_session_duration_binding',
             stepPath+'/with/action/inputs/duration_minutes');
@@ -1127,6 +1145,22 @@ if(s.uses==='action.run'&&s.with.provider==='bark'&&
       if(typeof s.if!=='boolean' && !(op.length===1 && ['ref','eq','ne','gt','lt','and','or','not'].includes(op[0])))throw new PlanError('invalid_condition');
     }
   }
+  if(parameters!==undefined){
+    const check=(value:unknown,path:string)=>{
+      if(Array.isArray(value)){value.forEach((item,i)=>check(item,path+'/'+i));return;}
+      if(!value||typeof value!=='object')return;
+      const obj=value as Record<string,unknown>;
+      if(Object.keys(obj).length===1&&typeof obj.ref==='string'&&obj.ref.startsWith('inputs.')){
+        const [,name,...tail]=obj.ref.split('.');
+        if(name==='github'&&triggers?.[0]?.type==='github_event')return;
+        if(!Object.hasOwn(parameters,name)||tail.length)
+          throw new PlanError('unknown_public_parameter',path+'/ref');
+      }
+      for(const [key,inner] of Object.entries(obj))
+        if(!(['input_schema','output_schema'].includes(key)&&/^\/steps\/\d+\/with(?:\/(?:template|templates\/\d+)\/with)?$/.test(path)))check(inner,path+'/'+key);
+    };
+    steps.forEach((s,i)=>check(s,'/steps/'+i));
+  }
   await validateStaticOutputReferences(steps,trustedManifests);
   // Initial reviewed-write slice permits one static external write per Plan.
   // Do not turn a single owner grant into a multi-write fan-out.
@@ -1144,7 +1178,7 @@ if(s.uses==='action.run'&&s.with.provider==='bark'&&
     throw new PlanError('invalid_dispatch_callback','/steps/'+steps.indexOf(s)+'/callback_step');
   if(saga&&!sorted.some(s=>s.compensate))
     throw new PlanError('saga_requires_compensation','/saga');
-  const plan:Plan={version:1,name:o.name,steps:sorted,...(Object.keys(trustedManifests).length?{cloudflare_action_contracts:trustedManifests}:{}),...(saga?{saga}:{}),...(o.inputs===undefined?{}:{inputs:o.inputs as Record<string,unknown>}),...(triggers?{triggers}:{})};
+  const plan:Plan={version:1,name:o.name,steps:sorted,...(Object.keys(trustedManifests).length?{cloudflare_action_contracts:trustedManifests}:{}),...(saga?{saga}:{}),...(o.inputs===undefined?{}:{inputs:o.inputs as Record<string,unknown>}),...(parameters===undefined?{}:{parameters}),...(triggers?{triggers}:{})};
   const serial=JSON.stringify(canonical(plan));
   const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(serial));
   const digest=[...new Uint8Array(hash)].map(x=>x.toString(16).padStart(2,'0')).join('');

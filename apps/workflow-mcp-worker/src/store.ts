@@ -1,3 +1,6 @@
+import {checkCloudflarePublicAdmission} from './cloudflare-public-inputs.ts';
+import {resolveWorkflowParameters,WorkflowInputError} from './workflow-parameters.ts';
+import {hasPublicGitHubInputs,resolvePublicGitHubInputs} from './github-action-public-inputs.ts';
 import {REVIEWED_DISPATCH_TOOL,reviewedDispatchReceipt,reviewedWriteArguments} from './mcp-write-contract.ts';
 import {asciiLower} from './discovery-query.ts';
 import {cronScheduledAt} from './cron.ts';
@@ -13,7 +16,7 @@ import {reconcilePersistedGitHubActionAttempt} from './github-action-attempt-rec
 import {releaseVerifiedSessionSlot,releaseNeverDispatchedSessionSlot,isSingletonSessionPlan} from './github-action-session.ts';
 import { discoverGitHubActions } from './github-action-discovery.ts';
 import { verifyActionDispatchRef } from './github-action-dispatch-ref.ts';
-import {containsDynamicForeachTaskInputs,validateForeachTaskInputTemplate,isSessionDurationInputRef} from './github-action-inputs.ts';
+import {requiresFrozenForeachTaskInputs,validateForeachTaskInputTemplate,isSessionDurationInputRef,validatePublicGitHubInputTemplate} from './github-action-inputs.ts';
 import { reviewedGitHubAction, assertReviewedGitHubAction, assertReviewedGitHubActionIdentity, type ReviewedGitHubAction } from './github-action-review.ts';
 import { currentExecutorRepository } from './github-action-catalog.ts';
 import {hasHistoricalTaggedGitHubAction,isDynamicMainAction} from './github-action-main.ts';
@@ -109,7 +112,7 @@ async function digest(s:string):Promise<string>{
   return [...new Uint8Array(result)].map(x=>x.toString(16).padStart(2,'0')).join('');
 }
 export function cleanError(e:unknown):string {
-  if(e instanceof StateError||e instanceof PlanError)return e.code;
+  if(e instanceof StateError||e instanceof PlanError||e instanceof WorkflowInputError)return e.code;
   // Only our narrowly named discovery failures are safe to expose. Never
   // reflect GitHub response bodies, transport exceptions or request secrets.
   if(e instanceof Error&&/^github_(?:discovery|action_catalog|action_tag_discovery)_[a-z_]{1,40}$/.test(e.message))
@@ -469,10 +472,13 @@ export class WorkflowService {
       if(!candidate)throw new PlanError('github_action_not_found',path+'/workflowPath');
       try{
         const given=raw.inputs as Record<string,unknown>;
-        const isDynamic=path.includes('/template/steps/0/')&&containsDynamicForeachTaskInputs(given);
+        const isDynamic=path.includes('/template/steps/0/')&&requiresFrozenForeachTaskInputs(given);
         if(isDynamic){
           await assertReviewedGitHubActionIdentity(expected,candidate,this.env.WORKFLOW_GITHUB_ACTION_IDENTITY);
           validateForeachTaskInputTemplate(candidate.contract,given);
+        }else if(plan.parameters!==undefined&&!path.includes('/template/')){
+          await assertReviewedGitHubActionIdentity(expected,candidate,this.env.WORKFLOW_GITHUB_ACTION_IDENTITY);
+          validatePublicGitHubInputTemplate(candidate.contract,given,plan.parameters);
         }else{
           const validated=expected.type==='session'?{
             ...given,
@@ -1213,31 +1219,6 @@ throw new StateError('reserved_idempotency_key');
         return this.reconcileStart(original);
       }
     }
-    // Reconcile only the bounded number of stale starts occupying the eight
-    // Workflow admission slots. This is ingress repair, not a new scheduler.
-    const stale=await this.db.prepare("SELECT * FROM runs WHERE parent_run_id IS NULL AND outcome='queued' AND start_state IN ('reserved','start_unknown') AND created_at<=? ORDER BY created_at ASC LIMIT 8")
-      .bind(now()-START_RECONCILE_WINDOW_MS).all<RunRow>();
-    for(const old of stale.results)await this.reconcileStart(old);
-    // When all eight slots are occupied, bounded ingress repair also checks
-    // started Workflows whose native engine completed but D1 never finalized.
-    const capacity=await this.db.prepare(`SELECT ${ACTIVE_CAPACITY_UNITS_SQL} AS count`).first<{count:number}>();
-    if((capacity?.count??0)>=8){
-      const active=await this.db.prepare("SELECT * FROM runs WHERE start_state='started' AND outcome IN ('queued','running') ORDER BY created_at ASC LIMIT 8").all<RunRow>();
-      for(const run of active.results){
-        const version=await this.db.prepare('SELECT plan FROM workflow_versions WHERE id=?')
-          .bind(run.version_id).first<{plan:string}>();
-        let plan:unknown;
-        try{plan=JSON.parse(version?.plan??'');}catch{throw new StateError('published_plan_invalid');}
-        // Old unresolved Weixin instances keep their original uncertain slot;
-        // never reconcile them into a new physical execution or rewrite facts.
-        if(hasRetiredWeixinAction(plan))continue;
-        const observed=await observeInstance(this.env.WORKFLOW,run.instance_id);
-        if(observed.kind==='found'){
-          await this.rememberNativeTerminal(run,observed);
-          await this.settleNativeOutcome(run,observed.status);
-        }
-      }
-    }
     const wf=await this.row(workflow_id);
     if(wf.state!=='active'||!wf.active_version_id)throw new StateError('workflow_not_active');
     const version=wf.active_version_id;
@@ -1260,7 +1241,7 @@ throw new StateError('reserved_idempotency_key');
     // Reject invalid/unapproved runtime overrides before reserving a Run.
     // A legacy literal Session Plan remains immutable and must not pretend
     // that a supplied duration was honored.
-    if(Object.hasOwn(inputs,'duration_minutes')){
+    if(activePlan.parameters===undefined&&Object.hasOwn(inputs,'duration_minutes')){
       const sessions=activePlan.steps.filter(s=>s.uses==='github.run'&&
         (s.with.action as {type?:unknown}|undefined)?.type==='session');
       if(sessions.length&&!sessions.every(s=>isSessionDurationInputRef(
@@ -1302,6 +1283,43 @@ throw new StateError('reserved_idempotency_key');
     const weight=activePlan.steps.some(s=>s.uses==='flow.child'&&s.with.mode!=='detached')?2:1;
     if(hasChild&&(!activePlan.child_approvals||activePlan.child_approvals.length!==1))
       throw new StateError('child_approval_required');
+    if(activePlan.parameters!==undefined){
+      const trustedGithub=expected_version_id&&idempotency_key?.startsWith('github-event-')&&
+        activePlan.triggers?.[0]?.type==='github_event';
+      const {github,...business}=inputs;
+      const effective=resolveWorkflowParameters(activePlan,trustedGithub?business:inputs);
+      if(trustedGithub)effective.github=github;
+      for(const step of activePlan.steps){
+        if(hasPublicGitHubInputs(activePlan,step))await resolvePublicGitHubInputs(activePlan,step,effective);
+        checkCloudflarePublicAdmission(activePlan,step,effective);
+      }
+      inputJson=json(effective);
+    }
+    // Reconcile only the bounded number of stale starts occupying the eight
+    // Workflow admission slots. This is ingress repair, not a new scheduler.
+    const stale=await this.db.prepare("SELECT * FROM runs WHERE parent_run_id IS NULL AND outcome='queued' AND start_state IN ('reserved','start_unknown') AND created_at<=? ORDER BY created_at ASC LIMIT 8")
+      .bind(now()-START_RECONCILE_WINDOW_MS).all<RunRow>();
+    for(const old of stale.results)await this.reconcileStart(old);
+    // When all eight slots are occupied, bounded ingress repair also checks
+    // started Workflows whose native engine completed but D1 never finalized.
+    const capacity=await this.db.prepare(`SELECT ${ACTIVE_CAPACITY_UNITS_SQL} AS count`).first<{count:number}>();
+    if((capacity?.count??0)>=8){
+      const active=await this.db.prepare("SELECT * FROM runs WHERE start_state='started' AND outcome IN ('queued','running') ORDER BY created_at ASC LIMIT 8").all<RunRow>();
+      for(const run of active.results){
+        const version=await this.db.prepare('SELECT plan FROM workflow_versions WHERE id=?')
+          .bind(run.version_id).first<{plan:string}>();
+        let plan:unknown;
+        try{plan=JSON.parse(version?.plan??'');}catch{throw new StateError('published_plan_invalid');}
+        // Old unresolved Weixin instances keep their original uncertain slot;
+        // never reconcile them into a new physical execution or rewrite facts.
+        if(hasRetiredWeixinAction(plan))continue;
+        const observed=await observeInstance(this.env.WORKFLOW,run.instance_id);
+        if(observed.kind==='found'){
+          await this.rememberNativeTerminal(run,observed);
+          await this.settleNativeOutcome(run,observed.status);
+        }
+      }
+    }
     const id=crypto.randomUUID(),t=now();
     const insert=await this.db.prepare(
       `INSERT OR IGNORE INTO runs(id,workflow_id,version_id,instance_id,admission_key,request_digest,inputs,start_state,outcome,created_at,updated_at,capacity_weight) SELECT ?,?,?,?,?,?,?, 'reserved','queued',?,?,? WHERE EXISTS (SELECT 1 FROM workflows WHERE id=? AND state='active' AND deleted_at IS NULL AND active_version_id=?) AND ${capacityAdmissionPredicate(weight as 1|2)}`

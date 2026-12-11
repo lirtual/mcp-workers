@@ -100,3 +100,44 @@ test('ordinary reviewed output is allowed as generic input, undeclared protected
   assert.equal(result.issues[0]?.code,'unknown_output_field');
  }
 });
+
+test('public Provider binding inherits the reviewed field and validates native JSON before admission',async()=>{
+ const {resolvePublicActionDefinition}=await import('../src/public-action-definition.ts');
+ const {compilePublicPlan}=await import('../src/plan.ts');
+ const {checkCloudflarePublicAdmission,materializeCloudflarePublicInput}=await import('../src/cloudflare-public-inputs.ts');
+ const {resolveWorkflowParameters}=await import('../src/workflow-parameters.ts');
+ const source={version:1,name:'report',parameters:{message:{bind:{step:'report',input:'message'},minLength:1}},
+  steps:[{id:'report',uses:'action.run',with:{action_id:'json.report',input:{}}}]};
+ const resolved=await resolvePublicActionDefinition(JSON.stringify(source),{ACTIONS:provider} as any);
+ const {plan}=await compilePublicPlan(resolved.definition,resolved.manifests);
+ assert.deepEqual(plan.parameters?.message,{type:'string',required:true,minLength:1,maxLength:100});
+ const values=resolveWorkflowParameters(plan,{message:'hello'});
+ assert.doesNotThrow(()=>checkCloudflarePublicAdmission(plan,plan.steps[0],values));
+ assert.throws(()=>resolveWorkflowParameters(plan,{message:'x'.repeat(101)}),/invalid_input_constraint/);
+ assert.deepEqual(materializeCloudflarePublicInput({a:{ref:'inputs.a'},b:{ref:'inputs.b'},literal:false},{a:''}),{a:'',literal:false});
+});
+
+test('typed email content can bind but the reviewed recipient remains a literal',async()=>{
+ const {resolvePublicActionDefinition}=await import('../src/public-action-definition.ts');
+ const {compilePublicPlan}=await import('../src/plan.ts');
+ const {checkCloudflarePublicAdmission}=await import('../src/cloudflare-public-inputs.ts');
+ const email={...manifest,action:'email.send',provider:'email',
+  side_effect:'send_email_to_account_verified_recipient',max_input_bytes:80,
+  input_schema:{type:'object',additionalProperties:false,required:['to','subject'],
+   properties:{to:{type:'string',pattern:'@'},subject:{type:'string',minLength:1},text:{type:'string'},html:{type:'string'}}}};
+ const pin=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(canonical(email))))),x=>x.toString(16).padStart(2,'0')).join('');
+ const actions={listActions:async()=>[{action_id:'email.send'}],
+  getContract:async()=>({manifest:email,contract_digest:pin,deployment_id:deployment})};
+ const env={ACTIONS:actions} as any;
+ const source={version:1,name:'mail',parameters:{subject:{bind:{step:'mail',input:'subject'}},
+  text:{bind:{step:'mail',input:'text'}}},
+  steps:[{id:'mail',uses:'action.run',with:{action_id:'email.send',input:{to:'owner@example.test'}}}]};
+ const resolved=await resolvePublicActionDefinition(JSON.stringify(source),env);
+ const {plan}=await compilePublicPlan(resolved.definition,resolved.manifests);
+ assert.doesNotThrow(()=>checkCloudflarePublicAdmission(plan,plan.steps[0],{subject:'Test',text:'hello'}));
+ assert.throws(()=>checkCloudflarePublicAdmission(plan,plan.steps[0],{subject:'Test',text:'x'.repeat(100)}),/invalid_input_serialized_size/);
+ const invalid=structuredClone(source) as any;
+ delete invalid.steps[0].with.input.to;
+ invalid.parameters.recipient={bind:{step:'mail',input:'to'}};
+ await assert.rejects(()=>resolvePublicActionDefinition(JSON.stringify(invalid),env),/unsupported_parameter_binding/);
+});

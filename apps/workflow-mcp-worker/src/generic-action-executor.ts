@@ -1,3 +1,4 @@
+import {materializeCloudflarePublicInput} from './cloudflare-public-inputs.ts';
 import type {Env} from './store.ts';
 import type {Plan,Step} from './plan.ts';
 import {canonical,reviewedActionDeployment} from './cloudflare-action-contract.ts';
@@ -26,6 +27,7 @@ export async function runGenericJsonAction(env:Env,plan:Plan,step:Step,runId:str
  if(!grant)return failed('cloudflare_action_approval_required');
  let input:Record<string,unknown>;
  try{input=(ctx?evaluateArguments(step.with.input,ctx):step.with.input) as Record<string,unknown>;
+   if(plan.parameters!==undefined&&ctx)input=materializeCloudflarePublicInput(step.with.input as Record<string,unknown>,ctx.inputs,input);
    validateJsonActionInput(manifest.input_schema,input,undefined,false,manifest.max_input_bytes);}
  catch{return failed('invalid_json_action_input');}
  const provider=env.ACTIONS;if(!provider)return failed('cloudflare_provider_not_configured');

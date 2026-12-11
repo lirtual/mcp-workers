@@ -1,13 +1,13 @@
 import type {Plan,Step} from './plan.ts';
 import {reviewedGitHubAction} from './github-action-review.ts';
-import {validateGitHubActionInputs,containsDynamicForeachTaskInputs} from './github-action-inputs.ts';
+import {validateGitHubActionInputs,requiresFrozenForeachTaskInputs} from './github-action-inputs.ts';
 import type {DiscoveredAction} from './github-action-contract.ts';
 
-export function dynamicForeachTaskInputs(controller:Step):boolean{
+export function usesFrozenForeachTaskInputs(controller:Step):boolean{
   const template=controller.with.template as {uses?:unknown;with?:{action?:{inputs?:unknown}}}|undefined;
   const raw=template?.with?.action?.inputs;
   return template?.uses==='github.run'&&!!raw&&typeof raw==='object'&&
-    !Array.isArray(raw)&&containsDynamicForeachTaskInputs(raw as Record<string,unknown>);
+    !Array.isArray(raw)&&requiresFrozenForeachTaskInputs(raw as Record<string,unknown>);
 }
 
 /** Pin the type contract to the published immutable reviewed Action identity. */

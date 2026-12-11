@@ -143,3 +143,22 @@ test('Cloudflare Cron ingress silently skips valid Webhook-only plans',async t=>
   assert.deepEqual({due:tick.due,started:tick.started,failed:tick.failed},{due:0,started:0,failed:0});
   assert.equal(s.dispatches,0);
 });
+
+test('declared webhook parameters reject invalid values and persist defaults',async t=>{
+ const s=setup(t);
+ const typed={...definition(),inputs:undefined,parameters:{
+  payload:{type:'string',required:true,minLength:1},
+  count:{type:'integer',default:0,minimum:0,maximum:3},
+ }};
+ const wf=await s.service.create(JSON.stringify(typed));
+ await s.service.publish(wf.workflow_id,1);
+ const bad=await handleWorkflowWebhook(request(wf.workflow_id,TOKEN,{payload:'ok',count:4},'bad'),s.env);
+ assert.equal(bad.status,422);
+ assert.deepEqual(await bad.json(),{error:'invalid_input_constraint',field:'count'});
+ assert.equal(s.dispatches,0);
+ const good=await handleWorkflowWebhook(request(wf.workflow_id,TOKEN,{payload:'ok'},'good'),s.env);
+ assert.equal(good.status,202);
+ const admitted=await good.json() as {run_id:string};
+ assert.deepEqual(JSON.parse(s.db.prepare('SELECT inputs FROM runs WHERE id=?').get(admitted.run_id)!.inputs as string),{payload:'ok',count:0});
+ assert.equal(s.dispatches,1);
+});
