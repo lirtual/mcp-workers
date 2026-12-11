@@ -997,3 +997,91 @@ test('a singleton uses an off/on switch derived from Published capability and pr
  assert.equal(cancels,1);assert.equal(runs,1);assert.equal(start.attributes['aria-checked'],'false');
  assert.equal(page.elements.get('run-admission')?.hidden,false);
 });
+
+test('refresh follows a unique externally started singleton while explicit history remains selected',async()=>{
+ const s={...fixedSession,step_id:'web',private_hostname:null,session_url:'https://example.com/session'};
+ const idle={...workflow,is_singleton_session:true};let external=false;
+ const reads:string[]=[];
+ const p=await runPage(async(url,init)=>{
+  const b=JSON.parse(String(init.body||'{}'));
+  if(url.endsWith('/inventory'))return Response.json({workflows:[idle],active_runs:[],active_sessions:[],truncated:false});
+  if(url.endsWith('/workflow'))return Response.json(external?{...idle,session_runs:[{run_id:s.run_id,sessions:[s]}]}:idle);
+  if(url.endsWith('/status')){reads.push(b.run_id);return Response.json({run_id:b.run_id,status:'succeeded',sessions:b.run_id===s.run_id?[s]:[],steps:[]});}
+  throw Error(url);
+ });
+ await p.click(p.elements.get('workflow-list')!.children[0]!);
+ external=true;await p.click(p.all.find(x=>x.dataset.action==='refresh')!);
+ assert.equal(p.elements.get('run-detail')?.hidden,false);
+ assert.ok(p.elements.get('run-detail-content')?.children.flatMap(c=>c.children).some(e=>e.attributes.role==='switch'&&e.attributes['aria-checked']==='true'));
+ assert.deepEqual(reads,[s.run_id]);
+ await p.click(p.elements.get('run-history')!.children[0]!);
+ await p.click(p.all.find(x=>x.dataset.action==='refresh')!);
+ assert.deepEqual(reads,[s.run_id,'run-old','run-old']);
+});
+
+test('singleton resource control does not hide a pinned Run business result',async()=>{
+ const s={...fixedSession,step_id:'web',recorded_state:'terminated',private_hostname:null};
+ const w={...workflow,is_singleton_session:true};let resultReads=0;
+ const p=await runPage(async(url,init)=>{
+  const b=JSON.parse(String(init.body||'{}'));
+  if(url.endsWith('/inventory'))return Response.json({workflows:[w],active_runs:[],active_sessions:[],truncated:false});
+  if(url.endsWith('/workflow'))return Response.json(w);
+  const status={run_id:b.run_id,status:'succeeded',sessions:[s],steps:[{step_id:'web',status:'succeeded'},{step_id:'report',status:'succeeded'}],has_business_result:true};
+  if(url.endsWith('/status'))return Response.json(status);
+  if(url.endsWith('/result')){resultReads++;return Response.json({...status,result:{report:'BUSINESS_REPORT'}});}
+  throw Error(url);
+ });
+ await p.click(p.elements.get('workflow-list')!.children[0]!);
+ await p.click(p.elements.get('run-history')!.children[0]!);
+ const result=p.elements.get('run-detail-actions')!.children.find(x=>x.dataset.action==='run-result');
+ assert.ok(result);await p.click(result);
+ assert.equal(resultReads,1);
+ assert.match(p.elements.get('run-detail-content')!.children.find(x=>x.className==='result-section')!.children[1]!.textContent,/BUSINESS_REPORT/);
+});
+
+test('desktop inventory reflects observed start and physical termination without a manual refresh',async()=>{
+ const s={...fixedSession,step_id:'web',private_hostname:null,session_url:'https://example.com/session',slot:2};
+ const w={...workflow,is_singleton_session:true};
+ let state='idle',inventoryReads=0;
+ const p=await runPage(async(url,init)=>{
+  const b=JSON.parse(String(init.body||'{}'));
+  if(url.endsWith('/inventory')){inventoryReads++;return Response.json({workflows:[w],active_runs:[],active_sessions:state==='ready'?[{...s,workflow_id:w.workflow_id,name:w.name}]:[],truncated:false});}
+  if(url.endsWith('/workflow'))return Response.json(state==='ready'?{...w,session_runs:[{run_id:s.run_id,sessions:[s]}]}:w);
+  if(url.endsWith('/run')){state='ready';return Response.json({run_id:s.run_id,status:'admitted'});}
+  if(url.endsWith('/status'))return Response.json({run_id:b.run_id,status:'succeeded',has_business_result:false,sessions:[{...s,recorded_state:state==='ended'?'terminated':'ready'}],steps:[]});
+  if(url.endsWith('/cancel')){state='ended';return Response.json({cancellation:'terminal_confirmed'});}
+  throw Error(url);
+ });
+ const slots=()=>p.elements.get('session-slots')!.children.map(x=>x.dataset.occupied);
+ await p.click(p.elements.get('workflow-list')!.children[0]!);
+ await p.submit(p.elements.get('run-form')!);
+ assert.deepEqual(slots(),['false','true','false','false']);
+ assert.equal(inventoryReads,2);
+ await p.click(p.elements.get('run-detail-content')!.children[0]!.children.find(e=>e.attributes.role==='switch')!);
+ assert.deepEqual(slots(),['false','false','false','false']);
+ assert.equal(inventoryReads,3);
+});
+
+test('full capacity warns only an idle singleton without disabling admission or an ordinary Workflow',async()=>{
+ const w={...workflow,is_singleton_session:true},ordinary={...workflow,workflow_id:'ordinary',name:'Ordinary'};
+ const holders=[1,2,3,4].map(slot=>({slot,workflow_id:'other-'+slot,name:'other-'+slot,run_id:'run-'+slot,recorded_state:'ready'}));
+ let full=true;
+ const p=await runPage(async(url,init)=>{
+  const body=JSON.parse(String(init.body||'{}'));
+  if(url.endsWith('/inventory'))return Response.json({workflows:[w,ordinary],active_runs:[],active_sessions:full?holders:holders.slice(0,3),truncated:false});
+  if(url.endsWith('/workflow'))return Response.json(body.workflow_id==='ordinary'?ordinary:w);
+  throw Error(url);
+ });
+ await p.click(p.elements.get('workflow-list')!.children.find(x=>x.dataset.workflowId===w.workflow_id)!);
+ assert.equal(p.elements.get('run-capacity')?.hidden,false);
+ assert.match(await (await handleOwnerUi(new Request('https://workflow.lirtual.dpdns.org/'),emptyEnv)).text(),/All session slots occupied\./);
+ assert.equal(p.elements.get('run-submit')?.disabled,false);
+ full=false;
+ await p.click(p.all.find(x=>x.dataset.action==='refresh')!);
+ assert.equal(p.elements.get('run-capacity')?.hidden,true);
+ full=true;
+ await p.click(p.all.find(x=>x.dataset.action==='back-inventory')!);
+ await p.click(p.elements.get('workflow-list')!.children.find(x=>x.dataset.workflowId==='ordinary')!);
+ assert.equal(p.elements.get('run-capacity')?.hidden,true);
+ assert.equal(p.elements.get('run-submit')?.disabled,false);
+});

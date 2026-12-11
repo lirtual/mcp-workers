@@ -44,13 +44,13 @@ existing Workflow MCP interface. The inventory shows each Workflow once, with
 upper-case display names, stable ordering within active/inactive groups, and
 global four-position Session occupancy. The strip spans the available width,
 keeps the actual occupied slot positions, and uses neutral occupied/empty
-colors where authoritative expiration is not available. Search includes active
+colors where authoritative expiration is not available. The existing Inventory is refreshed after observed Session occupancy changes and explicit refresh; a full pool warns before starting an idle singleton but does not change backend admission. Unavailable capacity reads do not imply released slots. Search includes active
 work outside the search window. Mobile uses native browser refresh; desktop
 also has a refresh control. On mobile the selected Workflow has one operation
 view; on desktop inventory remains beside it. A single physically singleton
 Session is derived from the immutable Published Plan and the existing Session
 admission predicate; its switch starts or requests the existing Stop path.
-Transitional and unknown states remain explicit. Other Workflows retain the
+Transitional and unknown states remain explicit. Explicit refresh follows the unique active singleton unless the user selected history or an unresolved Run needs reconciliation. The pinned Run determines whether independent business output is available. Other Workflows retain the
 ordinary Run form and individually selectable Runs. History, business result
 and actionable exceptions share the operation view. Connection URLs are
 rendered from the returned resource, not a Workflow name. Admission pause/resume,

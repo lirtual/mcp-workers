@@ -1430,7 +1430,7 @@ throw new StateError('reserved_idempotency_key');
     }
     return (await this.db.prepare('SELECT * FROM runs WHERE id=?').bind(row.id).first<RunRow>())!;
   }
-  async status(run_id:string){
+  async status(run_id:string,ownerUi=false){
     assertId(run_id);let row=await this.db.prepare('SELECT * FROM runs WHERE id=?').bind(run_id).first<RunRow>();
     if(!row)throw new StateError('run_not_found');
     const version=await this.db.prepare('SELECT plan FROM workflow_versions WHERE id=?')
@@ -1589,10 +1589,19 @@ throw new StateError('reserved_idempotency_key');
             'settled',
         compensations};
     })():null;
-    return {run_id,workflow_id:row.workflow_id,published_version_id:row.version_id,start_state:row.start_state,status:['succeeded','failed','indeterminate','cancelled'].includes(row.outcome)?row.outcome:row.start_state!=='started'?'start_unknown':applyStatus(native,row.outcome),steps,...(hasSessions?{sessions}:{}),...(saga?{saga}:{})};
+    // A Session result and a source-bound notification merely repeat the
+    // connection/receipt already shown in the Portal. Other steps may yield
+    // independent business output; use the Run's pinned Plan, not today's plan.
+    const sessionIds=new Set(publishedPlan.steps.filter(s=>s.uses==='github.run'&&
+      s.with.capability==='github.action'&&(s.with.action as {type?:unknown})?.type==='session').map(s=>s.id));
+    const hasBusinessResult=!sessionIds.size||publishedPlan.steps.some(s=>
+      !sessionIds.has(s.id)&&!(s.uses==='action.run'&&s.with.executor==='cloudflare'&&
+      s.with.provider==='bark'&&s.with.action==='bark.send_notification'&&
+      sessionIds.has((s.with.input as {session_step_id?:string})?.session_step_id??'')));
+    return {run_id,workflow_id:row.workflow_id,published_version_id:row.version_id,start_state:row.start_state,status:['succeeded','failed','indeterminate','cancelled'].includes(row.outcome)?row.outcome:row.start_state!=='started'?'start_unknown':applyStatus(native,row.outcome),steps,...(hasSessions?{sessions}:{}),...(saga?{saga}:{}),...(ownerUi?{has_business_result:hasBusinessResult}:{})};
   }
-  async result(run_id:string){
-    const meta=await this.status(run_id);
+  async result(run_id:string,ownerUi=false){
+    const meta=await this.status(run_id,ownerUi);
     const row=await this.db.prepare('SELECT result,error_code FROM runs WHERE id=?').bind(run_id).first<{result:string|null;error_code:string|null}>();
     const artifactReferences=await workflowGitHubArtifactReferences(
       this.db,run_id,this.env.WORKFLOW_GITHUB_DISPATCH_TOKEN);
