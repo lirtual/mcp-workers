@@ -1221,6 +1221,8 @@ test('a newer projection refresh supersedes an inventory load, ignores its failu
  const current={...workflow,workflow_id:'current',name:'Current'};
  newer.resolve(Response.json({workflows:[current],active_runs:[],active_sessions:[],truncated:false}));
  await currentRefresh;
+ assert.equal(page.elements.get('status')?.textContent,'');
+ assert.equal(page.elements.get('workflow-list')!.children[0]!.children[1]!.disabled,false);
  const currentLabel=()=>page.elements.get('workflow-list')!.children[0]!.children[0]!.children[0]!.children[0]!.textContent;
  assert.equal(currentLabel(),'CURRENT');
  const afterSearch=page.inventory.loadInventory('after');
@@ -1522,4 +1524,51 @@ test('bounded integer inputs use generic empty placeholders without changing Pub
  input.value='23';
  await page.submit(page.elements.get('run-form')!);
  assert.equal(received.inputs.duration_minutes,23);
+});
+
+
+test('superseded inventory load cannot apply its late selected-workflow response',async()=>{
+ const staleDetail=deferred<Response>(),detailEntered=deferred<void>();
+ let detailReads=0;
+ const page=await runPage(async url=>{
+  if(url.endsWith('/inventory'))return Response.json({workflows:[workflow],active_runs:[],active_sessions:[]});
+  if(url.endsWith('/workflow')){
+   if(++detailReads===1)return Response.json(workflow);
+   detailEntered.resolve(undefined);return staleDetail.promise;
+  }
+  throw Error(url);
+ });
+ await page.click(page.elements.get('workflow-list')!.children[0]!.children[0]!);
+ assert.equal(page.elements.get('workflow-title')?.textContent,'DAILY REPORT');
+ const older=page.inventory.loadInventory();
+ await detailEntered.promise;
+ await page.inventory.refreshInventoryProjection();
+ staleDetail.resolve(Response.json({...workflow,name:'Stale title'}));
+ await older;
+ assert.equal(page.elements.get('workflow-title')?.textContent,'DAILY REPORT');
+ assert.equal(page.elements.get('status')?.textContent,'');
+});
+
+test('Slot remains occupied red through stopping and uncertain until inventory confirms release',async()=>{
+ const w={...workflow,is_singleton_session:true};
+ const holder={...fixedSession,slot:2,deadline_at:Date.now()-1000,workflow_id:w.workflow_id,name:w.name};
+ let holders:any[]=[holder];
+ const page=await runPage(async url=>{
+  if(url.endsWith('/inventory'))return Response.json({workflows:[w],active_runs:[],active_sessions:holders});
+  throw Error(url);
+ });
+ const segment=()=>page.elements.get('session-slots')!.children[1]!;
+ const markers=()=>page.elements.get('workflow-list')!.children[0]!.children[0]!.children[1]?.children||[];
+ for(const recorded_state of ['ready','stopping','uncertain']){
+  holders=[{...holder,recorded_state}];
+  await page.inventory.refreshInventoryProjection();
+  assert.equal(segment().dataset.tone,'red',recorded_state);
+  assert.equal(segment().dataset.occupied,'true',recorded_state);
+  assert.equal(markers()[0]?.dataset.tone,'red',recorded_state);
+ }
+ holders=[];
+ await page.inventory.refreshInventoryProjection();
+ assert.equal(segment().dataset.tone,'empty');
+ assert.equal(segment().dataset.occupied,'false');
+ assert.equal(markers().length,0);
 });

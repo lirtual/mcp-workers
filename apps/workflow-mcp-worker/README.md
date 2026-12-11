@@ -61,7 +61,9 @@ and raw SSH commands remain outside this management UI. No second navigation
 view is retained.
 
 The four equally wide Slot segments preserve actual slot positions. An empty
-slot is gray; an occupied slot with unknown deadline is distinctly neutral.
+slot uses the surface color; an occupied slot with unknown deadline uses the
+neutral control-border color. Each workflow row shows one matching color dot
+per held Slot, ordered by Slot number. The same local clock updates both.
 A known Runner deadline uses green above 30 minutes, yellow at 10–30 minutes,
 and red below 10 minutes (including overdue occupied slots). The clock changes
 color locally without additional network requests. The optional deadline is
@@ -76,7 +78,8 @@ payload; keep the additive column. No live migration is performed by normal
 release. A full pool warns without changing
 backend admission. Search retains active work outside the search window.
 
-Inventory is refreshed after observed transitions; bounded exact Run status
+Inventory is refreshed after observed transitions; the newest inventory
+request owns the displayed projection, including errors. Bounded exact Run status
 reads track visible transitions at most every 12 seconds for six minutes,
 without replaying admission or Stop. History remains pinned to the chosen Run
 and physical termination takes precedence over an unavailable Stop receipt.

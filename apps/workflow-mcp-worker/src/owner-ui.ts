@@ -228,7 +228,7 @@ async function loadInventory(query=''){
   if(request!==inventoryRequestSequence)return;
   renderInventory(result);
   if(selectedId){
-   try{await readSelected();}
+   try{if(!await readSelected(()=>request===inventoryRequestSequence))return;}
    catch(e){if(request!==inventoryRequestSequence)return;selectedId='';selected=null;selectedRunId='';closeDialog();status.textContent='Selected workflow details unavailable: '+String(e.message||e);return;}
    if(request!==inventoryRequestSequence)return;
   }
@@ -331,10 +331,14 @@ async function refreshInventoryProjection(current=()=>true){
   const query=$('search').value.trim(),result=await call('/inventory',query?{query}:{});
   if(request!==inventoryRequestSequence||!current())return;
   renderInventory(result);
+  if(inheritedLoadRequest)status.textContent=result.truncated?'Showing the 100 most recently updated workflows. Search to find older workflows.':'';
  }catch{
   if(request!==inventoryRequestSequence||!current())return;
   inventorySnapshot=null;
-  $('inventory-meta').textContent='Session capacity unavailable. Use browser refresh to check.';
+  if(inheritedLoadRequest){
+   status.textContent='Workflow inventory unavailable. Use Retry to check.';
+   $('inventory-retry').hidden=false;
+  }else $('inventory-meta').textContent='Session capacity unavailable. Use browser refresh to check.';
  }finally{
   if(request===inventoryRequestSequence&&inheritedLoadRequest&&inventoryLoadRequest===inheritedLoadRequest&&inheritedLoadRequest<request){
    inventoryLoadRequest=0;setBusy(false);
