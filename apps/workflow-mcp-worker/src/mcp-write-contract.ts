@@ -61,3 +61,29 @@ export function reviewedWriteTool(tool:{
     reviewedDispatchSchema(tool.inputSchema);
   return false;
 }
+
+/** Callback is a single explicit association in the immutable Plan. Parallel
+ * waits must join the dispatch before a downstream effect; a wait cannot be
+ * a prerequisite of its own dispatch. Historical Plans opt out by omission. */
+export function reviewedDispatchCallback(
+  step:import('./plan.ts').Step,steps:import('./plan.ts').Step[],
+):boolean{
+  const target=step.callback_step;
+  if(typeof target!=='string'||!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(target)||
+     step.uses!=='mcp.call'||step.with.scope!=='write'||step.with.tool!==REVIEWED_DISPATCH_TOOL||
+     !reviewedWriteArguments(step.with.arguments,REVIEWED_DISPATCH_TOOL))return false;
+  const args=step.with.arguments as {inputs?:Record<string,string>};
+  if(args.inputs&&(Object.hasOwn(args.inputs,'workflow_event_path')||Object.keys(args.inputs).length>=25))return false;
+  const waits=steps.filter(s=>s.uses==='flow.wait_event');
+  if(waits.length!==1||waits[0].id!==target||
+     steps.filter(s=>s.callback_step!==undefined).length!==1||
+     steps.filter(s=>s.id===step.id).length!==1)return false;
+  const reaches=(from:string,to:string,seen=new Set<string>()):boolean=>{
+    if(from===to)return true;
+    if(seen.has(from))return false;
+    seen.add(from);
+    return steps.find(s=>s.id===from)?.needs.some(n=>reaches(n,to,seen))??false;
+  };
+  return !reaches(step.id,target)&&
+    (reaches(target,step.id)||steps.some(s=>reaches(s.id,step.id)&&reaches(s.id,target)));
+}

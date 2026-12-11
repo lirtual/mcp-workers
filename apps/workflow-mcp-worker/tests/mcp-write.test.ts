@@ -112,3 +112,31 @@ test('scheduled dispatch still requires its exact write grant and Owner risk acc
     assert.equal(saved.mcp_connection_generation,0);
   }finally{sqlite.close();}
 });
+
+test('dispatch callback names a reachable native wait and reserves one input slot',async()=>{
+  const definition=dispatchDefinition();
+  const write={...definition.steps[0],callback_step:'signal'};
+  const signal={id:'signal',flow:'wait_event',needs:['dispatch'],timeout_seconds:30,token_sha256:'a'.repeat(64)};
+  const compile=(steps:unknown[])=>compilePlan({...definition,steps});
+  const {plan}=await compile([write,signal]);
+  assert.equal(plan.steps[0].callback_step,'signal');
+  assert.deepEqual(plan.steps[0].with.arguments,dispatchArgs);
+  const parallel={...signal,needs:[]};
+  await compile([write,parallel,{id:'join',uses:'result.emit',needs:['dispatch','signal'],with:{data:'joined'}}]);
+  for(const steps of [
+    [write],[{...write,callback_step:'missing'},signal],[write,parallel],
+    [{...write,needs:['signal']},parallel],
+    [{...write,with:{...write.with,arguments:{...dispatchArgs,inputs:{workflow_event_path:'/events/forged'}}}},signal],
+    [{...write,with:{...write.with,arguments:{...dispatchArgs,inputs:Object.fromEntries(Array.from({length:25},(_,i)=>['p'+i,'v']))}}},signal],
+    [{...write,with:{...write.with,scope:'read'}},signal],
+    [{id:'dispatch',uses:'result.emit',callback_step:'signal',with:{data:1}},signal],
+  ])await assert.rejects(()=>compile(steps),/invalid_dispatch_callback/);
+  assert.equal((await compilePlan(definition)).plan.steps[0].callback_step,undefined);
+});
+
+test('only top-level step conditions can reference trusted admission type',async()=>{
+  const base={version:1,name:'Admission',steps:[{id:'gate',uses:'result.emit',if:{eq:[{ref:'trigger.type'},'cron']},with:{data:true}}]};
+  await compilePlan(base);
+  await assert.rejects(()=>compilePlan({...base,steps:[{id:'gate',uses:'result.emit',with:{data:{ref:'trigger.type'}}}]}),/invalid_step_reference/);
+  await assert.rejects(()=>compilePlan({...base,steps:[{...base.steps[0],if:{eq:[{ref:'trigger.schedule'},'cron']}}]}),/invalid_step_reference/);
+});

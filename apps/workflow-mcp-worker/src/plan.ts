@@ -5,7 +5,7 @@ import {httpOperation,type HttpOperation} from './http-action.ts';
 import {cloudflareActionManifest,TRUSTED_BARK_SESSION_WORKFLOW_PATHS,TRUSTED_WEIXIN_SESSION_WORKFLOW_PATHS,isRetiredWeixinAction} from './cloudflare-action-contract.ts';
 import {parseUtcCron, type CronTrigger} from './cron.ts';
 import { publicMcpEndpoint } from './mcp-public-fetch.ts';
-import {reviewedWriteArguments} from './mcp-write-contract.ts';
+import {reviewedWriteArguments,reviewedDispatchCallback} from './mcp-write-contract.ts';
 import {isForeachTaskInputRef,isSessionDurationInputRef} from './github-action-inputs.ts';
 import type {DiscoveredAction} from './github-action-contract.ts';
 import {isDynamicMainAction} from './github-action-main.ts';
@@ -76,6 +76,7 @@ export function assertPublicActionSyntax(source:string){
 export type Step = {
   id: string; uses: 'result.emit' | 'mcp.call' | 'github.run' | 'action.run' | 'http.request' | 'flow.foreach' | 'flow.child' | 'flow.wait' | 'flow.wait_event' | 'flow.loop'; needs: string[];
   needs_policy?: 'allow_skipped';
+  callback_step?: string;
   with: Record<string, unknown>; if?: unknown; approval?: {required:true};
   compensate?: {kind:'github.session.cancel'};
 };
@@ -143,31 +144,32 @@ function object(value: unknown, message: string): Record<string, unknown> {
   if(!value || typeof value !== 'object' || Array.isArray(value)) throw new PlanError(message);
   return value as Record<string, unknown>;
 }
-function refCheck(ref: string, step?: {id:string;needs:string[]}, allowItem=false, path='/') {
+function refCheck(ref: string, step?: {id:string;needs:string[]}, allowItem=false, path='/', allowTrigger=false) {
   const parts=ref.split('.');
   if(parts.length<2 || parts.slice(1).some(p=>!SAFE_ID.test(p)||['__proto__','constructor','prototype'].includes(p))) throw new PlanError('invalid_reference',path);
   if(parts[0]==='inputs') return;
+  if(allowTrigger&&ref==='trigger.type')return;
   if(allowItem&&parts[0]==='item'&&['value','index'].includes(parts[1])&&
      (parts[1]==='value'||parts.length===2))return;
   if(parts[0]==='steps' && step && step.needs.includes(parts[1]) && parts.length>=3 && ['status','output'].includes(parts[2])) return;
   throw new PlanError('invalid_step_reference',path);
 }
-function expression(v: unknown, step?: {id:string; needs:string[]}, depth=0, opaqueKeys=false, allowItem=false, path='/'): void {
+function expression(v: unknown, step?: {id:string; needs:string[]}, depth=0, opaqueKeys=false, allowItem=false, path='/', allowTrigger=false): void {
   if(depth>15) throw new PlanError('expression_too_deep',path);
   if(v===null || typeof v==='string'||typeof v==='number'||typeof v==='boolean') return;
-  if(Array.isArray(v)) { if(v.length>100) throw new PlanError('expression_too_large',path); for(const [index,x] of v.entries()) expression(x,step,depth+1,opaqueKeys,allowItem,path+'/'+index); return; }
+  if(Array.isArray(v)) { if(v.length>100) throw new PlanError('expression_too_large',path); for(const [index,x] of v.entries()) expression(x,step,depth+1,opaqueKeys,allowItem,path+'/'+index,allowTrigger); return; }
   if(!v||typeof v!=='object')throw new PlanError('invalid_expression',path);
   const o=object(v,'invalid_expression');
   const names=Object.keys(o);
   if(names.length===1 && names[0]==='ref'){
     if(typeof o.ref!=='string') throw new PlanError('invalid_reference',path+'/ref');
-    refCheck(o.ref,step,allowItem,path+'/ref');return;
+    refCheck(o.ref,step,allowItem,path+'/ref',allowTrigger);return;
   }
   if(names.length===1 && ['eq','ne','gt','lt','and','or','not'].includes(names[0])) {
     const op=names[0], arg=o[op];
-    if(op==='not'){expression(arg,step,depth+1,opaqueKeys,allowItem,path+'/not');return;}
+    if(op==='not'){expression(arg,step,depth+1,opaqueKeys,allowItem,path+'/not',allowTrigger);return;}
     if(!Array.isArray(arg)||arg.length<(op==='and'||op==='or'?1:2)||arg.length>(op==='and'||op==='or'?16:2))throw new PlanError('invalid_operator',path+'/'+op);
-    for(const [index,x] of arg.entries())expression(x,step,depth+1,opaqueKeys,allowItem,path+'/'+op+'/'+index);
+    for(const [index,x] of arg.entries())expression(x,step,depth+1,opaqueKeys,allowItem,path+'/'+op+'/'+index,allowTrigger);
     return;
   }
   for(const [name,x] of Object.entries(o)){
@@ -175,7 +177,7 @@ function expression(v: unknown, step?: {id:string; needs:string[]}, depth=0, opa
     if(!opaqueKeys&&RESERVED.has(name.toLowerCase()))throw new PlanError('unsafe_expression',path);
     // Arbitrary object keys may contain secrets; only include a known schema key in a public path.
     expression(x,step,depth+1,opaqueKeys,allowItem,
-      ['data','arguments','inputs','notification'].includes(name)?path+'/'+name:path);
+      ['data','arguments','inputs','notification'].includes(name)?path+'/'+name:path,allowTrigger);
   }
 }
 // Only prove facts about locally literal outputs or a source-reviewed, closed
@@ -308,12 +310,12 @@ export async function toolSchemaDigest(inputSchema:unknown, outputSchema?:unknow
   const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(serial));
   return [...new Uint8Array(hash)].map(v=>v.toString(16).padStart(2,'0')).join('');
 }
-export function evaluateExpression(v: unknown, ctx: {inputs:Record<string,unknown>;steps:Record<string,{status:string;output?:unknown}>;item?:{value:unknown;index:number}}): any {
+export function evaluateExpression(v: unknown, ctx: {inputs:Record<string,unknown>;steps:Record<string,{status:string;output?:unknown}>;item?:{value:unknown;index:number};trigger?:{type:'cron'|'manual'|'other'}}): any {
   if(Array.isArray(v))return v.map(x=>evaluateExpression(x,ctx));
   if(v===null||typeof v!=='object')return v;
   const o=v as Record<string,unknown>;
   if(Object.keys(o).length===1){
-    if('ref' in o) {let parts=String(o.ref).split('.');let value:any=parts[0]==='inputs'?ctx.inputs:parts[0]==='item'?ctx.item:parts[0]==='steps'?ctx.steps:undefined; for(const p of parts.slice(1)) {if(value===null||(typeof value!=='object'&&typeof value!=='function')||!Object.hasOwn(value,p))return undefined;value=value[p];}return value;}
+    if('ref' in o) {let parts=String(o.ref).split('.');let value:any=parts[0]==='inputs'?ctx.inputs:parts[0]==='item'?ctx.item:parts[0]==='steps'?ctx.steps:parts[0]==='trigger'?ctx.trigger:undefined; for(const p of parts.slice(1)) {if(value===null||(typeof value!=='object'&&typeof value!=='function')||!Object.hasOwn(value,p))return undefined;value=value[p];}return value;}
     if('eq' in o) {const [a,b]=(o.eq as unknown[]).map(x=>evaluateExpression(x,ctx));return a===b;}
     if('ne' in o) {const [a,b]=(o.ne as unknown[]).map(x=>evaluateExpression(x,ctx));return a!==b;}
     if('gt' in o) {const [a,b]=(o.gt as unknown[]).map(x=>evaluateExpression(x,ctx));return typeof a==='number'&&typeof b==='number'&&a>b;}
@@ -324,7 +326,7 @@ export function evaluateExpression(v: unknown, ctx: {inputs:Record<string,unknow
   }
   return Object.fromEntries(Object.entries(o).map(([k,x])=>[k,evaluateExpression(x,ctx)]));
 }
-export function evaluateCondition(condition: unknown, ctx: {inputs:Record<string,unknown>;steps:Record<string,{status:string;output?:unknown}>;item?:{value:unknown;index:number}}): boolean {
+export function evaluateCondition(condition: unknown, ctx: {inputs:Record<string,unknown>;steps:Record<string,{status:string;output?:unknown}>;item?:{value:unknown;index:number};trigger?:{type:'cron'|'manual'|'other'}}): boolean {
   const value=evaluateExpression(condition,ctx);
   if(typeof value!=='boolean')throw new PlanError('non_boolean_condition');
   return value;
@@ -842,7 +844,7 @@ if(!Array.isArray(spec.on)||spec.on.length<1||spec.on.length>2||
       return {...sourceStep,uses:'github.run',
         with:{capability:withData.capability,action:withData.action}};
     })():sourceStep;
-    keys(s,['id','uses','needs','needs_policy','if','with','approval','compensate'],stepPath);
+    keys(s,['id','uses','needs','needs_policy','if','with','approval','compensate','callback_step'],stepPath);
     if(s.approval!==undefined){
       const a=object(s.approval,'invalid_runtime_approval');
       keys(a,['required'],stepPath+'/approval');
@@ -975,10 +977,13 @@ if(withData.executor!==manifest.executor||withData.provider!==manifest.provider|
     if(saga && ((s.uses==='github.run'&&!compensate)||
        ['mcp.call','http.request','action.run','flow.foreach','flow.child','flow.loop'].includes(String(s.uses))))
       throw new PlanError('saga_uncompensated_effect',stepPath);
+    if(s.callback_step!==undefined&&(typeof s.callback_step!=='string'||!SAFE_ID.test(s.callback_step)))
+      throw new PlanError('invalid_dispatch_callback',stepPath+'/callback_step');
     const compiledWith=s.uses==='mcp.call'?
       {...withData,schema_digest:await toolSchemaDigest(withData.input_schema,withData.output_schema)}:withData;
     steps.push({id:s.id,uses:s.uses as Step['uses'],needs:needs as string[],
       ...(s.needs_policy==='allow_skipped'?{needs_policy:'allow_skipped' as const}:{}),
+      ...(s.callback_step===undefined?{}:{callback_step:s.callback_step as string}),
       with:compiledWith,...(s.if===undefined?{}:{if:s.if}),
       ...(s.approval===undefined?{}:{approval:{required:true}}),
       ...(compensate?{compensate}:{})});
@@ -1110,7 +1115,7 @@ if(s.uses==='action.run'&&s.with.provider==='bark'&&
       expression((s.with.input as {notification:unknown}).notification,s,0,true,false,'/steps/'+steps.indexOf(s)+'/with/input/notification');
     } else expression(s.with,s,0,false,false,'/steps/'+steps.indexOf(s)+'/with');
     if(s.if!==undefined){
-      expression(s.if,s,0,false,false,'/steps/'+steps.indexOf(s)+'/if');
+      expression(s.if,s,0,false,false,'/steps/'+steps.indexOf(s)+'/if',true);
       const op=s.if && typeof s.if==='object' && !Array.isArray(s.if)?Object.keys(s.if):[];
       if(typeof s.if!=='boolean' && !(op.length===1 && ['ref','eq','ne','gt','lt','and','or','not'].includes(op[0])))throw new PlanError('invalid_condition');
     }
@@ -1128,6 +1133,8 @@ if(s.uses==='action.run'&&s.with.provider==='bark'&&
     if(ready.length>PLAN_LIMITS.maxParallel)throw new PlanError('excessive_parallelism');
     for(const s of ready){sorted.push(s);pending.delete(s.id);}
   }
+  for(const s of sorted)if(s.callback_step!==undefined&&!reviewedDispatchCallback(s,sorted))
+    throw new PlanError('invalid_dispatch_callback','/steps/'+steps.indexOf(s)+'/callback_step');
   if(saga&&!sorted.some(s=>s.compensate))
     throw new PlanError('saga_requires_compensation','/saga');
   const plan:Plan={version:1,name:o.name,steps:sorted,...(Object.keys(trustedManifests).length?{cloudflare_action_contracts:trustedManifests}:{}),...(saga?{saga}:{}),...(o.inputs===undefined?{}:{inputs:o.inputs as Record<string,unknown>}),...(triggers?{triggers}:{})};

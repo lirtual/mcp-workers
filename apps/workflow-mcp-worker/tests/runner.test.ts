@@ -2680,3 +2680,207 @@ test('#1046 status observes a terminal native instance even when business result
  assert.equal((await service.status(started.run_id)).status,'succeeded');
  assert.equal(lookups,1);
 });
+
+test('callback dispatch binds actual Run, exposes persisted receipt during wait and fences lost ACK',async t=>{
+  const {service,env,sqlite}=setup(t);
+  const target=ECHO_GRANT.endpoint;
+  let calls=0,buffered:unknown=null,loseAck=false,activeRun='';
+  (env as any).WORKFLOW={create:async()=>{},get:async()=>({
+    status:async()=>({status:'running'}),sendEvent:async(event:unknown)=>{buffered=event;},
+  })};
+  const createPeer=()=>{
+    const server=new McpServer({name:'callback-fixture',version:'0.1.0'},{capabilities:{tools:{}}});
+    server.registerTool('github-actions_workflow_dispatch',{
+      description:'Reviewed callback dispatch',
+      inputSchema:z.object({repo:z.string().min(3).max(150),workflow:z.string().min(1).max(128),
+        ref:z.string().min(1).max(200),inputs:z.record(z.string(),z.string()).optional()}).strict(),
+      annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:false},
+    },async(args)=>{
+      calls++;
+      assert.equal(args.inputs?.workflow_event_path,'/events/'+activeRun+'/signal');
+      assert.equal(args.inputs?.mode,'offline');
+      assert.equal((await handleWaitEvent(signalRequest(activeRun,{value:'report'}),env)).status,202);
+      return {content:[{type:'text',text:JSON.stringify({workflow_run_id:777,unreviewed:'do not expose'})}]};
+    });
+    return server;
+  };
+  const peer=createMcpHandler(createPeer,{legacy:'stateless'});
+  const oldFetch=globalThis.fetch;
+  const handler=async(input:RequestInfo|URL,init?:RequestInit)=>{
+    const request=new Request(input,init);
+    assert.equal(request.url,target);
+    const isCall=request.method==='POST'&&(await request.clone().json() as {method?:string}).method==='tools/call';
+    const response=await peer.fetch(request);
+    if(loseAck&&isCall)throw Error('lost ACK');
+    return response;
+  };
+  globalThis.fetch=handler as typeof fetch;
+  t.after(()=>{globalThis.fetch=oldFetch;});
+  const client=new Client({name:'callback-test',version:'0.1.0'});
+  const transport=new StreamableHTTPClientTransport(new URL(target),{fetch:handler as typeof fetch});
+  await client.connect(transport);
+  const schema=(await client.listTools()).tools.find(x=>x.name==='github-actions_workflow_dispatch')!.inputSchema;
+  await client.close();
+  const definition={version:1,name:'Callback fixture',triggers:[{type:'cron',schedule:'* * * * *'}],steps:[
+    {id:'gate',uses:'result.emit',if:{eq:[{ref:'trigger.type'},'cron']},with:{data:true}},
+    {id:'write',uses:'mcp.call',needs:['gate'],callback_step:'signal',with:{endpoint:target,
+      tool:'github-actions_workflow_dispatch',scope:'write',input_schema:schema,
+      arguments:{repo:'ray-workspace/scrape_relay',workflow:'439099141',ref:'main',inputs:{mode:'offline'}}}},
+    {id:'signal',flow:'wait_event',needs:['write'],timeout_seconds:30,token_sha256:EVENT_SHA},
+    {id:'done',uses:'result.emit',needs:['signal'],with:{data:{ref:'steps.signal.output.value'}}},
+  ]};
+  const {plan}=await compilePlan(definition);
+  const grant:ReadonlyOperation={endpoint:target,tool:'github-actions_workflow_dispatch',scope:'write',
+    schema_digest:String(plan.steps.find(s=>s.id==='write')!.with.schema_digest)};
+  const created=await service.create(JSON.stringify(definition));
+  await service.publish(created.workflow_id,1,[grant],true,false,[],[],[],false,[],false,true);
+  const version=(sqlite.prepare('SELECT active_version_id FROM workflows WHERE id=?').get(created.workflow_id) as {active_version_id:string}).active_version_id;
+  const step={do:async(_name:unknown,_opts:unknown,cb:()=>Promise<unknown>)=>cb(),
+    waitForEvent:async()=>{
+      const early=await service.stepResult(activeRun,'write');
+      assert.equal(early.run_status,'running');
+      assert.equal(early.status,'succeeded');
+      assert.deepEqual(early.result,{content:[{type:'text',text:'{"workflow_run_id":777}'}]});
+      assert.ok(buffered);
+      return buffered;
+    }} as unknown as WorkflowStep;
+  const execute=async(run_id:string)=>{activeRun=run_id;buffered=null;
+    await new WorkflowOrchestrator({} as ExecutionContext,env).run({payload:{run_id}} as WorkflowEvent<{run_id:string}>,step);};
+  const minute=Math.floor(Date.now()/60000);
+  const manual=await service.start(created.workflow_id,{});
+  assert.equal((await service.stepResult(manual.run_id,'write')).status,'not_recorded');
+  await assert.rejects(()=>service.start(created.workflow_id,{},'cron-'+minute.toString(36)),/reserved_idempotency_key/);
+  await execute(manual.run_id);
+  assert.equal(calls,0);
+  assert.equal((await service.stepResult(manual.run_id,'write')).status,'skipped');
+  const natural=await service.start(created.workflow_id,{},'cron-'+minute.toString(36),version);
+  await execute(natural.run_id);
+  assert.equal((await service.result(natural.run_id)).result,'report');
+  assert.equal(calls,1);
+  await assert.rejects(()=>service.stepResult(natural.run_id,'signal'),/step_result_not_public/);
+  await assert.rejects(()=>service.stepResult(natural.run_id,'missing'),/step_not_found/);
+  sqlite.prepare("UPDATE runs SET outcome='failed' WHERE id=?").run(natural.run_id);
+  assert.equal((await service.stepResult(natural.run_id,'write')).status,'succeeded');
+  await execute(natural.run_id);
+  assert.equal(calls,1);
+  loseAck=true;
+  const unknown=await service.start(created.workflow_id,{},'cron-'+(minute-1).toString(36),version);
+  await execute(unknown.run_id);
+  assert.equal((await service.result(unknown.run_id)).status,'indeterminate');
+  assert.equal((await service.stepResult(unknown.run_id,'write')).result,null);
+  assert.equal((await service.result(unknown.run_id)).steps.find(s=>s.step_id==='done')?.status,'skipped');
+  await execute(unknown.run_id);
+  assert.equal(calls,2);
+});
+
+test('unified daily report Plan joins cron and explicit replay at one reviewed email Action',async t=>{
+  const {service,env,sqlite}=setup(t);
+  const target=ECHO_GRANT.endpoint;
+  let calls=0,buffered:unknown=null,loseAck=false,activeRun='';
+  let wake=deferred(),event:Record<string,unknown>={},mailCalls=0,mailFailure=false,manual=false,timeout=false;
+  for(const file of ['0013_cloudflare_action_invocations.sql','0018_cloudflare_action_migration_fence.sql'])
+    sqlite.exec(readFileSync(new URL('../migrations/'+file,import.meta.url),'utf8'));
+  (env as any).WORKFLOW={create:async()=>{},get:async()=>({
+    status:async()=>({status:'running'}),sendEvent:async(event:unknown)=>{buffered=event;wake.resolve();},
+  })};
+  const createPeer=()=>{
+    const server=new McpServer({name:'callback-fixture',version:'0.1.0'},{capabilities:{tools:{}}});
+    server.registerTool('github-actions_workflow_dispatch',{
+      description:'Reviewed callback dispatch',
+      inputSchema:z.object({repo:z.string().min(3).max(150),workflow:z.string().min(1).max(128),
+        ref:z.string().min(1).max(200),inputs:z.record(z.string(),z.string()).optional()}).strict(),
+      annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:false},
+    },async(args)=>{
+      calls++;
+      assert.equal(args.inputs?.workflow_event_path,'/events/'+activeRun+'/signal');
+      assert.equal(args.inputs?.mode,'better_stack_daily');
+      if(!timeout)assert.equal((await handleWaitEvent(signalRequest(activeRun,event),env)).status,202);
+      return {content:[{type:'text',text:JSON.stringify({workflow_run_id:777})}]};
+    });
+    return server;
+  };
+  const peer=createMcpHandler(createPeer,{legacy:'stateless'});
+  const oldFetch=globalThis.fetch;
+  const handler=async(input:RequestInfo|URL,init?:RequestInit)=>{
+    const request=new Request(input,init);
+    assert.equal(request.url,target);
+    const isCall=request.method==='POST'&&(await request.clone().json() as {method?:string}).method==='tools/call';
+    const response=await peer.fetch(request);
+    if(loseAck&&isCall)throw Error('lost ACK');
+    return response;
+  };
+  globalThis.fetch=handler as typeof fetch;
+  t.after(()=>{globalThis.fetch=oldFetch;});
+  const client=new Client({name:'callback-test',version:'0.1.0'});
+  const transport=new StreamableHTTPClientTransport(new URL(target),{fetch:handler as typeof fetch});
+  await client.connect(transport);
+  const schema=(await client.listTools()).tools.find(x=>x.name==='github-actions_workflow_dispatch')!.inputSchema;
+  await client.close();
+  // Sealed source-reviewed email Provider manifest, pinned to the observed live digest.
+  const manifest={executor:'cloudflare',provider:'email',action:'email.send',version:1,
+    source_repository:'lirtual/actions',service:'cloudflare-actions',entrypoint:'ActionsEntrypoint',
+    side_effect:'send_email_to_account_verified_recipient',max_input_bytes:24576,
+    error_codes:['E_VALIDATION_ERROR','E_SENDER_NOT_VERIFIED','E_SENDER_DOMAIN_NOT_AVAILABLE','E_SENDER_DOMAIN_NOT_CONFIGURED','E_EMAIL_SENDING_NOT_READY','E_RECIPIENT_NOT_ALLOWED','E_RECIPIENT_PLAN_RESTRICTED','E_RECIPIENT_SUPPRESSED','E_ACCOUNT_SUSPENDED','E_CONTENT_TOO_LARGE','E_RATE_LIMIT_EXCEEDED','E_DAILY_LIMIT_EXCEEDED','E_INTERNAL_SERVER_ERROR','E_DELIVERY_FAILED','email_not_configured'],
+    input_schema:{type:'object',additionalProperties:false,required:['to','subject'],properties:{to:{type:'string',pattern:'^[^\\s@,;<>]+@[^\\s@,;<>]+$'},subject:{type:'string',minLength:1},text:{type:'string'},html:{type:'string'}}},
+    output_schema:{type:'object',additionalProperties:false,required:['status','message_id'],properties:{status:{enum:['accepted']},message_id:{type:'string',pattern:'\\S'}}}};
+  const {canonical}=await import('../src/cloudflare-action-contract.ts');
+  const pin=createHash('sha256').update(JSON.stringify(canonical(manifest))).digest('hex');
+  assert.equal(pin,'38c74e3e58c6c96d7b01274c2d01a990ad9ad3bb1baf76188100250b496dbf4f');
+  const deployment='22222222-2222-4222-8222-222222222222';
+  (env as any).ACTIONS={listActions:async()=>[{action_id:'email.send'}],
+    getContract:async()=>({manifest,contract_digest:pin,deployment_id:deployment}),
+    execute:async(action:string,payload:any)=>{mailCalls++;assert.equal(action,'email.send');
+      assert.equal(payload.to,'agent@example.invalid');assert.equal(payload.subject,event.subject);
+      assert.equal(payload.text,event.text);assert.equal(payload.html,event.html);
+      if(mailFailure)throw Error('lost mail ACK');
+      return {status:'accepted',message_id:'fixture-receipt',input_digest:payload.input_digest};}};
+  const cron={eq:[{ref:'trigger.type'},'cron']};
+  const replay={and:[{eq:[{ref:'trigger.type'},'manual']},{eq:[{ref:'inputs.resend'},true]}]};
+  const definition={version:1,name:'Unified daily report fixture',inputs:{resend:false},
+    triggers:[{type:'cron',schedule:'* * * * *'}],steps:[
+      {id:'gate',uses:'result.emit',if:{or:[cron,replay]},with:{data:null}},
+      {id:'dispatch',uses:'mcp.call',needs:['gate'],if:cron,callback_step:'signal',with:{endpoint:target,
+        tool:'github-actions_workflow_dispatch',scope:'write',input_schema:schema,
+        arguments:{repo:'ray-workspace/scrape_relay',workflow:'439099141',ref:'main',inputs:{mode:'better_stack_daily'}}}},
+      {id:'signal',flow:'wait_event',needs:['gate'],timeout_seconds:30,token_sha256:EVENT_SHA},
+      {id:'email',uses:'action.run',needs:['dispatch','signal'],needs_policy:'allow_skipped',
+        if:{and:[{eq:[{ref:'steps.signal.status'},'succeeded']},
+          {or:['Pass','Partial','Fail'].map(status=>({eq:[{ref:'steps.signal.output.statistics_status'},status]}))},
+          {or:[{and:[cron,{eq:[{ref:'steps.dispatch.status'},'succeeded']},{eq:[{ref:'steps.signal.output.manual'},false]}]},
+               {and:[replay,{eq:[{ref:'steps.dispatch.status'},'skipped']},{eq:[{ref:'steps.signal.output.manual'},true]}]}]}]},
+        with:{action_id:'email.send',input:{to:'agent@example.invalid',subject:{ref:'steps.signal.output.subject'},
+          text:{ref:'steps.signal.output.text'},html:{ref:'steps.signal.output.html'}}}},
+      {id:'receipt',uses:'result.emit',needs:['email'],with:{data:{ref:'steps.email.output'}}},
+    ]};
+  const grant:ReadonlyOperation={endpoint:target,tool:'github-actions_workflow_dispatch',scope:'write',schema_digest:await toolSchemaDigest(schema)};
+  const created=await service.create(JSON.stringify(definition));
+  await service.publish(created.workflow_id,1,[grant],true,false,[],[],[{executor:'cloudflare',provider:'email',action:'email.send',contract_digest:pin,deployment_id:deployment}],true,[],false,true);
+  const version=(sqlite.prepare('SELECT active_version_id FROM workflows WHERE id=?').get(created.workflow_id) as {active_version_id:string}).active_version_id;
+  const minute=Math.floor(Date.now()/60000);
+  const execute=async(run_id:string)=>{activeRun=run_id;buffered=null;wake=deferred();
+    const step={do:async(_name:unknown,_opts:unknown,cb:()=>Promise<unknown>)=>cb(),
+      waitForEvent:async()=>{if(timeout)throw Error('timeout');if(manual){assert.equal((await handleWaitEvent(signalRequest(activeRun,event),env)).status,202);}
+        await wake.promise;return buffered;}} as unknown as WorkflowStep;
+    await new WorkflowOrchestrator({} as ExecutionContext,env).run({payload:{run_id}} as WorkflowEvent<{run_id:string}>,step);};
+  const report=(isManual:boolean,status='Pass')=>({manual:isManual,statistics_status:status,day:'2026-12-10',github_run_id:'777',github_run_attempt:'1',code_sha:'a'.repeat(40),subject:'日报',text:'正文',html:'<p>正文</p>'});
+  const runNatural=async(offset:number)=>service.start(created.workflow_id,{},'cron-'+(minute-offset).toString(36),version);
+  let started=await service.start(created.workflow_id,{trigger:{type:'cron'},resend:false});
+  await execute(started.run_id);assert.equal(calls,0);assert.equal(mailCalls,0);
+  assert.equal((await service.result(started.run_id)).result,null);
+  assert.equal((await service.result(started.run_id)).steps.find(s=>s.step_id==='email')?.status,'skipped');
+  event=report(false);started=await runNatural(0);await execute(started.run_id);
+  assert.deepEqual((await service.result(started.run_id)).result,{status:'accepted',message_id:'fixture-receipt'});
+  assert.equal(calls,1);assert.equal(mailCalls,1);
+  manual=true;event=report(true,'Partial');started=await service.start(created.workflow_id,{resend:true},'manual-fixture');await execute(started.run_id);
+  assert.equal(calls,1);assert.equal(mailCalls,2);assert.equal((await service.result(started.run_id)).steps.find(s=>s.step_id==='dispatch')?.status,'skipped');
+  assert.deepEqual((await service.result(started.run_id)).result,{status:'accepted',message_id:'fixture-receipt'});
+  manual=false;event=report(false);mailFailure=true;started=await runNatural(1);await execute(started.run_id);
+  assert.equal((await service.result(started.run_id)).status,'indeterminate');assert.equal((await service.result(started.run_id)).result,null);
+  assert.equal((await service.stepResult(started.run_id,'dispatch')).status,'succeeded');
+  await execute(started.run_id);assert.equal(mailCalls,3);
+  mailFailure=false;loseAck=true;started=await runNatural(2);await execute(started.run_id);
+  assert.equal((await service.result(started.run_id)).status,'indeterminate');assert.equal(mailCalls,3);
+  loseAck=false;event=report(true);started=await runNatural(3);await execute(started.run_id);assert.equal(mailCalls,3);
+  event=report(false,'Unknown');started=await runNatural(4);await execute(started.run_id);assert.equal(mailCalls,3);
+  timeout=true;started=await runNatural(5);await execute(started.run_id);assert.equal(mailCalls,3);
+});

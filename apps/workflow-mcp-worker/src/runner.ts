@@ -1,3 +1,4 @@
+import {admittedTriggerType} from './cron.ts';
 import {runPublishedCloudflareAction} from './cloudflare-action-executor.ts';
 import {cloudflareSelectedFilePlan} from './cloudflare-selected-file.ts';
 import {recordedCloudflareFileStep} from './cloudflare-selected-file-ingress.ts';
@@ -5,10 +6,10 @@ import {watchPersistedSessions} from './github-action-session-watch.ts';
 import {compensateSession} from './saga.ts';
 import {awaitedChildRunId,transferAwaitedChildCapacity,admitDetachedChild,startReservedDetachedChild,startReservedAwaitedChild} from './child-capacity.ts';
 import {canonicalJsonString} from './plan.ts';
-import {eventTypeForStep,payloadDigest} from './event-wait.ts';
+import {eventTypeForStep,payloadDigest,EVENT_WAIT_UUID} from './event-wait.ts';
 import {waitForRuntimeApproval} from './runtime-approval.ts';
 import {reservePortalCall} from './portal-authorization.ts';
-import {reviewedWriteTool,reviewedWriteArguments} from './mcp-write-contract.ts';
+import {reviewedWriteTool,reviewedWriteArguments,reviewedDispatchCallback} from './mcp-write-contract.ts';
 import {callApprovedHttp,HttpDispatchError} from './http-action.ts';
 import { runPublishedGitHubActionTask } from './github-action-task.ts';
 import {dynamicForeachTaskInputs,reviewedForeachTaskContract,checkedFrozenTaskInputs,frozenTaskInputDigest} from './github-action-foreach-inputs.ts';
@@ -54,6 +55,16 @@ async function callApprovedMcp(env:Env,plan:Plan,step:Step,args:Record<string,un
      !reviewedWriteArguments(args,tool as string)||
      !reviewedWriteArguments(step.with.arguments,tool as string)))
     throw Error('mcp_write_approval_required');
+  if(step.callback_step!==undefined){
+    const pinned=plan.steps.find(x=>x.id===stepId);
+    if(!write||!pinned||canonicalJsonString(pinned)!==canonicalJsonString(step)||
+       !reviewedDispatchCallback(step,plan.steps)||!EVENT_WAIT_UUID.test(runId)||
+       canonicalJsonString(args)!==canonicalJsonString(step.with.arguments))
+      throw Error('invalid_dispatch_callback');
+    args={...args,inputs:{...(args.inputs as Record<string,string>|undefined),
+      workflow_event_path:'/events/'+runId+'/'+step.callback_step}};
+    if(!reviewedWriteArguments(args,tool as string))throw Error('invalid_dispatch_callback');
+  }
   const grant=plan.mcp_approvals?.some(g=>g.endpoint===endpoint&&g.tool===tool&&g.scope===scope&&g.schema_digest===schema_digest);
   if(!grant||typeof endpoint!=='string'||typeof tool!=='string'||
      typeof schema_digest!=='string'||!/^[0-9a-f]{64}$/.test(schema_digest))
@@ -822,7 +833,7 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
   async run(event:WorkflowEvent<{run_id:string}>,step:WorkflowStep){
     const id=event.payload.run_id;
     const db=this.env.DB;
-    const row=await db.prepare('SELECT version_id,inputs,outcome FROM runs WHERE id=?').bind(id).first<{version_id:string;inputs:string;outcome:string}>();
+    const row=await db.prepare('SELECT version_id,inputs,outcome,admission_key,created_at,parent_run_id FROM runs WHERE id=?').bind(id).first<{version_id:string;inputs:string;outcome:string;admission_key:string|null;created_at:number;parent_run_id:string|null}>();
     if(!row)throw Error('run_missing');
     const version=await db.prepare('SELECT plan FROM workflow_versions WHERE id=?').bind(row.version_id).first<{plan:string}>();
     if(!version)throw Error('version_missing');
@@ -852,7 +863,8 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
     // Native wake/restore must never run an immutable Weixin Plan. Do not
     // rewrite its previous step/terminal facts or attempt a replacement send.
     if(hasRetiredWeixinAction(plan))throw Error('weixin_action_retired');
-    const ctx:{inputs:Record<string,unknown>;steps:Record<string,Outcome>}={inputs:JSON.parse(row.inputs),steps:{}};
+    const ctx={inputs:JSON.parse(row.inputs) as Record<string,unknown>,steps:{} as Record<string,Outcome>,
+      trigger:{type:admittedTriggerType(plan.triggers,row.admission_key,row.created_at,row.parent_run_id)}};
     if(row.outcome==='queued'){
       // A native child create can become visible AFTER a cancellation request
       // (e.g. when create() loses its ACK). Fence the first business step with

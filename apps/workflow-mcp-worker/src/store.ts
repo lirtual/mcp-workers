@@ -1,3 +1,4 @@
+import {REVIEWED_DISPATCH_TOOL,reviewedWriteArguments} from './mcp-write-contract.ts';
 import {asciiLower} from './discovery-query.ts';
 import {cronScheduledAt} from './cron.ts';
 import {resolvePublicActionDefinition} from './public-action-definition.ts';
@@ -1611,6 +1612,51 @@ throw new StateError('reserved_idempotency_key');
       s.with.provider==='bark'&&s.with.action==='bark.send_notification'&&
       sessionIds.has((s.with.input as {session_step_id?:string})?.session_step_id??'')));
     return {run_id,workflow_id:row.workflow_id,published_version_id:row.version_id,start_state:row.start_state,status:['succeeded','failed','indeterminate','cancelled'].includes(row.outcome)?row.outcome:row.start_state!=='started'?'start_unknown':applyStatus(native,row.outcome),steps,...(hasSessions?{sessions}:{}),...(saga?{saga}:{}),...(ownerUi?{has_business_result:hasBusinessResult}:{})};
+  }
+  /** Read a durable, reviewed dispatch receipt without waiting for or
+   * reconciling the enclosing Run. No internal Step output is public here. */
+  async stepResult(run_id:string,step_id:string){
+    assertId(run_id);
+    if(!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(step_id))throw new StateError('invalid_step_id');
+    const row=await this.db.prepare(`SELECT r.workflow_id,r.version_id,r.outcome,r.start_state,v.plan
+      FROM runs r JOIN workflow_versions v ON v.id=r.version_id WHERE r.id=?`)
+      .bind(run_id).first<{workflow_id:string;version_id:string;outcome:string;start_state:string;plan:string}>();
+    if(!row)throw new StateError('run_not_found');
+    const plan=JSON.parse(row.plan) as Plan;
+    const step=plan.steps.find(s=>s.id===step_id);
+    if(!step)throw new StateError('step_not_found');
+    if(step.uses!=='mcp.call'||step.with.scope!=='write'||step.with.tool!==REVIEWED_DISPATCH_TOOL||
+       step.with.endpoint!==PRODUCTION_PORTAL_ENDPOINT||plan.mcp_write_execution_approved!==true||
+       plan.mcp_target_risks_accepted!==true||
+       !reviewedWriteArguments(step.with.arguments,REVIEWED_DISPATCH_TOOL)||
+       !plan.mcp_approvals?.some(g=>g.endpoint===step.with.endpoint&&g.tool===step.with.tool&&
+         g.scope==='write'&&g.schema_digest===step.with.schema_digest))
+      throw new StateError('step_result_not_public');
+    const receipt=await this.db.prepare('SELECT status,output,error_code FROM run_steps WHERE run_id=? AND step_id=?')
+      .bind(run_id,step_id).first<{status:string;output:string|null;error_code:string|null}>();
+    let result:unknown=null;
+    if(receipt?.status==='succeeded'&&receipt.output){
+      try{
+        const raw=JSON.parse(receipt.output);
+        const body=raw?.content;
+        if(Array.isArray(body)&&body.length===1&&body[0]?.type==='text'&&typeof body[0].text==='string'){
+          const parsed=JSON.parse(body[0].text);
+          const id=parsed?.workflow_run_id;
+          if(Number.isSafeInteger(id)&&id>0){
+            // The dispatch provider returns an accepted Run ID and optional
+            // public locator strings. Expose only the verified identity.
+            const repo=(step.with.arguments as {repo:string}).repo;
+            const safe:Record<string,unknown>={workflow_run_id:id};
+            if(parsed.run_url==='https://api.github.com/repos/'+repo+'/actions/runs/'+id)safe.run_url=parsed.run_url;
+            if(parsed.html_url==='https://github.com/'+repo+'/actions/runs/'+id)safe.html_url=parsed.html_url;
+            result={content:[{type:'text',text:JSON.stringify(safe)}]};
+          }
+        }
+      }catch{/* Missing or unrecognized receipt is not a confirmed Run identity. */}
+    }
+    return limitResult({run_id,workflow_id:row.workflow_id,published_version_id:row.version_id,
+      run_status:row.outcome,start_state:row.start_state,step_id,status:receipt?.status??'not_recorded',
+      error_code:receipt?.error_code??null,result});
   }
   async result(run_id:string,ownerUi=false){
     const meta=await this.status(run_id,ownerUi);
