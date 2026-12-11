@@ -58,7 +58,14 @@ A known Runner deadline uses green above 30 minutes, yellow at 10–30 minutes,
 and red below 10 minutes (including overdue occupied slots). The clock changes
 color locally without additional network requests. The optional deadline is
 recorded on the existing signed Ready receipt; it never determines whether a
-slot is released. Old receipts remain valid. A full pool warns without changing
+slot is released. Old receipts remain valid. Before deploying this change, apply the additive
+`0024_session_deadline.sql` migration to the existing Workflow D1 using the
+separately authorized migration operation and verify its recorded inventory.
+Publish and verify the compatible Worker before synchronizing the new Actions
+Ready payload to the execution repository. If reverting the Worker, restore
+the old Actions payload first and account for in-flight jobs using the new
+payload; keep the additive column. No live migration is performed by normal
+release. A full pool warns without changing
 backend admission. Search retains active work outside the search window.
 
 Inventory is refreshed after observed transitions; bounded exact Run status

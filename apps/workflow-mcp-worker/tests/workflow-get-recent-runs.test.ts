@@ -292,3 +292,30 @@ test('Owner result affordance is derived from each pinned Run, independently of 
   assert.equal(Object.hasOwn(await service.status(run),'has_business_result'),false);
  }
 });
+
+test('Owner inventory projects active workflows outside a search with their exact Published type in one bounded read',async t=>{
+ const {db,reads,writes,service}=setup(t);
+ const target=await createPublished(service,'hidden Chrome');
+ const match=await createPublished(service,'search match');
+ const version=db.prepare('SELECT active_version_id FROM workflows WHERE id=?').get(target)?.active_version_id as string;
+ const plan={version:1,steps:[{id:'chrome',uses:'github.run',with:{
+  capability:'github.action',action:{type:'session',workflowPath:'.github/workflows/chrome.yml',inputs:{}},
+ }}]};
+ db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify(plan),version);
+ const run='00000000-0000-4000-8000-000000000081';
+ addRun(db,target,version,run,1);
+ db.prepare("INSERT INTO session_executions(run_id,step_id,slot,state,created_at,updated_at,fixed_key,deadline_at) VALUES(?,'chrome',1,'ready',1,2,'chrome-key',60000)").run(run);
+ await service.pause(target);
+ reads.length=0;writes.length=0;
+ const inventory=await service.ownerUiInventory('search match');
+ const hidden=inventory.workflows.find(w=>w.workflow_id===target);
+ assert.ok(inventory.workflows.some(w=>w.workflow_id===match));
+ assert.equal(hidden?.is_singleton_session,true);
+ assert.equal(hidden?.state,'paused');
+ assert.equal(hidden?.published_version_id,version);
+ assert.equal(inventory.active_sessions[0]?.deadline_at,60000);
+ assert.equal(reads.length,4);
+ assert.equal(writes.length,0);
+ assert.equal(inventory.truncated,false);
+ assert.equal(JSON.stringify(inventory).includes('"plan"'),false);
+});

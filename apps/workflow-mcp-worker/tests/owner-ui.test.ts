@@ -88,13 +88,14 @@ async function runPage(
     head:{appendChild(node:Element){doc.clerkScript=node;}}};
   const storage=new Map<string,string>(Object.entries(initialStorage));
   const timers=new Map<number,()=>unknown>();let timerId=0;
-  const context={document:doc,setTimeout:(fn:()=>unknown)=>{timers.set(++timerId,fn);return timerId;},clearTimeout:(id:number)=>timers.delete(id),sessionStorage:{getItem:(key:string)=>storage.get(key)??null,setItem:(key:string,value:string)=>storage.set(key,value),removeItem:(key:string)=>storage.delete(key)},
+  let clock=Date.now();
+  const context={Date:class extends Date {static now(){return clock;}},document:doc,setTimeout:(fn:()=>unknown)=>{timers.set(++timerId,fn);return timerId;},clearTimeout:(id:number)=>timers.delete(id),sessionStorage:{getItem:(key:string)=>storage.get(key)??null,setItem:(key:string,value:string)=>storage.set(key,value),removeItem:(key:string)=>storage.delete(key)},
     crypto,URL,AbortSignal,fetch:fetchImpl,Clerk:{session:{getToken:async()=> 'fixture-token'},load:async()=>{},isSignedIn:signedIn},console};
   vm.runInNewContext(script,context);
   await doc.clerkScript.onload();
   const click=async(element:Element)=>{await listeners.get('click')?.({target:element});};
   const submit=async(element:Element)=>{await element.listeners.get('submit')?.({preventDefault(){}});};
-  return {doc,elements,all,storage,click,submit,listeners,timers};
+  return {doc,elements,all,storage,click,submit,listeners,timers,advance:(ms:number)=>{clock+=ms;}};
 }
 
 const workflow={workflow_id:'wf-example',name:'Daily report',state:'active',published_version_id:'published-1',
@@ -1132,4 +1133,135 @@ test('occupied deadline colors distinguish expiry, unknown evidence and empty sl
  assert.deepEqual(strip.children.map(x=>x.dataset.occupied),['true','true','true','true']);
  assert.ok(strip.children.every(x=>x.textContent===''));
  assert.equal(reads,1);
+});
+
+test('lost admission before persistence offers a safe original-intent retry',async()=>{
+ const submissions:any[]= []; let checks=0;
+ const page=await runPage(async(url,init)=>{
+  const b=JSON.parse(String(init.body||'{}'));
+  if(url.endsWith('/inventory'))return Response.json({workflows:[workflow],active_runs:[],active_sessions:[]});
+  if(url.endsWith('/workflow')){if(b.idempotency_key)checks++;return Response.json({...workflow,run_recovery:null});}
+  if(url.endsWith('/run')){submissions.push(b);throw Error('connection lost before request reached server');}
+  throw Error(url);
+ });
+ const control=()=>page.elements.get('workflow-list')!.children[0]!.children[1]!;
+ await page.click(control());page.elements.get('input-duration_minutes')!.value='17';await page.submit(page.elements.get('run-form')!);
+ await page.click(page.all.find(e=>e.dataset.action==='close-dialog')!);
+ await page.click(control());
+ await page.click(page.elements.get('check-run')!);
+ const state=JSON.parse(page.storage.get('workflow-owner-run:wf-example')!);
+ assert.equal(page.elements.get('retry-original')?.hidden,false);
+ const originalKey=state.key;
+ await page.click(page.elements.get('retry-original')!);
+ assert.equal(page.elements.get('run-admission')?.hidden,false);
+ assert.equal(page.elements.get('input-duration_minutes')?.value,'17');
+ await page.submit(page.elements.get('run-form')!);
+ assert.equal(submissions.length,2);
+ assert.ok(checks>=1);
+ assert.deepEqual(submissions[1],submissions[0]);
+ assert.deepEqual(submissions[0].inputs,{duration_minutes:17});
+ assert.equal(JSON.parse(page.storage.get('workflow-owner-run:wf-example')!).key,originalKey);
+});
+
+test('one ready physical singleton plus another active run can stop from the list',async()=>{
+ const session={...fixedSession,step_id:'web',session_mode:'temporary',session_url:'https://example.com/'};
+ const w={...workflow,is_singleton_session:true,session_runs:[{run_id:session.run_id,sessions:[session]}],active_runs:[activeRun,{...activeRun,run_id:'run-second'}]};
+ const cancels:any[]=[];
+ const page=await runPage(async(url,init)=>{
+  const b=JSON.parse(String(init.body||'{}'));
+  if(url.endsWith('/inventory'))return Response.json({workflows:[w],active_runs:w.active_runs.map(r=>({...r,workflow_id:w.workflow_id,name:w.name})),active_sessions:[{...session,slot:1,workflow_id:w.workflow_id,name:w.name}]});
+  if(url.endsWith('/workflow'))return Response.json(w);
+  if(url.endsWith('/status'))return Response.json({run_id:b.run_id,status:'running',sessions:b.run_id===session.run_id?[session]:[],steps:[]});
+  if(url.endsWith('/cancel')){cancels.push(b);return Response.json({cancellation:'requested'});}
+  throw Error(url);
+ });
+ const control=page.elements.get('workflow-list')!.children[0]!.children[1]!;
+ assert.equal(control.dataset.mode,'stop');
+ await page.click(control);
+ assert.deepEqual(cancels,[{run_id:session.run_id,step_id:session.step_id}]);
+ assert.equal(page.elements.get('workflow-detail')?.open,false);
+});
+
+test('a ready singleton outside search results retains its correct control',async()=>{
+ const page=await runPage(async(url)=>{
+  if(url.endsWith('/inventory'))return Response.json({workflows:[{...workflow,workflow_id:'search-match'},{...fixedWorkflow,workflow_id:'hidden-singleton',name:'Chrome'}],active_runs:[],active_sessions:[{...fixedSession,workflow_id:'hidden-singleton',name:'Chrome',slot:1}]});
+  throw Error(url);
+ });
+ const c=page.elements.get('workflow-list')!.children.find(r=>r.children[0]?.dataset.workflowId==='hidden-singleton')!.children[1]!;
+ assert.equal(c.attributes.role,'switch');
+ assert.equal(c.attributes['aria-checked'],'true');
+ assert.equal(c.dataset.mode,'stop');
+});
+test('unknown normal Stop is not represented as a confirmed in-progress operation',async()=>{
+ const w={...fixedWorkflow,active_runs:[]};
+ const key='workflow-owner-stop:attempt-fixed:42:3';
+ const page=await runPage(async(url)=>{
+  if(url.endsWith('/inventory'))return Response.json({workflows:[w],active_runs:[],active_sessions:[{...fixedSession,workflow_id:w.workflow_id,name:w.name,slot:1}]});
+  throw Error(url);
+ },true,{[key]:JSON.stringify({request_id:'old-request',operation_id:'old-operation',action:'request-stop',state:'unknown'})});
+ const c=page.elements.get('workflow-list')!.children[0]!.children[1]!;
+ assert.equal(c.dataset.unknown,'true');
+});
+
+test('active business work after a Session terminates remains observed',async()=>{
+ const w={...workflow,is_singleton_session:false};
+ let reads=0;
+ const page=await runPage(async(url)=>{
+  if(url.endsWith('/inventory'))return Response.json({workflows:[w],active_runs:[{...activeRun,workflow_id:w.workflow_id,name:w.name}],active_sessions:[]});
+  if(url.endsWith('/status')){reads++;return Response.json({run_id:activeRun.run_id,status:reads===1?'running':'succeeded',has_business_result:true,sessions:[{...fixedSession,recorded_state:'terminated'}],steps:[{step_id:'task',status:reads===1?'running':'succeeded'}]});}
+  throw Error(url);
+ });
+ const [id,cb]=[...page.timers][0]!;page.timers.delete(id);await cb();
+ const c=page.elements.get('workflow-list')!.children[0]!.children[1]!;
+ assert.ok(page.timers.size>0,'active Run needs continued bounded observation');
+});
+test('failed background status read must not leave a permanent loading indicator',async()=>{
+ const w={...workflow,is_singleton_session:false};let reads=0;
+ const page=await runPage(async(url)=>{
+  if(url.endsWith('/inventory'))return Response.json({workflows:[w],active_runs:[{...activeRun,workflow_id:w.workflow_id,name:w.name}],active_sessions:[]});
+  if(url.endsWith('/status')){reads++;throw Error('temporary status failure');}
+  throw Error(url);
+ });
+ const [id,cb]=[...page.timers][0]!;page.timers.delete(id);await cb();
+ const c=page.elements.get('workflow-list')!.children[0]!.children[1]!;
+ assert.notEqual(c.dataset.pending,'true','loading must not continue after observation has stopped');
+});
+
+test('observation of a reserved Run cannot renew the original six-minute window',async()=>{
+ const w={...workflow,is_singleton_session:false};
+ let reads=0,inventoryReads=0;
+ const pending={...activeRun,start_state:'reserved',recorded_outcome:'queued',workflow_id:w.workflow_id,name:w.name};
+ const page=await runPage(async(url)=>{
+  if(url.endsWith('/inventory')){inventoryReads++;return Response.json({workflows:[w],active_runs:[pending],active_sessions:[]});}
+  if(url.endsWith('/status')){reads++;return Response.json({run_id:pending.run_id,status:'start_unknown',start_state:'reserved',steps:[]});}
+  throw Error(url);
+ });
+ for(let i=0;i<31&&page.timers.size;i++){
+  page.advance(12000);
+  const [id,cb]=[...page.timers][0]!;page.timers.delete(id);await cb();
+ }
+ assert.equal(page.timers.size,0);
+ assert.ok(reads<=30);
+ assert.notEqual(page.elements.get('workflow-list')!.children[0]!.children[1]!.dataset.pending,'true');
+});
+
+test('a continuously running task stops animating after its bounded observation without renewal',async()=>{
+ const w={...workflow,is_singleton_session:false};
+ const run={...activeRun,workflow_id:w.workflow_id,name:w.name};
+ let reads=0;
+ const page=await runPage(async(url)=>{
+  if(url.endsWith('/inventory'))return Response.json({workflows:[w],active_runs:[run],active_sessions:[]});
+  if(url.endsWith('/status')){reads++;return Response.json({run_id:run.run_id,status:'running',start_state:'started',steps:[]});}
+  throw Error(url);
+ });
+ for(let i=0;i<30;i++){
+  assert.equal(page.timers.size,1);
+  page.advance(12000);
+  const [id,cb]=[...page.timers][0]!;page.timers.delete(id);await cb();
+ }
+ assert.equal(reads,29);
+ assert.equal(page.timers.size,0);
+ assert.equal(page.elements.get('workflow-list')!.children[0]!.children[1]!.dataset.pending,'false');
+ await page.click(page.all.find(x=>x.dataset.action==='retry-inventory')!);
+ assert.equal(page.timers.size,0);
 });

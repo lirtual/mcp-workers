@@ -316,12 +316,6 @@ export class WorkflowService {
     const rows=await statement.all<Pick<WorkflowRow,'id'|'name'|'draft_revision'|'active_version_id'|'state'>&{plan:string|null}>();
     if(needle!==undefined&&rows.results.length>100)throw new StateError('result_too_large');
     const truncated=needle===undefined&&rows.results.length>100;
-    const workflows=rows.results.slice(0,100).map(row=>{
-      let is_singleton_session=false;
-      if(row.plan)try{is_singleton_session=isSingletonSessionPlan(JSON.parse(row.plan));}catch{}
-      return {workflow_id:row.id,name:row.name,draft_revision:row.draft_revision,
-        published_version_id:row.active_version_id,state:row.state,is_singleton_session};
-    });
     const activeRuns=(await this.db.prepare(`SELECT r.id AS run_id,r.workflow_id,w.name,
       r.version_id AS published_version_id,r.start_state,r.outcome AS recorded_outcome,
       r.error_code,r.created_at,r.updated_at
@@ -337,6 +331,22 @@ export class WorkflowService {
       WHERE w.deleted_at IS NULL AND s.state!='terminated'
       ORDER BY s.slot LIMIT 4`).all<{slot:number;run_id:string;workflow_id:string;name:string;
         step_id:string;recorded_state:string;fixed_key:string|null;updated_at:number;deadline_at:number|null;attempt_state:string|null;attempt_id:string|null;github_run_id:number|null;github_run_attempt:number|null}>()).results;
+    // Active work remains visible outside the search window, with the same
+    // Published Plan projection as matching workflows. At most 20 extra IDs.
+    const visibleRows=rows.results.slice(0,100);
+    const ids=new Set(visibleRows.map(row=>row.id));
+    const extra=[...new Set([...activeRuns,...activeSessions].map(row=>String(row.workflow_id)))].filter(id=>!ids.has(id));
+    if(extra.length){
+      const additional=await this.db.prepare(base+' AND w.id IN ('+extra.map(()=>'?').join(',')+')')
+        .bind(...extra).all<Pick<WorkflowRow,'id'|'name'|'draft_revision'|'active_version_id'|'state'>&{plan:string|null}>();
+      visibleRows.push(...additional.results);
+    }
+    const workflows=visibleRows.map(row=>{
+      let is_singleton_session=false;
+      if(row.plan)try{is_singleton_session=isSingletonSessionPlan(JSON.parse(row.plan));}catch{}
+      return {workflow_id:row.id,name:row.name,draft_revision:row.draft_revision,
+        published_version_id:row.active_version_id,state:row.state,is_singleton_session};
+    });
     return {workflows,active_runs:activeRuns,
       active_sessions:activeSessions.map(({fixed_key,...session})=>({...session,
         session_mode:fixed_key?'fixed':'temporary'})),truncated};
