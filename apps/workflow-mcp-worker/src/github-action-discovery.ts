@@ -102,8 +102,9 @@ async function readWorkflow(
 }
 
 /**
- * The caller must supply a server-side, explicitly approved repository identity
- * repository identity. Explicit SHA inputs are for pinned revalidation only;
+ * The caller must supply a server-side, explicitly approved repository
+ * identity. Explicit SHA inputs are for pinned revalidation; a target without
+ * a SHA resolves current main for dispatch preflight;
  * never build the grant from untrusted MCP arguments.
  * Discovery reads GitHub data only; it never authorizes execution.
  */
@@ -111,12 +112,12 @@ export async function discoverGitHubActions(
   grant: RepositoryGrant,
   http: Http = fetch,
 ): Promise<GitHubActionSource[]> {
-  const pinned = grant.workflowId !== undefined || grant.workflowPath !== undefined;
+  const targeted = grant.workflowId !== undefined || grant.workflowPath !== undefined;
   if (!REPO.test(grant.repository) || grant.repository.includes('..') ||
       !Number.isSafeInteger(grant.repositoryId) || grant.repositoryId <= 0 ||
       (grant.commitSha !== undefined && !SHA.test(grant.commitSha)) ||
       !grant.token.trim() ||
-      (pinned && (grant.commitSha === undefined || grant.workflowId === undefined ||
+      (targeted && (grant.workflowId === undefined ||
         grant.workflowPath === undefined || !Number.isSafeInteger(grant.workflowId) ||
         grant.workflowId <= 0 || !WORKFLOW.test(grant.workflowPath)))) reject('invalid_grant');
   const prefix = '/repos/' + grant.repository;
@@ -124,10 +125,10 @@ export async function discoverGitHubActions(
   if (required(repository, 'id') !== grant.repositoryId ||
       required(repository, 'full_name') !== grant.repository) reject('repository_mismatch');
 
-  // Resolve the current default branch for discovery, then pin EVERY YAML
+  // Resolve default branch for catalog discovery or main for dispatch, then pin EVERY YAML
   // read to its exact returned SHA. The Published Plan retains its own
   // explicitly reviewed immutable SHA; discovery never grants execution.
-  const branch = required(repository, 'default_branch');
+  const branch = targeted ? 'main' : required(repository, 'default_branch');
   if (grant.commitSha === undefined &&
       (typeof branch !== 'string' || !/^[A-Za-z0-9_.\\/-]{1,200}$/.test(branch) ||
        branch.includes('..') || branch.startsWith('/') || branch.endsWith('/')))
@@ -139,9 +140,9 @@ export async function discoverGitHubActions(
       (grant.commitSha !== undefined && commitSha !== grant.commitSha))
     reject('revision_mismatch');
 
-  // A Publish recheck already knows the reviewed workflow. Read that file
-  // only; listing every workflow again trips GitHub after the catalog scan.
-  if (pinned) {
+  // Publish rechecks pin a SHA; main dispatch preflights resolve main above.
+  // Both already know the exact reviewed workflow; do not rescan the catalog.
+  if (targeted) {
     const workflow = await get(prefix + '/actions/workflows/' + grant.workflowId, grant.token, http);
     if (required(workflow, 'id') !== grant.workflowId ||
         required(workflow, 'path') !== grant.workflowPath ||

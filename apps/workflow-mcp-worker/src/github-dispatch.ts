@@ -2,7 +2,7 @@
 export type DispatchOutcome=
   | {status:'confirmed';runId:number;runAttempt:1}
   | {status:'rejected';httpStatus:400|401|403|404|422;
-      reason:'integration_scope'|'rate_limit'|'workflow_trigger'|'policy'|'unknown'}
+      reason:'integration_scope'|'rate_limit'|'workflow_trigger'|'policy'|'unknown';error_code?:string}
   | {status:'dispatch_unknown'};
 
 export type ConfirmedCandidate={

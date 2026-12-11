@@ -195,7 +195,7 @@ test('Portal-authenticated MCP -> validate -> approve -> Publish -> Run -> Resul
     let githubPrivateKey:any,githubPublicKey:any;
     const repo='lirtual/github-actions';
     let names=['ubuntu','windows','chrome','code-server','openlist','report'];
-    let githubDispatchCalls=0,githubCatalogLookups=0;
+    let githubDispatchCalls=0,githubCatalogLookups=0,githubTargetLookups=0;
     env.WORKFLOW_GITHUB_ACTION_IDENTITY=JSON.stringify({repository:repo,repositoryId:1430925009,ciWorkflowId:901});
     env.WORKFLOW_GITHUB_DISPATCH_TOKEN='fixture-token';
     globalThis.fetch=(async(input:RequestInfo|URL)=>{
@@ -214,6 +214,7 @@ test('Portal-authenticated MCP -> validate -> approve -> Publish -> Run -> Resul
         return Response.json({workflows:names.map((n,i)=>({id:810+i,path:'.github/workflows/'+n+'.yml',state:'active'}))});
       }
       if(path.endsWith('/actions/workflows/815')){
+        githubTargetLookups++;
         return names.includes('report')
           ?Response.json({id:815,path:'.github/workflows/report.yml',state:'active'})
           :Response.json({message:'Not Found'},{status:404});
@@ -807,15 +808,17 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
       assert.equal((await call('workflow_action_list',{})).actions.some(
         (action:any)=>action.action_id==='github.report'),false);
       const lookupsBeforeRun=githubCatalogLookups;
+      const targetLookupsBeforeRun=githubTargetLookups;
       const removedOrchestrator=new WorkflowOrchestrator({} as ExecutionContext,env);
       await removedOrchestrator.run({payload:{run_id:oldPlanRun.run_id}} as WorkflowEvent<{run_id:string}>,{
         do:async(_name:unknown,_options:unknown,fn:()=>Promise<unknown>)=>fn(),
       } as unknown as WorkflowStep);
       const removedResult=await call('workflow_result',{run_id:oldPlanRun.run_id});
-      assert.ok(githubCatalogLookups>lookupsBeforeRun,'old Plan must revalidate its current source before dispatch');
+      assert.equal(githubCatalogLookups,lookupsBeforeRun,'dispatch must not scan the catalog');
+      assert.equal(githubTargetLookups,targetLookupsBeforeRun+1,'old Plan must revalidate its exact current source before dispatch');
       assert.equal(removedResult.status,'failed',JSON.stringify(removedResult));
       assert.equal(removedResult.steps.find((step:any)=>step.step_id==='report').error_code,
-        'github_action_dispatch_rejected',JSON.stringify(removedResult));
+        'github_discovery_github_unavailable',JSON.stringify(removedResult));
       assert.equal(githubDispatchCalls,1,'removing a source must not add another physical dispatch');
       assert.equal((await call('workflow_get',{workflow_id:githubPublish.workflow_id}))
         .published_version_id,githubPublished.published_version_id,

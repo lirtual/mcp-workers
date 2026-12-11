@@ -4,6 +4,8 @@ Personal durable Workflow orchestration for approved MCP, GitHub and Cloudflare 
 
 The compiler and immutable Published Plan determine valid steps, inputs, grants and runtime behavior. Action/tool discovery provides current reviewed contracts; a Draft or old documentation is not authority for an already published version. The [Workflow Skill](skills/workflow/SKILL.md) describes the shortest safe operator path.
 
+For dynamic main dispatch, resolve current main and read only the approved, active GitHub workflow at that SHA. The reviewed contract, successful exact-main CI, final ref check and signed physical Claim remain mandatory. A definite preflight rejection carries a safe error code in the existing Run/Step result; an ambiguous POST is never replayed.
+
 **Operational boundaries**
 
 - Validate a definition before creating or updating a Draft. Publish and trigger changes require independent review of the actual effects and explicit authorization. Action approvals use one public contract: review `workflow_validate.reviewed_actions`, then submit only exact required candidates from `workflow_validate.required_action_approvals` as `workflow_publish.approved_actions`. This includes GitHub source approvals and only Cloudflare effects that need explicit Owner approval; automatically derived Cloudflare grants are not submitted. A missing/unconfirmed deployment or changed contract requires fresh review, not a guessed grant.
