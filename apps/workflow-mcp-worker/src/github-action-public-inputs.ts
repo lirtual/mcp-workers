@@ -3,18 +3,18 @@ import {publicInputReference,WorkflowInputError} from './workflow-parameters.ts'
 import {validateGitHubActionInputs,GitHubActionInputError} from './github-action-inputs.ts';
 import {reviewedGitHubAction,isPublishedGitHubActionApproved,type ReviewedGitHubAction} from './github-action-review.ts';
 
-/** An ordinary Task uses the same immutable Run values at admission, execution
- * and the independent dispatch-registration fence. Historical Tasks and
+/** An ordinary Task or Session uses the same immutable Run values at admission, execution
+ * and the independent dispatch-registration fence. Historical Plans and
  * Foreach retain their original frozen-input semantics. */
-export function hasPublicTaskInputs(plan:Plan,step:Step):boolean{
+export function hasPublicGitHubInputs(plan:Plan,step:Step):boolean{
  return plan.parameters!==undefined&&step.uses==='github.run'&&
-   (step.with.action as {type?:unknown}|undefined)?.type==='task'&&
+   ['task','session'].includes(String((step.with.action as {type?:unknown}|undefined)?.type))&&
    plan.steps.some(s=>s.id===step.id&&s.uses==='github.run');
 }
-export async function resolvePublicTaskInputs(plan:Plan,step:Step,supplied:Record<string,unknown>):Promise<Record<string,string>>{
+export async function resolvePublicGitHubInputs(plan:Plan,step:Step,supplied:Record<string,unknown>):Promise<Record<string,string>>{
  const raw=step.with.action as ReviewedGitHubAction & {inputs:Record<string,unknown>};
  const contract=plan.github_dynamic_input_contracts?.[step.id];
- if(!contract||contract.type!=='task')throw Error('github_action_input_contract_missing');
+ if(!contract||contract.type!==raw.type)throw Error('github_action_input_contract_missing');
  const reviewed=await reviewedGitHubAction({...raw,contract});
  const identity:ReviewedGitHubAction={repository:raw.repository,repositoryId:raw.repositoryId,
    workflowId:raw.workflowId,workflowPath:raw.workflowPath,commitSha:raw.commitSha,

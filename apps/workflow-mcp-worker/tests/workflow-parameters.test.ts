@@ -7,7 +7,7 @@ import {resolvePublicActionDefinition} from '../src/public-action-definition.ts'
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import {registerAndDispatchGitHubAction} from '../src/github-action-orchestration.ts';
-import {resolvePublicTaskInputs} from '../src/github-action-public-inputs.ts';
+import {resolvePublicGitHubInputs} from '../src/github-action-public-inputs.ts';
 import {WorkflowService} from '../src/store.ts';
 
 const basic={version:1,name:'typed',parameters:{
@@ -121,7 +121,7 @@ test('reviewed native Task parameters bind once, compile to refs and inherit cho
  assert.equal(replay.run_id,run.run_id);
  await assert.rejects(()=>fixture.service.start(wf.workflow_id,{...request,tool:'aria2'},'run-key'),/idempotency_conflict/);
  assert.equal(fixture.created(),1);
- const exact=await resolvePublicTaskInputs(stored,stored.steps[0],JSON.parse(row.inputs as string));
+ const exact=await resolvePublicGitHubInputs(stored,stored.steps[0],JSON.parse(row.inputs as string));
  assert.deepEqual({...exact},{urls:JSON.stringify(request.links),path:request.path,tool:'aria2'});
  const dispatch={runId:run.run_id,stepId:'download',attemptId:crypto.randomUUID(),dispatchId:crypto.randomUUID(),
   action:stored.github_action_approvals[0],ref:'refs/heads/main',token:'synthetic',inputs:exact,
@@ -189,3 +189,50 @@ function setup(t:test.TestContext){
  } as any;
  return {db,env:config,service:new WorkflowService(config),created:()=>creates};
 }
+
+test('typed Session binding exposes only duration and validates it before admission',async t=>{
+ const previous=globalThis.fetch;t.after(()=>{globalThis.fetch=previous;});
+ const names=['ubuntu','windows','chrome','code-server','openlist'];
+ const sessionYaml=(name:string)=>[
+  'name: '+name,'on:','  workflow_dispatch:','    inputs:',
+  '      attempt_id: {type: string, required: true}',
+  '      dispatch_id: {type: string, required: true}',
+  '      capability_id: {type: string, required: true}',
+  '      duration_minutes: {type: number, default: 300}',
+  '      duration_mode: {type: choice, options: [explicit, repository], default: explicit}',
+  '      session_mode: {type: choice, options: [fixed, temporary], default: fixed}',
+  'env:','  WORKFLOW_ACTION_TYPE: session','  WORKFLOW_ACTION_PUBLIC: "true"',
+  'jobs:','  session:','    runs-on: ubuntu-latest','    timeout-minutes: 360',
+  '    steps: [{run: echo synthetic}]',
+ ].join('\n');
+ const sources=names.map((name,i)=>({name,path:'.github/workflows/'+name+'.yml',id:workflowId+i,state:'active'}));
+ globalThis.fetch=(async(req:Request)=>{
+  const p=new URL(req.url).pathname;
+  assert.equal(req.method,'GET');
+  if(p==='/repos/'+repo)return Response.json({id:repositoryId,full_name:repo,default_branch:'main'});
+  if(p.endsWith('/commits/main')||p.endsWith('/commits/'+sha))return new Response(sha);
+  if(p.endsWith('/actions/workflows'))return Response.json({workflows:sources});
+  const source=sources.find(s=>p.endsWith('/actions/workflows/'+s.id)||p.endsWith('/contents/'+s.path));
+  if(source)return p.includes('/contents/')?Response.json({path:source.path,encoding:'base64',content:btoa(sessionYaml(source.name))}):Response.json(source);
+  if(p.endsWith('/git/ref/heads/main'))return Response.json({ref:'refs/heads/main',object:{type:'commit',sha}});
+  throw Error('unexpected '+p);
+ }) as typeof fetch;
+ const f=setup(t);
+ for(const name of names){
+  const definition={version:1,name,parameters:{minutes:{bind:{step:'session',input:'duration_minutes'}}},
+   steps:[{id:'session',uses:'action.run',with:{action_id:'github.'+name,input:{duration_mode:'explicit'}}}]};
+  const validated=await f.service.validateDefinition(JSON.stringify(definition));
+  assert.equal(validated.valid,true,JSON.stringify(validated));
+  const created=await f.service.create(JSON.stringify(definition));
+  const p=await f.service.publishReviewed(created.workflow_id,1,{approved_actions:(validated as any).required_action_approvals});
+  const plan=JSON.parse(f.db.prepare('SELECT plan FROM workflow_versions WHERE id=?').get(p.published_version_id)!.plan as string);
+  assert.deepEqual(plan.parameters.minutes,{type:'integer',minimum:1,maximum:300,default:300,required:false});
+  for(const value of [0,301,1.5,'60'])await assert.rejects(()=>f.service.start(created.workflow_id,{minutes:value}),e=>e instanceof WorkflowInputError&&e.field==='minutes');
+  for(const value of [1,300])assert.equal((await resolvePublicGitHubInputs(plan,plan.steps[0],{minutes:value})).duration_minutes,String(value));
+  assert.equal((await resolvePublicGitHubInputs(plan,plan.steps[0],{})).duration_minutes,'300');
+  const bad=structuredClone(definition);bad.parameters.minutes.bind.input='session_mode';
+  await assert.rejects(()=>resolvePublicActionDefinition(JSON.stringify(bad),env),/unsupported_parameter_binding/);
+ }
+ assert.equal(f.created(),0);
+ assert.equal(f.db.prepare('SELECT count(*) AS n FROM runs').get()?.n,0);
+});

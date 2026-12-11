@@ -133,13 +133,15 @@ export function validateForeachTaskInputTemplate(
 
 
 /** Only exact declared public values may vary a top-level Task's arguments. */
-export function validatePublicTaskInputTemplate(action:DiscoveredAction,inputs:Record<string,unknown>,parameters:ParameterContract):void{
- if(action.type!=='task'||!inputs||typeof inputs!=='object'||Array.isArray(inputs))
+export function validatePublicGitHubInputTemplate(action:DiscoveredAction,inputs:Record<string,unknown>,parameters:ParameterContract):void{
+ if(!inputs||typeof inputs!=='object'||Array.isArray(inputs))
    throw Error('github_action_invalid_publication');
  const schema=githubActionInputSchema(action);
  for(const [key,value] of Object.entries(inputs)){
    const name=publicInputReference(value);
    if(name){
+     if(action.type==='session'&&(key!=='duration_minutes'||inputs.duration_mode!=='explicit'))
+       throw Error('github_session_duration_binding_invalid');
      if(!Object.hasOwn(parameters,name))throw Error('github_action_unknown_input');
      const {default:_,...constraint}=reviewedActionParameter(schema,key,name);
      const field=parameters[name]!;

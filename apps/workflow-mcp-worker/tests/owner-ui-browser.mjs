@@ -21,6 +21,14 @@ const workflows = [
   task('paused', 'Paused task', { state: 'paused' }),
   task('pending', 'Pending task'), task('unknown', 'Unknown task'),
   task('held', 'Held session'),
+  task('download', 'Cloud download', {published_run_interface:{kind:'generic',undeclared_input_policy:'reject',inputs:{
+    urls:{type:'array',items:{type:'string',minLength:1},minItems:1,required:true},
+    path:{type:'string',required:true,minLength:1},
+    tool:{type:'string',enum:['aria2','PikPak'],default:'aria2'},
+    enabled:{type:'boolean',default:false},
+    count:{type:'integer',minimum:1,maximum:300,default:60},
+    date:{type:'string',format:'date'},
+  }}}),
 ];
 const active_runs = [
   { workflow_id: 'pending', name: 'Pending task', run_id: 'p1', start_state: 'started', recorded_outcome: 'running' },
@@ -32,6 +40,7 @@ const active_sessions = [1, 2, 3, 4].map(slot => ({
 }));
 let unexpected = [];
 let reads = 0;
+const submitted=[];
 const server = createServer(async (req, res) => {
   try {
     if (req.url === '/mock-clerk.js') {
@@ -51,8 +60,14 @@ const server = createServer(async (req, res) => {
     if (req.method === 'POST' && req.url === '/owner-api/inventory') {
       reads++;
       result = { workflows: workflows.filter(w => !body.query || w.name.toLowerCase().includes(body.query.toLowerCase())), active_runs, active_sessions };
-    } else if (req.method === 'POST' && req.url === '/owner-api/workflow' && body.workflow_id === 'ubuntu') {
-      reads++; result = workflows.find(w => w.workflow_id === body.workflow_id);
+    } else if (req.method === 'POST' && req.url === '/owner-api/workflow' && ['ubuntu','download'].includes(body.workflow_id)) {
+      reads++; result = {...workflows.find(w => w.workflow_id === body.workflow_id),...(body.idempotency_key?{run_recovery:null}:{})};
+    } else if(req.method==='POST'&&req.url==='/owner-api/run'&&body.workflow_id==='download'){
+      submitted.push(body);
+      if(submitted.length%2===1){res.writeHead(422,{'content-type':'application/json'});return res.end(JSON.stringify({error:'invalid_input_constraint',field:'urls'}));}
+      result={run_id:'fixture-download',status:'queued'};
+    } else if(req.method==='POST'&&req.url==='/owner-api/status'&&body.run_id==='fixture-download'){
+      result={run_id:'fixture-download',status:'succeeded',steps:[],sessions:[]};
     } else if (req.method === 'POST' && req.url === '/owner-api/status' && body.run_id === 'p1') {
       result = { run_id: 'p1', status: 'running', steps: [], sessions: [] };
     } else { unexpected.push(req.url); throw Error('Unexpected mock route'); }
@@ -109,7 +124,7 @@ try {
     await cdp('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: width < 768 });
     await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: theme }] });
     await call('/url', 'POST', { url: 'http://127.0.0.1:' + server.address().port });
-    await eventually(() => js('return document.querySelectorAll(".workflow-row").length===6 && !document.querySelector("[data-control-workflow=ubuntu]").disabled'), 'inventory');
+    await eventually(() => js('return document.querySelectorAll(".workflow-row").length===7 && !document.querySelector("[data-control-workflow=ubuntu]").disabled'), 'inventory');
     const layout = await js(`
       const q=s=>document.querySelector(s), rect=e=>e.getBoundingClientRect();
       const rows=[...document.querySelectorAll('.workflow-row')], b=q('[data-control-workflow=long]'), r=rect(b), i=rect(b.firstElementChild);
@@ -148,6 +163,23 @@ try {
     else await click('[data-action=close-dialog]');
     assert.equal(await js('return document.querySelector("#workflow-detail").open'),false);
     assert.equal(await js('return document.activeElement.dataset.controlWorkflow'),'ubuntu');
+    await click('[data-control-workflow=download]');
+    await eventually(()=>js('return document.querySelector("#workflow-detail").open && document.querySelector("#input-urls")?.tagName==="TEXTAREA"'),'typed parameters');
+    const native=await js('const q=s=>document.querySelector(s);return {json:!!q("#json-inputs"),tool:q("#input-tool").selectedOptions[0].textContent,count:q("#input-count").value,min:q("#input-count").min,max:q("#input-count").max,date:q("#input-date").type,scroll:document.documentElement.scrollWidth};');
+    assert.deepEqual(native,{json:false,tool:'aria2',count:'60',min:'1',max:'300',date:'date',scroll:width});
+    await js("document.querySelector('#input-urls').value='https://example.test/a\\nhttps://example.test/b';document.querySelector('#input-path').value='/download';document.querySelector('#input-tool').value='2';");
+    await click('#run-submit');
+    await eventually(()=>js('return document.querySelector("#input-urls")?.getAttribute("aria-invalid")==="true"&&!document.querySelector("#input-urls").disabled'),'parameter rejection restores editable fields');
+    assert.equal(await js('return document.activeElement.id'),'input-urls');
+    assert.deepEqual(submitted.at(-1).inputs,{urls:['https://example.test/a','https://example.test/b'],path:'/download',tool:'PikPak',enabled:false,count:60});
+    const typedShot=await cdp('Page.captureScreenshot',{format:'png',fromSurface:true});
+    await writeFile(join(output,width+'-'+theme+'-typed.png'),Buffer.from(typedShot.data,'base64'));
+    await js("const field=document.querySelector('#input-urls');field.value='https://example.test/c';field.dispatchEvent(new Event('input',{bubbles:true}));");
+    await click('#run-submit');
+    await eventually(()=>js('return !document.querySelector("#workflow-detail").open'),'typed submitted');
+    assert.notEqual(submitted.at(-1).idempotency_key,submitted.at(-2).idempotency_key);
+    assert.deepEqual(submitted.at(-1).inputs,{urls:['https://example.test/c'],path:'/download',tool:'PikPak',enabled:false,count:60});
+    await eventually(()=>js('return !document.querySelector("#search-toggle").disabled'),'run refresh complete');
     await click('#search-toggle');
     assert.equal(await js('return document.activeElement.id'),'search');
     await click('[data-action=close-search]');

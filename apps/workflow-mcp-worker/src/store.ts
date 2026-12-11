@@ -1,5 +1,6 @@
+import {checkCloudflarePublicAdmission} from './cloudflare-public-inputs.ts';
 import {resolveWorkflowParameters,WorkflowInputError} from './workflow-parameters.ts';
-import {hasPublicTaskInputs,resolvePublicTaskInputs} from './github-action-public-inputs.ts';
+import {hasPublicGitHubInputs,resolvePublicGitHubInputs} from './github-action-public-inputs.ts';
 import {REVIEWED_DISPATCH_TOOL,reviewedDispatchReceipt,reviewedWriteArguments} from './mcp-write-contract.ts';
 import {asciiLower} from './discovery-query.ts';
 import {cronScheduledAt} from './cron.ts';
@@ -15,7 +16,7 @@ import {reconcilePersistedGitHubActionAttempt} from './github-action-attempt-rec
 import {releaseVerifiedSessionSlot,releaseNeverDispatchedSessionSlot,isSingletonSessionPlan} from './github-action-session.ts';
 import { discoverGitHubActions } from './github-action-discovery.ts';
 import { verifyActionDispatchRef } from './github-action-dispatch-ref.ts';
-import {containsDynamicForeachTaskInputs,validateForeachTaskInputTemplate,isSessionDurationInputRef,validatePublicTaskInputTemplate} from './github-action-inputs.ts';
+import {containsDynamicForeachTaskInputs,validateForeachTaskInputTemplate,isSessionDurationInputRef,validatePublicGitHubInputTemplate} from './github-action-inputs.ts';
 import { reviewedGitHubAction, assertReviewedGitHubAction, assertReviewedGitHubActionIdentity, type ReviewedGitHubAction } from './github-action-review.ts';
 import { currentExecutorRepository } from './github-action-catalog.ts';
 import {hasHistoricalTaggedGitHubAction,isDynamicMainAction} from './github-action-main.ts';
@@ -475,9 +476,9 @@ export class WorkflowService {
         if(isDynamic){
           await assertReviewedGitHubActionIdentity(expected,candidate,this.env.WORKFLOW_GITHUB_ACTION_IDENTITY);
           validateForeachTaskInputTemplate(candidate.contract,given);
-        }else if(plan.parameters!==undefined&&expected.type==='task'&&!path.includes('/template/')){
+        }else if(plan.parameters!==undefined&&!path.includes('/template/')){
           await assertReviewedGitHubActionIdentity(expected,candidate,this.env.WORKFLOW_GITHUB_ACTION_IDENTITY);
-          validatePublicTaskInputTemplate(candidate.contract,given,plan.parameters);
+          validatePublicGitHubInputTemplate(candidate.contract,given,plan.parameters);
         }else{
           const validated=expected.type==='session'?{
             ...given,
@@ -1240,7 +1241,7 @@ throw new StateError('reserved_idempotency_key');
     // Reject invalid/unapproved runtime overrides before reserving a Run.
     // A legacy literal Session Plan remains immutable and must not pretend
     // that a supplied duration was honored.
-    if(Object.hasOwn(inputs,'duration_minutes')){
+    if(activePlan.parameters===undefined&&Object.hasOwn(inputs,'duration_minutes')){
       const sessions=activePlan.steps.filter(s=>s.uses==='github.run'&&
         (s.with.action as {type?:unknown}|undefined)?.type==='session');
       if(sessions.length&&!sessions.every(s=>isSessionDurationInputRef(
@@ -1288,8 +1289,10 @@ throw new StateError('reserved_idempotency_key');
       const {github,...business}=inputs;
       const effective=resolveWorkflowParameters(activePlan,trustedGithub?business:inputs);
       if(trustedGithub)effective.github=github;
-      for(const step of activePlan.steps)if(hasPublicTaskInputs(activePlan,step))
-        await resolvePublicTaskInputs(activePlan,step,effective);
+      for(const step of activePlan.steps){
+        if(hasPublicGitHubInputs(activePlan,step))await resolvePublicGitHubInputs(activePlan,step,effective);
+        checkCloudflarePublicAdmission(activePlan,step,effective);
+      }
       inputJson=json(effective);
     }
     // Reconcile only the bounded number of stale starts occupying the eight

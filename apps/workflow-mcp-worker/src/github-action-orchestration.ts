@@ -1,4 +1,4 @@
-import {hasPublicTaskInputs,resolvePublicTaskInputs} from './github-action-public-inputs.ts';
+import {hasPublicGitHubInputs,resolvePublicGitHubInputs} from './github-action-public-inputs.ts';
 import {resolveSessionActionInputs} from './github-action-inputs.ts';
 import type { ReviewedGitHubAction } from './github-action-review.ts';
 import { dispatchReviewedGitHubAction } from './github-action-dispatch.ts';
@@ -88,8 +88,8 @@ export async function registerAndDispatchGitHubAction(
   // Legacy literal-input paths must still match their immutable Plan values
   // byte-for-byte; an external caller cannot choose an arbitrary input map.
   let expectedInputs:Record<string,string>;
-  if(hasPublicTaskInputs(plan,step)){
-   expectedInputs=await resolvePublicTaskInputs(plan,step,JSON.parse(origin.inputs));
+  if(hasPublicGitHubInputs(plan,step)){
+   expectedInputs=await resolvePublicGitHubInputs(plan,step,JSON.parse(origin.inputs));
   }else if(raw.type==='session'){
    let supplied:Record<string,unknown>;
    try{supplied=JSON.parse(origin.inputs) as Record<string,unknown>;}

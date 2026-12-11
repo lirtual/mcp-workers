@@ -1,4 +1,5 @@
-import {normalizeParameterContract,type ParameterContract} from './workflow-parameters.ts';
+import {cloudflareBusinessInput} from './cloudflare-public-inputs.ts';
+import {normalizeParameterContract,publicInputReference,type ParameterContract} from './workflow-parameters.ts';
 import {validateJsonActionInput} from './action-input-schema.ts';
 import YAML from 'yaml';
 import {DOWNLOAD_COMPLETED_TEXT} from './download-notification-executor.ts';
@@ -375,7 +376,7 @@ export function publishedGitHubActionStep(plan:Plan,stepId:string):Step|undefine
   return undefined;
 }
 
-function checkGitHubActionWith(withData:Record<string,unknown>,path:string):void{
+function checkGitHubActionWith(withData:Record<string,unknown>,path:string,parameters?:ParameterContract):void{
   keys(withData,['capability','action'],path);
   if(withData.capability!=='github.action')
     throw new PlanError('unsupported_github_capability',path+'/capability');
@@ -399,7 +400,7 @@ function checkGitHubActionWith(withData:Record<string,unknown>,path:string):void
     if(typeof value==='string'||typeof value==='boolean'||
        (typeof value==='number'&&Number.isFinite(value)))continue;
     if(action.type==='session'&&name==='duration_minutes'&&
-       isSessionDurationInputRef(value))continue;
+       (parameters===undefined?isSessionDurationInputRef(value):publicInputReference(value)!==null))continue;
     // Foreach Task templates have their own exact item-ref validator,
     // preserving its detailed fail-closed rejection errors.
     if(action.type==='task')continue;
@@ -478,6 +479,7 @@ if(!Array.isArray(spec.on)||spec.on.length<1||spec.on.length>2||
       if(parameters===undefined&&(!o.inputs||typeof o.inputs!=='object'||Array.isArray(o.inputs)||
          !Object.hasOwn(o.inputs,'github')))
         throw new PlanError('invalid_github_event_inputs','/inputs/github');
+      if(parameters&&Object.values(parameters).some(rule=>rule.required))throw new PlanError('github_event_required_parameters','/parameters');
       triggers=[{type:'github_event',repository:item.repository as string,
         repository_id:item.repository_id as number,event:'push',
         ref:item.ref as string,workflow_path:item.workflow_path as string}];
@@ -934,14 +936,25 @@ if(withData.executor!==manifest.executor||withData.provider!==manifest.provider|
           (typeof input.session_step_id!=='string'||!SAFE_ID.test(input.session_step_id)))
           throw new PlanError('invalid_trusted_session_reference',stepPath+'/with/input/session_step_id');
       }
+      if(parameters!==undefined){
+        const source=manifest.provider==='bark'?object(input.notification,'invalid_bark_notification'):input;
+        if(manifest.action==='email.send'&&typeof source.to!=='string')
+          throw new PlanError('fixed_action_recipient_required',stepPath+'/with/input/to');
+        for(const [key,value] of Object.entries(source)){
+          if(publicInputReference(value)&&(!trustedManifests[String(s.id)]||
+             !cloudflareBusinessInput(String(manifest.action),String(manifest.side_effect),key)||
+             (manifest.provider==='bark'&&(input.session_step_id!==undefined||input.download_step_id!==undefined))))
+            throw new PlanError('unsupported_parameter_binding',stepPath+'/with/input/'+key);
+        }
+      }
     }else if(s.uses==='github.run'){
-      checkGitHubActionWith(withData,stepPath+'/with');
+      checkGitHubActionWith(withData,stepPath+'/with',parameters);
       const action=withData.action as Record<string,unknown>;
       const actionInputs=action.inputs as Record<string,unknown>;
-      if(action.type==='session'&&isSessionDurationInputRef(actionInputs.duration_minutes)){
+      if(action.type==='session'&&(parameters===undefined?isSessionDurationInputRef(actionInputs.duration_minutes):publicInputReference(actionInputs.duration_minutes)!==null)){
         // Runtime variation is limited to this one reviewed numeric field.
         // Every such Plan has the same default and an explicit expiry mode.
-        if((o.inputs as Record<string,unknown>|undefined)?.duration_minutes!==300||
+        if((parameters===undefined&&(o.inputs as Record<string,unknown>|undefined)?.duration_minutes!==300)||
            actionInputs.duration_mode!=='explicit')
           throw new PlanError('invalid_session_duration_binding',
             stepPath+'/with/action/inputs/duration_minutes');
@@ -1143,7 +1156,7 @@ if(s.uses==='action.run'&&s.with.provider==='bark'&&
           throw new PlanError('unknown_public_parameter',path+'/ref');
       }
       for(const [key,inner] of Object.entries(obj))
-        if(!['input_schema','output_schema'].includes(key))check(inner,path+'/'+key);
+        if(!(['input_schema','output_schema'].includes(key)&&/^\/steps\/\d+\/with(?:\/(?:template|templates\/\d+)\/with)?$/.test(path)))check(inner,path+'/'+key);
     };
     steps.forEach((s,i)=>check(s,'/steps/'+i));
   }

@@ -1,4 +1,4 @@
-import {hasPublicTaskInputs,resolvePublicTaskInputs} from './github-action-public-inputs.ts';
+import {hasPublicGitHubInputs,resolvePublicGitHubInputs} from './github-action-public-inputs.ts';
 import {WorkflowInputError} from './workflow-parameters.ts';
 import type {WorkflowStep} from 'cloudflare:workers';
 import {verifyPinnedGitHubActionIdentity,type GithubActionKeys} from './github-action-oidc-claim.ts';
@@ -49,12 +49,12 @@ export async function runPublishedGitHubActionTask(
     !raw.inputs||typeof raw.inputs!=='object'||Array.isArray(raw.inputs))
   return {status:'failed',error_code:'github_action_invalid_publication'};
  let inputs:Record<string,string>={};
- if(hasPublicTaskInputs(plan,stepPlan)){
+ if(hasPublicGitHubInputs(plan,stepPlan)){
   try{
    const row=await env.DB.prepare('SELECT inputs FROM runs WHERE id=?')
      .bind(runId).first<{inputs:string}>();
    if(!row)return {status:'failed',error_code:'github_action_publication_missing'};
-   inputs=await resolvePublicTaskInputs(plan,stepPlan,JSON.parse(row.inputs));
+   inputs=await resolvePublicGitHubInputs(plan,stepPlan,JSON.parse(row.inputs));
   }catch(error){
    return error instanceof WorkflowInputError
      ?{status:'failed',error_code:error.code}

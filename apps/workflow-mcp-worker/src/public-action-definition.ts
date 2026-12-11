@@ -1,3 +1,4 @@
+import {cloudflareBusinessInput} from './cloudflare-public-inputs.ts';
 import YAML from 'yaml';
 import type {Env} from './store.ts';
 import {discoverCloudflareActionCatalog} from './action-catalog.ts';
@@ -60,14 +61,14 @@ export async function resolvePublicActionDefinition(definition:string,env:Pick<E
      inherited.add(name);
    }
  }
- const applyRules=(withData:Record<string,unknown>,schema:unknown,nested:boolean,allow:boolean)=>{
+ const applyRules=(withData:Record<string,unknown>,schema:unknown,nested:boolean,allow:(key:string)=>boolean)=>{
    if(!parameters)return;
    for(const [key,value] of Object.entries(withData.input as Record<string,unknown>)){
      const name=publicInputReference(value);
      if(!name)continue;
      const path='/parameters/'+name;
      if(!Object.hasOwn(parameters,name))throw new PlanError('unknown_public_parameter',path);
-     if(nested||!allow)throw new PlanError('unsupported_parameter_binding',path);
+     if(nested||!allow(key))throw new PlanError('unsupported_parameter_binding',path);
      const rule=reviewedActionParameter(schema,key,name);
      const current=parameters[name] as Record<string,unknown>;
      if(inherited.has(name)&&!bound.has(name)){
@@ -100,7 +101,7 @@ export async function resolvePublicActionDefinition(definition:string,env:Pick<E
      github??=await listAvailableGitHubActions(env);
      const action=github.actions.find(a=>'github.'+a.workflowPath.split('/').at(-1)!.replace(/\.ya?ml$/,'')===actionId);
      if(!action)throw new PlanError('action_not_discovered','/steps');
-     applyRules(withData,action.input_schema,nested,action.type==='task');
+     applyRules(withData,action.input_schema,nested,key=>action.type==='task'||key==='duration_minutes');
      step.with={executor:'github',capability:'github.action',action:{
        repository:action.repository,repositoryId:action.repositoryId,
        workflowId:action.workflowId,workflowPath:action.workflowPath,
@@ -112,8 +113,7 @@ export async function resolvePublicActionDefinition(definition:string,env:Pick<E
      cloudflare??=await discoverCloudflareActionCatalog(env);
      const action=cloudflare.actions.find(a=>a.action_id===actionId);
      if(!action)throw new PlanError('action_not_discovered','/steps');
-     // Provider argument bindings are enabled in the provider-specific slice.
-     applyRules(withData,action.input_schema,nested,false);
+     applyRules(withData,action.input_schema,nested,key=>cloudflareBusinessInput(action.action_id,action.side_effect,key));
      step.with={executor:'cloudflare',provider:action.provider,action:actionId,
        contract_digest:action.contract_digest,input:withData.input};
      manifests[String(step.id)]={...action.manifest,contract_digest:action.contract_digest};

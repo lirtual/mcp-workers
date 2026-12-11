@@ -1,3 +1,4 @@
+import {hasPublicGitHubInputs,resolvePublicGitHubInputs} from './github-action-public-inputs.ts';
 import type {WorkflowStep} from 'cloudflare:workers';
 import type {Env} from './store.ts';
 import type {Step} from './plan.ts';
@@ -98,7 +99,7 @@ export async function reservePublishedSessionSlot(
   if(!raw.inputs||typeof raw.inputs!=='object'||Array.isArray(raw.inputs))return 'denied';
   const supplied=JSON.parse(source.inputs);
   if(!supplied||typeof supplied!=='object'||Array.isArray(supplied))return 'denied';
-  const inputs=resolveSessionActionInputs(raw.inputs as Record<string,unknown>,plan.inputs,supplied);
+  const inputs=hasPublicGitHubInputs(plan,step)?await resolvePublicGitHubInputs(plan,step,supplied):resolveSessionActionInputs(raw.inputs as Record<string,unknown>,plan.inputs,supplied);
   if(inputs.session_mode!==undefined&&inputs.session_mode!=='fixed'&&inputs.session_mode!=='temporary')return 'denied';
   keys=sessionKeys(reviewed.repositoryId,reviewed.workflowPath,inputs);
  }catch{return 'denied';}
@@ -332,7 +333,7 @@ export async function runPublishedGitHubActionSession(
   const supplied=JSON.parse(row.inputs) as Record<string,unknown>;
   if(!supplied||typeof supplied!=='object'||Array.isArray(supplied))
    throw Error('invalid_run_inputs');
-  inputs=resolveSessionActionInputs(raw.inputs as Record<string,unknown>,
+  inputs=hasPublicGitHubInputs(plan,stepPlan)?await resolvePublicGitHubInputs(plan,stepPlan,supplied):resolveSessionActionInputs(raw.inputs as Record<string,unknown>,
     plan.inputs,supplied);
  }catch{
   return {status:'failed',error_code:'github_session_inputs_invalid'};

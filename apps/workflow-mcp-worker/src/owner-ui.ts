@@ -75,7 +75,7 @@ function newId(){return crypto.randomUUID().replaceAll('-','');}
 function node(tag,text,className){const e=document.createElement(tag);if(text!==undefined)e.textContent=String(text);if(className)e.className=className;return e;}
 function button(parent,label,action,className='button'){const b=node('button',label,className);b.type='button';b.dataset.action=action;parent.appendChild(b);return b;}
 function setBusy(value){if(value)liveRead=null;busy=value;const searching=searchTimer!==null||inventoryLoadRequest!==0;for(const b of document.querySelectorAll('button[data-action],button[data-control-workflow],button[data-run-id],button[type=submit]'))b.disabled=(value&&!(searching&&b.dataset.action==='close-search'))||b.dataset.unavailable==='true';$('search').disabled=value&&!searching;if(!value)armLiveRefresh();}
-async function call(path,body={}){const response=await api(path,body),result=await response.json();if(!response.ok){const error=new Error(result.error||'request_failed');error.status=response.status;error.code=result.error;throw error;}return result;}
+async function call(path,body={}){const response=await api(path,body),result=await response.json();if(!response.ok){const error=new Error(result.error||'request_failed');error.status=response.status;error.code=result.error;error.field=result.field;throw error;}return result;}
 function friendlyState(value){return String(value||'unknown').replaceAll('_',' ').replace(/^./,c=>c.toUpperCase());}
 function timestamp(value){
  if(typeof value!=='number'||!Number.isFinite(value)||value<=0)return '';
@@ -441,6 +441,7 @@ async function readSelected(current=()=>true,resolveSuperseded=false){
  if(previous&&visibleRun?.run_id===previous.run_id&&previous.recorded_state!=='terminated'&&
   (!held||held.recorded_state==='terminated'||sessionIdentity(previous.run_id,previous)!==sessionIdentity(held.run_id,held)))visibleRun=null;
  const recovered=selected.run_recovery;
+ let editRejected=null;
  if(recovered){
   const terminal=['succeeded','failed','indeterminate','cancelled'].includes(recovered.recorded_outcome);
   const unresolved=recovered.start_state==='start_unknown'||recovered.recorded_outcome==='indeterminate';
@@ -454,11 +455,21 @@ async function readSelected(current=()=>true,resolveSuperseded=false){
   const superseded=selected.published_version_id&&intent.published_version_id!==selected.published_version_id;
   if(intent.state==='rejected'||(resolveSuperseded&&intent.state==='unknown'&&superseded)){
    sessionStorage.removeItem(storageKey);
-   show('Original admission was not recorded. Review the current Published Version before starting another Run.');
+   if(intent.rejection&&intent.inputs&&!superseded)editRejected=intent;
+   else show('Original admission was not recorded. Review the current Published Version before starting another Run.');
   }
  }
  if(storedRunIntent(selectedId)?.state==='unknown'&&!feedback.textContent)show('Run outcome unknown. Refresh to check the original Run; its intent is retained.');
  renderWorkflow(selected);
+ if(editRejected){
+  restoreRunFields(formSpec,editRejected.inputs,false);
+  const field=formSpec.known.find(x=>x.key===editRejected.rejection.field);
+  if(field){
+   const control=$('input-'+field.key);
+   control?.setAttribute('aria-invalid','true');control?.focus();
+  }
+  show((field?field.key+': ':'')+friendlyState(editRejected.rejection.code));
+ }
  const pending=storedRunIntent(selectedId);
  if(dialogMode==='parameters'&&pending?.state==='unknown'&&(recovered||pending.published_version_id!==selected.published_version_id)){
   show('Check the original Run result before starting another Run.');
@@ -468,29 +479,87 @@ async function readSelected(current=()=>true,resolveSuperseded=false){
  if(visibleRun?.run_id===selectedRunId)renderRun(visibleRun);
  return true;
 }
+function writeRunField(input,shape,value,present){
+ input.dataset.supplied=present?'true':'false';
+ if(!present){input.value='';return;}
+ if(shape.type==='array')input.value=value.join('\\n');
+ else if(Array.isArray(shape.enum))input.value=String(shape.enum.indexOf(value)+1);
+ else input.value=String(value);
+}
+function readRunField(input,shape){
+ if(shape.const===true)return {present:true,value:true};
+ const value=input.value;
+ if(Array.isArray(shape.enum))return value===''?{present:false}:{present:true,value:shape.enum[Number(value)-1]};
+ if(shape.type==='boolean')return value===''?{present:false}:{present:true,value:value==='true'};
+ if(shape.type==='integer'||shape.type==='number')return value===''?{present:false}:{present:true,value:Number(value)};
+ if(shape.format==='date')return value===''?{present:false}:{present:true,value};
+ const present=value!==''||shape.required===true||input.dataset.supplied==='true';
+ if(shape.type==='array')return {present,value:value===''?[]:value.split('\\n')};
+ return {present,value};
+}
 function makeInputForm(w){
  const host=$('run-inputs');host.replaceChildren();
  const iface=w.published_run_interface,inputs=iface?.inputs&&typeof iface.inputs==='object'?iface.inputs:{};
  const keys=Object.keys(inputs),known=[];
  for(const key of keys){
   const shape=inputs[key];
-  if(shape&&typeof shape==='object'&&shape.type==='integer'&&Number.isFinite(shape.minimum)&&Number.isFinite(shape.maximum)){
-   known.push({key,shape});
-   const wrap=node('label',key==='duration_minutes'?'Duration':key);wrap.htmlFor='input-'+key;
-   const input=node('input');input.id='input-'+key;input.type='number';input.min=String(shape.minimum);input.max=String(shape.maximum);
-   if(Number.isFinite(shape.default))input.value=String(shape.default);
-   if(shape.required===true)input.required=true;
-   input.placeholder=shape.minimum+'–'+shape.maximum+(key==='duration_minutes'?' min':'');
-   wrap.appendChild(input);host.appendChild(wrap);
-  }else if(shape&&typeof shape==='object'&&shape.type==='boolean'){
-   known.push({key,shape});
-   const wrap=node('label',key);
-   if(shape.const===true)wrap.appendChild(node('span',' true'));
-   else{const input=node('select');input.id='input-'+key;input.required=shape.required===true;for(const [value,label] of [['','Not supplied'],['true','True'],['false','False']]){const option=node('option',label);option.value=value;input.appendChild(option);}if(typeof shape.default==='boolean')input.value=String(shape.default);wrap.appendChild(input);}
-   host.appendChild(wrap);
+  if(!shape||typeof shape!=='object'||!['string','integer','number','boolean','array'].includes(shape.type))continue;
+  if(shape.type==='array'&&(shape.items?.type!=='string'||(Array.isArray(shape.default)&&shape.default.some(v=>typeof v!=='string'||v.includes('\\n')||v.includes('\\r')))))continue;
+  const wrap=node('label',key==='duration_minutes'?'Duration':key);
+  wrap.htmlFor='input-'+key;
+  if(shape.required===true)wrap.appendChild(node('span',' *'));
+  let input;
+  if(shape.const===true){
+   wrap.appendChild(node('span',' true'));
+   known.push({key,shape});host.appendChild(wrap);continue;
   }
+  if(Array.isArray(shape.enum)||shape.type==='boolean'){
+   input=node('select');
+   const choices=shape.type==='boolean'?[['true','True'],['false','False']]:shape.enum.map((v,i)=>[String(i+1),v===''?'Empty string':v]);
+   for(const [value,label] of [['','Not supplied'],...choices]){
+    const option=node('option',label);option.value=value;input.appendChild(option);
+   }
+   input.required=shape.required===true;
+  }else if(shape.type==='array'||(shape.type==='string'&&typeof shape.default==='string'&&shape.default.includes('\\n'))){
+   input=node('textarea');input.rows=4;input.spellcheck=false;
+   if(shape.type==='array'){
+    input.placeholder='One value per line';
+    input.required=shape.required===true&&Number(shape.minItems)>0;
+   }else input.required=shape.required===true&&Number(shape.minLength)>0;
+  }else{
+   input=node('input');
+   if(shape.type==='integer'||shape.type==='number'){
+    input.type='number';input.step=shape.type==='integer'?'1':'any';
+    if(Number.isFinite(shape.minimum))input.min=String(shape.minimum);
+    if(Number.isFinite(shape.maximum))input.max=String(shape.maximum);
+    if(Number.isFinite(shape.minimum)&&Number.isFinite(shape.maximum))
+     input.placeholder=shape.minimum+'–'+shape.maximum+(key==='duration_minutes'?' min':'');
+    input.required=shape.required===true;
+   }else{
+    input.type=shape.format==='date'?'date':'text';
+    input.required=shape.required===true&&(shape.format==='date'||Number(shape.minLength)>0);
+    if(Number.isInteger(shape.minLength))input.minLength=shape.minLength;
+    if(Number.isInteger(shape.maxLength))input.maxLength=shape.maxLength;
+   }
+  }
+  input.id='input-'+key;
+  writeRunField(input,shape,shape.default,Object.hasOwn(shape,'default'));
+  input.addEventListener('input',()=>{input.dataset.supplied='true';input.removeAttribute('aria-invalid');});
+  wrap.appendChild(input);
+  const hints=[];
+  if(shape.description)hints.push(shape.description);
+  if(shape.type==='array'){
+   hints.push('One value per line');
+   if(Number.isInteger(shape.minItems))hints.push('Minimum '+shape.minItems+' items');
+   if(Number.isInteger(shape.maxItems))hints.push('Maximum '+shape.maxItems+' items');
+  }
+  if(Number.isFinite(shape.minimum))hints.push('Min '+shape.minimum);
+  if(Number.isFinite(shape.maximum))hints.push('Max '+shape.maximum);
+  if(hints.length)wrap.appendChild(node('small',hints.join(' · '),'field-hint'));
+  known.push({key,shape});host.appendChild(wrap);
  }
- const unknown=keys.filter(key=>!known.some(x=>x.key===key));
+ const unsupported=keys.filter(key=>!known.some(x=>x.key===key));
+ const unknown=iface?.undeclared_input_policy==='reject'?[]:unsupported;
  if(unknown.length){
   const label=node('label','Additional JSON inputs (only enter fields you know are supported)');
   const area=node('textarea');area.id='json-inputs';area.rows=5;area.spellcheck=false;
@@ -498,23 +567,27 @@ function makeInputForm(w){
  }
  const unavailableReason=iface?.top_level_file
   ?'This workflow requires a file input that this page cannot provide. Use the existing Workflow MCP interface.'
-  :iface?.available===false?'This Published Workflow is unavailable here ('+(iface.reason||'unsupported interface')+').':'';
+  :iface?.available===false?'This Published Workflow is unavailable here ('+(iface.reason||'unsupported interface')+').'
+  :iface?.undeclared_input_policy==='reject'&&unsupported.length?'Use Workflow MCP for this input contract.':'';
  return {inputs,known,unknown,unavailable:Boolean(unavailableReason),unavailableReason};
 }
-function renderOriginalInputs(w,form){
- const intent=storedRunIntent(w.workflow_id);
- if(intent?.state!=='unknown'||intent.published_version_id!==w.published_version_id||!intent.inputs)return;
+function restoreRunFields(form,values,locked){
  for(const {key,shape} of form.known){
   if(shape.const===true)continue;
   const input=$('input-'+key);
-  input.value=Object.hasOwn(intent.inputs,key)?String(intent.inputs[key]):'';
-  input.disabled=true;
+  writeRunField(input,shape,values[key],Object.hasOwn(values,key));
+  input.disabled=locked;
  }
  if(form.unknown.length){
   const area=$('json-inputs');
-  area.value=JSON.stringify(Object.fromEntries(Object.entries(intent.inputs).filter(([key])=>!form.known.some(item=>item.key===key))),null,2);
-  area.disabled=true;
+  area.value=JSON.stringify(Object.fromEntries(Object.entries(values).filter(([key])=>!form.known.some(item=>item.key===key))),null,2);
+  area.disabled=locked;
  }
+}
+function renderOriginalInputs(w,form){
+ const intent=storedRunIntent(w.workflow_id);
+ if(!['unknown','rejected'].includes(intent?.state)||intent.published_version_id!==w.published_version_id||!intent.inputs)return;
+ restoreRunFields(form,intent.inputs,true);
 }
 function renderWorkflow(w){
  $('workflow-title').textContent=String(w.name||'Workflow').toUpperCase();
@@ -564,7 +637,7 @@ async function submitRun(event){
  if(formSpec?.unavailable){show(formSpec.unavailableReason);return;}
  const form=formSpec||{known:[],unknown:[]},inputs=Object.create(null);
  try{
-  for(const {key,shape} of form.known){const input=$('input-'+key);if(shape.type==='integer'){if(input.value!=='')inputs[key]=Number(input.value);}else if(shape.const===true){inputs[key]=true;}else if(input.value!=='')inputs[key]=input.value==='true';}
+  for(const {key,shape} of form.known){const field=readRunField($('input-'+key),shape);if(field.present)inputs[key]=field.value;}
   if(form.unknown.length){const raw=$('json-inputs').value.trim();if(raw){const parsed=JSON.parse(raw);if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw new Error('JSON inputs must be an object');if(Object.keys(parsed).some(key=>form.known.some(item=>item.key===key)))throw new Error('JSON inputs cannot replace a typed field');Object.assign(inputs,parsed);}}
  }catch(e){show(String(e.message||'Invalid inputs'));return;}
  const storageKey='workflow-owner-run:'+selected.workflow_id;let intent;
@@ -582,7 +655,11 @@ async function submitRun(event){
   show(result.status==='start_unknown'?'Run outcome is unknown. The same intent is retained.':'Run submitted.');}
   if(result.run_id)closeDialog();
  }catch(e){
-  if(e.code==='published_version_changed'){
+  if(e.status===422&&selected?.published_run_interface?.undeclared_input_policy==='reject'){
+   intent.state='rejected';intent.rejection={code:e.code,field:e.field};
+   sessionStorage.setItem(storageKey,JSON.stringify(intent));
+   show('Input rejected. Checking the original admission before editing.');
+  }else if(e.code==='published_version_changed'){
    intent.state='rejected';sessionStorage.setItem(storageKey,JSON.stringify(intent));
    show('The Published Version changed. Checking whether the original intent created a Run before allowing another.');
   }else show('Run result may be unknown. Refresh before retrying; the original intent is retained. '+String(e.message||''));
@@ -934,7 +1011,7 @@ dialog:not([open]){display:none}
 #search-toggle{flex:none}
 #run-inputs{display:grid;gap:12px;margin:8px 0 14px}#run-inputs label{display:block;font-size:14px}
 #run-form input,#run-form textarea,#run-form select{display:block;max-width:100%;width:100%;margin:6px 0;padding:12px;border:1px solid var(--control-border);border-radius:16px;background:var(--bg);color:var(--fg);min-height:44px}
-#run-form .primary{border-radius:999px;width:100%;min-height:44px}
+#run-form [aria-invalid=true]{border-color:var(--danger,#b42318)}\n#run-inputs .field-hint{display:block;font-size:12px;color:var(--muted);line-height:1.4;margin-top:4px}\n#run-form .primary{border-radius:999px;width:100%;min-height:44px}
 .session-card{background:var(--surface);border-radius:16px;padding:14px;margin:8px 0}
 .session-card h3{margin:0 0 6px}.session-card p{margin:6px 0}
 .session-card .button{margin:8px 0 0;border-radius:999px}.session-card details{margin:4px 0}

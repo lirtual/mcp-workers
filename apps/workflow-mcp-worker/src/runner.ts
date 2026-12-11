@@ -1,3 +1,4 @@
+import {checkCloudflarePublicAdmission} from './cloudflare-public-inputs.ts';
 import {resolveWorkflowParameters,WorkflowInputError} from './workflow-parameters.ts';
 import {admittedTriggerType,cronScheduledAt} from './cron.ts';
 import {runPublishedCloudflareAction} from './cloudflare-action-executor.ts';
@@ -728,7 +729,12 @@ async function runAwaitedChild(
      return {status:'failed',error_code:'child_target_unavailable'};
    let inputJson=frozen.inputJson;
    if((childPlan as Plan).parameters!==undefined){
-     try{inputJson=canonicalJsonString(limitResult(resolveWorkflowParameters(childPlan as Plan,JSON.parse(frozen.inputJson))));}
+     try{
+       const typed=childPlan as Plan;
+       const effective=resolveWorkflowParameters(typed,JSON.parse(frozen.inputJson));
+       for(const childStep of typed.steps)checkCloudflarePublicAdmission(typed,childStep,effective);
+       inputJson=canonicalJsonString(limitResult(effective));
+     }
      catch(error){
        if(error instanceof WorkflowInputError)return {status:'failed',error_code:error.code};
        throw error;

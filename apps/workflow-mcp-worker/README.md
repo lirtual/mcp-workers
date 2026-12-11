@@ -22,6 +22,55 @@ For dynamic main dispatch, resolve current main and read only the approved, acti
 
 For current accepted values and input schemas, use the live Workflow MCP tools, compiler and Action manifests rather than copying example payloads from README.
 
+### Published Workflow parameters
+
+New typed Workflows declare a top-level `parameters` map. Each field either
+binds to exactly one public Action input (using `bind: {step, input}`, with
+optional narrower constraints/default), or declares its own supported type
+and is passed via the existing `{ref: inputs.<name>}` expression. For example:
+
+```yaml
+version: 1
+name: report
+parameters:
+  message:
+    type: string
+    required: true
+    minLength: 1
+  limit:
+    type: integer
+    default: 10
+    minimum: 1
+    maximum: 100
+steps:
+  - id: result
+    uses: result.emit
+    with:
+      data:
+        message: {ref: inputs.message}
+        limit: {ref: inputs.limit}
+```
+
+For a reviewed Action field, use e.g.
+`minutes: {bind: {step: session, input: duration_minutes}}` and omit that
+field from the Action's literal `with.input`. The compiler inherits the
+native type, choices, default and constraints. The Session keeps literal
+`duration_mode: explicit`; its identity/mode/implementation remain fixed.
+An independent parameter may narrow compatible Action constraints and be
+used by multiple references. Fixed values and internal identities are never
+implicitly exposed. The public Provider binding supports audited content
+fields and effect-free/read-only Actions; an email recipient remains literal.
+
+The immutable Plan stores the effective contract; Run admission validates
+typed parameters, freezes defaults in the existing Run inputs and retains
+the original request digest for idempotency. Cron/GitHub push triggers
+cannot require business inputs without defaults. Signed trigger identity
+remains separate. Direct GitHub dispatch rechecks the frozen Run values;
+Provider JSON values retain native types. Portal uses typed controls, with
+one string-array item per line. Complex or file inputs use MCP. Legacy
+`inputs` and their existing JSON/Session behavior remain only during the
+coordinated migration; a new typed Plan cannot combine both declarations.
+
 ### GitHub Action input rules
 
 Native `workflow_dispatch.inputs` remains authoritative for public names, base

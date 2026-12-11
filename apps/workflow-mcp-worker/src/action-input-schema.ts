@@ -1,5 +1,10 @@
 import {PlanError} from './plan.ts';
 const object=(v:unknown):v is Record<string,unknown>=>v!==null&&typeof v==='object'&&!Array.isArray(v);
+function actionInputReference(value:unknown):boolean{
+ return object(value)&&Object.keys(value).length===1&&typeof value.ref==='string'&&
+   /^(?:inputs\.[A-Za-z][A-Za-z0-9_-]{0,63}|steps\.[A-Za-z][A-Za-z0-9_-]{0,63}\.output(?:\.[A-Za-z][A-Za-z0-9_-]{0,63}){1,4})$/.test(value.ref);
+}
+
 // Input-only override. Existing output validation uses the legacy 4096-byte default.
 export function jsonActionInputBudget(value:unknown):number{
  if(value===undefined)return 4096;
@@ -23,8 +28,7 @@ export function validateActionInputValues(schema:unknown,input:unknown,allowRefs
    const rule=fields[name];
    if(!object(rule))return {kind:'schema',field:name};
    if(typeof allowRefs==='function'&&allowRefs(value))continue;
-   if(allowRefs===true&&object(value)&&Object.keys(value).length===1&&typeof value.ref==='string'&&
-      /^(?:inputs\.[A-Za-z][A-Za-z0-9_-]{0,63}|steps\.[A-Za-z][A-Za-z0-9_-]{0,63}\.output(?:\.[A-Za-z][A-Za-z0-9_-]{0,63}){1,4})$/.test(value.ref))continue;
+   if(allowRefs===true&&actionInputReference(value))continue;
    const kind=validateActionFieldValue(rule,value);
    if(kind)return {kind,field:name};
  }
@@ -77,7 +81,9 @@ export function validateJsonActionInput(schema:unknown,input:unknown,path='/step
  const budget=jsonActionInputBudget(maxInputBytes);
  const issue=validateActionInputValues(schema,input,allowRefs);
  if(issue?.kind==='schema')throw new PlanError('invalid_json_action_schema',path);
+ const known=allowRefs&&object(input)
+   ?Object.fromEntries(Object.entries(input).filter(([,value])=>!actionInputReference(value))):input;
  if(issue||!object(input)||Object.keys(input).length>32||
-    new TextEncoder().encode(JSON.stringify(input)).byteLength>budget)
+    new TextEncoder().encode(JSON.stringify(known)).byteLength>budget)
    throw new PlanError('invalid_json_action_input',issue?.field?path+'/'+issue.field:path);
 }
