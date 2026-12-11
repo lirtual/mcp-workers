@@ -133,10 +133,18 @@ export async function discoverGitHubActions(
       (typeof branch !== 'string' || !/^[A-Za-z0-9_.\\/-]{1,200}$/.test(branch) ||
        branch.includes('..') || branch.startsWith('/') || branch.endsWith('/')))
     reject('invalid_default_branch');
-  const commit = await get(prefix + '/commits/' +
-    encodeURIComponent(grant.commitSha ?? (branch as string)), grant.token, http);
-  const commitSha = required(commit, 'sha');
-  if (typeof commitSha !== 'string' || !SHA.test(commitSha) ||
+  // GitHub's SHA-only media type avoids fetching the commit's file patches:
+  // a large ordinary commit must not exhaust the discovery JSON budget.
+  const revisionResponse = await http(new Request(api + prefix + '/commits/' +
+    encodeURIComponent(grant.commitSha ?? (branch as string)), {
+      headers: { ...headers(grant.token), accept: 'application/vnd.github.sha' },
+      redirect: 'manual',
+    }));
+  if (!revisionResponse.ok) reject('github_unavailable');
+  const revision = await revisionResponse.text();
+  if (revision.length > 128) reject('oversized_response');
+  const commitSha = revision.trim();
+  if (!SHA.test(commitSha) ||
       (grant.commitSha !== undefined && commitSha !== grant.commitSha))
     reject('revision_mismatch');
 

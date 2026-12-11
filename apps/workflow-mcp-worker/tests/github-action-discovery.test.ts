@@ -35,7 +35,10 @@ function server(paths: string[], wrongIdentity = false) {
     paths.push(url.pathname + url.search);
     assert.equal(url.host, 'api.github.com');
     assert.equal(req.redirect, 'manual');
-    if (url.pathname.endsWith('/commits/' + sha)) return Response.json({ sha });
+    if (url.pathname.endsWith('/commits/' + sha)) {
+      assert.equal(req.headers.get('accept'),'application/vnd.github.sha');
+      return new Response(sha);
+    }
     if (url.pathname.endsWith('/actions/workflows'))
       return Response.json({ workflows: [{ id: 5, path: '.github/workflows/linux.yml',state:'active' }, { id: 7, path: '.github/workflows/ci.yml',state:'active' }] });
     if (url.pathname.endsWith('/linux.yml'))
@@ -71,7 +74,12 @@ test('authorized repository discovers a fresh default-branch revision without up
   const http=async(req:Request):Promise<Response>=>{
     const url=new URL(req.url);
     paths.push(url.pathname+url.search);
-    if(url.pathname.endsWith('/commits/main'))return Response.json({sha:newest});
+    if(url.pathname.endsWith('/commits/main')){
+      // The real GitHub JSON commit response for actions#a661696 was 320605 bytes.
+      if(req.headers.get('accept')!=='application/vnd.github.sha')
+        return Response.json({sha:newest,files:[{patch:'x'.repeat(320605)}]});
+      return new Response(newest);
+    }
     if(url.pathname.endsWith('/actions/workflows'))
       return Response.json({workflows:[{id:5,path:'.github/workflows/linux.yml',state:'active'}]});
     if(url.pathname.endsWith('/linux.yml'))return Response.json({
@@ -105,7 +113,10 @@ test('pinned recheck reads one workflow and does not list the repository', async
   const http = async (req: Request): Promise<Response> => {
     const url = new URL(req.url);
     paths.push(url.pathname + url.search);
-    if (url.pathname.endsWith('/commits/' + sha)) return Response.json({ sha });
+    if (url.pathname.endsWith('/commits/' + sha)) {
+      assert.equal(req.headers.get('accept'),'application/vnd.github.sha');
+      return new Response(sha);
+    }
     if (url.pathname.endsWith('/actions/workflows/5'))
       return Response.json({ id: 5, path: '.github/workflows/linux.yml', state: 'active' });
     if (url.pathname.endsWith('/linux.yml'))
@@ -140,7 +151,10 @@ test('pinned recheck returns nothing when the workflow is no longer active', asy
   const http = async (req: Request): Promise<Response> => {
     const url = new URL(req.url);
     paths.push(url.pathname + url.search);
-    if (url.pathname.endsWith('/commits/' + sha)) return Response.json({ sha });
+    if (url.pathname.endsWith('/commits/' + sha)) {
+      assert.equal(req.headers.get('accept'),'application/vnd.github.sha');
+      return new Response(sha);
+    }
     if (url.pathname.endsWith('/actions/workflows/5'))
       return Response.json({ id: 5, path: '.github/workflows/linux.yml', state: 'disabled_manually' });
     return Response.json({ id: 123, full_name: grant.repository });
@@ -187,4 +201,21 @@ jobs:
       - run: echo safe
 `;
  assert.throws(()=>parseGitHubAction(extra),/retired_selected_file/);
+});
+
+test('SHA-only discovery rejects malformed, mismatched and oversized revisions before reading YAML', async () => {
+  for (const [body, error] of [
+    [JSON.stringify({sha}), /revision_mismatch/],
+    ['b'.repeat(40), /revision_mismatch/],
+    ['x'.repeat(129), /oversized_response/],
+  ] as const) {
+    const paths: string[] = [];
+    await assert.rejects(discoverGitHubActions(grant, async req => {
+      const path = new URL(req.url).pathname;
+      paths.push(path);
+      if (path.endsWith('/commits/'+sha)) return new Response(body);
+      return Response.json({id:123,full_name:grant.repository});
+    }), error);
+    assert.equal(paths.length,2);
+  }
 });

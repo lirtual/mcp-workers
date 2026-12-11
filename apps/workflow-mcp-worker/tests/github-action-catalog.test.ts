@@ -27,7 +27,7 @@ function githubMock(requests:string[],mode:'public'|'private'='public',actualNam
  return async(req:Request):Promise<Response>=>{
    const u=new URL(req.url),route=u.pathname+u.search;
    requests.push(route);
-   if(u.pathname.endsWith('/commits/main'))return Response.json({sha:headSha});
+   if(u.pathname.endsWith('/commits/main'))return new Response(headSha);
    if(u.pathname.endsWith('/actions/workflows'))
      return Response.json({workflows:[{id:100,path:'.github/workflows/task.yml',state:'active'}]});
    if(u.pathname.endsWith('/contents/.github/workflows/task.yml'))
@@ -65,7 +65,7 @@ test('only explicitly declared trusted main Actions are visible',async()=>{
      repository:'other/actions',repositoryId:1430925009,ciWorkflowId:777,
    }),WORKFLOW_GITHUB_DISPATCH_TOKEN:'test-token',
  },async req=>{const u=new URL(req.url);
-   if(u.pathname.endsWith('/commits/main'))return Response.json({sha:headSha});
+   if(u.pathname.endsWith('/commits/main'))return new Response(headSha);
    if(u.pathname.endsWith('/actions/workflows'))return Response.json({workflows:[{id:100,path:'.github/workflows/task.yml',state:'active'}]});
    if(u.pathname.endsWith('/contents/.github/workflows/task.yml'))return Response.json({path:'.github/workflows/task.yml',encoding:'base64',content:btoa(actionYaml)});
    return Response.json({id:1430925009,full_name:'other/actions',default_branch:'main'});

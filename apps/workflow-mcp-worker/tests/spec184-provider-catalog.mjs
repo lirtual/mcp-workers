@@ -46,8 +46,10 @@ function githubApi(files,mutatePath){
   const base='/repos/'+providerRepository;
   if(url.pathname===base)
    return Response.json({id:repositoryId,full_name:providerRepository,default_branch:'main'});
-  if(url.pathname.startsWith(base+'/commits/'))
-   return Response.json({sha:providerCommitSha});
+  if(url.pathname.startsWith(base+'/commits/')){
+   assert.equal(request.headers.get('accept'),'application/vnd.github.sha');
+   return new Response(providerCommitSha);
+  }
   if(url.pathname===base+'/actions/workflows')
    return Response.json({workflows:items});
   const workflowMatch=url.pathname.match(new RegExp('^'+base+'/actions/workflows/(\\d+)$'));
