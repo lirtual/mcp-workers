@@ -774,7 +774,7 @@ body>main>header{display:none}
 #layout[hidden],#current-runs[hidden],#run-admission[hidden]{display:none}
 #run-detail-content .session-card{background:transparent;padding:16px 0;text-align:center}
 #run-detail-content .session-card h3{font-size:15px;font-weight:500;color:var(--muted);margin-bottom:12px}
-#run-detail-content .session-card button{display:flex;width:100%;justify-content:center;min-height:44px}
+#run-detail-content .session-card button{display:flex;width:fit-content;max-width:100%;min-width:80px;min-height:44px;justify-content:center;margin:8px auto 0}
 #inventory-retry{margin:0 0 16px;border-radius:999px}
 #signin-panel{margin:16px 0}#layout{max-width:560px;margin:0 auto}
 dialog{width:min(500px,calc(100% - 32px));max-height:calc(100% - 32px);overflow:auto;padding:20px;border:1px solid var(--border);border-radius:20px;background:var(--bg);color:var(--fg)}
