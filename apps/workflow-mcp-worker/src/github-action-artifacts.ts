@@ -1,12 +1,9 @@
-import {isPublishedGitHubActionApproved,type ReviewedGitHubAction} from './github-action-review.ts';
-import {publishedGitHubActionStep,type Plan} from './plan.ts';
+import {resolvePersistedGitHubAction,type PersistedGitHubAttemptIdentity} from './github-action-attempt-inspection.ts';
+import type {Plan} from './plan.ts';
 import {githubPhysicalRunUrl,inspectGitHubActionRun} from './github-action-run-inspection.ts';
 
 type Db=Pick<D1Database,'prepare'>;
 type Http=(request:Request)=>Promise<Response>;
-type Attempt={step_id:string;repository:string;repository_id:string;workflow_ref:string;
- ref:string;owner_run_id:number|null;owner_run_attempt:number|null;
- candidate_run_id:number|null;candidate_run_attempt:number|null};
 export type GitHubArtifactReference={provider:'github_actions';repository:string;repository_id:number;
  workflow_run_id:number;run_attempt:1;artifact_id:number;name:string;size_bytes:number;
  expires_at:string;digest?:string;requires_auth:'github_actions_read'};
@@ -31,26 +28,21 @@ export async function workflowGitHubArtifactReferences(
  let plan:Plan;
  try{plan=JSON.parse(version.plan) as Plan;}catch{return [];}
  if(plan.github_execution_approved!==true)return [];
- const rows=(await db.prepare(`SELECT a.step_id,a.repository,a.repository_id,a.workflow_ref,a.ref,
-   a.owner_run_id,a.owner_run_attempt,a.candidate_run_id,a.candidate_run_attempt
+ const rows=(await db.prepare(`SELECT a.attempt_id,a.run_id,a.step_id,a.state,a.capability_id,a.repository,a.repository_id,
+   a.workflow_ref,a.ref,a.resolved_sha,a.owner_run_id,a.owner_run_attempt,
+   a.candidate_run_id,a.candidate_run_attempt
    FROM step_attempts a JOIN run_steps s ON s.run_id=a.run_id AND s.step_id=a.step_id
    WHERE a.run_id=? AND a.capability_id='github.action' AND a.state='succeeded'
      AND s.status='succeeded' ORDER BY a.step_id LIMIT ?`)
-   .bind(runId,MAX_TASKS+1).all<Attempt>()).results;
+   .bind(runId,MAX_TASKS+1).all<PersistedGitHubAttemptIdentity>()).results;
  if(rows.length>MAX_TASKS)return [{step_id:'*',status:'unavailable',references:[]}];
  const results:GitHubArtifactObservation[]=[];
  for(const row of rows){
-   const step=publishedGitHubActionStep(plan,row.step_id);
-   if(!step||step.uses!=='github.run'||step.with.capability!=='github.action')continue;
-   const action=step.with.action as (ReviewedGitHubAction&{ref?:string})|undefined;
-   if(!action||action.type!=='task')continue;
-   const identity:ReviewedGitHubAction={repository:action.repository,
-     repositoryId:action.repositoryId,workflowId:action.workflowId,
-     workflowPath:action.workflowPath,commitSha:action.commitSha,
-     type:action.type,contractDigest:action.contractDigest};
-   if(!isPublishedGitHubActionApproved(plan.github_action_approvals,identity))continue;
-   if(row.repository!==action.repository||row.repository_id!==String(action.repositoryId)||
-     row.ref!==action.ref||row.workflow_ref!==action.repository+'/'+action.workflowPath+'@'+row.ref||
+   // Use the same persisted Attempt identity as physical reconciliation.
+   // A reviewed moving-main contract can execute a later verified SHA;
+   // the initial grant is still checked against its original digest.
+   const action=resolvePersistedGitHubAction(plan,row);
+   if(!action||action.type!=='task'||
      !isInteger(row.owner_run_id)||row.owner_run_id!==row.candidate_run_id||
      row.owner_run_attempt!==1||row.candidate_run_attempt!==1)continue;
    const entry:GitHubArtifactObservation={step_id:row.step_id,status:'unavailable',references:[]};
@@ -58,7 +50,7 @@ export async function workflowGitHubArtifactReferences(
    // The Artifact API does not expose an attempt number. Recheck the live
    // physical run identity so a later rerun cannot be mistaken for Attempt 1.
    // A vanished/changed run is an unknown observation, not an artifact grant.
-   const physical=await inspectGitHubActionRun(identity,row.owner_run_id!,1,token,row.ref,http);
+   const physical=await inspectGitHubActionRun(action,row.owner_run_id!,1,token,row.ref,http);
    if(physical.state!=='completed'||physical.conclusion!=='success')continue;
    try{
      const response=await http(new Request(githubPhysicalRunUrl(action.repositoryId,row.owner_run_id!)+

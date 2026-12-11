@@ -13,24 +13,27 @@ const approved={repository:action.repository,repositoryId:action.repositoryId,
  workflowId:action.workflowId,workflowPath:action.workflowPath,commitSha:action.commitSha,
  type:action.type,contractDigest:action.contractDigest};
 function fixture(options:{grant?:boolean;attemptState?:string;runAttempt?:number;
- originalStepState?:string;differentRepo?:boolean}={}){
+ originalStepState?:string;differentRepo?:boolean;moving?:boolean;resolvedSha?:string|null}={}){
  const sqlite=new DatabaseSync(':memory:');
  sqlite.exec(`CREATE TABLE workflow_versions(id TEXT PRIMARY KEY,plan TEXT);
  CREATE TABLE runs(id TEXT PRIMARY KEY,version_id TEXT);
  CREATE TABLE run_steps(run_id TEXT,step_id TEXT,status TEXT);
  CREATE TABLE step_attempts(run_id TEXT,step_id TEXT,capability_id TEXT,state TEXT,
  repository TEXT,repository_id TEXT,workflow_ref TEXT,ref TEXT,owner_run_id INTEGER,
- owner_run_attempt INTEGER,candidate_run_id INTEGER,candidate_run_attempt INTEGER);`);
+ owner_run_attempt INTEGER,candidate_run_id INTEGER,candidate_run_attempt INTEGER,
+ attempt_id TEXT,resolved_sha TEXT);`);
+ const pinned={...action,ref:options.moving?'refs/heads/main':action.ref};
  const plan:Plan={version:1,name:'Artifact fixture',steps:[{id:'build',uses:'github.run',needs:[],
-  with:{capability:'github.action',action}}],github_execution_approved:true,
+  with:{capability:'github.action',action:pinned}}],github_execution_approved:true,
   github_action_approvals:options.grant===false?[]:[approved]};
  sqlite.prepare(`INSERT INTO workflow_versions VALUES ('v',?)`).run(JSON.stringify(plan));
  sqlite.exec(`INSERT INTO runs VALUES ('r1','v')`);
  sqlite.prepare(`INSERT INTO run_steps VALUES ('r1','build',?)`).run(options.originalStepState??'succeeded');
- sqlite.prepare(`INSERT INTO step_attempts VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(run,'build',
+ sqlite.prepare(`INSERT INTO step_attempts VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(run,'build',
    'github.action',options.attemptState??'succeeded',options.differentRepo?'other/repo':repo,
-   String(action.repositoryId),repo+'/'+action.workflowPath+'@'+action.ref,
-   action.ref,42,options.runAttempt??1,42,options.runAttempt??1);
+   String(action.repositoryId),repo+'/'+action.workflowPath+'@'+pinned.ref,
+   pinned.ref,42,options.runAttempt??1,42,options.runAttempt??1,
+   '11111111-1111-4111-8111-111111111111',options.resolvedSha??null);
  const db={prepare(sql:string){let args:unknown[]=[];return {
   bind(...values:unknown[]){args=values;return this;},
   async first<T>(){return sqlite.prepare(sql).get(...args as []) as T|null;},
@@ -45,10 +48,10 @@ function artifact(overrides:Record<string,unknown>={}){
  repository_id:1430925009,head_repository_id:1430925009,head_sha:sha},...overrides};
 }
 const response=(artifacts:unknown[])=>Response.json({total_count:artifacts.length,artifacts});
-const physical=(runAttempt=1,repository=repo)=>Response.json({id:42,workflow_id:action.workflowId,
+const physical=(runAttempt=1,repository=repo,overrides:Record<string,unknown>={})=>Response.json({id:42,workflow_id:action.workflowId,
  run_attempt:runAttempt,repository:{id:action.repositoryId,full_name:repository},
  path:action.workflowPath,head_sha:sha,head_branch:'v0.1.42-rc.9',
- event:'workflow_dispatch',status:'completed',conclusion:'success'});
+ event:'workflow_dispatch',status:'completed',conclusion:'success',...overrides});
 const serve=(artifacts:unknown[],runAttempt=1)=>async(req:Request)=>
  req.url.includes('/artifacts?')?response(artifacts):physical(runAttempt);
 
@@ -117,4 +120,32 @@ test('missing exact grants or physical success, other repositories and reruns ca
   assert.equal(calls,0);
   sqlite.close();
  }
+});
+
+test('moving main artifacts use the exact persisted execution SHA, not the initial review SHA',async t=>{
+ const executed='d'.repeat(40);
+ const {sqlite,db}=fixture({moving:true,resolvedSha:executed});t.after(()=>sqlite.close());
+ const fromExecution=artifact({workflow_run:{id:42,repository_id:action.repositoryId,
+  head_repository_id:action.repositoryId,head_sha:executed}});
+ let requests=0;
+ const http=(physicalSha:string,artifacts:unknown[],attempt=1)=>async(req:Request)=>{
+  requests++;
+  assert.equal(req.method,'GET');
+  if(req.url.includes('/artifacts?'))return response(artifacts);
+  return physical(attempt,repo,{head_sha:physicalSha,head_branch:'main'});
+ };
+ const positive=await workflowGitHubArtifactReferences(db,run,'test-token',http(executed,[fromExecution]));
+ assert.equal(positive[0]?.status,'verified',JSON.stringify(positive));
+ assert.equal(positive[0]?.references[0]?.artifact_id,777);
+ assert.equal(requests,2);
+ for(const [physicalSha,artifacts,attempt] of [
+  [sha,[fromExecution],1],[executed,[artifact()],1],[executed,[fromExecution],2],
+ ] as const){
+  const rejected=await workflowGitHubArtifactReferences(db,run,'test-token',http(physicalSha,[...artifacts],attempt));
+  assert.deepEqual(rejected,[{step_id:'build',status:'unavailable',references:[]}]);
+ }
+ const unpinned=fixture({moving:true});t.after(()=>unpinned.sqlite.close());
+ const before=requests;
+ assert.deepEqual(await workflowGitHubArtifactReferences(unpinned.db,run,'test-token',http(executed,[fromExecution])),[]);
+ assert.equal(requests,before);
 });
