@@ -49,7 +49,7 @@ stable ordering within active/inactive groups. One list serves every viewport.
 The header only offers inline search: the search icon expands and focuses the input; typing filters after a short debounce and closing restores the full inventory. Native browser refresh reloads the inventory.
 The right-hand 46 × 28 px capsule uses one shared neutral track and geometry:
 a white thumb switch for a physically singleton Session, derived from the
-Published Plan and existing admission predicate, or a centered play icon for
+Published Plan and existing admission predicate, or a centered rounded SVG play icon for
 an ordinary Workflow. Green is reserved for a confirmed Ready Session. Start
 opens one parameter dialog using the actual Published interface; bounded
 integer ranges appear as placeholders only while their native number inputs
@@ -62,7 +62,9 @@ without a confirmation or redundant Ready card. The single native dialog is
 reserved for parameters, selection or cancellation of active Runs/Steps, and
 actionable recovery. Selected operation reads use the dialog or capsule loading
 feedback; an expanded Steps disclosure is retained during updates of the same Run.
-The list uses stable single-line rows. Routine details, History and historical
+The list uses stable single-line rows on low-emphasis, borderless rounded surfaces
+with uniform gaps; the existing operation dialog uses matching soft corners.
+Routine details, History and historical
 business result display are not part of the page; use Workflow MCP for advanced
 diagnosis and result queries. No second navigation view or connection links are
 retained.
