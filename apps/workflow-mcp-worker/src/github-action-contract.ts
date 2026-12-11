@@ -1,4 +1,5 @@
 import { parseDocument, isMap } from 'yaml';
+import {validateActionFieldValue} from './action-input-schema.ts';
 
 export type ActionInput = {
   type: 'string' | 'choice' | 'boolean' | 'number';
@@ -6,6 +7,8 @@ export type ActionInput = {
   description?: string;
   default?: string | boolean | number;
   options?: string[];
+  /** Semantics not expressible in native workflow_dispatch. */
+  rules?: Record<string,unknown>;
 };
 export type DiscoveredAction = {
   name: string;
@@ -17,18 +20,29 @@ export type DiscoveredAction = {
 };
 
 /** Derive the shared public JSON Schema from native workflow_dispatch inputs. */
-export function githubActionInputSchema(inputs:Record<string,ActionInput>):Record<string,unknown>{
+export function githubActionInputSchema(action:Pick<DiscoveredAction,'inputs'|'type'>):Record<string,unknown>{
+  const {inputs}=action;
   const properties:Record<string,Record<string,unknown>>={};
   const required:string[]=[];
   for(const [name,input] of Object.entries(inputs)){
     const property:Record<string,unknown>={type:input.type==='choice'?'string':input.type};
     if(input.type==='choice'&&input.options)property.enum=input.options;
     if(input.description!==undefined)property.description=input.description;
-    if(input.default!==undefined)property.default=input.default;
+    // The Session duration rule already applies at execution. Expose it
+    // without changing the native inputs hashed by the existing approval.
+    if(action.type==='session'&&name==='duration_minutes')
+      Object.assign(property,{type:'integer',minimum:1,maximum:300});
+    if(input.rules)Object.assign(property,input.rules);
+    if(input.default!==undefined)property.default=githubActionDefault(input);
     properties[name]=property;
     if(input.required&&input.default===undefined)required.push(name);
   }
   return {type:'object',additionalProperties:false,properties,required};
+}
+
+export function githubActionDefault(input:ActionInput):unknown{
+  if(input.default===undefined)return undefined;
+  return input.rules?.type==='array'?JSON.parse(String(input.default)):input.default;
 }
 
 const outputLeaf=(type:string)=>({type});
@@ -51,6 +65,65 @@ const record = (value: unknown): value is Record<string, unknown> =>
 const literal = (value: unknown): value is string =>
   typeof value === 'string' && !value.includes('${{');
 function fail(reason: string): never { throw Error('github_action_' + reason); }
+
+const RULES_ENV='WORKFLOW_ACTION_INPUT_RULES';
+function inputRules(value:unknown,field:ActionInput):Record<string,unknown>{
+ if(!record(value)||!Object.keys(value).length)fail('invalid_input_rules');
+ const type=value.type??field.type;
+ const array=type==='array';
+ if(value.type!==undefined&&!((type==='integer'&&field.type==='number')||
+   (array&&field.type==='string')))fail('invalid_input_rules');
+ if(field.type==='choice'||field.type==='boolean')fail('invalid_input_rules');
+ const allowed=type==='integer'||type==='number'?['type','minimum','maximum']:
+   array?['type','items','minItems','maxItems']:['minLength','maxLength','pattern','format'];
+ if(Object.keys(value).some(key=>!allowed.includes(key)))fail('invalid_input_rules');
+ const bounds=(min:string,max:string,count:boolean)=>{
+   for(const key of [min,max]){
+     const n=value[key];
+     if(n!==undefined&&(typeof n!=='number'||!Number.isFinite(n)||
+       (count&&(!Number.isSafeInteger(n)||n<0))))fail('invalid_input_rules');
+   }
+   const lo=value[min],hi=value[max];
+   if(typeof lo==='number'&&typeof hi==='number'&&lo>hi)fail('invalid_input_rules');
+ };
+ if(type==='integer'||type==='number')bounds('minimum','maximum',false);
+ if(type==='integer'&&Math.max(Number.MIN_SAFE_INTEGER,Math.ceil(Number(value.minimum??Number.MIN_SAFE_INTEGER)))>
+   Math.min(Number.MAX_SAFE_INTEGER,Math.floor(Number(value.maximum??Number.MAX_SAFE_INTEGER))))fail('invalid_input_rules');
+ if(array){
+   bounds('minItems','maxItems',true);
+   if(!record(value.items)||value.items.type!=='string')fail('invalid_input_rules');
+   const {type:_,...itemRules}=value.items;
+   if(Object.keys(itemRules).length)inputRules(itemRules,{type:'string',required:false});
+ }else if(type==='string'){
+   bounds('minLength','maxLength',true);
+   if(value.format!==undefined&&value.format!=='date')fail('invalid_input_rules');
+   if(value.pattern!==undefined){
+     if(!literal(value.pattern))fail('invalid_input_rules');
+     try{new RegExp(value.pattern);}catch{fail('invalid_input_rules');}
+   }
+ }
+ return value;
+}
+
+function applyInputRules(raw:unknown,inputs:Record<string,ActionInput>,type:unknown){
+ if(raw===undefined)return;
+ if(!literal(raw))fail('invalid_input_rules');
+ let rules:unknown;
+ try{rules=JSON.parse(raw);}catch{fail('invalid_input_rules');}
+ if(!record(rules)||!Object.keys(rules).length)fail('invalid_input_rules');
+ for(const [name,value] of Object.entries(rules)){
+   if(!Object.hasOwn(inputs,name))fail('invalid_input_rules');
+   if(type==='session'&&name==='duration_minutes')fail('invalid_input_rules');
+   const field=inputs[name]!;
+   field.rules=inputRules(value,field);
+   if(field.default!==undefined){
+     let valid=false;
+     try{valid=validateActionFieldValue({type:field.type,...field.rules},githubActionDefault(field))===null;}
+     catch{/* malformed native JSON default */}
+     if(!valid)fail('invalid_default');
+   }
+ }
+}
 
 /** Parse the selected revision, not a default-branch copy. Never grants execution. */
 export function parseGitHubAction(yaml: string): DiscoveredAction {
@@ -76,14 +149,16 @@ export function parseGitHubAction(yaml: string): DiscoveredAction {
   if (!record(root.jobs) || Object.keys(root.jobs).length === 0) fail('missing_jobs');
   for (const job of Object.values(root.jobs)) {
     if (!record(job)) fail('invalid_job');
-    if (own(job.env, 'WORKFLOW_ACTION_SELECTED_FILE') !== undefined ||
+    if (own(job.env,RULES_ENV)!==undefined ||
+        own(job.env, 'WORKFLOW_ACTION_SELECTED_FILE') !== undefined ||
         own(job.env, 'WORKFLOW_ACTION_OUTPUT_KIND') !== undefined ||
         own(job.env, 'WORKFLOW_ACTION_PUBLIC') !== undefined ||
         own(job.env, 'WORKFLOW_ACTION_TYPE') !== undefined ||
         (record(job.steps) && own(job.steps, 'WORKFLOW_ACTION_TYPE') !== undefined)) fail('shadowed_type');
     if (Array.isArray(job.steps)) {
       for (const step of job.steps) {
-        if (own(own(step, 'env'), 'WORKFLOW_ACTION_SELECTED_FILE') !== undefined ||
+        if (own(own(step,'env'),RULES_ENV)!==undefined ||
+            own(own(step, 'env'), 'WORKFLOW_ACTION_SELECTED_FILE') !== undefined ||
             own(own(step, 'env'), 'WORKFLOW_ACTION_TYPE') !== undefined ||
             own(own(step, 'env'), 'WORKFLOW_ACTION_PUBLIC') !== undefined ||
             own(own(step, 'env'), 'WORKFLOW_ACTION_OUTPUT_KIND') !== undefined) fail('shadowed_type');
@@ -132,6 +207,7 @@ export function parseGitHubAction(yaml: string): DiscoveredAction {
     inputs[name] = input;
     if (Object.keys(inputs).length > 10) fail('invalid_inputs');
   }
+  applyInputRules(env[RULES_ENV],inputs,env.WORKFLOW_ACTION_TYPE);
   if (env.WORKFLOW_ACTION_TYPE === 'session') {
     // One physical Job owns Ready, Tailscale and cleanup. The Runner itself
     // must stop the session at or before 300 minutes FROM JOB START, not
