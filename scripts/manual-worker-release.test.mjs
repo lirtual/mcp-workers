@@ -96,7 +96,7 @@ test("Workflow deployment readback retries only bounded propagation or read-only
 });
 
 test("fresh Workflow candidate retries only exact GET 404 and fails closed on other outcomes", async t => {
-  const {readWorkflowCandidateVersion}=await import('./manual-worker-release.mjs');
+  const {readNewWorkflowVersion}=await import('./manual-worker-release.mjs');
   const candidate='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
   const worker='b'.repeat(32),account='c'.repeat(32);
   const calls=[],pauses=[];
@@ -110,7 +110,7 @@ test("fresh Workflow candidate retries only exact GET 404 and fails closed on ot
   });
   const missing=()=>new Response('',{status:404});
   const good=()=>Response.json({success:true,result:{id:candidate,modules:[]}});
-  const read=()=>readWorkflowCandidateVersion(account,'fixture-token',worker,candidate,async ms=>{pauses.push(ms);});
+  const read=()=>readNewWorkflowVersion(account,'fixture-token',worker,candidate,true,async ms=>{pauses.push(ms);});
   responses=[missing(),missing(),good()];
   assert.deepEqual(await read(),{id:candidate,modules:[]});
   assert.equal(calls.length,3);
@@ -129,14 +129,14 @@ test("fresh Workflow candidate retries only exact GET 404 and fails closed on ot
     assert.equal(pauses.length,0);
   }
   calls.length=pauses.length=0;responses=Array.from({length:8},missing);
-  await assert.rejects(read(),/candidate readback HTTP 404 after bounded wait/);
+  await assert.rejects(read(),/new version readback HTTP 404 after bounded wait/);
   assert.equal(calls.length,8);
   assert.equal(pauses.length,7);
   assert.equal(fetchMock.mock.callCount(),18);
 });
 
 test("candidate readback time budget includes time spent on requests", async t => {
-  const {readWorkflowCandidateVersion}=await import('./manual-worker-release.mjs');
+  const {readNewWorkflowVersion}=await import('./manual-worker-release.mjs');
   let now=0,calls=0;
   const pauses=[];
   t.mock.method(Date,'now',()=>now);
@@ -144,9 +144,9 @@ test("candidate readback time budget includes time spent on requests", async t =
     calls++;now+=12_000;
     return new Response('',{status:404});
   });
-  await assert.rejects(readWorkflowCandidateVersion('a'.repeat(32),'fixture-token','b'.repeat(32),
-    'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',async ms=>{pauses.push(ms);now+=ms;}),
-    /candidate readback HTTP 404 after bounded wait/);
+  await assert.rejects(readNewWorkflowVersion('a'.repeat(32),'fixture-token','b'.repeat(32),
+    'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',true,async ms=>{pauses.push(ms);now+=ms;}),
+    /new version readback HTTP 404 after bounded wait/);
   assert.equal(calls,2);
   assert.deepEqual(pauses,[4000,2000]);
   assert.equal(now,30_000);
@@ -387,7 +387,7 @@ test("Workflow release stages GitHub credentials, while config sync copies activ
   await import('./manual-worker-release.mjs');
  const workflow=readFileSync(new URL("../.github/workflows/release.yml",import.meta.url),"utf8");
  const releaseSource=readFileSync(new URL('./manual-worker-release.mjs',import.meta.url),'utf8');
- assert.match(releaseSource,/const version=await readWorkflowCandidateVersion\(account,token,id,candidate\);/);
+ assert.match(releaseSource,/const version=await readNewWorkflowVersion\(account,token,id,candidate,true\);/);
  assert.match(workflow,/inputs.operation == 'sync'/);
  assert.match(workflow,/always\(\) && !cancelled\(\)/);
  assert.match(workflow,/\?include=modules|RELEASE_OPERATION/);
@@ -737,7 +737,7 @@ test("Workflow active executor source must match the immutable 100 percent Versi
     [{...legacy,text:"[{}]"}]),/active Version and Settings/);
 });
 
-test("Workflow readback verifies one integrated runtime, GitHub Action audience and Portal",()=>{
+function workflowReadbackFixture(){
   const bindings=[executorBinding,
     {name:"MCP_ACCESS_TOKEN",type:"secret_text"},
     {name:"WORKFLOW_MCP_PORTAL_CLIENT_ID",type:"plain_text",text:"test-id"},
@@ -754,6 +754,63 @@ test("Workflow readback verifies one integrated runtime, GitHub Action audience 
   const settings={bindings,observability:{enabled:true,logs:{invocation_logs:true}}};
   const secrets=["MCP_ACCESS_TOKEN","WORKFLOW_MCP_PORTAL_CLIENT_SECRET",
     "WORKFLOW_GITHUB_DISPATCH_TOKEN"].map(name=>({name}));
+  return {bindings,settings,secrets};
+}
+
+test("Workflow release observes the same candidate before and after activation despite 404 at both reads",async t=>{
+  const {current,readNewWorkflowVersion,configurationDigest}=await import('./manual-worker-release.mjs');
+  const {bindings,settings,secrets}=workflowReadbackFixture();
+  const candidate='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const old='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const account='c'.repeat(32),worker='d'.repeat(32),sha='a'.repeat(40);
+  const version={id:candidate,bindings,compatibility_date:'2026-09-10',annotations:{'workers/tag':sha}};
+  let active=old,preReads=0,postReads=0,oldReads=0,postflight=false;
+  const calls=[];
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    const p=new URL(url);
+    calls.push(p.pathname+p.search);
+    assert.ok(!options.method||options.method==='GET');
+    const ok=result=>Response.json({success:true,result});
+    if(p.pathname.endsWith('/deployments'))return ok({deployments:[{id:active===old?'old-deployment':'new-deployment',versions:[{version_id:active,percentage:100}]}]});
+    if(p.pathname.endsWith('/script-settings')||p.pathname.endsWith('/settings'))return ok(settings);
+    if(p.pathname.endsWith('/secrets'))return ok(secrets);
+    if(p.pathname.endsWith('/workers/workflow-mcp-worker'))return ok({id:worker,name:'workflow-mcp-worker'});
+    if(p.pathname.endsWith('/versions/'+old)){oldReads++;return new Response('',{status:404});}
+    if(p.pathname.endsWith('/versions/'+candidate)){
+      if(p.search){preReads++;return preReads===1?new Response('',{status:404}):ok({...version,modules:[]});}
+      assert.equal(postflight,true);postReads++;
+      return postReads===1?new Response('',{status:404}):ok(version);
+    }
+    throw Error('unexpected request '+p.pathname);
+  });
+  t.mock.timers.enable({apis:['setTimeout']});
+  const opts={mode:'readback',expectedVersionId:candidate,configurationSync:true,expectedWorkflowIdentity:executorIdentity};
+  const prev={mode:'update',version_id:old,deployment_id:'old-deployment'};
+  await readNewWorkflowVersion(account,'fixture-token',worker,candidate,true,async()=>{});
+  assert.equal(preReads,2);
+  // Activation was accepted but the deployment list may still show the old ID.
+  await assert.rejects(current(account,'workflow-mcp-worker','fixture-token',opts),/Active Worker version does not match/);
+  assert.equal(oldReads,0);
+  active=candidate;postflight=true;
+  const reading=current(account,'workflow-mcp-worker','fixture-token',opts);
+  // Flush promise continuations before advancing the retry timer.
+  for(let i=0;i<20&&postReads===0;i++)await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(postReads,1);
+  await new Promise(resolve=>setImmediate(resolve));
+  t.mock.timers.tick(4000);
+  const observed=await reading;
+  assert.equal(postReads,2);
+  assert.equal(verifyPublishedVersion(prev,observed,candidate),true);
+  assert.equal(observed.workflowSourceTag,sha);
+  assert.equal(observed.workflowConfigDigest,configurationDigest(version));
+  // Existing active-version reads outside postflight remain strict.
+  active=old;
+  await assert.rejects(current(account,'workflow-mcp-worker','fixture-token',{...opts,mode:'preflight'}),/HTTP 404/);
+  assert.equal(oldReads,1);
+});
+
+test("Workflow readback verifies one integrated runtime, GitHub Action audience and Portal",()=>{
+  const {bindings,settings,secrets}=workflowReadbackFixture();
   const check=(list=bindings,ss=secrets)=>
     verifyBindings("workflow-mcp-worker",{...settings,bindings:list},ss,{mode:"readback",expectedWorkflowIdentity:executorIdentity});
   assert.equal(check(),true);
