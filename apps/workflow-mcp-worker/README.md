@@ -22,6 +22,29 @@ For dynamic main dispatch, resolve current main and read only the approved, acti
 
 For current accepted values and input schemas, use the live Workflow MCP tools, compiler and Action manifests rather than copying example payloads from README.
 
+### GitHub Action input rules
+
+Native `workflow_dispatch.inputs` remains authoritative for public names, base
+types, required flags, choices, descriptions and defaults. The optional
+top-level literal JSON environment value `WORKFLOW_ACTION_INPUT_RULES` adds
+only semantics GitHub cannot express. For example, a native numeric input
+`count` can declare `{"count":{"type":"integer","minimum":1,"maximum":300}}`;
+a native string input `urls` can declare
+`{"urls":{"type":"array","items":{"type":"string","minLength":1},"minItems":1}}`.
+String constraints support length, pattern and date format. A native array
+default, if present, is a JSON string; the public default is the decoded array.
+The GitHub adapter validates typed values and encodes arrays as JSON before
+applying the existing dispatch byte budget. Foreach checks reference syntax,
+known index type and literal values at publication; it validates concrete
+frozen values before dispatch instead of inventing placeholder values.
+Session duration exposes its existing integer 1–300 rule without changing
+the native review digest. New effective input rules participate in that
+digest and require the existing exact review. No existing Action needs to
+add redundant rules. This foundation does not itself enable direct Task
+bindings, change any production Action, or migrate an existing Plan; these
+remain separately coordinated under Spec #1307.
+
+
 The current Cloudflare Action Provider source is maintained at [Actions](https://github.com/lirtual/actions/tree/main/apps/actions-worker). Workflow MCP remains the sole authority for the public Action Contract and execution authorization; the deployed Worker service remains `cloudflare-actions`; its source identity changes only through the coordinated Provider/Consumer release. When Workflow MCP changes, CI checks its actual discovery parser against the Actions Provider code from current `main` using only `listActions` and `getContract` with a synthetic version identity. This source check causes no external Action effect and does not establish production deployment state.
 
 Spec #1119: fixed Ubuntu alone owns the persistent browser Profile. Headless

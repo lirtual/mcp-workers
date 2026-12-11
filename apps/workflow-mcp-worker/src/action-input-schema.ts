@@ -10,34 +10,65 @@ export function jsonActionInputBudget(value:unknown):number{
 export type ActionInputIssue = {kind:'schema'|'unknown'|'required'|'too_many'|'serialized_size'|'wrong_type'|'invalid_choice'|'constraint';field?:string};
 
 /** Validate the shared JSON Schema value rules; executors keep their own budgets and serialization. */
-export function validateActionInputValues(schema:unknown,input:unknown,allowRefs=false):ActionInputIssue|null{
+export function validateActionInputValues(schema:unknown,input:unknown,allowRefs:boolean|((value:unknown)=>boolean)=false):ActionInputIssue|null{
  if(!object(schema)||!object(schema.properties)||!Array.isArray(schema.required)||!object(input))
    return {kind:'schema'};
  const fields=schema.properties as Record<string,unknown>;
- if(Object.keys(input).some(k=>!Object.hasOwn(fields,k)))return {kind:'unknown'};
- if(schema.required.some(k=>typeof k!=='string'||!Object.hasOwn(input,k)))return {kind:'required'};
+ for(const key of Object.keys(input))if(!Object.hasOwn(fields,key))return {kind:'unknown',field:key};
+ for(const key of schema.required){
+   if(typeof key!=='string')return {kind:'schema'};
+   if(!Object.hasOwn(input,key))return {kind:'required',field:key};
+ }
  for(const [name,value] of Object.entries(input)){
    const rule=fields[name];
-   if(allowRefs&&object(value)&&Object.keys(value).length===1&&typeof value.ref==='string'&&
-      /^(?:inputs\.[A-Za-z][A-Za-z0-9_-]{0,63}|steps\.[A-Za-z][A-Za-z0-9_-]{0,63}\.output(?:\.[A-Za-z][A-Za-z0-9_-]{0,63}){1,4})$/.test(value.ref))continue;
    if(!object(rule))return {kind:'schema',field:name};
-   const type=rule.type;
-   if((type==='string'&&typeof value!=='string')||
-      (type==='boolean'&&typeof value!=='boolean')||
-      (type==='number'&&(typeof value!=='number'||!Number.isFinite(value)))||
-      (type==='integer'&&!Number.isSafeInteger(value))||
-      !['string','boolean','number','integer',undefined].includes(type as string))
-     return {kind:'wrong_type',field:name};
-   if(Array.isArray(rule.enum)&&!rule.enum.includes(value))return {kind:'invalid_choice',field:name};
-   if(typeof value==='string'&&(
-      typeof rule.minLength==='number'&&value.length<rule.minLength||
-      typeof rule.maxLength==='number'&&value.length>rule.maxLength||
-      typeof rule.pattern==='string'&&!new RegExp(rule.pattern).test(value)))
-      return {kind:'constraint',field:name};
-   if(typeof value==='number'&&(
-      typeof rule.minimum==='number'&&value<rule.minimum||
-      typeof rule.maximum==='number'&&value>rule.maximum))
-      return {kind:'constraint',field:name};
+   if(typeof allowRefs==='function'&&allowRefs(value))continue;
+   if(allowRefs===true&&object(value)&&Object.keys(value).length===1&&typeof value.ref==='string'&&
+      /^(?:inputs\.[A-Za-z][A-Za-z0-9_-]{0,63}|steps\.[A-Za-z][A-Za-z0-9_-]{0,63}\.output(?:\.[A-Za-z][A-Za-z0-9_-]{0,63}){1,4})$/.test(value.ref))continue;
+   const kind=validateActionFieldValue(rule,value);
+   if(kind)return {kind,field:name};
+ }
+ return null;
+}
+
+type FieldIssue='schema'|'wrong_type'|'invalid_choice'|'constraint';
+
+/** Value rules shared by public parameters and native Action values. */
+export function validateActionFieldValue(rule:Record<string,unknown>,value:unknown):FieldIssue|null{
+ const type=rule.type;
+ if((type==='string'&&typeof value!=='string')||
+    (type==='boolean'&&typeof value!=='boolean')||
+    (type==='number'&&(typeof value!=='number'||!Number.isFinite(value)))||
+    (type==='integer'&&!Number.isSafeInteger(value))||
+    (type==='array'&&!Array.isArray(value))||
+    !['string','boolean','number','integer','array',undefined].includes(type as string))
+   return 'wrong_type';
+ if(Array.isArray(rule.enum)&&!rule.enum.includes(value))return 'invalid_choice';
+ if(typeof value==='string'){
+   if(typeof rule.minLength==='number'&&value.length<rule.minLength||
+      typeof rule.maxLength==='number'&&value.length>rule.maxLength)return 'constraint';
+   if(typeof rule.pattern==='string'){
+     try{if(!new RegExp(rule.pattern).test(value))return 'constraint';}
+     catch{return 'schema';}
+   }
+   if(rule.format==='date'){
+     if(!/^\d{4}-\d{2}-\d{2}$/.test(value))return 'constraint';
+     const date=new Date(value+'T00:00:00Z');
+     if(!Number.isFinite(date.getTime())||date.toISOString().slice(0,10)!==value)return 'constraint';
+   }else if(rule.format!==undefined)return 'schema';
+ }
+ if(typeof value==='number'&&(
+    typeof rule.minimum==='number'&&value<rule.minimum||
+    typeof rule.maximum==='number'&&value>rule.maximum))return 'constraint';
+ if(type==='array'){
+   if(!object(rule.items)||rule.items.type!=='string')return 'schema';
+   const values=value as unknown[];
+   if(typeof rule.minItems==='number'&&values.length<rule.minItems||
+      typeof rule.maxItems==='number'&&values.length>rule.maxItems)return 'constraint';
+   for(const item of values){
+     const issue=validateActionFieldValue(rule.items,item);
+     if(issue)return issue;
+   }
  }
  return null;
 }

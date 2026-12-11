@@ -2,7 +2,6 @@ import type {Env} from './store.ts';
 import {jsonActionInputBudget} from './action-input-schema.ts';
 import {canonical} from './cloudflare-action-contract.ts';
 import {listAvailableGitHubActions} from './github-action-catalog.ts';
-import {githubActionInputSchema} from './github-action-contract.ts';
 import {reviewedCloudflareFilePolicy} from './cloudflare-selected-file.ts';
 import {CLOUDFLARE_ACTION_ID, type PublicActionContract} from './action-contract.ts';
 

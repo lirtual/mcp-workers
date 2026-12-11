@@ -51,6 +51,15 @@ export async function assertReviewedGitHubAction(
   approvedRepositories: string | undefined,
   suppliedInputs: Record<string, unknown>,
 ): Promise<Record<string, string>> {
+  await assertReviewedGitHubActionIdentity(reviewed,discovered,approvedRepositories);
+  return validateGitHubActionInputs(discovered.contract, suppliedInputs);
+}
+
+/** Verify the reviewed identity independently of concrete or dynamic input values. */
+export async function assertReviewedGitHubActionIdentity(
+  reviewed:ReviewedGitHubAction,discovered:GitHubActionSource,
+  approvedRepositories:string|undefined,
+):Promise<void>{
   const current = currentExecutorRepository(approvedRepositories);
   if (!current || current.repository !== reviewed.repository ||
       current.repositoryId !== reviewed.repositoryId)
@@ -59,7 +68,6 @@ export async function assertReviewedGitHubAction(
   if (Object.keys(reviewed).length !== Object.keys(actual).length ||
       Object.entries(actual).some(([key, value]) => reviewed[key as keyof ReviewedGitHubAction] !== value))
     throw Error('github_action_review_changed');
-  return validateGitHubActionInputs(discovered.contract, suppliedInputs);
 }
 
 /**
