@@ -65,7 +65,7 @@ function page(): Response {
 const config=${config};
 const $=id=>document.getElementById(id),feedback=$('feedback'),status=$('status');
 let busy=false,selectedId='',selected=null,selectedRunId='',formSpec=null,dialogMode='',runMode='status',historySelected=false;
-let refreshTimer=null,liveRead=null,visibleRun=null,inventorySnapshot=null;
+let refreshTimer=null,liveRead=null,visibleRun=null,inventorySnapshot=null,inventoryRequestSequence=0,inventoryLoadRequest=0,slotMarkerNodes=[];
 const watches=new Map();
 const pendingStops=new Map();let stopFeedbackKey='';
 const api=(path,body={})=>Clerk.session.getToken().then(token=>fetch(config.api+path,{method:'POST',redirect:'manual',credentials:'omit',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(15000)}));
@@ -220,12 +220,27 @@ function updateAdmission(){
  $('additional-run').hidden=!(dialogMode==='details'&&!singleton()&&runnable&&ids.length&&!recovering);
 }
 async function loadInventory(query=''){
+ const request=++inventoryRequestSequence;inventoryLoadRequest=request;
  let refreshed=false;
  setBusy(true);$('inventory-retry').hidden=true;status.textContent='Loading workflows…';
- try{const result=await call('/inventory',query?{query}:{});renderInventory(result);if(selectedId){try{await readSelected();}catch(e){selectedId='';selected=null;selectedRunId='';closeDialog();status.textContent='Selected workflow details unavailable: '+String(e.message||e);return;}}status.textContent=result.truncated?'Showing the 100 most recently updated workflows. Search to find older workflows.':'';refreshed=true;}
- catch(e){inventorySnapshot=null;status.textContent='Workflow inventory unavailable: '+String(e.message||e);$('inventory-retry').hidden=false;if(selected)updateAdmission();}
- finally{setBusy(false);}
- if(refreshed)await refreshVisibleRun();
+ try{
+  const result=await call('/inventory',query?{query}:{});
+  if(request!==inventoryRequestSequence)return;
+  renderInventory(result);
+  if(selectedId){
+   try{await readSelected();}
+   catch(e){if(request!==inventoryRequestSequence)return;selectedId='';selected=null;selectedRunId='';closeDialog();status.textContent='Selected workflow details unavailable: '+String(e.message||e);return;}
+   if(request!==inventoryRequestSequence)return;
+  }
+  if(request!==inventoryRequestSequence)return;
+  status.textContent=result.truncated?'Showing the 100 most recently updated workflows. Search to find older workflows.':'';refreshed=true;
+ }catch(e){
+  if(request!==inventoryRequestSequence)return;
+  inventorySnapshot=null;status.textContent='Workflow inventory unavailable: '+String(e.message||e);$('inventory-retry').hidden=false;if(selected)updateAdmission();
+ }finally{
+  if(request===inventoryRequestSequence){if(inventoryLoadRequest===request)inventoryLoadRequest=0;setBusy(false);}
+ }
+ if(refreshed&&request===inventoryRequestSequence)await refreshVisibleRun();
 }
 function slotTone(holder,now=Date.now()){
  if(!holder)return 'empty';
@@ -246,6 +261,10 @@ function renderSlots(holders){
    for(const delta of [30,10]){const at=holder.deadline_at-delta*60000+1;if(at>now)changes.push(at-now);}
   }
  }
+ for(const marker of slotMarkerNodes){
+  const holder=holders.find(s=>s.slot===Number(marker.dataset.slot));
+  marker.dataset.tone=slotTone(holder,now);
+ }
  slots.setAttribute('aria-label',holders.length+' of 4 Session slots occupied');
  if(changes.length)slotTimer=setTimeout(()=>renderSlots(holders),Math.min(...changes));
 }
@@ -253,7 +272,7 @@ function renderInventory(result){
  inventorySnapshot=result;
  $('layout').hidden=false;$('inventory-retry').hidden=true;
  const host=$('workflow-list');host.replaceChildren();
- const holders=result.active_sessions||[];renderSlots(holders);
+ const holders=result.active_sessions||[];slotMarkerNodes=[];
  const records=new Map((result.workflows||[]).map(w=>[w.workflow_id,{...w,runs:[],sessions:[]}]));
  for(const [kind,items] of [['runs',result.active_runs||[]],['sessions',holders]])for(const item of items){
   if(!records.has(item.workflow_id))records.set(item.workflow_id,{workflow_id:item.workflow_id,name:item.name,runs:[],sessions:[]});
@@ -276,7 +295,14 @@ function renderInventory(result){
   const name=node('button',undefined,'button workflow-name');name.type='button';name.dataset.workflowId=w.workflow_id;
   const copy=node('span',undefined,'row-copy');copy.appendChild(node('span',String(w.name).toUpperCase(),'row-title'));
   if(activity||admission)name.setAttribute('aria-label',[String(w.name).toUpperCase(),activity,admission].filter(Boolean).join(' · '));
-  name.appendChild(copy);row.appendChild(name);if(runIds.length===1)name.dataset.runId=runIds[0];
+  name.appendChild(copy);
+  const slotSessions=held.filter(s=>Number.isSafeInteger(s.slot)).sort((a,b)=>a.slot-b.slot);
+  if(slotSessions.length){
+   const markers=node('span',undefined,'workflow-slot-markers');markers.setAttribute('aria-hidden','true');
+   for(const slotSession of slotSessions){const marker=node('span',undefined,'workflow-slot-marker');marker.dataset.slot=String(slotSession.slot);markers.appendChild(marker);slotMarkerNodes.push(marker);}
+   name.appendChild(markers);
+  }
+  row.appendChild(name);if(runIds.length===1)name.dataset.runId=runIds[0];
   const action=node('button',undefined,'capsule');action.type='button';action.dataset.controlWorkflow=w.workflow_id;action.dataset.mode='start';
   if(w.is_singleton_session===true){
    action.className+=' switch-capsule';action.setAttribute('role','switch');
@@ -295,19 +321,26 @@ function renderInventory(result){
  }
  $('inventory-empty').hidden=rows.length!==0;
  $('inventory-meta').textContent=result.truncated?'Showing the latest 100; search spans all workflows.':$('search').value.trim()?'Search: '+$('search').value.trim()+(rows.some(w=>!w.state)?' · active work included':''):'';
+ renderSlots(holders);
  armLiveRefresh();
 }
 async function refreshInventoryProjection(current=()=>true){
+ if(!current())return;
+ const request=++inventoryRequestSequence,inheritedLoadRequest=inventoryLoadRequest;
  try{
   const query=$('search').value.trim(),result=await call('/inventory',query?{query}:{});
-  if(!current())return;
+  if(request!==inventoryRequestSequence||!current())return;
   renderInventory(result);
  }catch{
-  if(!current())return;
+  if(request!==inventoryRequestSequence||!current())return;
   inventorySnapshot=null;
   $('inventory-meta').textContent='Session capacity unavailable. Use browser refresh to check.';
+ }finally{
+  if(request===inventoryRequestSequence&&inheritedLoadRequest&&inventoryLoadRequest===inheritedLoadRequest&&inheritedLoadRequest<request){
+   inventoryLoadRequest=0;setBusy(false);
+  }
  }
- if(selected)updateAdmission();
+ if(request===inventoryRequestSequence&&current()&&selected)updateAdmission();
 }
 async function refreshVisibleRun(){
  if(!selected)return;
@@ -803,13 +836,20 @@ dialog:not([open]){display:none}
 .list-row[aria-current=true]{background:var(--surface)}
 .row-copy{display:grid;gap:3px;min-width:0;flex:1;overflow-wrap:anywhere}
 #session-slots{display:flex;gap:4px;margin:6px 0 10px;width:100%}
-.slot-segment{flex:1;min-width:0;height:5px;border-radius:99px;background:var(--border)}
-.slot-segment[data-tone=unknown]{background:var(--muted)}
+.slot-segment{flex:1;min-width:0;height:5px;border-radius:99px;background:var(--surface)}
+.slot-segment[data-tone=empty]{background:var(--surface)}
+.slot-segment[data-tone=unknown]{background:var(--control-border)}
 .slot-segment[data-tone=green]{background:#22a65b}
 .slot-segment[data-tone=yellow]{background:#dba719}
 .slot-segment[data-tone=red]{background:#e34c4c}
 .workflow-row{display:flex;align-items:center;gap:12px;height:48px}
-.workflow-name.button{flex:1;min-width:0;display:flex;text-align:left;justify-content:flex-start;border:0;background:transparent;min-height:44px;padding:10px 8px;border-radius:10px}
+.workflow-name.button{flex:1;min-width:0;display:flex;gap:8px;text-align:left;justify-content:flex-start;border:0;background:transparent;min-height:44px;padding:10px 8px;border-radius:10px}
+.workflow-slot-markers{display:flex;align-items:center;gap:4px;flex:none}
+.workflow-slot-marker{width:8px;height:8px;flex:none;border-radius:50%;background:var(--control-border)}
+.workflow-slot-marker[data-tone=unknown]{background:var(--control-border)}
+.workflow-slot-marker[data-tone=green]{background:#22a65b}
+.workflow-slot-marker[data-tone=yellow]{background:#dba719}
+.workflow-slot-marker[data-tone=red]{background:#e34c4c}
 .workflow-name:hover{background:var(--surface)}
 .capsule{position:relative;width:46px;min-width:46px;height:44px;border:0;padding:0;background:transparent;cursor:pointer;border-radius:999px;color:var(--fg)}
 .capsule:disabled{opacity:.45;cursor:default}
@@ -819,7 +859,8 @@ dialog:not([open]){display:none}
 .switch-capsule:not([data-pending=true]):not([data-unknown=true])::after{box-shadow:0 1px 3px #0003}
 .switch-capsule[aria-checked=true]::after{left:21px}
 .run-capsule::after{left:17px;top:15px;width:13px;height:14px;clip-path:polygon(0 0,100% 50%,0 100%);border-radius:0;background:var(--fg)}
-.capsule[data-pending=true]::after{left:16px;top:15px;width:14px;height:14px;border-radius:50%;clip-path:none;background:none;border:2px solid var(--muted);border-right-color:transparent;animation:turn 1s linear infinite}
+.capsule[data-pending=true]::after{left:14px;top:13px;width:18px;height:18px;box-sizing:border-box;border-radius:50%;clip-path:none;background:none;border:2px solid var(--fg);border-right-color:transparent;animation:turn 1s linear infinite}
+.capsule[data-pending=true]:disabled{opacity:1}
 .capsule[data-unknown=true]::after{content:'?';left:0;top:8px;width:46px;height:28px;line-height:28px;text-align:center;color:var(--fg);background:none;clip-path:none;border-radius:0}
 @keyframes turn{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){.capsule[data-pending=true]::after{animation:none}}

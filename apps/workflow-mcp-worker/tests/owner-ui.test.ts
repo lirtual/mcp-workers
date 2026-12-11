@@ -91,11 +91,17 @@ async function runPage(
   let clock=Date.now();
   const context={Date:class extends Date {static now(){return clock;}},document:doc,setTimeout:(fn:()=>unknown)=>{timers.set(++timerId,fn);return timerId;},clearTimeout:(id:number)=>timers.delete(id),sessionStorage:{getItem:(key:string)=>storage.get(key)??null,setItem:(key:string,value:string)=>storage.set(key,value),removeItem:(key:string)=>storage.delete(key)},
     crypto,URL,AbortSignal,fetch:fetchImpl,Clerk:{session:{getToken:async()=> 'fixture-token'},load:async()=>{},isSignedIn:signedIn},console};
-  vm.runInNewContext(script,context);
+  vm.runInNewContext(script+'\nglobalThis.__inventoryTest={loadInventory,refreshInventoryProjection};',context);
   await doc.clerkScript.onload();
   const click=async(element:Element)=>{await listeners.get('click')?.({target:element});};
   const submit=async(element:Element)=>{await element.listeners.get('submit')?.({preventDefault(){}});};
-  return {doc,elements,all,storage,click,submit,listeners,timers,advance:(ms:number)=>{clock+=ms;}};
+  return {doc,elements,all,storage,click,submit,listeners,timers,inventory:(context as any).__inventoryTest,advance:(ms:number)=>{clock+=ms;}};
+}
+
+function deferred<T>(){
+ let resolve!:(value:T)=>void,reject!:(reason?:unknown)=>void;
+ const promise=new Promise<T>((yes,no)=>{resolve=yes;reject=no;});
+ return {promise,resolve,reject};
 }
 
 const workflow={workflow_id:'wf-example',name:'Daily report',state:'active',published_version_id:'published-1',
@@ -1106,6 +1112,11 @@ test('single-list controls use matching capsule geometry, with no second page or
  assert.match(html,/\.capsule::after\{[^}]*width:22px;height:22px;border-radius:50%;background:#fff/);
  assert.match(html,/\.switch-capsule\[aria-checked=true\]:not\(\[data-pending=true\]\):not\(\[data-unknown=true\]\)::before\{background:#269a60/);
  assert.match(html,/\.run-capsule::after\{[^}]*clip-path:polygon/);
+ assert.match(html,/\.capsule\[data-pending=true\]::after\{[^}]*left:14px;top:13px;width:18px;height:18px;box-sizing:border-box;[^}]*border:2px solid var\(--fg\)/);
+ assert.match(html,/\.capsule\[data-pending=true\]:disabled\{opacity:1\}/);
+ assert.match(html,/\.slot-segment\[data-tone=empty\]\{background:var\(--surface\)\}/);
+ assert.match(html,/\.slot-segment\[data-tone=unknown\]\{background:var\(--control-border\)\}/);
+ assert.match(html,/\.workflow-slot-marker\[data-tone=unknown\]\{background:var\(--control-border\)\}/);
  const s={...workflow,is_singleton_session:true,name:'arbitrary session'},t={...workflow,workflow_id:'ordinary',name:'ordinary'};
  let mutations=0;
  const page=await runPage(async(url)=>{
@@ -1138,7 +1149,90 @@ test('occupied deadline colors distinguish expiry, unknown evidence and empty sl
  assert.deepEqual(strip.children.map(x=>x.dataset.tone),['green','yellow','red','unknown']);
  assert.deepEqual(strip.children.map(x=>x.dataset.occupied),['true','true','true','true']);
  assert.ok(strip.children.every(x=>x.textContent===''));
+ const row=page.elements.get('workflow-list')!.children[0]!;
+ const markers=row.children[0]!.children[1]!;
+ assert.deepEqual(markers.children.map(x=>x.dataset.tone),strip.children.map(x=>x.dataset.tone));
+ assert.deepEqual(markers.children.map(x=>x.dataset.slot),['1','2','3','4']);
  assert.equal(reads,1);
+});
+
+test('deadline timer keeps global Slot segments and workflow row markers in sync',async()=>{
+ const deadline=Date.now()+31*60000;
+ const session={slot:2,deadline_at:deadline,workflow_id:workflow.workflow_id,name:workflow.name,run_id:'run-held',recorded_state:'ready'};
+ const page=await runPage(async url=>{
+  if(url.endsWith('/inventory'))return Response.json({workflows:[workflow],active_runs:[],active_sessions:[session]});
+  throw Error(url);
+ });
+ const tone=()=>page.elements.get('session-slots')!.children[1]!.dataset.tone;
+ const marker=()=>page.elements.get('workflow-list')!.children[0]!.children[0]!.children[1]!.children[0]!.dataset.tone;
+ assert.equal(tone(),'green');assert.equal(marker(),'green');
+ let [id,callback]=[...page.timers][0]!;page.timers.delete(id);
+ page.advance(60002);await callback();
+ assert.equal(tone(),'yellow');assert.equal(marker(),'yellow');
+ [id,callback]=[...page.timers][0]!;page.timers.delete(id);
+ page.advance(20*60000+2);await callback();
+ assert.equal(tone(),'red');assert.equal(marker(),'red');
+});
+
+test('latest inventory response wins when an older projection refresh returns after a newer list load',async()=>{
+ const older=deferred<Response>(),newer=deferred<Response>(),refreshEntered=deferred<void>(),loadEntered=deferred<void>();
+ let reads=0;
+ const page=await runPage(async url=>{
+  if(url.endsWith('/inventory')){
+   reads++;
+   if(reads===1)return Response.json({workflows:[workflow],active_runs:[],active_sessions:[]});
+   if(reads===2){refreshEntered.resolve(undefined);return older.promise;}
+   if(reads===3){loadEntered.resolve(undefined);return newer.promise;}
+  }
+  throw Error(url);
+ });
+ const staleRefresh=page.inventory.refreshInventoryProjection();
+ await refreshEntered.promise;
+ const currentLoad=page.inventory.loadInventory('current');
+ await loadEntered.promise;
+ const current={...workflow,workflow_id:'current',name:'Current'};
+ newer.resolve(Response.json({workflows:[current],active_runs:[],active_sessions:[],truncated:false}));
+ await currentLoad;
+ const stale={...workflow,workflow_id:'stale',name:'Stale'};
+ older.resolve(Response.json({workflows:[stale],active_runs:[],active_sessions:[],truncated:false}));
+ await staleRefresh;
+ const label=page.elements.get('workflow-list')!.children[0]!.children[0]!.children[0]!.children[0]!.textContent;
+ assert.equal(label,'CURRENT');
+});
+
+test('a newer projection refresh supersedes an inventory load, ignores its failure and releases its busy state',async()=>{
+ const older=deferred<Response>(),newer=deferred<Response>(),after=deferred<Response>();
+ const oldEntered=deferred<void>(),refreshEntered=deferred<void>(),afterEntered=deferred<void>();
+ let reads=0;
+ const page=await runPage(async url=>{
+  if(url.endsWith('/inventory')){
+   reads++;
+   if(reads===1)return Response.json({workflows:[workflow],active_runs:[],active_sessions:[]});
+   if(reads===2){oldEntered.resolve(undefined);return older.promise;}
+   if(reads===3){refreshEntered.resolve(undefined);return newer.promise;}
+   if(reads===4){afterEntered.resolve(undefined);return after.promise;}
+  }
+  throw Error(url);
+ });
+ const staleLoad=page.inventory.loadInventory('stale');
+ await oldEntered.promise;
+ const currentRefresh=page.inventory.refreshInventoryProjection();
+ await refreshEntered.promise;
+ const current={...workflow,workflow_id:'current',name:'Current'};
+ newer.resolve(Response.json({workflows:[current],active_runs:[],active_sessions:[],truncated:false}));
+ await currentRefresh;
+ const currentLabel=()=>page.elements.get('workflow-list')!.children[0]!.children[0]!.children[0]!.children[0]!.textContent;
+ assert.equal(currentLabel(),'CURRENT');
+ const afterSearch=page.inventory.loadInventory('after');
+ await afterEntered.promise;
+ const afterWorkflow={...workflow,workflow_id:'after',name:'After'};
+ after.resolve(Response.json({workflows:[afterWorkflow],active_runs:[],active_sessions:[],truncated:false}));
+ await afterSearch;
+ older.reject(new Error('stale inventory failure'));
+ await staleLoad;
+ assert.equal(currentLabel(),'AFTER');
+ assert.equal(page.elements.get('inventory-retry')?.hidden,true);
+ assert.equal(page.elements.get('status')?.textContent,'');
 });
 
 test('lost admission before persistence offers a safe original-intent retry',async()=>{
