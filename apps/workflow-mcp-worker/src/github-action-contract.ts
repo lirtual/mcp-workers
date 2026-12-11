@@ -1,5 +1,6 @@
 import { parseDocument, isMap } from 'yaml';
 import {validateActionFieldValue} from './action-input-schema.ts';
+import {normalizePublicOutputSchema} from './workflow-parameters.ts';
 
 export type ActionInput = {
   type: 'string' | 'choice' | 'boolean' | 'number';
@@ -15,7 +16,7 @@ export type DiscoveredAction = {
   type: 'task' | 'session';
   inputs: Record<string, ActionInput>;
   publicMain?: boolean;
-  outputKind?: 'tailnet'|'web'|'none';
+  outputKind?: 'tailnet'|'web'|'none'|'structured';
   outputSchema?: Record<string,unknown>;
 };
 
@@ -67,6 +68,16 @@ const literal = (value: unknown): value is string =>
 function fail(reason: string): never { throw Error('github_action_' + reason); }
 
 const RULES_ENV='WORKFLOW_ACTION_INPUT_RULES';
+const OUTPUT_SCHEMA_ENV='WORKFLOW_ACTION_OUTPUT_SCHEMA';
+/** Closed JSON object of reviewed scalar/string-array business fields. */
+function taskOutputSchema(value:unknown):Record<string,unknown>{
+ if(!literal(value)||new TextEncoder().encode(value).byteLength>4096)fail('invalid_output_declaration');
+ let raw:unknown;
+ try{raw=JSON.parse(value);}catch{fail('invalid_output_declaration');}
+ try{return normalizePublicOutputSchema(raw);}
+ catch{fail('invalid_output_declaration');}
+}
+
 function inputRules(value:unknown,field:ActionInput):Record<string,unknown>{
  if(!record(value)||!Object.keys(value).length)fail('invalid_input_rules');
  const type=value.type??field.type;
@@ -136,10 +147,12 @@ export function parseGitHubAction(yaml: string): DiscoveredAction {
   if (!record(env) || !literal(env.WORKFLOW_ACTION_TYPE) ||
       !['task', 'session'].includes(env.WORKFLOW_ACTION_TYPE)) fail('invalid_type');
   const kind=env.WORKFLOW_ACTION_OUTPUT_KIND;
-  if(kind!==undefined&&(!literal(kind)||!['tailnet','web','none'].includes(kind)||
-      (env.WORKFLOW_ACTION_TYPE==='task'&&kind!=='none')||
-      (env.WORKFLOW_ACTION_TYPE==='session'&&kind==='none')))
+  if(kind!==undefined&&(!literal(kind)||!['tailnet','web','none','structured'].includes(kind)||
+      (env.WORKFLOW_ACTION_TYPE==='task'&&!['none','structured'].includes(kind))||
+      (env.WORKFLOW_ACTION_TYPE==='session'&&!['tailnet','web'].includes(kind))))
     fail('invalid_output_declaration');
+  if((kind==='structured')!==(env[OUTPUT_SCHEMA_ENV]!==undefined))fail('invalid_output_declaration');
+  const structured=kind==='structured'?taskOutputSchema(env[OUTPUT_SCHEMA_ENV]):undefined;
   if (env.WORKFLOW_ACTION_PUBLIC !== undefined && env.WORKFLOW_ACTION_PUBLIC !== 'true')
     fail('invalid_public_declaration');
   if (!record(root.on) || !record(root.on.workflow_dispatch)) fail('missing_dispatch');
@@ -149,7 +162,7 @@ export function parseGitHubAction(yaml: string): DiscoveredAction {
   if (!record(root.jobs) || Object.keys(root.jobs).length === 0) fail('missing_jobs');
   for (const job of Object.values(root.jobs)) {
     if (!record(job)) fail('invalid_job');
-    if (own(job.env,RULES_ENV)!==undefined ||
+    if (own(job.env,RULES_ENV)!==undefined || own(job.env,OUTPUT_SCHEMA_ENV)!==undefined ||
         own(job.env, 'WORKFLOW_ACTION_SELECTED_FILE') !== undefined ||
         own(job.env, 'WORKFLOW_ACTION_OUTPUT_KIND') !== undefined ||
         own(job.env, 'WORKFLOW_ACTION_PUBLIC') !== undefined ||
@@ -157,7 +170,7 @@ export function parseGitHubAction(yaml: string): DiscoveredAction {
         (record(job.steps) && own(job.steps, 'WORKFLOW_ACTION_TYPE') !== undefined)) fail('shadowed_type');
     if (Array.isArray(job.steps)) {
       for (const step of job.steps) {
-        if (own(own(step,'env'),RULES_ENV)!==undefined ||
+        if (own(own(step,'env'),RULES_ENV)!==undefined || own(own(step,'env'),OUTPUT_SCHEMA_ENV)!==undefined ||
             own(own(step, 'env'), 'WORKFLOW_ACTION_SELECTED_FILE') !== undefined ||
             own(own(step, 'env'), 'WORKFLOW_ACTION_TYPE') !== undefined ||
             own(own(step, 'env'), 'WORKFLOW_ACTION_PUBLIC') !== undefined ||
@@ -230,7 +243,7 @@ export function parseGitHubAction(yaml: string): DiscoveredAction {
   if(env.WORKFLOW_ACTION_SELECTED_FILE!==undefined)fail('retired_selected_file');
   return { name: root.name, type: env.WORKFLOW_ACTION_TYPE as 'task' | 'session', inputs,
     publicMain: env.WORKFLOW_ACTION_PUBLIC === 'true',
-    ...(kind===undefined?{}:{outputKind:kind as 'tailnet'|'web'|'none'}),
-    ...(kind==='tailnet'||kind==='web'?{outputSchema:REVIEWED_OUTPUTS[kind]}:{}),
+    ...(kind===undefined?{}:{outputKind:kind as 'tailnet'|'web'|'none'|'structured'}),
+    ...(kind==='tailnet'||kind==='web'?{outputSchema:REVIEWED_OUTPUTS[kind]}:structured?{outputSchema:structured}:{}),
 };
 }

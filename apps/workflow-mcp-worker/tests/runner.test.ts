@@ -3031,3 +3031,142 @@ test('static string arrays use reviewed JSON encoding in direct Task and Foreach
   assert.equal(sqlite.prepare('SELECT count(*) AS n FROM step_attempts WHERE run_id=?').get(start.run_id)?.n,1);
  }
 });
+
+test('explicit Workflow result selects one projection, never the last internal emission',async t=>{
+ const {service,run}=setup(t);
+ const schema={type:'object',additionalProperties:false,required:['ok'],properties:{ok:{type:'boolean'}}};
+ const steps=[
+  {id:'a_public',uses:'result.emit',with:{data:{ok:false}}},
+  {id:'z_private',uses:'result.emit',with:{data:{internal:'must not expose'}}},
+  {id:'last',uses:'result.emit',needs:['z_private'],with:{data:'not the public result'}},
+ ];
+ for(const output of [{step:'a_public',schema},null,undefined]){
+  const workflow=await service.create(JSON.stringify({version:1,name:'Explicit result',output,steps}));
+  const published=await service.publish(workflow.workflow_id,1);
+  const view=(await service.get(workflow.workflow_id)).published_run_interface!;
+  assert.equal(view.published_version_id,published.published_version_id);
+  if(output)assert.deepEqual((view as any).output_schema,schema);
+  if(output===null)assert.equal((view as any).output_schema_status,'none');
+  const start=await service.start(workflow.workflow_id);
+  await run(start.run_id);
+  const result=await service.result(start.run_id);
+  assert.equal(result.status,'succeeded');
+  assert.deepEqual(result.result,output===undefined?'not the public result':output===null?null:{ok:false});
+ }
+ const bad=await service.create(JSON.stringify({version:1,name:'Bad projection',output:{step:'a_public',schema},steps:[
+  {...steps[0],with:{data:{ok:'wrong'}}},...steps.slice(1),
+  {id:'blocked',uses:'result.emit',needs:['a_public'],with:{data:'must not run'}},
+ ]}));
+ await service.publish(bad.workflow_id,1);
+ const started=await service.start(bad.workflow_id);
+ await run(started.run_id);
+ const result=await service.result(started.run_id);
+ assert.equal(result.status,'failed');
+ assert.equal(result.error_code,'workflow_output_invalid');
+ assert.equal(result.steps.find(s=>s.step_id==='blocked')?.status,'skipped');
+ assert.equal(result.result,null);
+});
+
+test('signed Task result contract separates physical success from unusable output and does not replay',async t=>{
+ const {service,admit,env,sqlite}=setup(t);
+ sqlite.exec('BEGIN');
+ sqlite.exec(readFileSync(new URL('../migrations/0006_action_attempt_capabilities.sql',import.meta.url),'utf8'));
+ sqlite.exec(readFileSync(new URL('../migrations/0020_github_action_main_sha.sql',import.meta.url),'utf8'));
+ sqlite.exec('COMMIT');
+ sqlite.exec(readFileSync(new URL('../migrations/0007_session_executions.sql',import.meta.url),'utf8'));
+ const outputSchema={type:'object',additionalProperties:false,required:['count','verified'],
+  properties:{count:{type:'integer',minimum:0},verified:{type:'boolean'}}};
+ const contract={name:'Structured test task',type:'task' as const,inputs:{},
+  outputKind:'structured' as const,outputSchema};
+ const identity={repository:'lirtual/github-actions',repositoryId:123,
+  workflowId:456,workflowPath:'.github/workflows/task.yml',commitSha:'a'.repeat(40)};
+ const tag='refs/tags/task-v1',audience='workflow-github-action';
+ env.WORKFLOW_GITHUB_DISPATCH_TOKEN='test-token';
+ env.WORKFLOW_GITHUB_ACTION_IDENTITY=JSON.stringify({repository:identity.repository,repositoryId:123,ciWorkflowId:999});
+ env.WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE=audience;
+ const {privateKey,publicKey}=await generateKeyPair('RS256');
+ const cases=[
+  {name:'valid',value:{count:0,verified:false},status:'succeeded',physical:'success',shape:'direct',kind:'structured'},
+  {name:'missing',value:null,status:'failed',physical:'success',shape:'direct',kind:'structured',code:'task_output_missing'},
+  {name:'invalid',value:{count:0,verified:'false'},status:'failed',physical:'success',shape:'direct',kind:'structured',code:'task_output_invalid'},
+  {name:'extra',value:{count:0,verified:true,private:'no'},status:'failed',physical:'success',shape:'direct',kind:'structured',code:'task_output_invalid'},
+  {name:'late invalid foreach',value:{count:-1,verified:true},status:'failed',physical:'success',shape:'foreach',kind:'structured',code:'task_output_invalid'},
+  {name:'missing multi',value:null,status:'failed',physical:'success',shape:'multi',kind:'structured',code:'task_output_missing'},
+  {name:'no output',value:{private:'diagnostic only'},status:'succeeded',physical:'success',shape:'direct',kind:'none'},
+  {name:'physical failure',value:{count:1,verified:true},status:'failed',physical:'failure',shape:'direct',kind:'structured',code:'github_action_failed'},
+  {name:'physical unknown',value:{count:1,verified:true},status:'indeterminate',physical:'unknown',shape:'direct',kind:'structured',code:'github_action_native_sleep_unconfirmed'},
+ ] as const;
+ let selected:(typeof cases)[number]=cases[0];
+ let posts=0,claimed=false;
+ const before=globalThis.fetch;t.after(()=>{globalThis.fetch=before;});
+ globalThis.fetch=(async(input:RequestInfo|URL,init?:RequestInit)=>{
+  const req=new Request(input,init),p=new URL(req.url).pathname;
+  if(p.endsWith('/artifacts'))return Response.json({total_count:0,artifacts:[]});
+  if(p.endsWith('/actions/workflows/456'))return Response.json({id:456,path:identity.workflowPath,state:'active'});
+  if(p.endsWith('/git/ref/tags/task-v1'))return Response.json({ref:tag,object:{type:'commit',sha:identity.commitSha}});
+  if(req.method==='POST'){posts++;return Response.json({workflow_run_id:41+posts});}
+  const physical=41+posts;
+  assert.ok(p.endsWith('/actions/runs/'+physical),p);
+  if(!claimed){
+   const row=sqlite.prepare('SELECT attempt_id FROM step_attempts WHERE candidate_run_id=?').get(physical)!;
+   const aid=String(row.attempt_id);
+   const jwt=await new SignJWT({
+    repository:identity.repository,repository_id:String(identity.repositoryId),
+    workflow_ref:identity.repository+'/'+identity.workflowPath+'@'+tag,
+    ref:tag,sha:identity.commitSha,run_id:String(physical),run_attempt:'1',event_name:'workflow_dispatch',
+   }).setProtectedHeader({alg:'RS256'}).setIssuer('https://token.actions.githubusercontent.com')
+     .setAudience(audience).setIssuedAt().setExpirationTime('5m').sign(privateKey);
+   assert.equal(await verifyAndClaimPinnedGitHubAction(env.DB,aid,jwt,audience,publicKey),true);
+   if(selected.value!==null){
+    assert.equal(await recordSignedGitHubActionTaskResult(env.DB,aid,jwt,audience,selected.value,publicKey),'recorded');
+    assert.equal(await recordSignedGitHubActionTaskResult(env.DB,aid,jwt,audience,selected.value,publicKey),'already_recorded');
+    assert.equal(await recordSignedGitHubActionTaskResult(env.DB,aid,jwt,audience,{count:999},publicKey),'denied');
+   }
+   claimed=true;
+  }
+  return Response.json({id:physical,workflow_id:identity.workflowId,run_attempt:1,
+   repository:{id:identity.repositoryId,full_name:identity.repository},
+   path:identity.workflowPath,head_branch:'task-v1',head_sha:identity.commitSha,
+   event:'workflow_dispatch',status:selected.physical==='unknown'?'in_progress':'completed',
+   conclusion:selected.physical==='unknown'?null:selected.physical});
+ }) as typeof fetch;
+ for(const cfg of cases){
+  selected=cfg;claimed=false;
+  const taskContract=cfg.kind==='none'?{...contract,outputKind:'none' as const,outputSchema:undefined}:contract;
+  const approved=await reviewedGitHubAction({...identity,contract:taskContract});
+  const start=await admit([{id:'seed',uses:'result.emit',with:{data:'seed'}}],{items:[1,2]});
+  const task={id:'task',uses:'github.run',with:{capability:'github.action',action:{...approved,ref:tag,inputs:{}}}};
+  const source=cfg.shape==='direct'?task:{id:'each',flow:'foreach',items:{ref:'inputs.items'},max_items:2,
+   template:{steps:cfg.shape==='multi'?[{id:'prepare',uses:'result.emit',with:{data:1}},task,
+    {id:'finish',uses:'result.emit',with:{data:{ref:'steps.task.output'}}}]:[task]}};
+  const {plan}=await compilePlan({version:1,name:'Task result test',steps:[
+   source,{id:'dependent',uses:'result.emit',needs:[source.id],with:{data:{ok:true}}},
+  ]});
+  plan.github_execution_approved=true;plan.github_action_approvals=[approved];
+  plan.github_dynamic_input_contracts={[source.id]:taskContract};
+  plan.output=cfg.kind==='none'?null:cfg.shape==='direct'?{step:'task',schema:outputSchema}:null;
+  sqlite.prepare('UPDATE workflow_versions SET plan=? WHERE id=(SELECT version_id FROM runs WHERE id=?)').run(JSON.stringify(plan),start.run_id);
+  const initial=posts;
+  const native={do:async(_name:unknown,_opts:unknown,fn:()=>Promise<unknown>)=>fn(),
+   sleep:async()=>{throw Error('test ends uncertain poll');}} as unknown as WorkflowStep;
+  const event={payload:{run_id:start.run_id}} as WorkflowEvent<{run_id:string}>;
+  await new WorkflowOrchestrator({} as ExecutionContext,env).run(event,native);
+  const result=await service.result(start.run_id);
+  assert.equal(result.status,cfg.status,cfg.name+JSON.stringify(result));
+  assert.equal(posts,initial+1,cfg.name);
+  const attempt=sqlite.prepare('SELECT state FROM step_attempts WHERE run_id=?').get(start.run_id)!;
+  assert.equal(attempt.state,cfg.physical==='success'?'succeeded':cfg.physical==='failure'?'failed':'claimed');
+  const sourceStep=result.steps.find(s=>s.step_id===(cfg.shape==='direct'?'task':'each_0_task'));
+  if('code' in cfg){
+   assert.equal(sourceStep?.error_code,cfg.code,cfg.name);
+   assert.equal(result.steps.find(s=>s.step_id==='dependent')?.status,'skipped');
+   if(cfg.code.startsWith('task_output_'))assert.equal(result.error_code,cfg.code);
+   assert.equal(result.result,null);
+  }else{
+   assert.equal(result.steps.find(s=>s.step_id==='dependent')?.status,'succeeded');
+   assert.deepEqual(result.result,cfg.kind==='none'?null:cfg.value);
+  }
+  await new WorkflowOrchestrator({} as ExecutionContext,env).run(event,native);
+  assert.equal(posts,initial+1,'terminal replay must not dispatch: '+cfg.name);
+ }
+});

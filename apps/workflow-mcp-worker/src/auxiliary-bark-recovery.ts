@@ -47,7 +47,7 @@ export async function settleVerifiedAuxiliaryBusiness(
  if(result===null)return false;
  const updated=await db.prepare(`UPDATE runs SET outcome='succeeded',result=?,
    error_code=NULL,updated_at=? WHERE id=? AND outcome='running'`)
-  .bind(JSON.stringify(result),Date.now(),runId).run();
+  .bind(JSON.stringify(plan.output===null?null:result),Date.now(),runId).run();
  if(updated.meta.changes!==1){
   const prior=await db.prepare('SELECT outcome FROM runs WHERE id=?')
    .bind(runId).first<{outcome:string}>();

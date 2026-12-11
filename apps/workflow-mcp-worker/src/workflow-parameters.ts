@@ -121,3 +121,25 @@ export function resolveWorkflowParameters(plan:Pick<Plan,'parameters'>,supplied:
 export function sameParameterRule(a:ParameterRule,b:ParameterRule):boolean{
  return canonicalJsonString(a)===canonicalJsonString(b);
 }
+
+
+/** The explicit result projection and Task output share the same closed
+ * scalar/string-array shape. No defaults or inferred fields in results. */
+export function normalizePublicOutputSchema(raw:unknown):Record<string,unknown>{
+ if(!record(raw)||raw.type!=='object'||raw.additionalProperties!==false||
+    !record(raw.properties)||!Array.isArray(raw.required)||
+    Object.keys(raw).some(k=>!['type','additionalProperties','properties','required'].includes(k))||
+    raw.required.some(k=>typeof k!=='string'||!Object.hasOwn(raw.properties as object,k))||
+    new Set(raw.required).size!==raw.required.length)throw new PlanError('invalid_output_declaration','/output/schema');
+ const required=raw.required;
+ const fields=Object.fromEntries(Object.entries(raw.properties).map(([key,rule])=>{
+   if(!record(rule)||Object.hasOwn(rule,'default')||Object.hasOwn(rule,'required'))throw new PlanError('invalid_output_declaration','/output/schema');
+   return [key,{...rule,required:required.includes(key)}];
+ }));
+ try{
+   const checked=normalizeParameterContract(fields);
+   return {type:'object',additionalProperties:false,
+     properties:Object.fromEntries(Object.entries(checked).map(([key,{required:_,...rule}])=>[key,rule])),
+     required};
+ }catch{throw new PlanError('invalid_output_declaration','/output/schema');}
+}

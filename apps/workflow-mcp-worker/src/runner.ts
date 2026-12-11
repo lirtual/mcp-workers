@@ -1,3 +1,4 @@
+import {explicitWorkflowOutput,invalidWorkflowProjection,isOutputContractError} from './workflow-output.ts';
 import {checkCloudflarePublicAdmission} from './cloudflare-public-inputs.ts';
 import {resolveWorkflowParameters,WorkflowInputError} from './workflow-parameters.ts';
 import {admittedTriggerType,cronScheduledAt} from './cron.ts';
@@ -5,7 +6,7 @@ import {runPublishedCloudflareAction} from './cloudflare-action-executor.ts';
 import {cloudflareSelectedFilePlan} from './cloudflare-selected-file.ts';
 import {recordedCloudflareFileStep} from './cloudflare-selected-file-ingress.ts';
 import {watchPersistedSessions} from './github-action-session-watch.ts';
-import {compensateSession} from './saga.ts';
+import {compensateSession,sagaFailureRequired} from './saga.ts';
 import {awaitedChildRunId,transferAwaitedChildCapacity,admitDetachedChild,startReservedDetachedChild,startReservedAwaitedChild} from './child-capacity.ts';
 import {canonicalJsonString} from './plan.ts';
 import {eventTypeForStep,payloadDigest,EVENT_WAIT_UUID} from './event-wait.ts';
@@ -313,7 +314,7 @@ async function runMultiForeach(
         if(outcome.status==='indeterminate')
           return {status:'indeterminate',error_code:'foreach_child_indeterminate'};
         if(outcome.status==='failed')
-          return {status:'failed',error_code:'foreach_child_failed'};
+          return {status:'failed',error_code:isOutputContractError(outcome.error_code)?outcome.error_code:'foreach_child_failed'};
       }
       collected.push(final.status==='succeeded'?final.output:null);
     }
@@ -471,7 +472,7 @@ async function runForeachStep(
 collected.push(outcome.status==='succeeded'?outcome.output:null);
 if(outcome.status==='succeeded')succeeded++;
       if(outcome.status==='indeterminate')return {status:'indeterminate',error_code:'foreach_child_indeterminate'};
-      if(outcome.status==='failed')return {status:'failed',error_code:'foreach_child_failed'};
+      if(outcome.status==='failed')return {status:'failed',error_code:isOutputContractError(outcome.error_code)?outcome.error_code:'foreach_child_failed'};
     }
     return succeeded?{status:'succeeded',output:limitResult(collected)}:{status:'skipped'};
   }catch{
@@ -793,8 +794,8 @@ async function runAwaitedChild(
          // Reconcile native child errors/termination without confusing a
          // native complete ACK with a successful D1 business result.
          await new WorkflowService(env).status(childId);
-         return env.DB.prepare('SELECT outcome,result FROM runs WHERE id=? AND parent_run_id=? AND parent_step_id=?')
-           .bind(childId,runId,s.id).first<{outcome:string;result:string|null}>();
+         return env.DB.prepare('SELECT outcome,result,error_code FROM runs WHERE id=? AND parent_run_id=? AND parent_step_id=?')
+           .bind(childId,runId,s.id).first<{outcome:string;result:string|null;error_code:string|null}>();
        });
      if(!status)return {status:'indeterminate',error_code:'child_lineage_missing'};
      if(status.outcome==='succeeded'){
@@ -810,7 +811,7 @@ async function runAwaitedChild(
        catch{return {status:'indeterminate',error_code:'child_result_unreadable'};}
      }
      if(status.outcome==='failed'||status.outcome==='cancelled')
-       return {status:'failed',error_code:'child_failed'};
+       return {status:'failed',error_code:status.outcome==='failed'&&isOutputContractError(status.error_code)?status.error_code!: 'child_failed'};
      if(status.outcome==='indeterminate')
        return {status:'indeterminate',error_code:'child_outcome_unknown'};
    }catch{
@@ -854,18 +855,16 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
   async run(event:WorkflowEvent<{run_id:string}>,step:WorkflowStep){
     const id=event.payload.run_id;
     const db=this.env.DB;
-    const row=await db.prepare('SELECT version_id,inputs,outcome,admission_key,created_at,parent_run_id FROM runs WHERE id=?').bind(id).first<{version_id:string;inputs:string;outcome:string;admission_key:string|null;created_at:number;parent_run_id:string|null}>();
+    const row=await db.prepare('SELECT version_id,inputs,outcome,error_code,admission_key,created_at,parent_run_id FROM runs WHERE id=?').bind(id).first<{version_id:string;inputs:string;outcome:string;error_code:string|null;admission_key:string|null;created_at:number;parent_run_id:string|null}>();
     if(!row)throw Error('run_missing');
     const version=await db.prepare('SELECT plan FROM workflow_versions WHERE id=?').bind(row.version_id).first<{plan:string}>();
     if(!version)throw Error('version_missing');
     const plan=JSON.parse(version.plan) as Plan;
     const hasSession=plan.steps.some(s=>s.uses==='github.run'&&s.with.capability==='github.action'&&
       (s.with.action as {type?:unknown}|undefined)?.type==='session');
-    const failureCompensationRequired=(outcome:string)=>
-      plan.saga?.on.includes('failure')&&(outcome==='failed'||outcome==='indeterminate');
-    const finishLifecycle=async(outcome:string)=>{
+    const finishLifecycle=async(outcome:string,errorCode?:string|null)=>{
       // Native rollback must retain the durable failure decision on replay.
-      if(failureCompensationRequired(outcome))throw Error('saga_compensation_trigger');
+      if(sagaFailureRequired(plan,outcome,errorCode))throw Error('saga_compensation_trigger');
       if(!hasSession||outcome==='queued'||outcome==='running')return;
       // A monitoring failure must be visible in native execution without
       // rewriting the already committed business result or releasing quota.
@@ -878,7 +877,7 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
     // Native wake never replays terminal business effects. Both entry paths
     // use the same durable outcome and the actual declared Saga policy.
     if(row.outcome!=='queued'&&row.outcome!=='running'){
-      await finishLifecycle(row.outcome);
+      await finishLifecycle(row.outcome,row.error_code);
       return;
     }
     // Native wake/restore must never run an immutable Weixin Plan. Do not
@@ -913,6 +912,8 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
     let emitted:unknown=null;
     let hasEmitted=false;
     let failed=false;
+    let ordinaryFailure=false;
+    let outputFailure:string|null=null;
     let uncertain=false;
     let uncertainCode:string|null=null;
     const hasEventWait=plan.steps.some(s=>s.uses==='flow.wait_event'||s.uses==='action.run'||s.approval?.required===true);
@@ -1028,7 +1029,14 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
                       return {status:'failed',error_code:'result_condition_failed'};
                   }catch{return {status:'failed',error_code:'result_condition_failed'};}
                 }
-                return {status:'succeeded',output:limitResult(evaluateArguments(s.with.data,ctx))};
+                const output=evaluateArguments(s.with.data,ctx);
+                if(invalidWorkflowProjection(plan,s,output))
+                  return {status:'failed',error_code:'workflow_output_invalid'};
+                try{return {status:'succeeded',output:limitResult(output)};}
+                catch(error){
+                  if(plan.output?.step===s.id)return {status:'failed',error_code:'workflow_output_invalid'};
+                  throw error;
+                }
               }
               if(s.uses==='http.request'){
                 try{
@@ -1083,12 +1091,12 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
                     // D1 holds the actual outcome; physical GitHub cancellation
                     // is verified separately. Never pretend 202 means stopped.
                     try{
-                      const owner=await db.prepare('SELECT outcome FROM runs WHERE id=?')
-                        .bind(id).first<{outcome:string}>();
+                      const owner=await db.prepare('SELECT outcome,error_code FROM runs WHERE id=?')
+                        .bind(id).first<{outcome:string;error_code:string|null}>();
                       // Native rollback can also be triggered by a watcher
                       // error after success, or by a native execution failure
                       // before D1 settlement. Respect the declared trigger.
-                      if(owner&&(failureCompensationRequired(owner.outcome)||
+                      if(owner&&(sagaFailureRequired(plan,owner.outcome,owner.error_code)||
                          (owner.outcome==='running'&&plan.saga?.on.includes('failure'))||
                          (owner.outcome==='cancelled'&&plan.saga?.on.includes('cancel'))))
                         await compensateSession(this.env,plan,id,s);
@@ -1106,16 +1114,26 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
         ready.forEach((s,i)=>{ctx.steps[s.id]=outcomes[i];pending.delete(s.id);
           // An auxiliary Owner notification never changes the original effect.
           if(s.id===auxiliaryNotificationId)return;
-          if(outcomes[i].status==='failed')failed=true;
+          if(outcomes[i].status==='failed'){
+            failed=true;
+            if(isOutputContractError(outcomes[i].error_code))outputFailure??=outcomes[i].error_code!;
+            else ordinaryFailure=true;
+          }
           if(outcomes[i].status==='indeterminate'){
             uncertain=true;uncertainCode??=outcomes[i].error_code??'external_outcome_unknown';
           }
           if(s.uses==='result.emit'&&outcomes[i].status==='succeeded'){emitted=outcomes[i].output;hasEmitted=true;}});
       }
       const businessResultStep=auxiliaryNotificationId?plan.steps[0]!.id:plan.steps.at(-1)!.id;
-      const output=limitResult(hasEmitted?emitted:ctx.steps[businessResultStep]?.output??null);
+      let output:unknown;
+      if(plan.output!==undefined){
+        const projected=failed||uncertain?{output:null}:explicitWorkflowOutput(plan,ctx.steps);
+        output=projected.output;
+        if(projected.error_code){failed=true;outputFailure??=projected.error_code;}
+      }else output=hasEmitted?emitted:ctx.steps[businessResultStep]?.output??null;
+      output=limitResult(output);
       await db.prepare("UPDATE runs SET outcome=?,result=?,error_code=?,updated_at=? WHERE id=? AND outcome='running'")
-        .bind(uncertain?'indeterminate':failed?'failed':'succeeded',JSON.stringify(output),uncertain?uncertainCode:null,now(),id).run();
+        .bind(uncertain?'indeterminate':failed?'failed':'succeeded',JSON.stringify(output),uncertain?uncertainCode:ordinaryFailure?null:outputFailure,now(),id).run();
     }catch{
       let recovered=false;
       try{recovered=await settleVerifiedAuxiliaryBusiness(db,plan,id);}catch{}
@@ -1130,10 +1148,10 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
       // watch window. No external scheduler, false completion, or slot leak
       // on a successful Ready. Expiry requests normal cancellation only.
       if(hasSession||plan.saga?.on.includes('failure')){
-        const owner=await db.prepare('SELECT outcome FROM runs WHERE id=?')
-          .bind(id).first<{outcome:string}>();
+        const owner=await db.prepare('SELECT outcome,error_code FROM runs WHERE id=?')
+          .bind(id).first<{outcome:string;error_code:string|null}>();
         if(!owner)throw Error('run_missing');
-        await finishLifecycle(owner.outcome);
+        await finishLifecycle(owner.outcome,owner.error_code);
       }
     }
   }

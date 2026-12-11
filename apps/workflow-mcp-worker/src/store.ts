@@ -1,3 +1,4 @@
+import {resolveWorkflowOutput,workflowOutputInterface} from './workflow-output.ts';
 import {checkCloudflarePublicAdmission} from './cloudflare-public-inputs.ts';
 import {resolveWorkflowParameters,WorkflowInputError} from './workflow-parameters.ts';
 import {hasPublicGitHubInputs,resolvePublicGitHubInputs} from './github-action-public-inputs.ts';
@@ -8,7 +9,7 @@ import {resolvePublicActionDefinition} from './public-action-definition.ts';
 import {needsExplicitCloudflareEffectGrant} from './action-catalog.ts';
 import {requestGitHubActionCancellation} from './github-action-cancel.ts';
 import {workflowGitHubArtifactReferences} from './github-action-artifacts.ts';
-import {compensateCancelledSessions} from './saga.ts';
+import {compensateCancelledSessions,sagaFailureRequired} from './saga.ts';
 import {cancelAwaitedChild} from './child-cancel.ts';
 import {ACTIVE_CAPACITY_UNITS_SQL,capacityAdmissionPredicate} from './child-capacity.ts';
 import { PRODUCTION_PORTAL_ENDPOINT } from './mcp-public-fetch.ts';
@@ -486,12 +487,12 @@ export class WorkflowService {
           }:given;
           await assertReviewedGitHubAction(expected,candidate,this.env.WORKFLOW_GITHUB_ACTION_IDENTITY,validated);
         }
-        if(!isDynamic){
+        if(!path.includes('/template/')){
           // Only a source re-fetched at the reviewed GitHub SHA supplies output fields.
           plan.github_dynamic_input_contracts??={};
           plan.github_dynamic_input_contracts[step.id]=candidate.contract;
         }
-        if(isDynamic){
+        if(path.includes('/template/')){
           const controller=plan.steps[Number(path.split('/')[2])];
           if(!controller||controller.uses!=='flow.foreach'||candidate.contract.type!=='task')
             throw Error('unexpected_controller');
@@ -556,6 +557,7 @@ export class WorkflowService {
       const resolved=await resolvePublicActionDefinition(definition,this.env);
       const {digest,plan}=await compilePublicPlan(resolved.definition,resolved.manifests);
       const reviewedGitHubActions=await this.checkedGitHubActions(plan);
+      resolveWorkflowOutput(plan);
       const reviewedCloudflare=await Promise.all(plan.steps.filter(s=>s.uses==='action.run')
         .map(async s=>{
           const bark=s.with.provider==='bark';
@@ -591,7 +593,7 @@ export class WorkflowService {
       const required_http_operations=[...new Map(plan.steps.filter(s=>s.uses==='http.request').map(s=>{
         const operation=httpOperation(s.with);return [JSON.stringify(operation),operation] as const;
       })).values()];
-      return {valid:true,digest,steps:plan.steps.length,issues:[],
+      return {valid:true,digest,steps:plan.steps.length,issues:[],...workflowOutputInterface(plan),
         ...(required_children.length?{required_children}:{}),
         ...(plan.steps.some(s=>s.approval?.required)?{approval_gates:plan.steps.filter(s=>s.approval?.required).map(s=>({step_id:s.id,when:'before_dispatch',binding:['run_id','step_id','published_version_id'],timeout_seconds:600}))}:{}),
         contract_validation:required_http_operations.length?'http_target_pinned_unverified':reviewedCloudflare.length?
@@ -697,6 +699,7 @@ export class WorkflowService {
     const {plan,digest:plan_digest}=await compilePublicPlan(resolved.definition,resolved.manifests);
     if(hasRetiredGitHubFileAction(plan))throw new StateError('github_file_action_retired');
     const reviewedActions=await this.checkedGitHubActions(plan);
+    resolveWorkflowOutput(plan);
     const children=await this.checkedChildWorkflows(plan,workflow_id);
     if(selfApproved){
       // The public Action approval list must remain caller-supplied so the
@@ -1603,7 +1606,7 @@ throw new StateError('reserved_idempotency_key');
     }
     const saga=publishedPlan.saga?(()=>{
       const triggered=(row.outcome==='cancelled'&&publishedPlan.saga!.on.includes('cancel'))||
-        (['failed','indeterminate'].includes(row.outcome)&&publishedPlan.saga!.on.includes('failure'));
+        sagaFailureRequired(publishedPlan,row.outcome,row.error_code);
       const compensations=publishedPlan.steps.filter(s=>s.compensate).map(s=>{
         const prior=byId.get('__saga_'+s.id);
         const session=sessions.find(record=>record.step_id===s.id);

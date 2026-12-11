@@ -34,7 +34,7 @@ export function reviewedGitHubOutputSource(path:string,contract:DiscoveredAction
  if(isRetiredGitHubFileSource(path))return false;
  // Ordinary no-output Tasks are identified by their native declaration, not
  // a Consumer-maintained list of business workflow filenames.
- if(contract.type==='task'&&contract.outputKind==='none')return true;
+ if(contract.type==='task'&&['none','structured'].includes(contract.outputKind??''))return true;
  return contract.outputKind===undefined||REVIEWED_OUTPUT_PATHS[path]===contract.outputKind;
 }
 const api = 'https://api.github.com';
