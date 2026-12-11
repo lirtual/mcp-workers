@@ -58,8 +58,11 @@ Remote Control is a single-owner MCP Worker backed by a signed per-device WebSoc
 The executable implementation, tests, [Agent skill](../../apps/remote-control-mcp-worker/skills/remote-control/SKILL.md), existing release gates and reviewed GitHub Issues are authoritative for current details. High-impact rationale still relevant to implementation is retained in selected ADRs; completed migration and version acceptance logs remain in Git/Issues.
 
 - Fixed Ubuntu Browser Profile (#1119): the fixed Ubuntu Session is the sole
-  persistent Profile owner. Its official MCP starts headed host Chrome on
-  demand under an owned local Xvfb display (#1291). Installation probes and
+  persistent Profile owner. The RCA SessionBrowser owns host Profile admission,
+  verified close, and manual access lifecycle decisions. The MCP executor retains
+  operation admission and receipts; the managed registry retains process cleanup;
+  Session retains activity, freeze, and stop decisions. Its official MCP starts
+  headed host Chrome on demand under an owned local Xvfb display (#1291). Installation probes and
   other Linux/macOS devices remain headless. Human access normally closes that writer before starting a temporary
   Chrome container with the same Profile and Chrome version, using the existing
   protected ingress in the same Runner. Browser admission remains blocked until

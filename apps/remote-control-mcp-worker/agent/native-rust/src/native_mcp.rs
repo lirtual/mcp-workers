@@ -221,48 +221,6 @@ impl Drop for Preparation {
     }
 }
 
-// Manual access is owned by the fixed Session and its managed registry,
-// not the host MCP instance that has to exit before the container starts.
-#[cfg(target_os = "linux")]
-struct BrowserAccess {
-    directory: Option<std::path::PathBuf>,
-    consent: Option<String>,
-    lease: Option<ExecutionLease>,
-    starting: Option<
-        Receiver<Result<crate::linux_managed::SessionSnapshot, crate::protocol_io::LaunchError>>,
-    >,
-    service: Option<String>,
-    closing_task: Option<Receiver<Result<(), InstallError>>>,
-    close_attempted: bool,
-    deadline: Instant,
-    closing: bool,
-    uncertain: bool,
-    failed: bool,
-}
-
-#[cfg(target_os = "linux")]
-impl BrowserAccess {
-    fn url(&self) -> Option<String> {
-        builtin_install::session_access_url(self.directory.as_deref()?)
-    }
-
-    fn recovering() -> Self {
-        Self {
-            directory: None,
-            consent: None,
-            lease: None,
-            starting: None,
-            service: None,
-            closing_task: None,
-            close_attempted: false,
-            deadline: Instant::now(),
-            closing: true,
-            uncertain: false,
-            failed: false,
-        }
-    }
-}
-
 struct McpInstance {
     builtin: BuiltinMcp,
     sessions: Arc<ManagedSessions>,
@@ -277,13 +235,7 @@ struct McpInstance {
     consent_generation: Option<String>,
     session_browser: bool,
     #[cfg(target_os = "linux")]
-    closed_browser: Option<(String, crate::session_browser::Browser)>,
-    #[cfg(target_os = "linux")]
-    browser_access: Option<BrowserAccess>,
-    #[cfg(target_os = "linux")]
-    access_failed: bool,
-    #[cfg(target_os = "linux")]
-    session_connection: Option<Arc<AtomicBool>>,
+    browser: crate::session_browser::SessionBrowser,
 }
 impl McpInstance {
     fn new(
@@ -304,13 +256,7 @@ impl McpInstance {
             consent_generation: None,
             session_browser,
             #[cfg(target_os = "linux")]
-            closed_browser: None,
-            #[cfg(target_os = "linux")]
-            browser_access: None,
-            #[cfg(target_os = "linux")]
-            access_failed: false,
-            #[cfg(target_os = "linux")]
-            session_connection: None,
+            browser: Default::default(),
         }
     }
 
@@ -341,10 +287,7 @@ impl McpInstance {
     fn access_blocks_browser(&self) -> bool {
         #[cfg(target_os = "linux")]
         {
-            self.browser_access.is_some()
-                || self
-                    .identity_parent()
-                    .is_some_and(builtin_install::session_access_pending)
+            self.browser.blocks_host(self.identity_parent())
         }
         #[cfg(not(target_os = "linux"))]
         {
@@ -360,25 +303,20 @@ impl McpInstance {
         if self.identity_parent().is_none() {
             return "unavailable\n".into();
         }
-        if self
-            .session_connection
-            .as_ref()
-            .is_some_and(|c| !c.load(Ordering::Acquire))
-        {
+        if self.browser.disconnected() {
             return "unavailable\n".into();
         }
+        let lease = self
+            .active
+            .as_ref()
+            .map(|a| a.lease.clone())
+            .or_else(|| self.pending.as_ref().map(|p| p.lease.clone()))
+            .or_else(|| self.preparing.as_ref().map(|p| p.lease.clone()));
         // Explicit Chrome Open on this already-authenticated ephemeral Session
         // also admits its local browser policy. Permanent devices retain their
         // own opt-in, and an explicit disable or legacy ambiguous policy still denies.
         let Some(consent) = self.current_consent().or_else(|| {
-            if !self
-                .session_connection
-                .as_ref()
-                .is_some_and(|connected| connected.load(Ordering::Acquire))
-                || self.active.is_some()
-                || self.pending.is_some()
-                || self.preparing.is_some()
-            {
+            if !self.browser.connected() || lease.is_some() {
                 return None;
             }
             let BuiltinMcpLaunch::Installed {
@@ -393,256 +331,74 @@ impl McpInstance {
         }) else {
             return "unavailable\n".into();
         };
-        if (self.active.is_some() || self.pending.is_some() || self.preparing.is_some())
-            && self.consent_generation.as_ref() != Some(&consent)
-        {
+        if lease.is_some() && self.consent_generation.as_ref() != Some(&consent) {
             return "busy\n".into();
         }
-        let lease = self
-            .active
-            .as_ref()
-            .map(|a| a.lease.clone())
-            .or_else(|| self.pending.as_ref().map(|p| p.lease.clone()))
-            .or_else(|| self.preparing.as_ref().map(|p| p.lease.clone()));
         if lease.as_ref().is_some_and(|l| !l.is_active()) {
             return "busy\n".into();
         }
-        self.access_failed = false;
-        self.browser_access = Some(BrowserAccess {
-            directory: None,
-            consent: Some(consent),
-            lease,
-            starting: None,
-            service: None,
-            closing_task: None,
-            close_attempted: false,
-            deadline: Instant::now() + Duration::from_secs(300),
-            closing: false,
-            uncertain: false,
-            failed: false,
-        });
-        "starting\n".into()
+        self.browser.begin_access(consent, lease)
     }
 
     #[cfg(target_os = "linux")]
     fn close_access(&mut self) -> String {
-        if let Some(access) = self.browser_access.as_mut() {
-            access.closing = true;
-            if let Some(id) = &access.service {
-                self.sessions.request_stop(id);
-            }
-            // Explicit close can re-observe a previous unknown close result.
-            if access.closing_task.is_none() && access.close_attempted {
-                access.close_attempted = false;
-                access.uncertain = false;
-            }
-        } else if self.access_blocks_browser() {
-            self.browser_access = Some(BrowserAccess::recovering());
-        } else {
-            self.access_failed = false;
-        }
-        self.access_status()
+        let identity = self.identity_parent().map(std::path::Path::to_owned);
+        self.browser
+            .close_access(&self.sessions, identity.as_deref())
     }
 
     #[cfg(target_os = "linux")]
     fn access_status(&self) -> String {
-        let Some(access) = &self.browser_access else {
-            return if self.access_blocks_browser() {
-                "unknown\n"
-            } else if self.access_failed {
-                "failed\n"
-            } else {
-                "closed\n"
+        self.browser
+            .access_status(&self.sessions, self.identity_parent())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn host_activity<'a>(
+        preparing: bool,
+        pending: bool,
+        active: Option<&'a Active>,
+        owned: bool,
+    ) -> crate::session_browser::HostActivity<'a> {
+        use crate::session_browser::HostActivity;
+        if preparing || pending {
+            HostActivity::Busy
+        } else if let Some(active) = active {
+            HostActivity::Active {
+                id: &active.instance,
+                lease_active: active.lease.is_active(),
             }
-            .into();
-        };
-        if access.uncertain {
-            return "unknown\n".into();
+        } else if owned {
+            HostActivity::Settling
+        } else {
+            HostActivity::Absent
         }
-        if access.closing {
-            return "closing\n".into();
-        }
-        if let Some(id) = &access.service {
-            if self.running(id) {
-                if let Some(url) = access.url() {
-                    return format!("ready {url}\n");
-                }
-            }
-        }
-        "starting\n".into()
     }
 
     #[cfg(target_os = "linux")]
     fn reconcile_access(&mut self, enabled: bool) {
-        if self.browser_access.is_none() {
+        use crate::session_browser::AccessProgress;
+        if !self.browser.has_access() {
             return;
         }
+        let identity = self.identity_parent().map(std::path::Path::to_owned);
         let consent = self.current_consent();
-        let identity = self.identity_parent().map(|p| p.to_owned());
-        let access = self.browser_access.as_mut().unwrap();
-        if !enabled
-            || access
-                .consent
-                .as_ref()
-                .is_some_and(|c| Some(c) != consent.as_ref())
-            || access.lease.as_ref().is_some_and(|l| !l.is_active())
-            || self
-                .session_connection
-                .as_ref()
-                .is_some_and(|c| !c.load(Ordering::Acquire))
-        {
-            access.closing = true;
-        }
-        if !access.closing && Instant::now() >= access.deadline && access.url().is_none() {
-            access.closing = true;
-            access.failed = true;
-        }
-        if access.consent.is_some() && access.directory.is_none() {
-            // In-memory admission is closed, but the durable resource fence
-            // must not interfere with an already admitted installation.
-            // Cancellation before manual resource creation has no effect.
-            if access.closing {
-                self.access_failed = access.failed;
-                self.browser_access = None;
-                return;
-            }
-            if self.preparing.is_some() || self.pending.is_some() {
-                return;
-            }
-            if self.active.is_some() {
-                self.stop_idle_instance();
-                return;
-            }
-            if self.closed_browser.is_some() || self.owned_instance.is_some() {
-                return;
-            }
-            let Some(identity) = identity.as_deref() else {
-                self.access_failed = true;
-                self.browser_access = None;
-                return;
-            };
-            match builtin_install::session_access_command(identity) {
-                Ok((directory, command)) => {
-                    access.directory = Some(directory);
-                    let sessions = Arc::clone(&self.sessions);
-                    let (tx, rx) = mpsc::sync_channel(1);
-                    if std::thread::Builder::new()
-                        .name("rca-browser-access".into())
-                        .spawn(move || {
-                            let _ = tx.send(sessions.start_session_service(&command));
-                        })
-                        .is_ok()
-                    {
-                        access.starting = Some(rx);
-                        return;
-                    }
-                    access.closing = true;
-                    access.failed = true;
-                }
-                Err(_) => {
-                    // A failed directory creation may have left a resource;
-                    // only release admission if there is no persistent fence.
-                    self.access_failed = true;
-                    self.browser_access = None;
-                    return;
-                }
-            }
-        }
-        if let Some(rx) = &access.starting {
-            match rx.try_recv() {
-                Ok(Ok(snapshot)) => {
-                    access.service = Some(snapshot.session_id);
-                    access.starting = None;
-                }
-                Ok(Err(error)) => {
-                    access.service = error.session_id;
-                    access.starting = None;
-                    access.closing = true;
-                    access.failed = true;
-                }
-                Err(TryRecvError::Empty) => return,
-                Err(TryRecvError::Disconnected) => {
-                    access.starting = None;
-                    access.uncertain = true;
-                    access.closing = true;
-                    access.close_attempted = true;
-                    return;
-                }
-            }
-        }
-        if let Some(id) = &access.service {
-            if access.closing {
-                self.sessions.request_stop(id);
-            }
-            match self.sessions.get(id) {
-                Some(snapshot) if snapshot.state == SessionState::Running => return,
-                Some(snapshot)
-                    if snapshot.state != SessionState::Running
-                        && snapshot.cleanup == Some(CleanupState::Confirmed) =>
-                {
-                    if !access.closing {
-                        access.failed = true;
-                    }
-                    access.closing = true;
-                }
-                _ => {
-                    access.uncertain = true;
-                    return;
-                }
-            }
-        }
-        if !access.closing {
-            return;
-        }
-        // Group cleanup only revokes ingress. The actual Chrome writer
-        // must still close normally and the container must physically exit.
-        if let Some(rx) = &access.closing_task {
-            match rx.try_recv() {
-                Ok(Ok(())) => {
-                    let access = self.browser_access.take().unwrap();
-                    self.access_failed = access.failed;
-                    if let Some(directory) = access.directory {
-                        if std::fs::remove_dir_all(&directory)
-                            .is_err_and(|error| error.kind() != std::io::ErrorKind::NotFound)
-                        {
-                            crate::session::report_diagnostic(
-                                "session_browser_access_directory_cleanup_unconfirmed",
-                            );
-                        }
-                    }
-                    self.idle_since = Instant::now();
-                }
-                Ok(Err(_)) | Err(TryRecvError::Disconnected) => {
-                    access.closing_task = None;
-                    access.uncertain = true;
-                    crate::session::report_diagnostic("session_browser_manual_close_unconfirmed");
-                }
-                Err(TryRecvError::Empty) => {}
-            }
-            return;
-        }
-        if access.close_attempted {
-            return;
-        }
-        access.close_attempted = true;
-        let recovery = access.directory.is_none() || access.service.is_none();
-        let Some(identity) = self.identity_parent().map(|p| p.to_owned()) else {
-            return;
-        };
-        let sessions = Arc::clone(&self.sessions);
-        let (tx, rx) = mpsc::sync_channel(1);
-        let spawned = std::thread::Builder::new()
-            .name("rca-browser-close".into())
-            .spawn(move || {
-                let _ = tx.send(builtin_install::session_close_access(
-                    &identity, &sessions, recovery,
-                ));
-            });
-        let access = self.browser_access.as_mut().unwrap();
-        if spawned.is_ok() {
-            access.closing_task = Some(rx);
-        } else {
-            access.uncertain = true;
+        let host = Self::host_activity(
+            self.preparing.is_some(),
+            self.pending.is_some(),
+            self.active.as_ref(),
+            self.owned_instance.is_some(),
+        );
+        match self.browser.reconcile_access(
+            &self.sessions,
+            identity.as_deref(),
+            consent,
+            enabled,
+            host,
+        ) {
+            AccessProgress::DrainHost => self.stop_idle_instance(),
+            AccessProgress::Closed => self.idle_since = Instant::now(),
+            AccessProgress::Unchanged => {}
         }
     }
 
@@ -656,39 +412,31 @@ impl McpInstance {
     fn stop_browser_instance(&mut self, instance: &str) {
         #[cfg(target_os = "linux")]
         if self.session_browser {
-            let browser = self
+            let profile = self
                 .selection
                 .as_ref()
-                .and_then(LaunchSelection::session_profile)
-                .and_then(|profile| {
-                    let owner = self.sessions.protocol_supervisor(instance)?;
-                    crate::session_browser::Browser::connect_target(&profile, owner)
-                });
-            match browser {
-                Some(browser) if browser.close() => {
-                    self.closed_browser = Some((instance.to_owned(), browser));
-                }
-                _ => crate::session::report_diagnostic("session_browser_clean_close_unconfirmed"),
-            }
+                .and_then(LaunchSelection::session_profile);
+            self.browser
+                .close_host(&self.sessions, instance, profile.as_deref());
         }
         self.stop_instance(instance);
     }
 
     #[cfg(target_os = "linux")]
     fn drainable_browser(&self) -> Option<&str> {
-        if !self.session_browser
-            || self.preparing.is_some()
-            || self.pending.is_some()
-            || self.closed_browser.is_some()
-            || self.access_blocks_browser()
-        {
+        if !self.session_browser {
             return None;
         }
-        let active = self.active.as_ref()?;
-        if !active.lease.is_active() || !self.running(&active.instance) {
-            return None;
-        }
-        Some(&active.instance)
+        self.browser.drainable(
+            &self.sessions,
+            self.identity_parent(),
+            Self::host_activity(
+                self.preparing.is_some(),
+                self.pending.is_some(),
+                self.active.as_ref(),
+                self.owned_instance.is_some(),
+            ),
+        )
     }
 
     fn running(&self, instance: &str) -> bool {
@@ -707,12 +455,7 @@ impl McpInstance {
 
     pub(crate) fn cancel(&mut self) {
         #[cfg(target_os = "linux")]
-        if let Some(access) = self.browser_access.as_mut() {
-            access.closing = true;
-            if let Some(id) = &access.service {
-                self.sessions.request_stop(id);
-            }
-        }
+        self.browser.cancel_access(&self.sessions);
         if let Some(preparing) = &self.preparing {
             preparing.cancel.store(true, Ordering::Release);
         }
@@ -755,21 +498,7 @@ impl McpInstance {
             self.stop_idle_instance();
         }
         #[cfg(target_os = "linux")]
-        if let Some((id, browser)) = &self.closed_browser {
-            let state = self.sessions.get(id);
-            if state
-                .as_ref()
-                .is_none_or(|s| s.state != SessionState::Running)
-            {
-                if !(state.is_some_and(|s| s.cleanup == Some(CleanupState::Confirmed))
-                    && browser.closed()
-                    && crate::session_browser::mark_closed(&browser.profile).is_ok())
-                {
-                    crate::session::report_diagnostic("session_browser_snapshot_unconfirmed");
-                }
-                self.closed_browser = None;
-            }
-        }
+        self.browser.reconcile_close(&self.sessions);
         if self.active.is_none() && self.pending.is_none() {
             // Only the existing registry can settle ownership. Do not start
             // another instance while old cleanup remains running or unknown.
@@ -1581,7 +1310,7 @@ impl NativeMcp {
     #[cfg(target_os = "linux")]
     pub(crate) fn bind_session_connection(&mut self, connection: Arc<AtomicBool>) {
         for instance in &mut self.instances {
-            instance.session_connection = Some(Arc::clone(&connection));
+            instance.browser.bind_connection(Arc::clone(&connection));
         }
     }
 
@@ -1592,31 +1321,21 @@ impl NativeMcp {
     pub(crate) fn idle_browser_processes(&self) -> Option<Vec<&str>> {
         let mut live = self.instances.iter().filter(|i| !i.is_quiescent());
         let browser = live.next()?;
-        if live.next().is_some()
-            || !browser.session_browser
-            || browser.preparing.is_some()
-            || browser.pending.is_some()
-            || browser.closed_browser.is_some()
-        {
+        if live.next().is_some() || !browser.session_browser {
             return None;
         }
-        if let Some(access) = &browser.browser_access {
-            if access.directory.is_none()
-                || access.starting.is_some()
-                || access.closing
-                || access.uncertain
-                || access.url().is_none()
-                || browser.active.is_some()
-                || browser.owned_instance.is_some()
-            {
-                return None;
-            }
-            let service = access.service.as_deref()?;
-            return browser.running(service).then_some(vec![service]);
-        }
-        let active = browser.active.as_ref()?;
-        (active.lease.is_active() && browser.running(&active.instance))
-            .then_some(vec![active.instance.as_str()])
+        browser
+            .browser
+            .idle_process(
+                &browser.sessions,
+                McpInstance::host_activity(
+                    browser.preparing.is_some(),
+                    browser.pending.is_some(),
+                    browser.active.as_ref(),
+                    browser.owned_instance.is_some(),
+                ),
+            )
+            .map(|id| vec![id])
     }
 
     #[cfg(target_os = "linux")]
@@ -1642,32 +1361,7 @@ impl NativeMcp {
     #[cfg(target_os = "linux")]
     pub(crate) fn web_session_gui(&self) -> Option<serde_json::Value> {
         let browser = self.instances.iter().find(|i| i.session_browser)?;
-        let access = browser.browser_access.as_ref()?;
-        if access.closing
-            || access.uncertain
-            || access.starting.is_some()
-            || !browser.running(access.service.as_deref()?)
-            || browser
-                .session_connection
-                .as_ref()
-                .is_none_or(|c| !c.load(Ordering::Acquire))
-        {
-            return None;
-        }
-        let directory = access.directory.as_deref()?;
-        let generation = directory
-            .file_name()?
-            .to_str()?
-            .strip_prefix("browser-access-")?;
-        if generation.len() != 32
-            || !generation
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
-            return None;
-        }
-        let url = builtin_install::session_access_clerk_url(directory)?;
-        Some(serde_json::json!({"session_url":url,"gui_generation":generation}))
+        browser.browser.gui(&browser.sessions)
     }
 
     #[cfg(target_os = "linux")]
@@ -1884,13 +1578,24 @@ mod tests {
             std::fs::copy(source.join(name), &file).unwrap();
             std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
+        let current_helper = source.join("web_session_gate.py").is_file();
+        if current_helper {
+            assert!(
+                local,
+                "external OTP smoke requires legacy helpers; current Clerk acceptance is separate"
+            );
+            let gate = tools.join("web_session_gate.py");
+            std::fs::copy(source.join("web_session_gate.py"), &gate).unwrap();
+            std::fs::set_permissions(&gate, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
         if local {
             // Same owned process/ready-file lifecycle without provider traffic.
+            // The disposable owner-email file is only a fixture failure switch.
             std::fs::write(
                 tools.join("start-tunnel.sh"),
                 r#"#!/bin/bash
 set -eu
-[[ -n "$OWNER_EMAIL" ]] || exit 1
+[[ -s "$(dirname "$RUNNER_TEMP")/browser-gui-tools/owner-email" ]] || exit 1
 umask 077
 printf 'https://%s.trycloudflare.com\n' "${RUNNER_TEMP##*/}" > "$RUNNER_TEMP/session-tunnel-url"
 exec sleep 600
@@ -1901,6 +1606,30 @@ exec sleep 600
         let owner = tools.join("owner-email");
         std::fs::write(&owner, "ci@example.com").unwrap();
         std::fs::set_permissions(&owner, std::fs::Permissions::from_mode(0o600)).unwrap();
+        if current_helper {
+            // The execution helper checks the physical attempt and parent deadline.
+            // A disposable identity is sufficient; never copy the live Session.
+            let identity_file = tools.join("session-identity.json");
+            let deadline = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+                + 1200;
+            std::fs::write(
+                &identity_file,
+                json!({
+                    "attempt_id": "123e4567-e89b-42d3-a456-426614174000",
+                    "run_id": 1,
+                    "run_attempt": 1,
+                    "deadline": deadline
+                })
+                .to_string(),
+            )
+            .unwrap();
+            std::fs::set_permissions(identity_file, std::fs::Permissions::from_mode(0o600))
+                .unwrap();
+        }
+
         struct Cleanup(std::path::PathBuf, std::path::PathBuf);
         impl Drop for Cleanup {
             fn drop(&mut self) {
@@ -1964,7 +1693,7 @@ exec sleep 600
         assert_eq!(mcp.browser_access(BrowserOpen), ("starting\n".into(), true));
         assert!(mcp.instances[0].preparing.is_some());
         assert!(
-            !builtin_install::session_access_pending(&root),
+            !crate::session_browser::manual_access_pending(&root),
             "manual resource preparation must wait for the admitted launch"
         );
         assert_eq!(
@@ -2130,10 +1859,7 @@ exec sleep 600
                 std::thread::sleep(Duration::from_millis(25));
             };
             assert_ne!(url, next_url);
-            let access = mcp.instances[0].browser_access.as_mut().unwrap();
-            let old_dir = access.directory.clone().unwrap();
-            let old_service = access.service.clone().unwrap();
-            access.uncertain = true; // inject a lost/unknown cleanup observation.
+            let (old_dir, old_service) = mcp.instances[0].browser.inject_unknown_access();
             assert_eq!(mcp.browser_access(BrowserStatus).0, "unknown\n");
             assert_eq!(
                 mcp.execute(
