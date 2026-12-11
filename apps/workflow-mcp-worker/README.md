@@ -43,10 +43,15 @@ JSON; file inputs unsupported by the page remain available through the
 existing Workflow MCP interface. The inventory shows each Workflow once, with upper-case display names and
 stable ordering within active/inactive groups. One list serves every viewport.
 The header only offers search; native browser refresh reloads the inventory.
-The right-hand 46 × 28 px capsule is a switch for a physically singleton
-Session, derived from the Published Plan and existing admission predicate,
-or a Run button for an ordinary Workflow. Start opens one parameter dialog
-using the actual Published interface; closing it does not admit a Run.
+The right-hand 46 × 28 px capsule uses one shared neutral track and geometry:
+a white thumb switch for a physically singleton Session, derived from the
+Published Plan and existing admission predicate, or a centered play icon for
+an ordinary Workflow. Green is reserved for a confirmed Ready Session. Start
+opens one parameter dialog using the actual Published interface; bounded
+integer ranges appear as placeholders only while their native number inputs
+are empty (the Duration label retains the min unit). The published minimum, maximum,
+default and submitted numeric value remain unchanged; closing the dialog does
+not admit a Run.
 A parameterless ordinary Workflow runs directly. Stop uses the existing exact
 physical Session operation without a redundant confirmation. Clicking the
 name opens the same native dialog for status, Run history, results and
