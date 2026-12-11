@@ -1416,14 +1416,15 @@ test('bounded integer inputs use generic empty placeholders without changing Pub
  await page.click(page.elements.get('workflow-list')!.children[0]!.children[1]!);
  const input=page.elements.get('input-duration_minutes')!;
  assert.equal(input.type,'number');assert.equal(input.min,'5');assert.equal(input.max,'90');assert.equal(input.value,'17');assert.equal(input.required,true);
- assert.equal(input.placeholder,'5–90');
+ assert.equal(input.placeholder,'5–90 min');
+ assert.equal(page.elements.get('run-inputs')?.children[0]?.textContent,'Duration');
  const generic=page.elements.get('input-batch_size')!;
  assert.equal(generic.type,'number');assert.equal(generic.min,'1');assert.equal(generic.max,'12');
  assert.equal(generic.placeholder,'1–12');assert.equal(generic.value,'');
  assert.equal(page.all.some(e=>e.className==='bounded-input'),false);
  input.value='';
  assert.equal(input.value,'');
- assert.equal(input.placeholder,'5–90');
+ assert.equal(input.placeholder,'5–90 min');
  input.value='23';
  await page.submit(page.elements.get('run-form')!);
  assert.equal(received.inputs.duration_minutes,23);

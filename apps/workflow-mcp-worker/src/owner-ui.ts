@@ -408,11 +408,11 @@ function makeInputForm(w){
   const shape=inputs[key];
   if(shape&&typeof shape==='object'&&shape.type==='integer'&&Number.isFinite(shape.minimum)&&Number.isFinite(shape.maximum)){
    known.push({key,shape});
-   const wrap=node('label',key==='duration_minutes'?'Duration (min)':key);wrap.htmlFor='input-'+key;
+   const wrap=node('label',key==='duration_minutes'?'Duration':key);wrap.htmlFor='input-'+key;
    const input=node('input');input.id='input-'+key;input.type='number';input.min=String(shape.minimum);input.max=String(shape.maximum);
    if(Number.isFinite(shape.default))input.value=String(shape.default);
    if(shape.required===true)input.required=true;
-   input.placeholder=shape.minimum+'–'+shape.maximum;
+   input.placeholder=shape.minimum+'–'+shape.maximum+(key==='duration_minutes'?' min':'');
    wrap.appendChild(input);host.appendChild(wrap);
   }else if(shape&&typeof shape==='object'&&shape.type==='boolean'){
    known.push({key,shape});

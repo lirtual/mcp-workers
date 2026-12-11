@@ -49,7 +49,7 @@ Published Plan and existing admission predicate, or a centered play icon for
 an ordinary Workflow. Green is reserved for a confirmed Ready Session. Start
 opens one parameter dialog using the actual Published interface; bounded
 integer ranges appear as placeholders only while their native number inputs
-are empty (the Duration label retains the min unit). The published minimum, maximum,
+are empty (the Duration placeholder includes the min unit). The published minimum, maximum,
 default and submitted numeric value remain unchanged; closing the dialog does
 not admit a Run.
 A parameterless ordinary Workflow runs directly. Stop uses the existing exact
