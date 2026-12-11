@@ -1,0 +1,165 @@
+// Local Chromium smoke for the real Owner page, using only synthetic loopback data.
+// Run on a development host with Chromium and a matching chromedriver on PATH.
+import assert from 'node:assert/strict';
+import { spawn, execFileSync } from 'node:child_process';
+import { mkdtemp, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { handleOwnerUi } from '../src/owner-ui.ts';
+
+const task = (id, name, extra = {}) => ({
+  workflow_id: id, name, state: 'active', published_version_id: 'fixture-version',
+  published_run_interface: { kind: 'generic', inputs: {} },
+  recent_runs: [], active_runs: [], session_runs: [], active_sessions: [], ...extra,
+});
+const workflows = [
+  task('long', 'Extremely-long-workflow-name-'.repeat(5)),
+  task('ubuntu', 'Ubuntu', { is_singleton_session: true, published_run_interface: {
+    kind: 'generic', inputs: { duration_minutes: { type: 'integer', default: 60, minimum: 1, maximum: 300 } },
+  }}),
+  task('paused', 'Paused task', { state: 'paused' }),
+  task('pending', 'Pending task'), task('unknown', 'Unknown task'),
+  task('held', 'Held session'),
+];
+const active_runs = [
+  { workflow_id: 'pending', name: 'Pending task', run_id: 'p1', start_state: 'started', recorded_outcome: 'running' },
+  { workflow_id: 'unknown', name: 'Unknown task', run_id: 'u1', start_state: 'start_unknown' },
+];
+const active_sessions = [1, 2, 3, 4].map(slot => ({
+  workflow_id: 'held', name: 'Held session', run_id: 'held-' + slot, slot, recorded_state: 'ready',
+  deadline_at: [Date.now() + 3600000, Date.now() + 1200000, Date.now() - 1, null][slot - 1],
+}));
+let unexpected = [];
+let reads = 0;
+const server = createServer(async (req, res) => {
+  try {
+    if (req.url === '/mock-clerk.js') {
+      res.writeHead(200, { 'content-type': 'application/javascript' });
+      return res.end("globalThis.Clerk={session:{getToken:async()=> 'fixture'},load:async()=>{},isSignedIn:true};");
+    }
+    if (req.url === '/favicon.ico') { res.writeHead(204); return res.end(); }
+    if (req.url === '/') {
+      const page = await handleOwnerUi(new Request('https://workflow.lirtual.dpdns.org/'), {});
+      const html = (await page.text()).replace(/"sdk":"[^"]+"/, '"sdk":"/mock-clerk.js"');
+      assert.ok(html.includes('"sdk":"/mock-clerk.js"'));
+      res.writeHead(page.status, Object.fromEntries(page.headers)); return res.end(html);
+    }
+    let raw = ''; for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw || '{}');
+    let result;
+    if (req.method === 'POST' && req.url === '/owner-api/inventory') {
+      reads++;
+      result = { workflows: workflows.filter(w => !body.query || w.name.toLowerCase().includes(body.query.toLowerCase())), active_runs, active_sessions };
+    } else if (req.method === 'POST' && req.url === '/owner-api/workflow' && body.workflow_id === 'ubuntu') {
+      reads++; result = workflows.find(w => w.workflow_id === body.workflow_id);
+    } else if (req.method === 'POST' && req.url === '/owner-api/status' && body.run_id === 'p1') {
+      result = { run_id: 'p1', status: 'running', steps: [], sessions: [] };
+    } else { unexpected.push(req.url); throw Error('Unexpected mock route'); }
+    res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(result));
+  } catch (err) { res.writeHead(500); res.end(String(err.message)); }
+});
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function eventually(check, label) {
+  for (let i = 0; i < 50; i++) {
+    if (await check()) return;
+    await pause(100);
+  }
+  throw Error('Timed out: ' + label);
+}
+let driver, sid, port;
+async function wd(path, method = 'GET', body) {
+  const res = await fetch('http://127.0.0.1:' + port + path, {
+    method, headers: { 'content-type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(10000),
+  });
+  const { value } = await res.json();
+  if (!res.ok || value?.error) throw Error(path + ': ' + JSON.stringify(value));
+  return value;
+}
+const output = await mkdtemp(join(tmpdir(), 'owner-ui-browser-'));
+const started = performance.now();
+try {
+  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+  driver = spawn('chromedriver', ['--port=0', '--allowed-ips=127.0.0.1'], { stdio: ['ignore', 'pipe', 'ignore'] });
+  port = await new Promise((resolve, reject) => {
+    let log = '';
+    const timer = setTimeout(() => reject(Error('chromedriver startup timeout')), 5000);
+    driver.once('error', err => { clearTimeout(timer); reject(err); });
+    driver.once('exit', code => { clearTimeout(timer); reject(Error('chromedriver exited: ' + code)); });
+    driver.stdout.on('data', chunk => {
+      log += chunk;
+      const match = log.match(/started successfully on port (\d+)/i);
+      if (match) { clearTimeout(timer); resolve(Number(match[1])); }
+    });
+  });
+  sid = (await wd('/session', 'POST', { capabilities: { alwaysMatch: {
+    browserName: 'chrome', 'goog:chromeOptions': { binary: execFileSync('which', ['chromium'], { encoding: 'utf8' }).trim(), args: [
+      '--headless=new', '--disable-dev-shm-usage', '--no-first-run', '--disable-background-networking',
+      '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1',
+      '--no-sandbox', // disposable synthetic local browser, no user Profile or external site
+    ] },
+  } } })).sessionId;
+  const call = (p, m, b) => wd('/session/' + sid + p, m, b);
+  const cdp = (cmd, params) => call('/goog/cdp/execute', 'POST', { cmd, params });
+  const js = script => call('/execute/sync', 'POST', { script, args: [] });
+  const element = async selector => Object.values(await call('/element', 'POST', { using: 'css selector', value: selector }))[0];
+  const click = async selector => call('/element/' + await element(selector) + '/click', 'POST', {});
+  for (const width of [320, 390, 768, 1200]) for (const theme of ['light', 'dark']) {
+    await cdp('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: width < 768 });
+    await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: theme }] });
+    await call('/url', 'POST', { url: 'http://127.0.0.1:' + server.address().port });
+    await eventually(() => js('return document.querySelectorAll(".workflow-row").length===6 && !document.querySelector("[data-control-workflow=ubuntu]").disabled'), 'inventory');
+    const layout = await js(`
+      const q=s=>document.querySelector(s), rect=e=>e.getBoundingClientRect();
+      const rows=[...document.querySelectorAll('.workflow-row')], b=q('[data-control-workflow=long]'), r=rect(b), i=rect(b.firstElementChild);
+      const canvas=document.createElement('canvas');canvas.width=canvas.height=1;const ctx=canvas.getContext('2d');
+      function lum(color){ctx.clearRect(0,0,1,1);ctx.fillStyle=color;ctx.fillRect(0,0,1,1);return [...ctx.getImageData(0,0,1,1).data].slice(0,3).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4).reduce((s,v,k)=>s+v*[.2126,.7152,.0722][k],0);}
+      const a=lum(getComputedStyle(b,'::before').backgroundColor), c=lum(getComputedStyle(b.parentElement).backgroundColor);
+      return { viewport:innerWidth, scroll:document.documentElement.scrollWidth,
+        rows:rows.map(row=>({left:rect(row).left,right:rect(row).right,height:rect(row).height,button:rect(row.lastElementChild).width,touch:rect(row.lastElementChild).height})),
+        center:[i.x+i.width/2-r.x-r.width/2,i.y+i.height/2-r.y-r.height/2],
+        target:document.elementFromPoint(i.x+i.width/2,i.y+i.height/2)===b,
+        contrast:(Math.max(a,c)+.05)/(Math.min(a,c)+.05),
+        slots:[...q('#session-slots').children].map(e=>e.dataset.tone),
+        markers:[...document.querySelectorAll('.workflow-slot-marker')].map(e=>e.dataset.tone),
+        pending:q('[data-control-workflow=pending]').dataset.pending,
+        unknown:q('[data-control-workflow=unknown]').dataset.unknown,
+        paused:q('[data-control-workflow=paused]').disabled };`);
+    assert.equal(layout.viewport, width); assert.ok(layout.scroll <= width, 'viewport overflow');
+    assert.ok(layout.rows.every(row=>row.left>=0&&row.right<=width&&row.touch>=44&&row.button===layout.rows[0].button&&row.height===layout.rows[0].height), 'row/control geometry');
+    assert.ok(layout.center.every(n=>Math.abs(n)<1)&&layout.target, 'icon alignment and hit target');
+    if (theme === 'light') assert.ok(layout.contrast >= 3, 'light capsule contrast');
+    assert.deepEqual(layout.slots,['green','yellow','red','unknown']); assert.deepEqual(layout.markers,layout.slots);
+    assert.equal(layout.pending,'true'); assert.equal(layout.unknown,'true'); assert.ok(layout.paused);
+    const before = reads;
+    await click('[data-workflow-id=long]');
+    assert.equal(reads,before,'workflow name must be inert');
+    if (width < 768) {
+      const point = await js('const r=document.querySelector("[data-control-workflow=ubuntu]").getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};');
+      await cdp('Input.dispatchTouchEvent', {type:'touchStart',touchPoints:[point]});
+      await cdp('Input.dispatchTouchEvent', {type:'touchEnd',touchPoints:[]});
+    } else await click('[data-control-workflow=ubuntu]');
+    await eventually(()=>js('return document.querySelector("#workflow-detail").open && document.querySelector("#input-duration_minutes")?.value==="60"'),'parameter dialog');
+    assert.equal(await js('return document.activeElement.id'),'workflow-title');
+    const screenshot=await cdp('Page.captureScreenshot',{format:'png',fromSurface:true});
+    await writeFile(join(output,width+'-'+theme+'-parameters.png'),Buffer.from(screenshot.data,'base64'));
+    if (theme === 'dark') await call('/actions','POST',{actions:[{type:'key',id:'keyboard',actions:[{type:'keyDown',value:'\uE00C'},{type:'keyUp',value:'\uE00C'}]}]});
+    else await click('[data-action=close-dialog]');
+    assert.equal(await js('return document.querySelector("#workflow-detail").open'),false);
+    assert.equal(await js('return document.activeElement.dataset.controlWorkflow'),'ubuntu');
+    await click('#search-toggle');
+    assert.equal(await js('return document.activeElement.id'),'search');
+    await click('[data-action=close-search]');
+    assert.equal(await js('return document.querySelector("#search-form").hidden'),true);
+    assert.deepEqual(unexpected,[]);
+    const shot=await cdp('Page.captureScreenshot',{format:'png',fromSurface:true});
+    await writeFile(join(output,width+'-'+theme+'.png'),Buffer.from(shot.data,'base64'));
+    console.log(width,theme,'PASS');
+  }
+  console.log('8/8 real Chromium cases passed in '+((performance.now()-started)/1000).toFixed(2)+'s; screenshots: '+output);
+} finally {
+  if (sid) await wd('/session/'+sid,'DELETE').catch(()=>{});
+  driver?.kill();
+  server.close();
+}
