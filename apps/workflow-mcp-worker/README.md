@@ -37,9 +37,8 @@ Remote Control when its current connection or capability matters.
 ### Owner Workflow page
 
 The same-origin Owner page at `https://workflow.lirtual.dpdns.org/` discovers
-the current Workflow inventory, searches by name or ID, and shows a selected
-workflow's Published Run interface, recent and unsettled Runs, results and
-active Sessions. Run inputs come only from the immutable Published interface:
+the current Workflow inventory and searches by name or ID. Workflow names
+are static labels; the capsule is the sole operation entry. Run inputs come only from the immutable Published interface:
 declared simple types use native controls and undeclared types require explicit
 JSON; file inputs unsupported by the page remain available through the
 existing Workflow MCP interface. The inventory shows each Workflow once, with upper-case display names and
@@ -54,13 +53,16 @@ integer ranges appear as placeholders only while their native number inputs
 are empty (the Duration placeholder includes the min unit). The published minimum, maximum,
 default and submitted numeric value remain unchanged; closing the dialog does
 not admit a Run.
-A parameterless ordinary Workflow runs directly. Stop uses the existing exact
-physical Session operation without a redundant confirmation. Clicking the
-name opens the same native dialog for status, Run history, results and
-actionable recovery. Selected Workflow and Run reads show loading and read failures in the dialog; non-Session cancellable steps use a collapsed Steps disclosure that stays expanded during updates of the same Run. Session controls remain directly visible. The list uses stable single-line rows; controls convey
-activity and unavailable states, with details on demand. Connection links
-and raw SSH commands remain outside this management UI. No second navigation
-view is retained.
+A parameterless ordinary Workflow runs directly without opening a dialog.
+Normal confirmed Ready Stop uses the existing exact physical Session operation
+without a confirmation or redundant Ready card. The single native dialog is
+reserved for parameters, selection or cancellation of active Runs/Steps, and
+actionable recovery. Selected operation reads use the dialog or capsule loading
+feedback; an expanded Steps disclosure is retained during updates of the same Run.
+The list uses stable single-line rows. Routine details, History and historical
+business result display are not part of the page; use Workflow MCP for advanced
+diagnosis and result queries. No second navigation view or connection links are
+retained.
 
 The four equally wide Slot segments preserve actual slot positions. An empty
 slot is gray; an occupied slot with unknown deadline is distinctly neutral.
@@ -80,8 +82,8 @@ backend admission. Search retains active work outside the search window.
 
 Inventory is refreshed after observed transitions; bounded exact Run status
 reads track visible transitions at most every 12 seconds for six minutes,
-without replaying admission or Stop. History remains pinned to the chosen Run
-and physical termination takes precedence over an unavailable Stop receipt.
+without replaying admission or Stop. Physical termination takes precedence
+over an unavailable Stop receipt.
 Admission pause/resume, technical identifiers and full diagnostics remain
 available through Workflow MCP. Existing signed Attempt identity, idempotency
 and exact device verification are retained.

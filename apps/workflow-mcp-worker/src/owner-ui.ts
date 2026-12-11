@@ -64,7 +64,7 @@ function page(): Response {
   const script = `
 const config=${config};
 const $=id=>document.getElementById(id),feedback=$('feedback'),status=$('status');
-let busy=false,selectedId='',selected=null,selectedRunId='',formSpec=null,dialogMode='',runMode='status',historySelected=false;
+let busy=false,selectedId='',selected=null,selectedRunId='',formSpec=null,dialogMode='';
 let refreshTimer=null,liveRead=null,visibleRun=null,inventorySnapshot=null,inventoryRequestSequence=0,inventoryLoadRequest=0,slotMarkerNodes=[],searchTimer=null;
 const watches=new Map();
 const pendingStops=new Map();let stopFeedbackKey='';
@@ -73,7 +73,7 @@ function show(message){stopFeedbackKey='';feedback.textContent=message||'';feedb
 function newId(){return crypto.randomUUID().replaceAll('-','');}
 function node(tag,text,className){const e=document.createElement(tag);if(text!==undefined)e.textContent=String(text);if(className)e.className=className;return e;}
 function button(parent,label,action,className='button'){const b=node('button',label,className);b.type='button';b.dataset.action=action;parent.appendChild(b);return b;}
-function setBusy(value){if(value)liveRead=null;busy=value;const searching=searchTimer!==null||inventoryLoadRequest!==0;for(const b of document.querySelectorAll('button[data-action],button[data-workflow-id],button[data-control-workflow],button[data-run-id],button[type=submit]'))b.disabled=(value&&!(searching&&b.dataset.action==='close-search'))||b.dataset.unavailable==='true';$('search').disabled=value&&!searching;if(!value)armLiveRefresh();}
+function setBusy(value){if(value)liveRead=null;busy=value;const searching=searchTimer!==null||inventoryLoadRequest!==0;for(const b of document.querySelectorAll('button[data-action],button[data-control-workflow],button[data-run-id],button[type=submit]'))b.disabled=(value&&!(searching&&b.dataset.action==='close-search'))||b.dataset.unavailable==='true';$('search').disabled=value&&!searching;if(!value)armLiveRefresh();}
 async function call(path,body={}){const response=await api(path,body),result=await response.json();if(!response.ok){const error=new Error(result.error||'request_failed');error.status=response.status;error.code=result.error;throw error;}return result;}
 function friendlyState(value){return String(value||'unknown').replaceAll('_',' ').replace(/^./,c=>c.toUpperCase());}
 function timestamp(value){
@@ -128,7 +128,7 @@ function recordObservation(result){
  if(watch)watch.unknown=result.start_state==='start_unknown'||['unknown','start_unknown'].includes(result.status);
 }
 function scheduleLiveRefresh(result){
- if(runMode==='status')recordObservation(result);
+ recordObservation(result);
  armLiveRefresh();
 }
 function watching(w){return !w.finished&&!w.failed&&Date.now()<w.until;}
@@ -148,13 +148,13 @@ function armLiveRefresh(){
    const result=await call('/status',{run_id:runId});
    if(!current())return;
    if(result.run_id!==runId)throw Error('run_status_mismatch');
-   if(selected&&selectedRunId===runId&&runMode==='status'&&dialogMode!=='parameters'){
-    if(await observeRun(result,'status',current)){operationStatus('');scheduleLiveRefresh(visibleRun);}
+   if(selected&&selectedRunId===runId&&dialogMode!=='parameters'){
+    if(await observeRun(result,current)){operationStatus('');scheduleLiveRefresh(visibleRun);}
    }else{
     confirmSessionTermination(result);recordObservation(result);
     if(inventoryNeedsRefresh(result))await refreshInventoryProjection(current);
    }
-  }catch(e){if(current()){watch.failed=true;if(selectedRunId===runId)operationStatus('Run status unavailable. Check the original Run.',true);else status.textContent='Run status unavailable. Open the workflow to check it.';}}
+  }catch(e){if(current()){watch.failed=true;if(selectedRunId===runId)operationStatus('Run status unavailable. Check the original Run.',true);else status.textContent='Run status unavailable. Use the workflow control to check it.';}}
   finally{if(liveRead===read){liveRead=null;if(inventorySnapshot&&!busy&&!document.hidden&&(!watching(watch)||[...watches.values()].some(w=>!w.finished&&!w.failed&&Date.now()>=w.until)))renderInventory(inventorySnapshot);}armLiveRefresh();}
  },12000);
 }
@@ -166,27 +166,26 @@ function showDialog(mode){
  dialogMode=mode;
  const dialog=$('workflow-detail');
  $('run-admission').hidden=mode!=='parameters';
- $('run-history-details').hidden=mode!=='details';
- $('current-runs').hidden=mode!=='details';
- $('run-detail').hidden=mode!=='details'||!visibleRun;
+ $('current-runs').hidden=mode!=='operation';
+ $('run-detail').hidden=mode!=='operation'||!visibleRun;
  $('dialog-feedback').textContent=mode==='loading'?'Loading workflow…':feedback.textContent;
  dialog.dataset.mode=mode;
  if(!dialog.open)dialog.showModal();
- updateAdmission();
+ updateAdmission();if(mode==='operation'&&visibleRun)renderRun(visibleRun);
 }
-function closeDialog(){
+function closeDialog(invalidateRead=true){
  const dialog=$('workflow-detail');
  if(dialog.open)dialog.close();
- dialogMode='';liveRead=null;
+ dialogMode='';if(invalidateRead)liveRead=null;
 }
 function operationStatus(message,error=false){
  if(dialogMode&&$('workflow-detail').open)$('dialog-feedback').textContent=message||feedback.textContent;
  else if(error||!message)status.textContent=message||'';
 }
-function selectRun(runId='',mode='status',keepFeedback=false){
- liveRead=null;selectedRunId=runId;visibleRun=null;runMode=mode;
+function selectRun(runId='',keepFeedback=false){
+ liveRead=null;selectedRunId=runId;visibleRun=null;
  $('run-detail').hidden=true;
- $('run-detail-content').replaceChildren();$('run-detail-actions').replaceChildren();
+ $('run-detail-content').replaceChildren();
  $('run-primary-state').textContent='';$('run-detail-time').textContent='';
  updateAdmission();if(!keepFeedback)show('');
 }
@@ -212,16 +211,18 @@ function updateAdmission(){
  const submit=$('run-submit');
  submit.textContent=singleton()?'Start':'Run';
  submit.dataset.unavailable=String(!runnable);submit.disabled=busy||!runnable;
- $('run-capacity').hidden=!(runnable&&singleton()&&inventorySnapshot&&new Set((inventorySnapshot.active_sessions||[]).map(s=>s.slot)).size===4);
+ $('run-capacity').hidden=!(dialogMode==='parameters'&&runnable&&singleton()&&inventorySnapshot&&new Set((inventorySnapshot.active_sessions||[]).map(s=>s.slot)).size===4);
  $('run-admission').hidden=dialogMode!=='parameters'||Boolean(existing||!selected?.published_version_id);
+ $('run-not-published').hidden=dialogMode!=='parameters'||Boolean(selected?.published_version_id);
+ $('run-unavailable').hidden=dialogMode!=='parameters'||!formSpec?.unavailable;
  // Ordinary workflows can admit another independent Run through the same form.
- // A held singleton never exposes another admission, even while viewing history.
+ // A held singleton never exposes another admission.
  const ids=activeRunIds(selected||{});
- $('current-runs').hidden=dialogMode!=='details'||ids.every(id=>id===selectedRunId);
+ $('current-runs').hidden=dialogMode!=='operation'||ids.every(id=>id===selectedRunId);
  const intent=storedRunIntent(selectedId),recovering=['unknown','rejected'].includes(intent?.state);
- $('check-run').hidden=dialogMode!=='details'||!recovering;
- $('retry-original').hidden=!(dialogMode==='details'&&intent?.state==='unknown'&&!selected?.run_recovery&&intent.published_version_id===selected?.published_version_id&&runnable);
- $('additional-run').hidden=!(dialogMode==='details'&&!singleton()&&runnable&&ids.length&&!recovering);
+ $('check-run').hidden=dialogMode!=='operation';
+ $('retry-original').hidden=!(dialogMode==='operation'&&intent?.state==='unknown'&&!selected?.run_recovery&&intent.published_version_id===selected?.published_version_id&&runnable);
+ $('additional-run').hidden=!(dialogMode==='operation'&&!singleton()&&runnable&&ids.length&&!recovering);
 }
 async function loadInventory(query=''){
  if(searchTimer!==null){clearTimeout(searchTimer);searchTimer=null;}
@@ -233,7 +234,7 @@ async function loadInventory(query=''){
   const result=await call('/inventory',query?{query}:{});
   if(request!==inventoryRequestSequence)return;
   renderInventory(result);
-  if(selectedId){
+  if(selectedId&&(dialogMode||selected?.ubuntu_state?.session&&pendingStop(selected.ubuntu_state.session.run_id,selected.ubuntu_state.session))){
    try{if(!await readSelected(()=>request===inventoryRequestSequence))return;}
    catch(e){if(request!==inventoryRequestSequence)return;selectedId='';selected=null;selectedRunId='';closeDialog();status.textContent='Selected workflow details unavailable: '+String(e.message||e);return;}
    if(request!==inventoryRequestSequence)return;
@@ -246,7 +247,7 @@ async function loadInventory(query=''){
  }finally{
   if(request===inventoryRequestSequence){if(inventoryLoadRequest===request)inventoryLoadRequest=0;setBusy(false);}
  }
- if(refreshed&&request===inventoryRequestSequence)await refreshVisibleRun();
+ if(refreshed&&request===inventoryRequestSequence&&dialogMode==='operation')await refreshVisibleRun();
 }
 function slotTone(holder,now=Date.now()){
  if(!holder)return 'empty';
@@ -298,9 +299,8 @@ function renderInventory(result){
   const activity=unknown?'Check result':stopIntent?.state==='blocked'?'Stop blocked':pending?'Stopping':session?(session.recorded_state==='ready'?'':friendlyState(session.recorded_state)):held.length>1?held.length+' Sessions':w.runs.length?'Running':'';
   const admission=w.state==='paused'?'Paused':w.state&&!w.published_version_id?'Not published':w.state&&w.state!=='active'?friendlyState(w.state):'';
   const row=node('div',undefined,'workflow-row');host.appendChild(row);
-  const name=node('button',undefined,'button workflow-name');name.type='button';name.dataset.workflowId=w.workflow_id;
+  const name=node('div',undefined,'workflow-name');name.dataset.workflowId=w.workflow_id;name.title=String(w.name).toUpperCase();
   const copy=node('span',undefined,'row-copy');copy.appendChild(node('span',String(w.name).toUpperCase(),'row-title'));
-  if(activity||admission)name.setAttribute('aria-label',[String(w.name).toUpperCase(),activity,admission].filter(Boolean).join(' · '));
   name.appendChild(copy);
   const slotSessions=held.filter(s=>Number.isSafeInteger(s.slot)).sort((a,b)=>a.slot-b.slot);
   if(slotSessions.length){
@@ -308,7 +308,7 @@ function renderInventory(result){
    for(const slotSession of slotSessions){const marker=node('span',undefined,'workflow-slot-marker');marker.dataset.slot=String(slotSession.slot);markers.appendChild(marker);slotMarkerNodes.push(marker);}
    name.appendChild(markers);
   }
-  row.appendChild(name);if(runIds.length===1)name.dataset.runId=runIds[0];
+  row.appendChild(name);
   const action=node('button',undefined,'capsule');action.type='button';action.dataset.controlWorkflow=w.workflow_id;action.dataset.mode='start';
   if(w.is_singleton_session===true){
    action.className+=' switch-capsule';action.setAttribute('role','switch');
@@ -316,10 +316,11 @@ function renderInventory(result){
    action.dataset.mode=on?'stop':'start';action.setAttribute('aria-label',(on?'Stop ':'Start ')+w.name);
    if(on){action.dataset.runId=session.run_id;action.dataset.stepId=session.step_id;action.dataset.sessionIdentity=sessionIdentity(session.run_id,session);}
   }else{action.className+=' run-capsule';action.setAttribute('aria-label','Run '+w.name);}
-  if(unknown||pending||transitional||held.length>1||!w.state){
-   action.dataset.mode='details';action.dataset.pending=String(Boolean(transitional&&!unknown&&observed));action.setAttribute('aria-label','Check '+w.name);
+  if(unknown||pending||transitional||stopIntent?.state==='blocked'||held.length>1||(!w.is_singleton_session&&held.length)||!w.state){
+   action.dataset.mode='operation';action.dataset.pending=String(Boolean(transitional&&!unknown&&observed));action.setAttribute('aria-label','Check '+w.name);
    if(unknown||stopIntent?.state==='blocked'||!observed&&transitional||held.length>1||!w.state)action.dataset.unknown='true';
   }
+  if(activity||admission)action.setAttribute('aria-label',action.getAttribute('aria-label')+' · '+[activity,admission].filter(Boolean).join(' · '));
   const unavailable=action.dataset.mode==='start'&&(w.state!=='active'||!w.published_version_id);
   action.dataset.unavailable=String(unavailable);action.disabled=busy||unavailable;
   if(runIds.length===1)action.dataset.runId=runIds[0];
@@ -355,8 +356,8 @@ async function refreshInventoryProjection(current=()=>true){
 async function refreshVisibleRun(){
  if(!selected)return;
  const ids=activeRunIds(selected);
- const runId=historySelected?selectedRunId:selected.run_recovery?.run_id||(singleton()&&ids.length===1?ids[0]:selectedRunId);
- if(runId)await loadRun(runId,runId===selectedRunId?runMode:'status',true);
+ const runId=selected.run_recovery?.run_id||(singleton()&&ids.length===1?ids[0]:selectedRunId);
+ if(runId)await loadRun(runId,true);
 }
 function inventoryNeedsRefresh(result){
  const priorRun=(inventorySnapshot?.active_runs||[]).find(r=>r.run_id===result.run_id);
@@ -368,28 +369,29 @@ function inventoryNeedsRefresh(result){
  const prior=(inventorySnapshot?.active_sessions||[]).filter(s=>s.run_id===result.run_id);
  return !inventorySnapshot||projection(prior)!==projection(result.sessions);
 }
-async function selectWorkflow(id,preferredRun='',mode='details',expectedIdentity=''){
+async function selectWorkflow(id,preferredRun='',mode='operation',expectedIdentity='',control){
  if(busy)return;
- closeDialog();liveRead=null;selectedId=id;selected=null;selectedRunId='';visibleRun=null;runMode='status';historySelected=false;show('');
- $('run-history-details').open=false;
+ closeDialog();liveRead=null;selectedId=id;selected=null;selectedRunId='';visibleRun=null;formSpec=null;show('');
  const summary=[...(inventorySnapshot?.workflows||[]),...(inventorySnapshot?.active_runs||[]),...(inventorySnapshot?.active_sessions||[])].find(w=>w.workflow_id===id);
  $('workflow-title').textContent=String(summary?.name||'Workflow').toUpperCase();
  $('workflow-state').textContent='';$('run-primary-state').textContent='';$('run-detail-time').textContent='';
- $('run-detail-content').replaceChildren();$('run-detail-actions').replaceChildren();$('current-runs').replaceChildren();
- $('run-history').replaceChildren();$('run-empty').hidden=true;$('run-inputs').replaceChildren();
+ $('run-detail-content').replaceChildren();$('current-runs').replaceChildren();
+ $('run-inputs').replaceChildren();
  $('run-unavailable').hidden=true;$('run-not-published').hidden=true;$('run-capacity').hidden=true;$('run-form').hidden=true;
- if(mode!=='stop')showDialog('loading');
+ if(mode==='operation')showDialog('loading');
+ const pending=control?.dataset.pending;
+ if(control&&mode!=='operation')control.dataset.pending='true';
  setBusy(true);
  let runId='';
  try{
   await readSelected();const ids=activeRunIds(selected);
   runId=selected.run_recovery?.run_id||(ids.length===1?ids[0]:ids.length===0?preferredRun:'');
   operationStatus('');
- }catch(e){selectedId='';selected=null;if($('workflow-detail').open)operationStatus('Workflow details unavailable: '+String(e.message||e));else show('Workflow details unavailable: '+String(e.message||e));return;}
- finally{setBusy(false);}
+ }catch(e){selected=null;showDialog('operation');operationStatus('Workflow unavailable: '+String(e.message||e),true);return;}
+ finally{if(control&&mode!=='operation')control.dataset.pending=pending||'false';setBusy(false);}
  if(mode==='start'){
   if(hasHeldUbuntu()||hasHeldSingleton()||['unknown','rejected'].includes(storedRunIntent(id)?.state)){
-   showDialog('details');if(runId)await loadRun(runId,'status',true);return;
+   showDialog('operation');if(runId)await loadRun(runId,true);return;
   }
   if(!selected.published_version_id||selected.state!=='active'||formSpec?.unavailable){showDialog('parameters');return;}
   if(!singleton()&&!Object.keys(formSpec?.inputs||{}).length){await submitRun({preventDefault(){}});return;}
@@ -398,7 +400,7 @@ async function selectWorkflow(id,preferredRun='',mode='details',expectedIdentity
  if(mode==='stop'){
   if(preferredRun&&activeRunIds(selected).includes(preferredRun)){
    runId=preferredRun;
-   await loadRun(runId,'status',true);
+   await loadRun(runId,true);
    const session=visibleRun?.status!=='unknown'&&visibleRun?.sessions?.find(s=>sessionIdentity(runId,s)===expectedIdentity&&s.recorded_state==='ready'&&currentSingletonTarget(runId,s));
    if(session&&!pendingStop(runId,session)){
     const key=sessionIdentity(runId,session);
@@ -408,9 +410,10 @@ async function selectWorkflow(id,preferredRun='',mode='details',expectedIdentity
    }
   }
   show('Current Session changed or is unavailable. Check its actual state.');
+  await refreshInventoryProjection();
  }
- showDialog('details');
- if(runId&&visibleRun?.run_id!==runId)await loadRun(runId,'status',Boolean(selected?.run_recovery));
+ showDialog('operation');
+ if(runId&&visibleRun?.run_id!==runId)await loadRun(runId,Boolean(selected?.run_recovery));
 }
 function storedRunIntent(id){try{return JSON.parse(sessionStorage.getItem('workflow-owner-run:'+id)||'null');}catch{return null;}}
 async function readSelected(current=()=>true,resolveSuperseded=false){
@@ -445,9 +448,10 @@ async function readSelected(current=()=>true,resolveSuperseded=false){
  const pending=storedRunIntent(selectedId);
  if(dialogMode==='parameters'&&pending?.state==='unknown'&&(recovered||pending.published_version_id!==selected.published_version_id)){
   show('Check the original Run result before starting another Run.');
-  showDialog('details');
+  showDialog('operation');
  }
- if(visibleRun?.run_id===selectedRunId)renderRun(visibleRun,runMode);
+ if(dialogMode==='parameters'&&(recovered||hasHeldSingleton())&&!['unknown','rejected'].includes(pending?.state))closeDialog(false);
+ if(visibleRun?.run_id===selectedRunId)renderRun(visibleRun);
  return true;
 }
 function makeInputForm(w){
@@ -508,18 +512,15 @@ function renderWorkflow(w){
  $('run-not-published').hidden=Boolean(w.published_version_id);
  renderRuns(w);updateAdmission();
 
- $('run-detail').hidden=dialogMode!=='details'||!visibleRun||visibleRun.run_id!==selectedRunId;
+ $('run-detail').hidden=dialogMode!=='operation'||!visibleRun||visibleRun.run_id!==selectedRunId;
 }
 function renderRuns(w){
- const host=$('run-history');host.replaceChildren();const map=new Map();
+ const map=new Map();
  for(const run of [...(w.recent_runs||[]),...(w.run_recovery?[w.run_recovery]:[]),...(w.active_runs||[])])map.set(run.run_id,{...map.get(run.run_id),...run});
- const runs=w.recent_runs||[];
  const activeIds=activeRunIds(w),active=$('current-runs');active.replaceChildren();
  for(const id of activeIds){const record=map.get(id)||{run_id:id};const resources=(w.session_runs||[]).find(r=>r.run_id===id)?.sessions?.filter(s=>s.recorded_state!=='terminated')||[];
   const b=rowButton(active,runLabel(record),resources.length===1?friendlyState(resources[0].recorded_state):resources.length>1?resources.length+' Sessions':friendlyState(record.recorded_outcome||record.start_state));b.dataset.runId=id;b.setAttribute('aria-current',id===selectedRunId?'true':'false');
  }
- $('run-empty').hidden=runs.length>0;
- for(const run of runs){const state=run.recorded_outcome||run.start_state||'unknown';const b=rowButton(host,runLabel(run),friendlyState(state));b.dataset.runId=run.run_id;b.dataset.history='true';}
 }
 function sessionCard(session,device,fixed=false){
  const card=node('section',undefined,'session-card');
@@ -560,7 +561,7 @@ async function submitRun(event){
  else if(!intent.inputs)intent={...intent,inputs};
  sessionStorage.setItem(storageKey,JSON.stringify(intent));
  renderOriginalInputs(selected,form);
- historySelected=false;selectRun();setBusy(true);show('Submitting Run…');
+ selectRun();setBusy(true);show('Submitting Run…');
  try{const result=await call('/run',{workflow_id:selected.workflow_id,inputs:intent.inputs??inputs,idempotency_key:intent.key,expected_published_version_id:intent.published_version_id});
   if(result.status==='existing_session'){sessionStorage.removeItem(storageKey);intent.run_id=result.run_id;intent.state='accepted';selectedRunId=result.run_id;show('Existing fixed Ubuntu Session reused.');}
   else{if(result.run_id){selectedRunId=result.run_id;intent.run_id=result.run_id;intent.state=result.status==='start_unknown'?'unknown':'accepted';delete intent.inputs;sessionStorage.setItem(storageKey,JSON.stringify(intent));}
@@ -575,8 +576,8 @@ async function submitRun(event){
  finally{setBusy(false);await refreshSelected();await refreshInventoryProjection();}
  const admitted=selected?.run_recovery?.run_id||intent?.run_id;
  if(admitted&&selected){
-  if(intent?.state==='accepted')show('');
-  await loadRun(admitted,'status',true);
+  if(intent?.state==='accepted'||selected.run_recovery&&storedRunIntent(selectedId)?.state!=='unknown')show('');
+  await loadRun(admitted,true);
  }
 }
 async function refreshSelected(stopSession,resolveSuperseded=false){
@@ -596,15 +597,15 @@ async function refreshSelected(stopSession,resolveSuperseded=false){
   return true;
  }catch(e){operationStatus('Refresh failed: '+String(e.message||e),true);return false;}finally{setBusy(false);}
 }
-async function loadRun(runId,mode='status',keepFeedback=false){
+async function loadRun(runId,keepFeedback=false){
  if(busy)return;const changing=runId!==selectedRunId||visibleRun?.run_id!==runId;
- if(changing)selectRun(runId,mode,keepFeedback);
+ if(changing)selectRun(runId,keepFeedback);
  setBusy(true);operationStatus('Loading run…');
- try{const result=await call(mode==='result'?'/result':'/status',{run_id:runId});if(result.run_id!==runId)throw Error('run_status_mismatch');selectedRunId=runId;runMode=mode;if(await observeRun(result,mode))scheduleLiveRefresh(visibleRun);}
- catch(e){const snapshot=selected?.session_runs?.find(r=>r.run_id===runId);if(snapshot&&mode==='status'){selectedRunId=runId;runMode=mode;applyRunObservation({run_id:runId,status:'unknown',sessions:snapshot.sessions,steps:[]});renderRun(visibleRun,mode);}operationStatus('Run details unavailable: '+String(e.message||e),true);stopLiveRefresh();return;}finally{setBusy(false);}
+ try{const result=await call('/status',{run_id:runId});if(result.run_id!==runId)throw Error('run_status_mismatch');selectedRunId=runId;if(await observeRun(result))scheduleLiveRefresh(visibleRun);}
+ catch(e){const snapshot=selected?.session_runs?.find(r=>r.run_id===runId);if(snapshot){selectedRunId=runId;applyRunObservation({run_id:runId,status:'unknown',sessions:snapshot.sessions,steps:[]});renderRun(visibleRun);}operationStatus('Run details unavailable: '+String(e.message||e),true);stopLiveRefresh();return;}finally{setBusy(false);}
  operationStatus('');
 }
-async function observeRun(result,mode,current=()=>true){
+async function observeRun(result,current=()=>true){
  if(!current())return false;
  const held=selected?.ubuntu_state?.session,device=selected?.ubuntu_state?.device;
  if(selected?.is_fixed_ubuntu&&result.sessions?.some(s=>s.session_mode==='fixed'&&s.recorded_state==='ready'&&
@@ -612,8 +613,10 @@ async function observeRun(result,mode,current=()=>true){
   try{if(!await readSelected(current))return false;}catch{/* Ready remains known; normal Stop is unavailable until its exact device is known. */}
  }
  if(!current())return false;
- applyRunObservation(result);renderRun(visibleRun,mode);
+ applyRunObservation(result);renderRun(visibleRun);
+ if(!dialogMode&&['failed','indeterminate'].includes(visibleRun.status)){const error=visibleRun.error_code||(visibleRun.steps||[]).find(s=>s.error_code)?.error_code;show(String(selected?.name||'Run')+': '+friendlyState(visibleRun.status)+(error?' · '+friendlyState(error):''));}
  if(inventoryNeedsRefresh(visibleRun))await refreshInventoryProjection(current);
+ if(current()&&dialogMode==='operation')finishOperationView(visibleRun);
  return current();
 }
 function applyRunObservation(result){
@@ -645,22 +648,21 @@ function applyRunObservation(result){
  if(selected&&state!=='unknown'){
   const record=[...(selected.active_runs||[]),...(selected.recent_runs||[]),...(selected.run_recovery?[selected.run_recovery]:[])].find(r=>r.run_id===result.run_id);
   const observed={...record,run_id:result.run_id,recorded_outcome:state,...(result.start_state?{start_state:result.start_state}:{})};
-  selected.recent_runs=(selected.recent_runs||[]).map(r=>r.run_id===result.run_id?{...r,...observed}:r);
   const remaining=(selected.active_runs||[]).filter(r=>r.run_id!==result.run_id);
   selected.active_runs=['succeeded','failed','cancelled','indeterminate'].includes(state)&&result.start_state!=='start_unknown'?remaining:[observed,...remaining];
  }
 }
-function renderRun(result,mode){
+function renderRun(result){
  const state=result.start_state==='start_unknown'?'start_unknown':result.status||result.recorded_outcome||'unknown';
  const hasSessions=Array.isArray(result.sessions);
- $('run-detail').hidden=dialogMode!=='details';renderRuns(selected||{});updateAdmission();
+ $('run-detail').hidden=dialogMode!=='operation';renderRuns(selected||{});updateAdmission();
+ if(dialogMode!=='operation')return;
  $('run-primary-state').textContent=hasSessions&&result.sessions.length?'':hasSessions&&['queued','running','waiting','starting'].includes(state)?'Starting…':friendlyState(state);
  const record=[...(selected?.recent_runs||[]),...(selected?.active_runs||[])].find(run=>run.run_id===result.run_id);
  const starting=hasSessions&&(!result.sessions.length&&['queued','running','waiting','starting'].includes(state)||result.sessions.some(s=>['queued','starting'].includes(s.recorded_state)));
  const elapsed=starting&&typeof record?.created_at==='number'&&record.created_at>0?Math.max(0,Math.floor((Date.now()-record.created_at)/1000)):null;
  $('run-detail-time').textContent=hasSessions?(elapsed===null?'':Math.floor(elapsed/60)+'m '+(elapsed%60)+'s elapsed'):record?runLabel(record):'';
  const content=$('run-detail-content');const stepsOpen=[...content.children].some(e=>e.dataset.stepsRun===result.run_id&&e.open);content.replaceChildren();
- const actions=$('run-detail-actions');actions.replaceChildren();
  const ubuntuSession=selected?.is_fixed_ubuntu&&selected.ubuntu_state?.session?.run_id===result.run_id?selected.ubuntu_state.session:null;
  const sessions=result.sessions||[];
  for(const session of sessions){
@@ -714,13 +716,16 @@ function renderRun(result,mode){
  }
  if(result.error_code)content.appendChild(node('p',friendlyState(result.error_code),'warning'));
  else if(hasSessions&&['failed','indeterminate'].includes(state))content.appendChild(node('p',sessions.some(s=>s.recorded_state==='ready')?'A workflow step did not complete.':state==='indeterminate'?'Run outcome is unknown. Refresh to check the original Run.':'Run failed.','warning'));
- if(mode==='result'&&result.result!==undefined&&result.result!==null){
-  const section=node('section',undefined,'result-section');section.appendChild(node('h3','Result'));section.appendChild(node('pre',typeof result.result==='string'?result.result:JSON.stringify(result.result,null,2)));content.appendChild(section);
- }
- if(mode!=='result'&&result.has_business_result!==false&&['succeeded','failed','cancelled','indeterminate'].includes(state))button(actions,'View result','run-result','button');
- if(singleton()&&result.has_business_result===false&&!historySelected&&!hasHeldSingleton()&&sessions.length&&sessions.every(s=>s.recorded_state==='terminated')&&
-  ['succeeded','cancelled'].includes(state)&&!result.error_code&&!(result.steps||[]).some(s=>s.error_code))$('run-detail').hidden=true;
 }
+function finishOperationView(result){
+ const state=result.start_state==='start_unknown'?'start_unknown':result.status||result.recorded_outcome||'unknown',sessions=result.sessions||[];
+ const needsRecovery=['unknown','start_unknown','failed','indeterminate'].includes(state)||['unknown','rejected'].includes(storedRunIntent(selectedId)?.state)||result.error_code||(result.steps||[]).some(s=>s.error_code);
+ if(needsRecovery)return;
+ const ready=sessions.length===1&&sessions[0].recorded_state==='ready'&&currentSingletonTarget(result.run_id,sessions[0])&&(inventorySnapshot?.active_sessions||[]).some(s=>s.recorded_state==='ready'&&sessionIdentity(s.run_id,s)===sessionIdentity(result.run_id,sessions[0]));
+ if(ready&&!feedback.textContent&&!pendingStop(result.run_id,sessions[0])&&(!selected.is_fixed_ubuntu||stopTarget(sessionIdentity(result.run_id,sessions[0]))&&(!selected.is_fixed_ubuntu||!storedStopIntent(sessions[0])))&&activeRunIds(selected).length===1)closeDialog(false);
+ else if(['succeeded','cancelled'].includes(state)&&activeRunIds(selected).length===0&&sessions.every(s=>s.recorded_state==='terminated'))closeDialog(false);
+}
+
 async function cancelStep(runId,stepId){
  if(busy)return;const session=visibleRun?.run_id===runId?visibleRun.sessions?.find(s=>s.step_id===stepId):null;
  if(session&&pendingStop(runId,session))return;
@@ -728,11 +733,11 @@ async function cancelStep(runId,stepId){
  try{const result=await call('/cancel',{run_id:runId,step_id:stepId});show('Cancellation: '+(result.cancellation||result.status||'requested')+'. Physical termination remains separately verified.');
   if(session&&['cancel_requested','cancel_unknown','already_requested','terminal_confirmed','requested','requested_unverified'].includes(result.cancellation)){
    const key=sessionIdentity(runId,session);beginStopObservation(runId);pendingStops.set(key,result.cancellation);stopFeedbackKey=key;
-   renderRun(visibleRun,'status');if(inventorySnapshot)renderInventory(inventorySnapshot);
+   renderRun(visibleRun);if(inventorySnapshot)renderInventory(inventorySnapshot);
   }
  }
  catch(e){show(String(e.message||e));}finally{setBusy(false);}
- await loadRun(runId,'status',true);
+ await loadRun(runId,true);
 }
 async function stopSession(action,identity){
  if(busy)return;const target=stopTarget(identity);if(!target){show('The exact Ubuntu Session target is unavailable. Refresh before operating.');return;}
@@ -773,7 +778,7 @@ async function sendStopIntent(target,key,intent,reconcile=false){
  finally{
   const original=selected?.ubuntu_state?.session;
   if(original)stopFeedbackKey=sessionIdentity(original.run_id,original);
-  setBusy(false);await refreshSelected(original);if(selected&&original?.run_id===selectedRunId)await loadRun(selectedRunId,'status',true);await refreshInventoryProjection();
+  setBusy(false);await refreshSelected(original);if(selected&&original?.run_id===selectedRunId)await loadRun(selectedRunId,true);await refreshInventoryProjection();
  }
 }
 async function reconcileStop(identity){
@@ -783,9 +788,8 @@ async function reconcileStop(identity){
 }
 async function handleClick(event){
  const b=event.target.closest('button');if(!b||b.disabled||busy&&!(b.dataset.action==='close-search'&&(searchTimer!==null||inventoryLoadRequest)))return;
- if(b.dataset.controlWorkflow)return selectWorkflow(b.dataset.controlWorkflow,b.dataset.runId||'',b.dataset.mode,b.dataset.sessionIdentity||'');
- if(b.dataset.workflowId)return selectWorkflow(b.dataset.workflowId,b.dataset.runId||'');
- if(b.dataset.runId){historySelected=b.dataset.history==='true';return loadRun(b.dataset.runId);}
+ if(b.dataset.controlWorkflow)return selectWorkflow(b.dataset.controlWorkflow,b.dataset.runId||'',b.dataset.mode,b.dataset.sessionIdentity||'',b);
+ if(b.dataset.runId&&dialogMode==='operation'&&activeRunIds(selected||{}).includes(b.dataset.runId))return loadRun(b.dataset.runId);
  const action=b.dataset.action||'';
  if(action==='close-dialog')return closeDialog();
  if(action==='open-search'){
@@ -811,10 +815,10 @@ async function handleClick(event){
   if(await refreshSelected(undefined,true)){
    setBusy(true);try{await refreshInventoryProjection();}finally{setBusy(false);}
    await refreshVisibleRun();
+   if(dialogMode==='operation'&&activeRunIds(selected||{}).length===0&&!['unknown','rejected'].includes(storedRunIntent(selectedId)?.state)&&!visibleRun)closeDialog();
   }
   return;
  }
- if(action==='run-result')return loadRun(selectedRunId,'result');
  if(action.startsWith('cancel:')){
   const [,runId,stepId]=action.split(':');
   if(b.dataset.sessionIdentity&&(!singleton()||visibleRun?.run_id!==runId||
@@ -881,14 +885,13 @@ dialog:not([open]){display:none}
 .slot-segment[data-tone=yellow]{background:#dba719}
 .slot-segment[data-tone=red]{background:#e34c4c}
 .workflow-row{display:flex;align-items:center;gap:12px;height:48px}
-.workflow-name.button{flex:1;min-width:0;display:flex;gap:8px;text-align:left;justify-content:flex-start;border:0;background:transparent;min-height:44px;padding:10px 8px;border-radius:10px}
+.workflow-name{flex:1;min-width:0;display:flex;align-items:center;gap:8px;min-height:44px;padding:10px 8px}
 .workflow-slot-markers{display:flex;align-items:center;gap:4px;flex:none}
 .workflow-slot-marker{width:8px;height:8px;flex:none;border-radius:50%;background:var(--control-border)}
 .workflow-slot-marker[data-tone=unknown]{background:var(--control-border)}
 .workflow-slot-marker[data-tone=green]{background:#22a65b}
 .workflow-slot-marker[data-tone=yellow]{background:#dba719}
 .workflow-slot-marker[data-tone=red]{background:#e34c4c}
-.workflow-name:hover{background:var(--surface)}
 .capsule{position:relative;width:46px;min-width:46px;height:44px;border:0;padding:0;background:transparent;cursor:pointer;border-radius:999px;color:var(--fg)}
 .capsule:disabled{opacity:.45;cursor:default}
 .capsule::before{content:'';position:absolute;left:0;top:8px;width:46px;height:28px;box-sizing:border-box;border-radius:99px;background:var(--border);border:0}
@@ -915,9 +918,7 @@ dialog:not([open]){display:none}
 .session-card{background:var(--surface);border-radius:16px;padding:14px;margin:8px 0}
 .session-card h3{margin:0 0 6px}.session-card p{margin:6px 0}
 .session-card .button{margin:8px 0 0;border-radius:999px}.session-card details{margin:4px 0}
-#run-detail pre{white-space:pre-wrap;overflow-wrap:anywhere}
 #workflow-title{flex:1;text-align:left}#run-admission{padding:8px 0}#current-runs{margin-bottom:16px}#run-inputs:empty{display:none}
-#run-detail-actions{margin:0 0 10px}
 .step-list{display:grid;gap:8px;margin-top:12px}
 .step-row{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px}
 .step-copy{display:grid;gap:2px;min-width:0}
@@ -946,14 +947,13 @@ dialog:not([open]){display:none}
    <div id="current-runs" hidden></div>
    <section id="run-detail" hidden>
     <p id="run-primary-state" class="subtle"></p><p id="run-detail-time" class="subtle"></p>
-    <div id="run-detail-content"></div><div id="run-detail-actions" class="actions"></div>
+    <div id="run-detail-content"></div>
    </section>
    <p id="run-not-published" class="warning" hidden>This workflow is not published and cannot be run here.</p>
    <p id="run-unavailable" class="warning" hidden></p>
    <p id="run-capacity" class="warning" hidden>All session slots occupied.</p>
    <section id="run-admission"><form id="run-form" hidden><div id="run-inputs"></div><button id="run-submit" type="submit" class="button primary">Run</button></form></section>
-   <button id="check-run" type="button" class="button" data-action="check-workflow" hidden>Check result</button><button id="retry-original" type="button" class="button" data-action="retry-original" hidden>Retry original Run</button><button id="additional-run" type="button" class="button" data-action="additional-run" hidden>Run</button>
-   <details class="section" id="run-history-details"><summary>History</summary><div id="run-history"></div><p id="run-empty" class="subtle" hidden>No recorded runs.</p></details>
+   <button id="check-run" type="button" class="button" data-action="check-workflow" hidden>Check</button><button id="retry-original" type="button" class="button" data-action="retry-original" hidden>Retry original Run</button><button id="additional-run" type="button" class="button" data-action="additional-run" hidden>Run</button>
  </dialog>
 </div>`, script });
   const csp = ["default-src 'none'", "base-uri 'none'", "object-src 'none'", "frame-ancestors 'none'", "form-action 'self'",
