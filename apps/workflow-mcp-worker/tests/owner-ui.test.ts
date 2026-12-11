@@ -534,7 +534,7 @@ test('completed steps have no cancellation, but a held Session after successful 
   assert.equal(page.elements.get('run-primary-state')?.textContent,'');
   assert.equal(page.all.some(x=>x.textContent==='session · Ready'),true);
   assert.equal(page.all.some(x=>x.textContent==='ended · Terminated'),true);
-  assert.equal(page.all.some(x=>x.href==='https://example.com/session'),true);
+  assert.equal(page.all.some(x=>x.href==='https://example.com/session'),false);
   assert.deepEqual(page.all.filter(x=>x.dataset.action?.startsWith('cancel:')).map(x=>x.dataset.action),['cancel:run-old:session']);
 });
 
@@ -604,7 +604,8 @@ test('a visible starting Session refreshes its exact Run then stops on Ready wit
   assert.ok(page.elements.get('run-detail-content')!.children[0]!.children.every(e=>!e.href));
   const [id,callback]=[...page.timers.entries()][0]!;page.timers.delete(id);await callback();
   assert.equal(reads,2);assert.equal(page.timers.size,0);
-  assert.ok(page.elements.get('run-detail-content')!.children[0]!.children.some(e=>e.href==='https://example.com/session'));
+  assert.ok(page.elements.get('run-detail-content')!.children[0]!.children.every(e=>!e.href));
+  assert.ok(page.elements.get('run-detail-content')!.children[0]!.children.some(e=>e.textContent==='Ready'));
   assert.ok(page.elements.get('run-detail-content')!.children[0]!.children.some(e=>e.textContent==='Stop'));
   assert.ok(requests.every(x=>!/\/(run|cancel|session-command)$/.test(x)));
 });
@@ -721,7 +722,8 @@ test('multiple active Runs are selectable without a third page, including when v
   assert.equal(page.elements.get('current-runs')?.hidden,false);
   assert.deepEqual(page.elements.get('current-runs')!.children.map(r=>r.dataset.runId).sort(),['run-active','run-second']);
   await page.click(page.elements.get('current-runs')!.children.find(r=>r.dataset.runId==='run-active')!);
-  assert.equal(page.elements.get('run-detail-content')!.children[0]!.children.some(e=>e.href==='https://example.com/one'),true);
+  assert.equal(page.elements.get('run-detail-content')!.children[0]!.children.some(e=>e.href==='https://example.com/one'),false);
+  assert.ok(page.elements.get('run-detail-content')!.children[0]!.children.some(e=>e.dataset.action==='cancel:run-active:one'));
   assert.equal(page.elements.get('current-runs')?.hidden,false);
   await page.click(page.elements.get('current-runs')!.children.find(r=>r.dataset.runId==='run-second')!);
   assert.equal(page.elements.get('run-detail-content')!.children[0]!.children[0]!.textContent,'Starting');
@@ -995,7 +997,9 @@ test('a singleton uses an off/on switch derived from Published capability and pr
  const card=page.elements.get('run-detail-content')!.children[0]!;
  const stop=control();
  assert.equal(stop.attributes['aria-checked'],'true');
- assert.ok(card.children.some(e=>e.href==='https://example.com/session'));
+ assert.ok(card.children.every(e=>!e.href));
+ assert.ok(card.children.some(e=>e.textContent==='Ready'));
+ assert.ok(card.children.some(e=>e.dataset.action==='cancel:run-active:web'));
  assert.equal(page.elements.get('run-admission')?.hidden,true);
  await page.click(page.elements.get('workflow-list')!.children[0]!.children[0]!);
  await page.click(page.elements.get('run-history')!.children.find(r=>r.dataset.runId==='run-old')!);
@@ -1353,4 +1357,43 @@ test('Check never discards an old intent on unavailable lookup or missing known 
   assert.equal(remaining.state,'unknown',caseName);
   assert.equal(mutations,0,caseName);
  }
+});
+
+
+test('inventory empty message is visible only when no rows exist; states never add a second line',async()=>{
+ for(const empty of [true,false]){
+  const idle={...workflow,name:'CHROME',is_singleton_session:true};
+  const paused={...workflow,workflow_id:'paused',name:'PAUSED',state:'paused'};
+  const draft={...workflow,workflow_id:'draft',name:'SCRAPE-RELAY-DAILY-REPORT-EMAIL',published_version_id:null,state:'draft'};
+  const holder={...fixedSession,workflow_id:idle.workflow_id,name:idle.name,recorded_state:'queued',slot:1};
+  const page=await runPage(async(url)=>{
+   if(url.endsWith('/inventory'))return Response.json({workflows:empty?[]:[idle,paused,draft],active_runs:[],active_sessions:empty?[]:[holder]});
+   throw Error(url);
+  });
+  assert.equal(page.elements.get('inventory-empty')?.hidden,!empty);
+  for(const row of page.elements.get('workflow-list')!.children){
+   assert.equal(row.children[0]!.children[0]!.children.length,1);
+  }
+  if(!empty){
+   const row=page.elements.get('workflow-list')!.children[0]!;
+   assert.match(row.children[0]!.attributes['aria-label'],/Queued/);
+   assert.equal(row.children[1]!.dataset.pending,'true');
+   assert.equal(page.elements.get('workflow-list')!.children.find(r=>r.children[0]!.dataset.workflowId==='draft')!.children[1]!.disabled,true);
+  }
+ }
+});
+test('dialog has no focusable heading or displayed raw Session connection',async()=>{
+ const html=await (await handleOwnerUi(new Request('https://workflow.lirtual.dpdns.org/'),emptyEnv)).text();
+ assert.match(html,/<h2 id="workflow-title"><\/h2>/);
+ assert.match(html,/data-action="close-dialog" aria-label="Close" autofocus/);
+ const page=await runPage(async(url)=>{
+  if(url.endsWith('/inventory'))return Response.json({workflows:[fixedWorkflow],active_runs:[],active_sessions:[{...fixedSession,workflow_id:fixedWorkflow.workflow_id,name:fixedWorkflow.name,slot:1}]});
+  if(url.endsWith('/workflow'))return Response.json(fixedWorkflow);
+  if(url.endsWith('/status'))return Response.json({run_id:fixedSession.run_id,status:'running',sessions:[{...fixedSession,session_url:'https://example.com/session'}],steps:[]});
+  throw Error(url);
+ });
+ await page.click(page.elements.get('workflow-list')!.children[0]!.children[0]!);
+ const card=page.elements.get('run-detail-content')!.children[0]!;
+ assert.equal(card.children.some(e=>e.href||e.textContent.includes('ssh runner@')),false);
+ assert.ok(card.children.some(e=>e.dataset.action==='stop-session'));
 });
