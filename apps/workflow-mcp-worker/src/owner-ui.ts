@@ -65,7 +65,7 @@ function page(): Response {
 const config=${config};
 const $=id=>document.getElementById(id),feedback=$('feedback'),status=$('status');
 let busy=false,selectedId='',selected=null,selectedRunId='',formSpec=null,dialogMode='',runMode='status',historySelected=false;
-let refreshTimer=null,liveRead=null,visibleRun=null,inventorySnapshot=null,inventoryRequestSequence=0,inventoryLoadRequest=0,slotMarkerNodes=[];
+let refreshTimer=null,liveRead=null,visibleRun=null,inventorySnapshot=null,inventoryRequestSequence=0,inventoryLoadRequest=0,slotMarkerNodes=[],searchTimer=null;
 const watches=new Map();
 const pendingStops=new Map();let stopFeedbackKey='';
 const api=(path,body={})=>Clerk.session.getToken().then(token=>fetch(config.api+path,{method:'POST',redirect:'manual',credentials:'omit',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(15000)}));
@@ -73,7 +73,7 @@ function show(message){stopFeedbackKey='';feedback.textContent=message||'';feedb
 function newId(){return crypto.randomUUID().replaceAll('-','');}
 function node(tag,text,className){const e=document.createElement(tag);if(text!==undefined)e.textContent=String(text);if(className)e.className=className;return e;}
 function button(parent,label,action,className='button'){const b=node('button',label,className);b.type='button';b.dataset.action=action;parent.appendChild(b);return b;}
-function setBusy(value){if(value)liveRead=null;busy=value;for(const b of document.querySelectorAll('button[data-action],button[data-workflow-id],button[data-control-workflow],button[data-run-id],button[type=submit]'))b.disabled=value||b.dataset.unavailable==='true';if(!value)armLiveRefresh();}
+function setBusy(value){if(value)liveRead=null;busy=value;const searching=searchTimer!==null||inventoryLoadRequest!==0;for(const b of document.querySelectorAll('button[data-action],button[data-workflow-id],button[data-control-workflow],button[data-run-id],button[type=submit]'))b.disabled=(value&&!(searching&&b.dataset.action==='close-search'))||b.dataset.unavailable==='true';$('search').disabled=value&&!searching;if(!value)armLiveRefresh();}
 async function call(path,body={}){const response=await api(path,body),result=await response.json();if(!response.ok){const error=new Error(result.error||'request_failed');error.status=response.status;error.code=result.error;throw error;}return result;}
 function friendlyState(value){return String(value||'unknown').replaceAll('_',' ').replace(/^./,c=>c.toUpperCase());}
 function timestamp(value){
@@ -149,12 +149,12 @@ function armLiveRefresh(){
    if(!current())return;
    if(result.run_id!==runId)throw Error('run_status_mismatch');
    if(selected&&selectedRunId===runId&&runMode==='status'&&dialogMode!=='parameters'){
-    if(await observeRun(result,'status',current)){status.textContent='';scheduleLiveRefresh(visibleRun);}
+    if(await observeRun(result,'status',current)){operationStatus('');scheduleLiveRefresh(visibleRun);}
    }else{
     confirmSessionTermination(result);recordObservation(result);
     if(inventoryNeedsRefresh(result))await refreshInventoryProjection(current);
    }
-  }catch(e){if(current()){watch.failed=true;status.textContent='Run status unavailable. Open the workflow to check it.';}}
+  }catch(e){if(current()){watch.failed=true;if(selectedRunId===runId)operationStatus('Run status unavailable. Check the original Run.',true);else status.textContent='Run status unavailable. Open the workflow to check it.';}}
   finally{if(liveRead===read){liveRead=null;if(inventorySnapshot&&!busy&&!document.hidden&&(!watching(watch)||[...watches.values()].some(w=>!w.finished&&!w.failed&&Date.now()>=w.until)))renderInventory(inventorySnapshot);}armLiveRefresh();}
  },12000);
 }
@@ -169,7 +169,7 @@ function showDialog(mode){
  $('run-history-details').hidden=mode!=='details';
  $('current-runs').hidden=mode!=='details';
  $('run-detail').hidden=mode!=='details'||!visibleRun;
- $('dialog-feedback').textContent=feedback.textContent;
+ $('dialog-feedback').textContent=mode==='loading'?'Loading workflow…':feedback.textContent;
  dialog.dataset.mode=mode;
  if(!dialog.open)dialog.showModal();
  updateAdmission();
@@ -178,6 +178,10 @@ function closeDialog(){
  const dialog=$('workflow-detail');
  if(dialog.open)dialog.close();
  dialogMode='';liveRead=null;
+}
+function operationStatus(message,error=false){
+ if(dialogMode&&$('workflow-detail').open)$('dialog-feedback').textContent=message||feedback.textContent;
+ else if(error||!message)status.textContent=message||'';
 }
 function selectRun(runId='',mode='status',keepFeedback=false){
  liveRead=null;selectedRunId=runId;visibleRun=null;runMode=mode;
@@ -220,9 +224,11 @@ function updateAdmission(){
  $('additional-run').hidden=!(dialogMode==='details'&&!singleton()&&runnable&&ids.length&&!recovering);
 }
 async function loadInventory(query=''){
+ if(searchTimer!==null){clearTimeout(searchTimer);searchTimer=null;}
  const request=++inventoryRequestSequence;inventoryLoadRequest=request;
  let refreshed=false;
- setBusy(true);$('inventory-retry').hidden=true;status.textContent='Loading workflows…';
+ const hasInventory=Boolean(inventorySnapshot);
+ setBusy(true);$('inventory-retry').hidden=true;status.textContent=hasInventory?'':'Loading workflows…';
  try{
   const result=await call('/inventory',query?{query}:{});
   if(request!==inventoryRequestSequence)return;
@@ -366,13 +372,20 @@ async function selectWorkflow(id,preferredRun='',mode='details',expectedIdentity
  if(busy)return;
  closeDialog();liveRead=null;selectedId=id;selected=null;selectedRunId='';visibleRun=null;runMode='status';historySelected=false;show('');
  $('run-history-details').open=false;
- setBusy(true);status.textContent='Loading workflow…';
+ const summary=[...(inventorySnapshot?.workflows||[]),...(inventorySnapshot?.active_runs||[]),...(inventorySnapshot?.active_sessions||[])].find(w=>w.workflow_id===id);
+ $('workflow-title').textContent=String(summary?.name||'Workflow').toUpperCase();
+ $('workflow-state').textContent='';$('run-primary-state').textContent='';$('run-detail-time').textContent='';
+ $('run-detail-content').replaceChildren();$('run-detail-actions').replaceChildren();$('current-runs').replaceChildren();
+ $('run-history').replaceChildren();$('run-empty').hidden=true;$('run-inputs').replaceChildren();
+ $('run-unavailable').hidden=true;$('run-not-published').hidden=true;$('run-capacity').hidden=true;$('run-form').hidden=true;
+ if(mode!=='stop')showDialog('loading');
+ setBusy(true);
  let runId='';
  try{
   await readSelected();const ids=activeRunIds(selected);
   runId=selected.run_recovery?.run_id||(ids.length===1?ids[0]:ids.length===0?preferredRun:'');
-  status.textContent='';
- }catch(e){selectedId='';selected=null;status.textContent='Workflow details unavailable: '+String(e.message||e);return;}
+  operationStatus('');
+ }catch(e){selectedId='';selected=null;if($('workflow-detail').open)operationStatus('Workflow details unavailable: '+String(e.message||e));else show('Workflow details unavailable: '+String(e.message||e));return;}
  finally{setBusy(false);}
  if(mode==='start'){
   if(hasHeldUbuntu()||hasHeldSingleton()||['unknown','rejected'].includes(storedRunIntent(id)?.state)){
@@ -570,9 +583,9 @@ async function refreshSelected(stopSession,resolveSuperseded=false){
  if(!selectedId||busy)return false;
  const previous=selected?.ubuntu_state?.session;
  const original=stopSession||(previous&&(storedStopIntent(previous)||pendingStops.has(sessionIdentity(previous.run_id,previous)))?previous:null);
- setBusy(true);status.textContent='Refreshing workflow…';
+ setBusy(true);operationStatus('Refreshing workflow…');
  try{
-  await readSelected(()=>true,resolveSuperseded);status.textContent='';
+  await readSelected(()=>true,resolveSuperseded);operationStatus('');
   if(original&&(selected?.ubuntu_state?.session?.attempt_id!==original.attempt_id||selected?.ubuntu_state?.session?.recorded_state==='terminated')){
    try{
     const result=await call('/status',{run_id:original.run_id});
@@ -581,15 +594,15 @@ async function refreshSelected(stopSession,resolveSuperseded=false){
    }catch{/* Preserve the original receipt; absence or an unavailable read is not termination proof. */}
   }
   return true;
- }catch(e){status.textContent='Refresh failed: '+String(e.message||e);return false;}finally{setBusy(false);}
+ }catch(e){operationStatus('Refresh failed: '+String(e.message||e),true);return false;}finally{setBusy(false);}
 }
 async function loadRun(runId,mode='status',keepFeedback=false){
  if(busy)return;const changing=runId!==selectedRunId||visibleRun?.run_id!==runId;
  if(changing)selectRun(runId,mode,keepFeedback);
- setBusy(true);status.textContent='Loading run…';
+ setBusy(true);operationStatus('Loading run…');
  try{const result=await call(mode==='result'?'/result':'/status',{run_id:runId});if(result.run_id!==runId)throw Error('run_status_mismatch');selectedRunId=runId;runMode=mode;if(await observeRun(result,mode))scheduleLiveRefresh(visibleRun);}
- catch(e){const snapshot=selected?.session_runs?.find(r=>r.run_id===runId);if(snapshot&&mode==='status'){selectedRunId=runId;runMode=mode;applyRunObservation({run_id:runId,status:'unknown',sessions:snapshot.sessions,steps:[]});renderRun(visibleRun,mode);}status.textContent='Run details unavailable: '+String(e.message||e);stopLiveRefresh();return;}finally{setBusy(false);}
- status.textContent='';
+ catch(e){const snapshot=selected?.session_runs?.find(r=>r.run_id===runId);if(snapshot&&mode==='status'){selectedRunId=runId;runMode=mode;applyRunObservation({run_id:runId,status:'unknown',sessions:snapshot.sessions,steps:[]});renderRun(visibleRun,mode);}operationStatus('Run details unavailable: '+String(e.message||e),true);stopLiveRefresh();return;}finally{setBusy(false);}
+ operationStatus('');
 }
 async function observeRun(result,mode,current=()=>true){
  if(!current())return false;
@@ -646,7 +659,7 @@ function renderRun(result,mode){
  const starting=hasSessions&&(!result.sessions.length&&['queued','running','waiting','starting'].includes(state)||result.sessions.some(s=>['queued','starting'].includes(s.recorded_state)));
  const elapsed=starting&&typeof record?.created_at==='number'&&record.created_at>0?Math.max(0,Math.floor((Date.now()-record.created_at)/1000)):null;
  $('run-detail-time').textContent=hasSessions?(elapsed===null?'':Math.floor(elapsed/60)+'m '+(elapsed%60)+'s elapsed'):record?runLabel(record):'';
- const content=$('run-detail-content');content.replaceChildren();
+ const content=$('run-detail-content');const stepsOpen=[...content.children].some(e=>e.dataset.stepsRun===result.run_id&&e.open);content.replaceChildren();
  const actions=$('run-detail-actions');actions.replaceChildren();
  const ubuntuSession=selected?.is_fixed_ubuntu&&selected.ubuntu_state?.session?.run_id===result.run_id?selected.ubuntu_state.session:null;
  const sessions=result.sessions||[];
@@ -680,18 +693,31 @@ function renderRun(result,mode){
   }
   content.appendChild(card);
  }
+ const activeSteps=[];
+ for(const step of result.steps||[]){
+  if(step.error_code)content.appendChild(node('p',friendlyState(step.error_code),'warning'));
+  if(!sessions.some(session=>session.step_id===step.step_id)&&!['succeeded','failed','cancelled','indeterminate'].includes(state)&&['waiting','waiting_approval','running'].includes(step.status))activeSteps.push(step);
+ }
+ if(activeSteps.length){
+  const details=node('details',undefined,'section step-details');details.dataset.stepsRun=result.run_id;details.open=stepsOpen;
+  details.appendChild(node('summary','Steps ('+activeSteps.length+')'));
+  const list=node('div',undefined,'step-list');
+  for(const step of activeSteps){
+   const row=node('div',undefined,'step-row'),copy=node('div',undefined,'step-copy');
+   copy.appendChild(node('span',step.step_id.replaceAll('_',' '),'step-name'));
+   copy.appendChild(node('span',friendlyState(step.status),'step-state'));
+   row.appendChild(copy);
+   const cancel=button(row,'Cancel','cancel:'+result.run_id+':'+step.step_id,'button step-cancel');cancel.title='Request cancellation';
+   list.appendChild(row);
+  }
+  details.appendChild(list);content.appendChild(details);
+ }
  if(result.error_code)content.appendChild(node('p',friendlyState(result.error_code),'warning'));
  else if(hasSessions&&['failed','indeterminate'].includes(state))content.appendChild(node('p',sessions.some(s=>s.recorded_state==='ready')?'A workflow step did not complete.':state==='indeterminate'?'Run outcome is unknown. Refresh to check the original Run.':'Run failed.','warning'));
  if(mode==='result'&&result.result!==undefined&&result.result!==null){
   const section=node('section',undefined,'result-section');section.appendChild(node('h3','Result'));section.appendChild(node('pre',typeof result.result==='string'?result.result:JSON.stringify(result.result,null,2)));content.appendChild(section);
  }
  if(mode!=='result'&&result.has_business_result!==false&&['succeeded','failed','cancelled','indeterminate'].includes(state))button(actions,'View result','run-result','button');
- for(const step of result.steps||[]){
-  if(step.error_code)content.appendChild(node('p',friendlyState(step.error_code),'warning'));
-  if(!sessions.some(session=>session.step_id===step.step_id)&&!['succeeded','failed','cancelled','indeterminate'].includes(state)&&['waiting','waiting_approval','running'].includes(step.status)){
-   const cancel=button(actions,'Cancel '+step.step_id.replaceAll('_',' '),'cancel:'+result.run_id+':'+step.step_id,'button');cancel.title='Request cancellation';
-  }
- }
  if(singleton()&&result.has_business_result===false&&!historySelected&&!hasHeldSingleton()&&sessions.length&&sessions.every(s=>s.recorded_state==='terminated')&&
   ['succeeded','cancelled'].includes(state)&&!result.error_code&&!(result.steps||[]).some(s=>s.error_code))$('run-detail').hidden=true;
 }
@@ -756,12 +782,21 @@ async function reconcileStop(identity){
  await sendStopIntent(target,key,intent,true);
 }
 async function handleClick(event){
- const b=event.target.closest('button');if(!b||busy||b.disabled)return;
+ const b=event.target.closest('button');if(!b||b.disabled||busy&&!(b.dataset.action==='close-search'&&(searchTimer!==null||inventoryLoadRequest)))return;
  if(b.dataset.controlWorkflow)return selectWorkflow(b.dataset.controlWorkflow,b.dataset.runId||'',b.dataset.mode,b.dataset.sessionIdentity||'');
  if(b.dataset.workflowId)return selectWorkflow(b.dataset.workflowId,b.dataset.runId||'');
  if(b.dataset.runId){historySelected=b.dataset.history==='true';return loadRun(b.dataset.runId);}
  const action=b.dataset.action||'';
  if(action==='close-dialog')return closeDialog();
+ if(action==='open-search'){
+  $('inventory-title').hidden=true;$('search-toggle').hidden=true;$('search-form').hidden=false;$('search').focus();return;
+ }
+ if(action==='close-search'){
+  if(searchTimer!==null){clearTimeout(searchTimer);searchTimer=null;}
+  $('search').value='';
+  $('search-form').hidden=true;$('inventory-title').hidden=false;$('search-toggle').hidden=false;
+  return loadInventory('');
+ }
  if(action==='additional-run')return selectWorkflow(selectedId,'','start');
  if(action==='retry-original'){
   if(!await refreshSelected())return;
@@ -779,7 +814,6 @@ async function handleClick(event){
   }
   return;
  }
- if(action==='search')return loadInventory($('search').value.trim());
  if(action==='run-result')return loadRun(selectedRunId,'result');
  if(action.startsWith('cancel:')){
   const [,runId,stepId]=action.split(':');
@@ -793,7 +827,8 @@ async function handleClick(event){
  if(action==='check-stop'){const intent=storedStopIntent(selected?.ubuntu_state?.session||{});return intent?.state==='unknown'?reconcileStop(b.dataset.sessionIdentity):stopSession('stop-status',b.dataset.sessionIdentity);}
 }
 document.addEventListener('click',handleClick);
-$('search-form').addEventListener('submit',event=>{event.preventDefault();if(!busy){$('search-options').open=false;loadInventory($('search').value.trim());}});
+$('search-form').addEventListener('submit',event=>{event.preventDefault();if(!busy||searchTimer!==null||inventoryLoadRequest)return loadInventory($('search').value.trim());});
+$('search').addEventListener('input',()=>{if(busy&&searchTimer===null&&!inventoryLoadRequest)return;if(searchTimer!==null)clearTimeout(searchTimer);++inventoryRequestSequence;searchTimer=setTimeout(()=>{searchTimer=null;return loadInventory($('search').value.trim());},250);setBusy(true);});
 $('run-form').addEventListener('submit',submitRun);
 $('workflow-detail').addEventListener('cancel',event=>{event.preventDefault();if(!busy)closeDialog();});
 document.getElementById('signin').href=config.signIn;
@@ -832,10 +867,9 @@ dialog:not([open]){display:none}
 #feedback{margin:8px 0 16px;white-space:pre-wrap;overflow-wrap:anywhere}
 .section{padding:16px 0;border-top:1px solid var(--border);margin:0}
 .section h3{font-size:15px;font-weight:600;margin:0 0 8px}
-#search-form{display:flex;gap:8px;align-items:center;margin:8px 0 12px}
-#search{width:100%;min-width:0;padding:10px 14px;border:1px solid var(--border);border-radius:999px;background:var(--surface);color:var(--fg);min-height:44px}
-#search-form .button{border:0;border-radius:999px;padding:8px 12px;flex:none;width:auto}
-.search-menu{width:min(270px,75vw)}#search-form{margin:0}
+#search-form{display:flex;align-items:center;gap:8px;flex:1;min-width:0;margin:0}
+#search-form[hidden]{display:none}
+#search{flex:1;width:100%;min-width:0;padding:10px 14px;border:1px solid var(--border);border-radius:999px;background:var(--surface);color:var(--fg);min-height:44px}
 .list-row{display:flex;justify-content:space-between;align-items:center;text-align:left;gap:12px;width:100%;border:0;border-radius:10px;min-height:48px;padding:10px 12px;background:transparent}
 .list-row[aria-current=true]{background:var(--surface)}
 .row-copy{display:grid;gap:3px;min-width:0;flex:1;overflow-wrap:anywhere}
@@ -874,12 +908,7 @@ dialog:not([open]){display:none}
 #inventory .toolbar{gap:12px}
 .row-title{font-size:15px;line-height:1.4}
 #workflow-title{font-size:24px;letter-spacing:-.025em;line-height:1.3;margin:0}
-#search-options{position:relative;flex:none}
-#search-options>summary{display:flex;align-items:center;justify-content:center;list-style:none;min-height:44px;min-width:44px;border-radius:999px;font-size:20px;color:var(--fg)}
-#search-options>summary::-webkit-details-marker{display:none}
-#search-options[open]>summary,#search-options>summary:hover{background:var(--surface)}
-.options-menu{position:absolute;right:0;top:100%;z-index:1;background:var(--bg);border:1px solid var(--border);border-radius:14px;padding:8px;min-width:200px;max-width:min(270px,80vw);box-shadow:0 6px 20px rgba(0,0,0,.12)}
-.options-menu .button{width:100%;justify-content:flex-start;border:0;background:transparent}.options-menu .button:hover{background:var(--surface)}
+#search-toggle{flex:none}
 #run-inputs{display:grid;gap:12px;margin:8px 0 14px}#run-inputs label{display:block;font-size:14px}
 #run-form input,#run-form textarea,#run-form select{display:block;max-width:100%;width:100%;margin:6px 0;padding:12px;border:1px solid var(--control-border);border-radius:var(--radius);background:var(--bg);color:var(--fg);min-height:44px}
 #run-form .primary{border-radius:999px;width:100%;min-height:44px}
@@ -889,6 +918,12 @@ dialog:not([open]){display:none}
 #run-detail pre{white-space:pre-wrap;overflow-wrap:anywhere}
 #workflow-title{flex:1;text-align:left}#run-admission{padding:8px 0}#current-runs{margin-bottom:16px}#run-inputs:empty{display:none}
 #run-detail-actions{margin:0 0 10px}
+.step-list{display:grid;gap:8px;margin-top:12px}
+.step-row{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px}
+.step-copy{display:grid;gap:2px;min-width:0}
+.step-name{overflow-wrap:anywhere}
+.step-state{color:var(--muted);font-size:13px}
+.step-cancel{flex:none;min-width:80px;min-height:44px}
 @media(max-width:760px){
  body{padding:16px var(--space) 32px;padding-top:max(16px,env(safe-area-inset-top))}
  body>main>header h1{margin:0 0 14px;font-size:25px}
@@ -901,7 +936,7 @@ dialog:not([open]){display:none}
 <p id="feedback" role="status" aria-live="polite" hidden></p>
 <div id="layout" hidden>
  <nav id="inventory" aria-label="Workflows">
-  <div class="toolbar"><h2 id="inventory-title" tabindex="-1">Workflows</h2><details id="search-options"><summary aria-label="Search workflows" title="Search workflows"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg></summary><div class="options-menu search-menu"><form id="search-form"><input id="search" type="search" aria-label="Search name or ID" placeholder="Search workflows" enterkeyhint="search"><button class="button" type="submit">Search</button></form></div></details></div>
+  <div class="toolbar"><h2 id="inventory-title" tabindex="-1">Workflows</h2><form id="search-form" role="search" hidden><input id="search" type="search" aria-label="Search name or ID" placeholder="Search workflows" enterkeyhint="search"><button type="button" class="icon-button" data-action="close-search" aria-label="Close search">×</button></form><button type="button" class="icon-button" id="search-toggle" data-action="open-search" aria-label="Search workflows" aria-controls="search-form" title="Search workflows"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg></button></div>
   <div id="session-slots" role="img" aria-label="Session capacity"></div><p id="inventory-meta" class="subtle"></p><div id="workflow-list"></div><p id="inventory-empty" hidden>No matching workflows.</p>
  </nav>
  <dialog id="workflow-detail" aria-labelledby="workflow-title">
