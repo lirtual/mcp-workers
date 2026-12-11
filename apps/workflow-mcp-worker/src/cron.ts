@@ -66,3 +66,17 @@ export function cronScheduledAt(key:string|null,createdAt:number):number|null {
      !Number.isFinite(new Date(scheduledAt).getTime())||scheduledAt>createdAt)return null;
   return scheduledAt;
 }
+
+/** Only the server-owned admission key and pinned Cron establish provenance.
+ * Child/webhook/event admissions must not impersonate a manual start. */
+export function admittedTriggerType(
+  triggers:readonly {type:string;schedule?:string}[]|undefined,
+  key:string|null,createdAt:number,parentRunId:string|null,
+):'cron'|'manual'|'other'{
+  if(parentRunId!==null)return 'other';
+  const cron=triggers?.find(t=>t.type==='cron');
+  const scheduled=cronScheduledAt(key,createdAt);
+  if(cron?.schedule&&scheduled!==null&&cronMatchesUtc(cron.schedule,scheduled))return 'cron';
+  if(key?.startsWith('cron-')||key?.startsWith('webhook-')||key?.startsWith('github-event-'))return 'other';
+  return 'manual';
+}

@@ -2680,3 +2680,95 @@ test('#1046 status observes a terminal native instance even when business result
  assert.equal((await service.status(started.run_id)).status,'succeeded');
  assert.equal(lookups,1);
 });
+
+test('callback dispatch binds actual Run, exposes persisted receipt during wait and fences lost ACK',async t=>{
+  const {service,env,sqlite}=setup(t);
+  const target=ECHO_GRANT.endpoint;
+  let calls=0,buffered:unknown=null,loseAck=false,activeRun='';
+  (env as any).WORKFLOW={create:async()=>{},get:async()=>({
+    status:async()=>({status:'running'}),sendEvent:async(event:unknown)=>{buffered=event;},
+  })};
+  const createPeer=()=>{
+    const server=new McpServer({name:'callback-fixture',version:'0.1.0'},{capabilities:{tools:{}}});
+    server.registerTool('github-actions_workflow_dispatch',{
+      description:'Reviewed callback dispatch',
+      inputSchema:z.object({repo:z.string().min(3).max(150),workflow:z.string().min(1).max(128),
+        ref:z.string().min(1).max(200),inputs:z.record(z.string(),z.string()).optional()}).strict(),
+      annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:false},
+    },async(args)=>{
+      calls++;
+      assert.equal(args.inputs?.workflow_event_path,'/events/'+activeRun+'/signal');
+      assert.equal(args.inputs?.mode,'offline');
+      assert.equal((await handleWaitEvent(signalRequest(activeRun,{value:'report'}),env)).status,202);
+      return {content:[{type:'text',text:JSON.stringify({workflow_run_id:777,unreviewed:'do not expose'})}]};
+    });
+    return server;
+  };
+  const peer=createMcpHandler(createPeer,{legacy:'stateless'});
+  const oldFetch=globalThis.fetch;
+  const handler=async(input:RequestInfo|URL,init?:RequestInit)=>{
+    const request=new Request(input,init);
+    assert.equal(request.url,target);
+    const isCall=request.method==='POST'&&(await request.clone().json() as {method?:string}).method==='tools/call';
+    const response=await peer.fetch(request);
+    if(loseAck&&isCall)throw Error('lost ACK');
+    return response;
+  };
+  globalThis.fetch=handler as typeof fetch;
+  t.after(()=>{globalThis.fetch=oldFetch;});
+  const client=new Client({name:'callback-test',version:'0.1.0'});
+  const transport=new StreamableHTTPClientTransport(new URL(target),{fetch:handler as typeof fetch});
+  await client.connect(transport);
+  const schema=(await client.listTools()).tools.find(x=>x.name==='github-actions_workflow_dispatch')!.inputSchema;
+  await client.close();
+  const definition={version:1,name:'Callback fixture',triggers:[{type:'cron',schedule:'* * * * *'}],steps:[
+    {id:'gate',uses:'result.emit',if:{eq:[{ref:'trigger.type'},'cron']},with:{data:true}},
+    {id:'write',uses:'mcp.call',needs:['gate'],callback_step:'signal',with:{endpoint:target,
+      tool:'github-actions_workflow_dispatch',scope:'write',input_schema:schema,
+      arguments:{repo:'ray-workspace/scrape_relay',workflow:'439099141',ref:'main',inputs:{mode:'offline'}}}},
+    {id:'signal',flow:'wait_event',needs:['write'],timeout_seconds:30,token_sha256:EVENT_SHA},
+    {id:'done',uses:'result.emit',needs:['signal'],with:{data:{ref:'steps.signal.output.value'}}},
+  ]};
+  const {plan}=await compilePlan(definition);
+  const grant:ReadonlyOperation={endpoint:target,tool:'github-actions_workflow_dispatch',scope:'write',
+    schema_digest:String(plan.steps.find(s=>s.id==='write')!.with.schema_digest)};
+  const created=await service.create(JSON.stringify(definition));
+  await service.publish(created.workflow_id,1,[grant],true,false,[],[],[],false,[],false,true);
+  const version=(sqlite.prepare('SELECT active_version_id FROM workflows WHERE id=?').get(created.workflow_id) as {active_version_id:string}).active_version_id;
+  const step={do:async(_name:unknown,_opts:unknown,cb:()=>Promise<unknown>)=>cb(),
+    waitForEvent:async()=>{
+      const early=await service.stepResult(activeRun,'write');
+      assert.equal(early.run_status,'running');
+      assert.equal(early.status,'succeeded');
+      assert.deepEqual(early.result,{content:[{type:'text',text:'{"workflow_run_id":777}'}]});
+      assert.ok(buffered);
+      return buffered;
+    }} as unknown as WorkflowStep;
+  const execute=async(run_id:string)=>{activeRun=run_id;buffered=null;
+    await new WorkflowOrchestrator({} as ExecutionContext,env).run({payload:{run_id}} as WorkflowEvent<{run_id:string}>,step);};
+  const minute=Math.floor(Date.now()/60000);
+  const manual=await service.start(created.workflow_id,{});
+  assert.equal((await service.stepResult(manual.run_id,'write')).status,'not_recorded');
+  await assert.rejects(()=>service.start(created.workflow_id,{},'cron-'+minute.toString(36)),/reserved_idempotency_key/);
+  await execute(manual.run_id);
+  assert.equal(calls,0);
+  assert.equal((await service.stepResult(manual.run_id,'write')).status,'skipped');
+  const natural=await service.start(created.workflow_id,{},'cron-'+minute.toString(36),version);
+  await execute(natural.run_id);
+  assert.equal((await service.result(natural.run_id)).result,'report');
+  assert.equal(calls,1);
+  await assert.rejects(()=>service.stepResult(natural.run_id,'signal'),/step_result_not_public/);
+  await assert.rejects(()=>service.stepResult(natural.run_id,'missing'),/step_not_found/);
+  sqlite.prepare("UPDATE runs SET outcome='failed' WHERE id=?").run(natural.run_id);
+  assert.equal((await service.stepResult(natural.run_id,'write')).status,'succeeded');
+  await execute(natural.run_id);
+  assert.equal(calls,1);
+  loseAck=true;
+  const unknown=await service.start(created.workflow_id,{},'cron-'+(minute-1).toString(36),version);
+  await execute(unknown.run_id);
+  assert.equal((await service.result(unknown.run_id)).status,'indeterminate');
+  assert.equal((await service.stepResult(unknown.run_id,'write')).result,null);
+  assert.equal((await service.result(unknown.run_id)).steps.find(s=>s.step_id==='done')?.status,'skipped');
+  await execute(unknown.run_id);
+  assert.equal(calls,2);
+});
