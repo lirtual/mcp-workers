@@ -66,7 +66,12 @@ The executable implementation, tests, [Agent skill](../../apps/remote-control-mc
   ingress and container cleanup and a clean Profile close are confirmed. Rediscover
   MCP after handoff; the old browser instance and page IDs are not retained. Normal Session stop coordinates RCA, GUI and SSH, closes
   Chrome via verified local CDP, then stops the display before encrypted Cache
-  save. Independent Chrome Session is disposable and may coexist; there is no
+  save. When a tool exchange fails, attempt the same verified host close before
+  stopping the owned instance. After confirmed managed cleanup with no manual
+  service, host Chrome may recover its own same-host singleton lock whose PID
+  is absent; RCA never deletes it or treats it as clean-close evidence. Manual
+  handoff and snapshot requirements are unchanged. Independent Chrome Session
+  is disposable and may coexist; there is no
   shared slot or cross-Runner Profile handoff. See the
   [Workflow contract](../../apps/workflow-mcp-worker/README.md) and Agent skill.
 

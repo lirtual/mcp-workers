@@ -650,6 +650,10 @@ impl McpInstance {
         let Some(active) = self.active.take() else {
             return;
         };
+        self.stop_browser_instance(&active.instance);
+    }
+
+    fn stop_browser_instance(&mut self, instance: &str) {
         #[cfg(target_os = "linux")]
         if self.session_browser {
             let browser = self
@@ -657,17 +661,17 @@ impl McpInstance {
                 .as_ref()
                 .and_then(LaunchSelection::session_profile)
                 .and_then(|profile| {
-                    let owner = self.sessions.protocol_supervisor(&active.instance)?;
+                    let owner = self.sessions.protocol_supervisor(instance)?;
                     crate::session_browser::Browser::connect_target(&profile, owner)
                 });
             match browser {
                 Some(browser) if browser.close() => {
-                    self.closed_browser = Some((active.instance.clone(), browser));
+                    self.closed_browser = Some((instance.to_owned(), browser));
                 }
                 _ => crate::session::report_diagnostic("session_browser_clean_close_unconfirmed"),
             }
         }
-        self.stop_instance(&active.instance);
+        self.stop_instance(instance);
     }
 
     #[cfg(target_os = "linux")]
@@ -1002,7 +1006,11 @@ impl McpInstance {
         });
         self.idle_since = Instant::now();
         if self.active.is_none() {
-            self.stop_instance(&pending.instance);
+            if pending.tool == CALL && enabled && !pending.cancelled && pending.lease.is_active() {
+                self.stop_browser_instance(&pending.instance);
+            } else {
+                self.stop_instance(&pending.instance);
+            }
         }
         Ok(())
     }
