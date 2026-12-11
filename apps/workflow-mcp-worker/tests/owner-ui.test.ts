@@ -136,7 +136,7 @@ test('Owner dynamically selects a workflow and submits only its declared interfa
   assert.ok(page.elements.get('input-duration_minutes'));
   assert.equal(page.elements.get('workflow-detail')?.open,true);
   assert.equal(page.elements.get('run-admission')?.hidden,false);
-  assert.equal(page.elements.get('run-inputs')?.children[0]?.children[0]?.children[0]?.id,'input-duration_minutes');
+  assert.equal(page.elements.get('run-inputs')?.children[0]?.children[0]?.id,'input-duration_minutes');
   assert.equal(page.elements.get('run-inputs')?.children[1]?.children[0]?.id,'json-inputs');
   page.elements.get('input-duration_minutes')!.value='99';
   page.elements.get('json-inputs')!.value='{"download_batches":[{"id":"batch-1"}]}';
@@ -1102,7 +1102,9 @@ test('single-list controls use matching capsule geometry, with no second page or
  const html=await (await handleOwnerUi(new Request('https://workflow.lirtual.dpdns.org/'),emptyEnv)).text();
  assert.match(html,/<dialog id="workflow-detail"/);
  assert.doesNotMatch(html,/data-action="(?:refresh|refresh-inventory|back-inventory)"|id="run-default-options"/);
- assert.match(html,/\.capsule::before\{[^}]*width:46px;height:28px;border-radius:99px/);
+ assert.match(html,/\.capsule::before\{[^}]*width:46px;height:28px;box-sizing:border-box;border-radius:99px;background:var\(--border\);border:0/);
+ assert.match(html,/\.capsule::after\{[^}]*width:22px;height:22px;border-radius:50%;background:#fff/);
+ assert.match(html,/\.switch-capsule\[aria-checked=true\]:not\(\[data-pending=true\]\):not\(\[data-unknown=true\]\)::before\{background:#269a60/);
  assert.match(html,/\.run-capsule::after\{[^}]*clip-path:polygon/);
  const s={...workflow,is_singleton_session:true,name:'arbitrary session'},t={...workflow,workflow_id:'ordinary',name:'ordinary'};
  let mutations=0;
@@ -1401,8 +1403,8 @@ test('dialog starts at a static focus anchor and does not display raw Session co
 });
 
 
-test('bounded integer inputs display Published range inside the field without changing numeric values',async()=>{
- const wf={...workflow,published_run_interface:{kind:'generic',inputs:{duration_minutes:{type:'integer',required:true,minimum:5,maximum:90,default:17}}}};
+test('bounded integer inputs use generic empty placeholders without changing Published numeric values',async()=>{
+ const wf={...workflow,published_run_interface:{kind:'generic',inputs:{duration_minutes:{type:'integer',required:true,minimum:5,maximum:90,default:17},batch_size:{type:'integer',required:false,minimum:1,maximum:12}}}};
  let received:any;
  const page=await runPage(async(url,init)=>{
   if(url.endsWith('/inventory'))return Response.json({workflows:[wf],active_runs:[],active_sessions:[]});
@@ -1412,12 +1414,17 @@ test('bounded integer inputs display Published range inside the field without ch
   throw Error(url);
  });
  await page.click(page.elements.get('workflow-list')!.children[0]!.children[1]!);
- const field=page.all.find(e=>e.className==='bounded-input')!;
  const input=page.elements.get('input-duration_minutes')!;
- assert.equal(field.children[0],input);
- assert.equal(field.children[1].textContent,'5–90 min');
- assert.equal(input.attributes['aria-describedby'],'range-duration_minutes');
  assert.equal(input.type,'number');assert.equal(input.min,'5');assert.equal(input.max,'90');assert.equal(input.value,'17');assert.equal(input.required,true);
+ assert.equal(input.placeholder,'5–90 min');
+ assert.equal(page.elements.get('run-inputs')?.children[0]?.textContent,'Duration');
+ const generic=page.elements.get('input-batch_size')!;
+ assert.equal(generic.type,'number');assert.equal(generic.min,'1');assert.equal(generic.max,'12');
+ assert.equal(generic.placeholder,'1–12');assert.equal(generic.value,'');
+ assert.equal(page.all.some(e=>e.className==='bounded-input'),false);
+ input.value='';
+ assert.equal(input.value,'');
+ assert.equal(input.placeholder,'5–90 min');
  input.value='23';
  await page.submit(page.elements.get('run-form')!);
  assert.equal(received.inputs.duration_minutes,23);

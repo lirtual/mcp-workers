@@ -412,10 +412,8 @@ function makeInputForm(w){
    const input=node('input');input.id='input-'+key;input.type='number';input.min=String(shape.minimum);input.max=String(shape.maximum);
    if(Number.isFinite(shape.default))input.value=String(shape.default);
    if(shape.required===true)input.required=true;
-   const field=node('span',undefined,'bounded-input');
-   const range=node('small',shape.minimum+'–'+shape.maximum+(key==='duration_minutes'?' min':''));
-   range.id='range-'+key;input.setAttribute('aria-describedby',range.id);
-   field.appendChild(input);field.appendChild(range);wrap.appendChild(field);host.appendChild(wrap);
+   input.placeholder=shape.minimum+'–'+shape.maximum+(key==='duration_minutes'?' min':'');
+   wrap.appendChild(input);host.appendChild(wrap);
   }else if(shape&&typeof shape==='object'&&shape.type==='boolean'){
    known.push({key,shape});
    const wrap=node('label',key);
@@ -815,11 +813,12 @@ dialog:not([open]){display:none}
 .workflow-name:hover{background:var(--surface)}
 .capsule{position:relative;width:46px;min-width:46px;height:44px;border:0;padding:0;background:transparent;cursor:pointer;border-radius:999px;color:var(--fg)}
 .capsule:disabled{opacity:.45;cursor:default}
-.capsule::before{content:'';position:absolute;left:0;top:8px;width:46px;height:28px;border-radius:99px;background:var(--surface);border:1px solid var(--control-border)}
-.capsule::after{content:'';position:absolute;top:11px;left:3px;width:22px;height:22px;border-radius:50%;background:var(--muted)}
-.switch-capsule[aria-checked=true]:not([data-pending=true]):not([data-unknown=true])::before{background:#269a60;border-color:#269a60}
-.switch-capsule[aria-checked=true]::after{left:21px;background:#fff}
-.run-capsule::after{left:18px;top:15px;width:13px;height:14px;clip-path:polygon(0 0,100% 50%,0 100%);border-radius:0;background:var(--fg)}
+.capsule::before{content:'';position:absolute;left:0;top:8px;width:46px;height:28px;box-sizing:border-box;border-radius:99px;background:var(--border);border:0}
+.capsule::after{content:'';position:absolute;top:11px;left:3px;width:22px;height:22px;border-radius:50%;background:#fff}
+.switch-capsule[aria-checked=true]:not([data-pending=true]):not([data-unknown=true])::before{background:#269a60}
+.switch-capsule:not([data-pending=true]):not([data-unknown=true])::after{box-shadow:0 1px 3px #0003}
+.switch-capsule[aria-checked=true]::after{left:21px}
+.run-capsule::after{left:17px;top:15px;width:13px;height:14px;clip-path:polygon(0 0,100% 50%,0 100%);border-radius:0;background:var(--fg)}
 .capsule[data-pending=true]::after{left:16px;top:15px;width:14px;height:14px;border-radius:50%;clip-path:none;background:none;border:2px solid var(--muted);border-right-color:transparent;animation:turn 1s linear infinite}
 .capsule[data-unknown=true]::after{content:'?';left:0;top:8px;width:46px;height:28px;line-height:28px;text-align:center;color:var(--fg);background:none;clip-path:none;border-radius:0}
 @keyframes turn{to{transform:rotate(360deg)}}
@@ -838,9 +837,6 @@ dialog:not([open]){display:none}
 .options-menu .button{width:100%;justify-content:flex-start;border:0;background:transparent}.options-menu .button:hover{background:var(--surface)}
 #run-inputs{display:grid;gap:12px;margin:8px 0 14px}#run-inputs label{display:block;font-size:14px}
 #run-form input,#run-form textarea,#run-form select{display:block;max-width:100%;width:100%;margin:6px 0;padding:12px;border:1px solid var(--control-border);border-radius:var(--radius);background:var(--bg);color:var(--fg);min-height:44px}
-#run-form .bounded-input{display:flex;align-items:center;gap:8px;border:1px solid var(--control-border);border-radius:var(--radius);margin:6px 0;background:var(--bg);padding-right:12px}
-#run-form .bounded-input input{flex:1;min-width:0;width:0;border:0;margin:0;background:transparent}
-#run-form .bounded-input small{flex:none;max-width:60%;overflow-wrap:anywhere;text-align:right}
 #run-form .primary{border-radius:999px;width:100%;min-height:44px}
 .session-card{background:var(--surface);border-radius:16px;padding:14px;margin:8px 0}
 .session-card h3{margin:0 0 6px}.session-card p{margin:6px 0}
