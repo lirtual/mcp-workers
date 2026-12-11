@@ -1223,6 +1223,8 @@ test('a newer projection refresh supersedes an inventory load, ignores its failu
  await currentRefresh;
  const currentLabel=()=>page.elements.get('workflow-list')!.children[0]!.children[0]!.children[0]!.children[0]!.textContent;
  assert.equal(currentLabel(),'CURRENT');
+ assert.equal(page.elements.get('status')?.textContent,'');
+ assert.equal(page.elements.get('workflow-list')!.children[0]!.children[1]!.disabled,false);
  const afterSearch=page.inventory.loadInventory('after');
  await afterEntered.promise;
  const afterWorkflow={...workflow,workflow_id:'after',name:'After'};
@@ -1233,6 +1235,51 @@ test('a newer projection refresh supersedes an inventory load, ignores its failu
  assert.equal(currentLabel(),'AFTER');
  assert.equal(page.elements.get('inventory-retry')?.hidden,true);
  assert.equal(page.elements.get('status')?.textContent,'');
+});
+
+test('a failed latest projection preserves its retry feedback when the older load succeeds',async()=>{
+ const older=deferred<Response>(),newer=deferred<Response>(),oldEntered=deferred<void>(),newEntered=deferred<void>();
+ let reads=0;
+ const page=await runPage(async url=>{
+  if(!url.endsWith('/inventory'))throw Error(url);
+  if(++reads===1)return Response.json({workflows:[workflow],active_runs:[],active_sessions:[]});
+  if(reads===2){oldEntered.resolve(undefined);return older.promise;}
+  newEntered.resolve(undefined);return newer.promise;
+ });
+ const stale=page.inventory.loadInventory();
+ await oldEntered.promise;
+ const latest=page.inventory.refreshInventoryProjection();
+ await newEntered.promise;
+ newer.reject(Error('latest inventory failure'));
+ await latest;
+ assert.match(page.elements.get('status')!.textContent,/latest inventory failure/);
+ assert.equal(page.elements.get('inventory-retry')!.hidden,false);
+ older.resolve(Response.json({workflows:[{...workflow,name:'Stale'}],active_runs:[],active_sessions:[]}));
+ await stale;
+ assert.match(page.elements.get('status')!.textContent,/latest inventory failure/);
+ assert.equal(page.elements.get('inventory-retry')!.hidden,false);
+ assert.equal(page.elements.get('workflow-list')!.children[0]!.children[0]!.children[0]!.children[0]!.textContent,'DAILY REPORT');
+});
+
+test('superseded inventory load cannot commit a late selected workflow response',async()=>{
+ const detail=deferred<Response>(),entered=deferred<void>();
+ let details=0;
+ const page=await runPage(async url=>{
+  if(url.endsWith('/inventory'))return Response.json({workflows:[workflow],active_runs:[],active_sessions:[]});
+  if(url.endsWith('/workflow')){
+   if(++details===1)return Response.json(workflow);
+   entered.resolve(undefined);return detail.promise;
+  }
+  throw Error(url);
+ });
+ await page.click(page.elements.get('workflow-list')!.children[0]!.children[0]!);
+ const oldLoad=page.inventory.loadInventory();
+ await entered.promise;
+ await page.inventory.refreshInventoryProjection();
+ const before=page.elements.get('workflow-title')?.textContent;
+ detail.resolve(Response.json({...workflow,name:'Obsolete details'}));
+ await oldLoad;
+ assert.equal(page.elements.get('workflow-title')?.textContent,before);
 });
 
 test('lost admission before persistence offers a safe original-intent retry',async()=>{
