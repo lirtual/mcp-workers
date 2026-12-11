@@ -57,7 +57,7 @@ function fake(o:{ci?:'success'|'failure'|'absent';changed?:boolean;
   if(u.pathname==='/repos/'+REPO)
    return Response.json({id:REPO_ID,full_name:REPO,default_branch:'main'});
   if(u.pathname==='/repos/'+REPO+'/commits/main')
-   return Response.json({sha:HEAD});
+   return new Response(HEAD);
   if(u.pathname==='/repos/'+REPO+'/actions/workflows/'+WF_ID)
    return Response.json({id:o.sourceWorkflowId??WF_ID,path:o.sourcePath??PATH,state:o.sourceState??'active'});
   if(u.pathname==='/repos/'+REPO+'/actions/workflows')
