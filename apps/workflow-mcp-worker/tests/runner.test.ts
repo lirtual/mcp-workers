@@ -1268,6 +1268,12 @@ test('pure multi-step foreach overflow fails before executing any child',async t
 
 test('late invalid dynamic Task choice is rejected before any per-item GitHub dispatch',async t=>{
  const {service,admit,env,sqlite,run}=setup(t);
+ // This fixture exercises a real Published GitHub Task contract and result
+ // projection, so it must include the deployed Attempt identity migration.
+ sqlite.exec('BEGIN');
+ sqlite.exec(readFileSync(new URL('../migrations/0006_action_attempt_capabilities.sql',import.meta.url),'utf8'));
+ sqlite.exec(readFileSync(new URL('../migrations/0020_github_action_main_sha.sql',import.meta.url),'utf8'));
+ sqlite.exec('COMMIT');
  const start=await admit([{id:'seed',uses:'result.emit',with:{data:'seed'}}],
   {items:['success','invalid']});
  const contract={name:'Pinned Task',type:'task' as const,inputs:{
@@ -1306,6 +1312,12 @@ test('late invalid dynamic Task choice is rejected before any per-item GitHub di
 
 test('valid reviewed item-typed Task reaches one dispatch checkpoint after bounded snapshot',async t=>{
  const {service,admit,env,sqlite}=setup(t);
+ // This fixture exercises a real Published GitHub Task contract and result
+ // projection, so it must include the deployed Attempt identity migration.
+ sqlite.exec('BEGIN');
+ sqlite.exec(readFileSync(new URL('../migrations/0006_action_attempt_capabilities.sql',import.meta.url),'utf8'));
+ sqlite.exec(readFileSync(new URL('../migrations/0020_github_action_main_sha.sql',import.meta.url),'utf8'));
+ sqlite.exec('COMMIT');
  const start=await admit([{id:'seed',uses:'result.emit',with:{data:'seed'}}],
   {items:['success','success']});
  const contract={name:'Verify Workflow Action',type:'task' as const,inputs:{
