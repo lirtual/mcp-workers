@@ -1265,3 +1265,92 @@ test('a continuously running task stops animating after its bounded observation 
  await page.click(page.all.find(x=>x.dataset.action==='retry-inventory')!);
  assert.equal(page.timers.size,0);
 });
+
+
+test('failed admission leaves the open parameter card displaying exactly the retained request even when refresh fails',async()=>{
+ for(const failRefresh of [false,true]){
+  const sent:any[]=[];
+  const page=await runPage(async(url,init)=>{
+   const b=JSON.parse(String(init.body||'{}'));
+   if(url.endsWith('/inventory'))return Response.json({workflows:[workflow],active_runs:[],active_sessions:[]});
+   if(url.endsWith('/workflow')){
+    if(failRefresh&&sent.length)throw Error('temporary refresh failure');
+    return Response.json({...workflow,run_recovery:null});
+   }
+   if(url.endsWith('/run')){sent.push(b);throw Error('connection lost');}
+   throw Error(url);
+  });
+  await page.click(page.elements.get('workflow-list')!.children[0]!.children[1]!);
+  page.elements.get('input-duration_minutes')!.value='17';
+  await page.submit(page.elements.get('run-form')!);
+  assert.equal(page.elements.get('workflow-detail')?.open,true);
+  assert.equal(page.elements.get('run-admission')?.hidden,false);
+  assert.equal(page.elements.get('input-duration_minutes')?.value,'17');
+  assert.equal(page.elements.get('input-duration_minutes')?.disabled,true);
+  await page.submit(page.elements.get('run-form')!);
+  assert.equal(sent.length,2);
+  assert.deepEqual(sent[1],sent[0]);
+ }
+});
+
+test('a superseded unknown admission resolves only on explicit Check with an exact absent receipt',async()=>{
+ const original={key:'original-key',published_version_id:'published-1',state:'unknown',inputs:{duration_minutes:17}};
+ const w={...workflow,published_version_id:'published-2'};
+ const submitted:any[]=[];
+ let receiptReads=0;
+ const page=await runPage(async(url,init)=>{
+  const b=JSON.parse(String(init.body||'{}'));
+  if(url.endsWith('/inventory'))return Response.json({workflows:[w],active_runs:[],active_sessions:[]});
+  if(url.endsWith('/workflow')){
+   if(b.idempotency_key===original.key){receiptReads++;return Response.json({...w,run_recovery:null});}
+   return Response.json(w);
+  }
+  if(url.endsWith('/run')){submitted.push(b);return Response.json({run_id:'run-new',status:'queued'});}
+  if(url.endsWith('/status'))return Response.json({run_id:'run-new',status:'running',steps:[]});
+  throw Error(url);
+ },true,{'workflow-owner-run:wf-example':JSON.stringify(original)});
+ const control=()=>page.elements.get('workflow-list')!.children[0]!.children[1]!;
+ await page.click(control());
+ assert.equal(receiptReads,1);
+ assert.ok(page.storage.has('workflow-owner-run:wf-example'));
+ assert.equal(page.elements.get('retry-original')?.hidden,true);
+ await page.click(page.elements.get('check-run')!);
+ assert.equal(receiptReads,2);
+ assert.equal(page.storage.has('workflow-owner-run:wf-example'),false);
+ assert.equal(submitted.length,0);
+ assert.equal(control().dataset.mode,'start');
+ await page.click(page.all.find(x=>x.dataset.action==='close-dialog')!);
+ await page.click(control());
+ assert.equal(page.elements.get('input-duration_minutes')?.value,'300');
+ await page.submit(page.elements.get('run-form')!);
+ assert.equal(submitted.length,1);
+ assert.equal(submitted[0].expected_published_version_id,'published-2');
+ assert.notEqual(submitted[0].idempotency_key,original.key);
+});
+
+test('Check never discards an old intent on unavailable lookup or missing known Run receipt',async()=>{
+ for(const caseName of ['lookup failure','lookup omitted','known run missing','same version absent','old receipt exists']){
+  const original={key:'original-key',published_version_id:'published-1',state:'unknown',inputs:{duration_minutes:17},...(caseName==='known run missing'?{run_id:'run-existing'}:{})};
+  const w={...workflow,published_version_id:caseName==='same version absent'?'published-1':'published-2'};
+  const receipt={...activeRun,run_id:'run-existing',start_state:'start_unknown',recorded_outcome:'queued'};
+  let checks=0,mutations=0;
+  const page=await runPage(async(url,init)=>{
+   const b=JSON.parse(String(init.body||'{}'));
+   if(url.endsWith('/inventory'))return Response.json({workflows:[w],active_runs:[],active_sessions:[]});
+   if(url.endsWith('/workflow')){
+    checks++;
+    if(caseName==='lookup failure'&&checks>1)throw Error('temporary failure');
+    return Response.json({...w,...(caseName==='lookup omitted'?{}:{run_recovery:caseName==='old receipt exists'?receipt:null})});
+   }
+   if(url.endsWith('/status'))return Response.json({run_id:b.run_id,status:'start_unknown',start_state:'start_unknown',steps:[]});
+   if(url.endsWith('/run'))mutations++;
+   throw Error(url);
+  },true,{'workflow-owner-run:wf-example':JSON.stringify(original)});
+  await page.click(page.elements.get('workflow-list')!.children[0]!.children[1]!);
+  await page.click(page.elements.get('check-run')!);
+  const remaining=JSON.parse(page.storage.get('workflow-owner-run:wf-example')!);
+  assert.equal(remaining.key,original.key,caseName);
+  assert.equal(remaining.state,'unknown',caseName);
+  assert.equal(mutations,0,caseName);
+ }
+});

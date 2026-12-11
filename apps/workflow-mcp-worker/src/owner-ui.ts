@@ -363,7 +363,7 @@ async function selectWorkflow(id,preferredRun='',mode='details',expectedIdentity
  if(runId&&visibleRun?.run_id!==runId)await loadRun(runId,'status',Boolean(selected?.run_recovery));
 }
 function storedRunIntent(id){try{return JSON.parse(sessionStorage.getItem('workflow-owner-run:'+id)||'null');}catch{return null;}}
-async function readSelected(current=()=>true){
+async function readSelected(current=()=>true,resolveSuperseded=false){
  const storageKey='workflow-owner-run:'+selectedId;let intent;try{intent=JSON.parse(sessionStorage.getItem(storageKey)||'null');}catch{}
  const body={workflow_id:selectedId};if(['unknown','rejected'].includes(intent?.state))body.idempotency_key=intent.key;
  const previous=selected?.ubuntu_state?.session;
@@ -380,9 +380,23 @@ async function readSelected(current=()=>true){
   if(intent){if(terminal&&!unresolved)sessionStorage.removeItem(storageKey);else{intent.run_id=recovered.run_id;intent.state=unresolved?'unknown':'accepted';intent.recorded_outcome=recovered.recorded_outcome;delete intent.inputs;sessionStorage.setItem(storageKey,JSON.stringify(intent));}}
 
  }
- else if(intent?.state==='rejected')sessionStorage.removeItem(storageKey);
+ else if(recovered===null&&intent&&!intent.run_id){
+  // The server reads the current Published Version before looking up the
+  // admission key. Superseded Version IDs are never reactivated, and the
+  // original INSERT is conditional on that exact current Version.
+  const superseded=selected.published_version_id&&intent.published_version_id!==selected.published_version_id;
+  if(intent.state==='rejected'||(resolveSuperseded&&intent.state==='unknown'&&superseded)){
+   sessionStorage.removeItem(storageKey);
+   show('Original admission was not recorded. Review the current Published Version before starting another Run.');
+  }
+ }
  if(storedRunIntent(selectedId)?.state==='unknown'&&!feedback.textContent)show('Run outcome unknown. Refresh to check the original Run; its intent is retained.');
  renderWorkflow(selected);
+ const pending=storedRunIntent(selectedId);
+ if(dialogMode==='parameters'&&pending?.state==='unknown'&&(recovered||pending.published_version_id!==selected.published_version_id)){
+  show('Check the original Run result before starting another Run.');
+  showDialog('details');
+ }
  if(visibleRun?.run_id===selectedRunId)renderRun(visibleRun,runMode);
  return true;
 }
@@ -418,10 +432,25 @@ function makeInputForm(w){
   :iface?.available===false?'This Published Workflow is unavailable here ('+(iface.reason||'unsupported interface')+').':'';
  return {inputs,known,unknown,unavailable:Boolean(unavailableReason),unavailableReason};
 }
+function renderOriginalInputs(w,form){
+ const intent=storedRunIntent(w.workflow_id);
+ if(intent?.state!=='unknown'||intent.published_version_id!==w.published_version_id||!intent.inputs)return;
+ for(const {key,shape} of form.known){
+  if(shape.const===true)continue;
+  const input=$('input-'+key);
+  input.value=Object.hasOwn(intent.inputs,key)?String(intent.inputs[key]):'';
+  input.disabled=true;
+ }
+ if(form.unknown.length){
+  const area=$('json-inputs');
+  area.value=JSON.stringify(Object.fromEntries(Object.entries(intent.inputs).filter(([key])=>!form.known.some(item=>item.key===key))),null,2);
+  area.disabled=true;
+ }
+}
 function renderWorkflow(w){
  $('workflow-title').textContent=String(w.name||'Workflow').toUpperCase();
  $('workflow-state').textContent=w.state==='active'&&w.published_version_id?'':!w.published_version_id?'Not published':friendlyState(w.state);
- const form=$('run-form'),inputs=makeInputForm(w);formSpec=inputs;
+ const form=$('run-form'),inputs=makeInputForm(w);formSpec=inputs;renderOriginalInputs(w,inputs);
  form.hidden=!w.published_version_id;
 
  $('run-unavailable').hidden=!inputs.unavailable;$('run-unavailable').textContent=inputs.unavailableReason;
@@ -478,9 +507,12 @@ async function submitRun(event){
  try{intent=JSON.parse(sessionStorage.getItem(storageKey)||'null');}catch{}
  if(intent?.state==='rejected'){show('The prior admission was rejected; refresh to verify its Run receipt before starting another.');return;}
  if(intent?.state==='unknown'&&intent.published_version_id!==selected.published_version_id){show('The original Run is unresolved against an earlier Published Version. Check its receipt before starting another.');return;}
- if(!intent||intent.state==='accepted'){intent={key:newId(),published_version_id:selected.published_version_id,state:'unknown',inputs};sessionStorage.setItem(storageKey,JSON.stringify(intent));}
+ if(!intent||intent.state==='accepted')intent={key:newId(),published_version_id:selected.published_version_id,state:'unknown',inputs};
+ else if(!intent.inputs)intent={...intent,inputs};
+ sessionStorage.setItem(storageKey,JSON.stringify(intent));
+ renderOriginalInputs(selected,form);
  historySelected=false;selectRun();setBusy(true);show('Submitting Run…');
- try{const result=await call('/run',{workflow_id:selected.workflow_id,inputs:intent.inputs??inputs,idempotency_key:intent.key,expected_published_version_id:selected.published_version_id});
+ try{const result=await call('/run',{workflow_id:selected.workflow_id,inputs:intent.inputs??inputs,idempotency_key:intent.key,expected_published_version_id:intent.published_version_id});
   if(result.status==='existing_session'){sessionStorage.removeItem(storageKey);intent.run_id=result.run_id;intent.state='accepted';selectedRunId=result.run_id;show('Existing fixed Ubuntu Session reused.');}
   else{if(result.run_id){selectedRunId=result.run_id;intent.run_id=result.run_id;intent.state=result.status==='start_unknown'?'unknown':'accepted';delete intent.inputs;sessionStorage.setItem(storageKey,JSON.stringify(intent));}
   show(result.status==='start_unknown'?'Run outcome is unknown. The same intent is retained.':'Run submitted.');}
@@ -498,13 +530,13 @@ async function submitRun(event){
   await loadRun(admitted,'status',true);
  }
 }
-async function refreshSelected(stopSession){
+async function refreshSelected(stopSession,resolveSuperseded=false){
  if(!selectedId||busy)return false;
  const previous=selected?.ubuntu_state?.session;
  const original=stopSession||(previous&&(storedStopIntent(previous)||pendingStops.has(sessionIdentity(previous.run_id,previous)))?previous:null);
  setBusy(true);status.textContent='Refreshing workflow…';
  try{
-  await readSelected();status.textContent='';
+  await readSelected(()=>true,resolveSuperseded);status.textContent='';
   if(original&&(selected?.ubuntu_state?.session?.attempt_id!==original.attempt_id||selected?.ubuntu_state?.session?.recorded_state==='terminated')){
    try{
     const result=await call('/status',{run_id:original.run_id});
@@ -700,16 +732,12 @@ async function handleClick(event){
   const intent=storedRunIntent(selectedId);
   if(!intent||intent.state!=='unknown'||selected.run_recovery||hasHeldUbuntu()||hasHeldSingleton()||intent.published_version_id!==selected.published_version_id)return show('Original Run needs reconciliation.');
   showDialog('parameters');
-  if(intent.inputs){
-   for(const {key,shape} of formSpec.known){if(shape.const===true)continue;const input=$('input-'+key);input.value=Object.hasOwn(intent.inputs,key)?String(intent.inputs[key]):'';input.disabled=true;}
-   if(formSpec.unknown.length){const area=$('json-inputs');area.value=JSON.stringify(Object.fromEntries(Object.entries(intent.inputs).filter(([key])=>!formSpec.known.some(item=>item.key===key))),null,2);area.disabled=true;}
-   show('Retry uses the original Run inputs and admission key.');
-  }else show('Re-enter the original inputs; the original admission key is retained.');
+  show(intent.inputs?'Retry uses the original Run inputs and admission key.':'Re-enter the original inputs; the original admission key is retained.');
   return;
  }
  if(action==='retry-inventory')return loadInventory($('search').value.trim());
  if(action==='check-workflow'){
-  if(await refreshSelected()){
+  if(await refreshSelected(undefined,true)){
    setBusy(true);try{await refreshInventoryProjection();}finally{setBusy(false);}
    await refreshVisibleRun();
   }
