@@ -1585,26 +1585,6 @@ fn managed_browser_command(
     let _ = (fixed_session, probe);
     command(node, args, home, work, ChildHome::BrowserPrivate)
 }
-/// A previous manual service may outlive the MCP instance or the RCA
-/// process. Its private resource paths are a recovery fence, not a receipt.
-#[cfg(target_os = "linux")]
-pub(crate) fn session_access_pending(identity_parent: &Path) -> bool {
-    match fs::symlink_metadata(identity_parent.join("browser-gui")) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        _ => return true,
-    }
-    fs::read_dir(identity_parent).map_or(true, |entries| {
-        entries.into_iter().any(|entry| {
-            entry.map_or(true, |entry| {
-                entry
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with("browser-access-")
-            })
-        })
-    })
-}
-
 #[cfg(target_os = "linux")]
 pub(crate) fn session_close_access(
     identity_parent: &Path,
@@ -1783,23 +1763,11 @@ fn browser_launch_args(
         #[cfg(target_os = "linux")]
         if config.session_browser_root.is_some() {
             let identity = dir.parent().ok_or(InstallError::State)?;
-            if session_access_pending(identity) {
-                return Err(InstallError::ManagedBrowser(
-                    "manual browser ownership unresolved",
-                ));
-            }
-            if !crate::session_browser::host_lock_available(&profile) {
-                return Err(InstallError::ManagedBrowser(
-                    "host browser ownership unresolved",
-                ));
-            }
-            if !config.browser.is_some_and(|browser| {
-                crate::session_browser::compatible_profile(&profile, &browser.executable)
-            }) {
-                return Err(InstallError::ManagedBrowser(
-                    "cached Chrome version newer or unknown",
-                ));
-            }
+            crate::session_browser::validate_host_profile(
+                identity,
+                &profile,
+                config.browser.map(|browser| browser.executable.as_path()),
+            )?;
             // The official MCP can discover its catalog without starting
             // Chrome. Invalidate at the actual executable boundary instead.
             let browser = config.browser.ok_or(InstallError::State)?;

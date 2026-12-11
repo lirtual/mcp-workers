@@ -903,6 +903,29 @@ fn signed_ubuntu_manual_access_recovers_after_abrupt_disconnect() {
         std::fs::copy(source.join(name), tools.join(name)).unwrap();
         std::fs::set_permissions(tools.join(name), std::fs::Permissions::from_mode(0o600)).unwrap();
     }
+    if source.join("web_session_gate.py").is_file() {
+        let gate = tools.join("web_session_gate.py");
+        std::fs::copy(source.join("web_session_gate.py"), &gate).unwrap();
+        std::fs::set_permissions(&gate, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let identity_file = tools.join("session-identity.json");
+        let deadline = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + 1200;
+        std::fs::write(
+            &identity_file,
+            json!({
+                "attempt_id": "11111111-1111-4111-8111-111111111111",
+                "run_id": 123,
+                "run_attempt": 1,
+                "deadline": deadline
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::set_permissions(identity_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
     // The real signed Agent transport and actual container are under test.
     // Only the external protected Tunnel provider is replaced by a local fixture.
     std::fs::write(

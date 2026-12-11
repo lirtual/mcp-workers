@@ -547,7 +547,7 @@ impl AuthenticatedSocket {
                 // ingress group. Its persistent fence must be reconciled
                 // before claiming that all owned resources have exited.
                 #[cfg(target_os = "linux")]
-                if manual_browser_root.is_some_and(crate::builtin_install::session_access_pending) {
+                if manual_browser_root.is_some_and(crate::session_browser::manual_access_pending) {
                     return CleanupStatus::Uncertain;
                 }
                 match cleanup {
