@@ -236,3 +236,43 @@ test('typed Session binding exposes only duration and validates it before admiss
  assert.equal(f.created(),0);
  assert.equal(f.db.prepare('SELECT count(*) AS n FROM runs').get()?.n,0);
 });
+
+test('published Workflow output inherits the re-reviewed Action schema and never the current Draft',async t=>{
+ const previous=globalThis.fetch;t.after(()=>{globalThis.fetch=previous;});
+ const schema={type:'object',additionalProperties:false,required:['verified'],properties:{verified:{type:'boolean'}}};
+ let source=yaml.replace('  WORKFLOW_ACTION_TYPE: task',
+  "  WORKFLOW_ACTION_TYPE: task\n  WORKFLOW_ACTION_OUTPUT_KIND: structured\n  WORKFLOW_ACTION_OUTPUT_SCHEMA: '"+JSON.stringify(schema)+"'");
+ globalThis.fetch=(async(req:Request)=>{
+  const p=new URL(req.url).pathname;
+  assert.equal(req.method,'GET');
+  if(p==='/repos/'+repo)return Response.json({id:repositoryId,full_name:repo,default_branch:'main'});
+  if(p.endsWith('/commits/main')||p.endsWith('/commits/'+sha))return new Response(sha);
+  if(p.endsWith('/actions/workflows'))return Response.json({workflows:[{id:workflowId,path,state:'active'}]});
+  if(p.endsWith('/actions/workflows/'+workflowId))return Response.json({id:workflowId,path,state:'active'});
+  if(p.endsWith('/contents/'+path))return Response.json({path,encoding:'base64',content:btoa(source)});
+  if(p.endsWith('/git/ref/heads/main'))return Response.json({ref:'refs/heads/main',object:{type:'commit',sha}});
+  throw Error('unexpected request '+p);
+ }) as typeof fetch;
+ const f=setup(t),definition={...base,output:{step:'download'}};
+ const validation=await f.service.validateDefinition(JSON.stringify(definition));
+ assert.equal(validation.valid,true,JSON.stringify(validation));
+ assert.deepEqual((validation as any).output_schema,schema);
+ const wf=await f.service.create(JSON.stringify(definition));
+ const published=await f.service.publishReviewed(wf.workflow_id,1,{approved_actions:(validation as any).required_action_approvals});
+ const stored=JSON.parse(String(f.db.prepare('SELECT plan FROM workflow_versions WHERE id=?').get(published.published_version_id)!.plan));
+ assert.deepEqual(stored.output,{step:'download',schema});
+ const view=()=>f.service.get(wf.workflow_id);
+ assert.deepEqual((await view()).published_run_interface?.output_schema,schema);
+ await f.service.update(wf.workflow_id,1,JSON.stringify({...base,output:null}));
+ assert.deepEqual((await view()).published_run_interface?.output_schema,schema);
+ for(const bad of [{step:'missing'}, {step:'download',schema}]){
+  const result=await f.service.validateDefinition(JSON.stringify({...base,output:bad}));
+  assert.equal(result.valid,false);
+ }
+ source=yaml.replace('  WORKFLOW_ACTION_TYPE: task','  WORKFLOW_ACTION_TYPE: task\n  WORKFLOW_ACTION_OUTPUT_KIND: none');
+ const absent=await f.service.validateDefinition(JSON.stringify(definition));
+ assert.equal(absent.valid,false);
+ assert.equal(absent.issues[0]?.code,'output_schema_not_declared');
+ assert.equal(f.created(),0);
+ assert.deepEqual((await view()).published_run_interface?.output_schema,schema);
+});

@@ -1,3 +1,4 @@
+import {workflowOutputInterface} from './workflow-output.ts';
 import type {Plan} from './plan.ts';
 import {hasRetiredGitHubFileAction} from './github-file-retirement.ts';
 import {cloudflareSelectedFilePlan} from './cloudflare-selected-file.ts';
@@ -20,6 +21,7 @@ export function publishedRunInterface(plan:Plan,published_version_id:string){
  if(plan.parameters!==undefined)Object.assign(inputs,plan.parameters);
  const base={
    published_version_id,
+   ...workflowOutputInterface(plan),
    inputs,
    undeclared_input_policy:plan.parameters===undefined?'not_declared':'reject',
    idempotency_key:'optional',

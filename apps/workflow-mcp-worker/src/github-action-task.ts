@@ -1,3 +1,4 @@
+import {taskOutputContract,checkedTaskOutput} from './github-action-task-output.ts';
 import {hasPublicGitHubInputs,resolvePublicGitHubInputs} from './github-action-public-inputs.ts';
 import {WorkflowInputError} from './workflow-parameters.ts';
 import type {WorkflowStep} from 'cloudflare:workers';
@@ -66,6 +67,9 @@ export async function runPublishedGitHubActionTask(
    return {status:'failed',error_code:'github_action_invalid_publication'};
   inputs[key]=String(value);
  }
+ let contract:Awaited<ReturnType<typeof taskOutputContract>>;
+ try{contract=await taskOutputContract(plan,stepPlan);}
+ catch{return {status:'failed',error_code:'github_action_output_contract_changed'};}
  const db=env.DB,token=env.WORKFLOW_GITHUB_DISPATCH_TOKEN;
  const dispatched=await step.do('github-action-dispatch-'+stepPlan.id,{
   retries:{limit:0,delay:'1 second'},timeout:'45 seconds',
@@ -122,17 +126,20 @@ export async function runPublishedGitHubActionTask(
    if(!settled||!['queued','running'].includes(settled.parent_outcome))
     return {status:'indeterminate',error_code:'github_action_parent_not_active'};
    if(settled.state==='succeeded'){
+    if(contract&&contract.outputKind!=='structured')return {status:'succeeded',output:null};
     // A signed JSON receipt is only business output. Native GitHub success
     // is still the sole positive Task termination evidence.
-    const receipt=await db.prepare(`SELECT c.result_json FROM callback_receipts c
+    try{
+     const receipt=await db.prepare(`SELECT c.result_json FROM callback_receipts c
       JOIN step_attempts a ON a.attempt_id=c.attempt_id
       WHERE a.attempt_id=? AND a.capability_id='github.action'
         AND a.state='succeeded' AND c.outcome='succeeded'`)
       .bind(attemptId).first<{result_json:string}>();
-    try{
-     const output=receipt?JSON.parse(receipt.result_json):null;
-     return {status:'succeeded',output};
-    }catch{return {status:'indeterminate',error_code:'github_action_task_result_invalid'};}
+     return checkedTaskOutput(contract,receipt?.result_json??null);
+    }catch(error){
+     if(contract)return {status:'failed',error_code:'task_output_unconfirmed'};
+     throw error;
+    }
    }
    if(settled.state==='failed'||settled.state==='cancelled')
     return {status:'failed',error_code:settled.state==='cancelled'?

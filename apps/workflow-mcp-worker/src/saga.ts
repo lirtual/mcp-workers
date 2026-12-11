@@ -1,3 +1,4 @@
+import {isOutputContractError} from './workflow-output.ts';
 import type {Env} from './store.ts';
 import type {Plan,Step} from './plan.ts';
 import {requestGitHubActionCancellation} from './github-action-cancel.ts';
@@ -5,6 +6,11 @@ import {isCurrentWorkflowGitHubAction,readWorkflowGitHubExecutor} from './workfl
 
 // Reserved internal Step IDs cannot be authored by the Definition compiler.
 export const sagaReceiptId=(id:string)=>'__saga_'+id;
+export function sagaFailureRequired(plan:Plan,outcome:string,errorCode?:string|null):boolean{
+ return plan.saga?.on.includes('failure')===true&&
+   (outcome==='failed'||outcome==='indeterminate')&&!isOutputContractError(errorCode);
+}
+
 export type SagaReceipt='succeeded'|'requested'|'indeterminate'|'uncleared';
 
 // A native rollback handler only requests cancellation of an exactly pinned

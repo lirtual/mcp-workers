@@ -267,3 +267,27 @@ test('unchanged Session contract advertises the existing duration rule without c
  const changed=await reviewedGitHubAction({...source,contract:parseGitHubAction(withRules(rules))});
  assert.notEqual(changed.contractDigest,first.contractDigest);
 });
+
+test('structured Task output is a source-reviewed closed shape and changes the digest',async()=>{
+ const base=valid.replace('WORKFLOW_ACTION_TYPE: session','WORKFLOW_ACTION_TYPE: task');
+ const schema={type:'object',additionalProperties:false,required:['verified','count'],
+  properties:{verified:{type:'boolean'},count:{type:'integer',minimum:0},labels:{type:'array',items:{type:'string'}}}};
+ const declare=(value:unknown)=>base.replace('WORKFLOW_ACTION_TYPE: task',
+  "WORKFLOW_ACTION_TYPE: task\n  WORKFLOW_ACTION_OUTPUT_KIND: structured\n  WORKFLOW_ACTION_OUTPUT_SCHEMA: '"+JSON.stringify(value)+"'");
+ const task=parseGitHubAction(declare(schema));
+ assert.equal(task.outputKind,'structured');
+ assert.deepEqual(task.outputSchema,schema);
+ assert.equal(reviewedGitHubOutputSource('.github/workflows/custom.yml',task),true);
+ const identity={repository:'owner/repo',repositoryId:1,workflowId:2,workflowPath:'.github/workflows/custom.yml',commitSha:'a'.repeat(40)};
+ assert.notEqual((await reviewedGitHubAction({...identity,contract:task})).contractDigest,
+   (await reviewedGitHubAction({...identity,contract:parseGitHubAction(base)})).contractDigest);
+ for(const malformed of [
+  {...schema,additionalProperties:true},
+  {...schema,required:['missing']},
+  {...schema,properties:{verified:{type:'boolean',default:false}}},
+  {...schema,properties:{...schema.properties,count:{type:'integer',minimum:2,maximum:1}}},
+  {...schema,properties:{...schema.properties,attempt_id:{type:'string'}}},
+ ])assert.throws(()=>parseGitHubAction(declare(malformed)),/invalid_output_declaration/);
+ assert.throws(()=>parseGitHubAction(declare(schema).replace('WORKFLOW_ACTION_OUTPUT_KIND: structured','WORKFLOW_ACTION_OUTPUT_KIND: none')),/invalid_output_declaration/);
+ assert.throws(()=>parseGitHubAction(declare(schema).replace('- run: echo hello','- run: echo hello\n        env:\n          WORKFLOW_ACTION_OUTPUT_SCHEMA: "{}"')),/shadowed_type/);
+});

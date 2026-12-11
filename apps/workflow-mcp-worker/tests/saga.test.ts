@@ -240,3 +240,16 @@ test('source-reviewed temporary Windows Session uses the same one-shot GitHub ca
  assert.equal(sql.prepare('SELECT status FROM run_steps WHERE run_id=? AND step_id=?')
   .get('run',sagaReceiptId('windows'))?.status,'requested');
 });
+
+test('output-contract failures do not authorize Saga rollback, real failures and uncertainty still do',async()=>{
+ const {sagaFailureRequired}=await import('../src/saga.ts');
+ const {plan}=await compilePlan(sample());
+ for(const code of ['task_output_missing','task_output_invalid','task_output_unconfirmed',
+  'workflow_output_missing','workflow_output_invalid'])
+  assert.equal(sagaFailureRequired(plan,'failed',code),false,code);
+ for(const [status,code] of [['failed',null],['failed','github_action_failed'],
+  ['indeterminate','github_action_dispatch_unknown'],['indeterminate','execution_interrupted']] as const)
+  assert.equal(sagaFailureRequired(plan,status,code),true);
+ assert.equal(sagaFailureRequired(plan,'succeeded'),false);
+ assert.equal(sagaFailureRequired(plan,'cancelled'),false);
+});

@@ -1,5 +1,5 @@
 import {cloudflareBusinessInput} from './cloudflare-public-inputs.ts';
-import {normalizeParameterContract,publicInputReference,type ParameterContract} from './workflow-parameters.ts';
+import {normalizeParameterContract,normalizePublicOutputSchema,publicInputReference,type ParameterContract} from './workflow-parameters.ts';
 import {validateJsonActionInput} from './action-input-schema.ts';
 import YAML from 'yaml';
 import {DOWNLOAD_COMPLETED_TEXT} from './download-notification-executor.ts';
@@ -125,7 +125,8 @@ export const GITHUB_EVENT_PATTERNS=Object.freeze({
   workflow_path:/^\.github\/workflows\/(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9_.-]{0,100}\.ya?ml$/,
 });
 export type WorkflowTrigger = CronTrigger | WebhookTrigger | GithubEventTrigger;
-export type Plan = { version: 1; name: string; steps: Step[]; saga?:{on:('failure'|'cancel')[]}; saga_compensation_approved?:true; inputs?: Record<string, unknown>; parameters?:ParameterContract; triggers?: WorkflowTrigger[]; mcp_approvals?: ReadonlyOperation[]; mcp_target_risks_accepted?: true; mcp_write_execution_approved?:true; mcp_connection_generation?: number; http_approvals?:HttpOperation[]; http_execution_approved?:true; http_connection_generation?:number; github_execution_approved?: true; cloudflare_execution_approved?: true; cloudflare_action_approvals?:Array<{executor:'cloudflare';provider:string;action:string;contract_digest:string;deployment_id:string}>;  github_action_approvals?: Array<{repository:string;repositoryId:number;workflowId:number;workflowPath:string;commitSha:string;type:'task'|'session';contractDigest:string}>; github_dynamic_input_contracts?:Record<string,DiscoveredAction>; child_approvals?:Array<{workflow_id:string;version_id:string;digest:string}>; cloudflare_action_contracts?:Record<string,Record<string,unknown>> };
+export type PublicWorkflowOutput={step:string;schema?:Record<string,unknown>}|null;
+export type Plan = { version: 1; output?:PublicWorkflowOutput; name: string; steps: Step[]; saga?:{on:('failure'|'cancel')[]}; saga_compensation_approved?:true; inputs?: Record<string, unknown>; parameters?:ParameterContract; triggers?: WorkflowTrigger[]; mcp_approvals?: ReadonlyOperation[]; mcp_target_risks_accepted?: true; mcp_write_execution_approved?:true; mcp_connection_generation?: number; http_approvals?:HttpOperation[]; http_execution_approved?:true; http_connection_generation?:number; github_execution_approved?: true; cloudflare_execution_approved?: true; cloudflare_action_approvals?:Array<{executor:'cloudflare';provider:string;action:string;contract_digest:string;deployment_id:string}>;  github_action_approvals?: Array<{repository:string;repositoryId:number;workflowId:number;workflowPath:string;commitSha:string;type:'task'|'session';contractDigest:string}>; github_dynamic_input_contracts?:Record<string,DiscoveredAction>; child_approvals?:Array<{workflow_id:string;version_id:string;digest:string}>; cloudflare_action_contracts?:Record<string,Record<string,unknown>> };
 const SAFE_ID = /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const OBJECT_PROTOTYPE_KEYS = new Set(['constructor','toString','toLocaleString','valueOf','hasOwnProperty','isPrototypeOf','propertyIsEnumerable']);
@@ -228,13 +229,15 @@ export async function validateStaticOutputReferences(steps:Step[],trustedManifes
     const kind=s.with.action==='weixin.notify_download'?'download':s.with.provider==='bark'?'bark':'unified-generic';
     manifests.set(s.id,trustedManifests[s.id]??await cloudflareActionManifest(kind));
   }
-  const knownRef=(ref:string,path:string):KnownOutput=>{
+  type Scope={steps:Step[];contracts:Record<string,DiscoveredAction>};
+  const knownRef=(ref:string,path:string,scope?:Scope):KnownOutput=>{
     const parts=ref.split('.');
     if(parts[0]!=='steps'||parts[2]!=='output'||parts.length<3)return unknownOutput;
-    const producer=steps.find(s=>s.id===parts[1]);
+    const local=scope?.steps.find(s=>s.id===parts[1]);
+    const producer=local??steps.find(s=>s.id===parts[1]);
     if(producer?.uses==='result.emit')return literalOutputAt(producer.with.data,parts.slice(3),path);
     if(producer?.uses==='github.run'){
-      const source=trustedGitHubContracts[producer.id];
+      const source=local?scope?.contracts[producer.id]:trustedGitHubContracts[producer.id];
       if(!source)return unknownOutput; // Historic no-schema contracts stay readable.
       if(!source.outputSchema)throw new PlanError('unknown_output_field',path);
       return declaredOutputAt(source.outputSchema,parts.slice(3),path);
@@ -246,22 +249,22 @@ export async function validateStaticOutputReferences(steps:Step[],trustedManifes
     }
     return unknownOutput;
   };
-  const visit=(value:unknown,path:string,expectedNumeric=false):void=>{
+  const visit=(value:unknown,path:string,expectedNumeric=false,scope?:Scope):void=>{
     if(!value||typeof value!=='object')return;
     if(Array.isArray(value)){
-      value.forEach((entry,i)=>visit(entry,path+'/'+i,expectedNumeric));return;
+      value.forEach((entry,i)=>visit(entry,path+'/'+i,expectedNumeric,scope));return;
     }
     const record=value as Record<string,unknown>, names=Object.keys(record);
     if(names.length===1&&names[0]==='ref'&&typeof record.ref==='string'){
-      const known=knownRef(record.ref,path+'/ref');
-      if(expectedNumeric&&known.known&&known.type!=='number')
+      const known=knownRef(record.ref,path+'/ref',scope);
+      if(expectedNumeric&&known.known&&!['number','integer'].includes(known.type))
         throw new PlanError('incompatible_output_type',path+'/ref');
       return;
     }
     for(const [key,child] of Object.entries(record)){
       if((key==='gt'||key==='lt')&&names.length===1&&Array.isArray(child)){
-        child.forEach((item,i)=>visit(item,path+'/'+key+'/'+i,true));
-      }else visit(child,['ref','eq','ne','gt','lt','and','or','not','data','arguments','inputs','notification'].includes(key)?path+'/'+key:path);
+        child.forEach((item,i)=>visit(item,path+'/'+key+'/'+i,true,scope));
+      }else visit(child,['ref','eq','ne','gt','lt','and','or','not','data','arguments','inputs','notification'].includes(key)?path+'/'+key:path,false,scope);
     }
   };
   for(const [index,s] of steps.entries()){
@@ -276,6 +279,22 @@ export async function validateStaticOutputReferences(steps:Step[],trustedManifes
       else if(trustedManifests[s.id])visit(s.with.input,path+'/with/input');
     }
     if(s.if!==undefined)visit(s.if,path+'/if');
+    if(s.uses==='flow.foreach'&&Array.isArray(s.with.templates)){
+      const children=s.with.templates as Step[];
+      const contract=trustedGitHubContracts[s.id];
+      // Historical untyped template receipts have no provable field schema.
+      // Apply the existing static checker only to declared Task output.
+      if(contract?.outputKind==='structured'||contract?.outputKind==='none'){
+        const contracts=Object.fromEntries(children.filter(c=>c.uses==='github.run').map(c=>[c.id,contract]));
+        for(const [i,child] of children.entries()){
+          const scope={steps:children.slice(0,i),contracts};
+          const childPath=path+'/with/templates/'+i;
+          if(child.uses==='result.emit')visit(child.with.data,childPath+'/with/data',false,scope);
+          if(child.uses==='mcp.call')visit(child.with.arguments,childPath+'/with/arguments',false,scope);
+          if(child.if!==undefined)visit(child.if,childPath+'/if',false,scope);
+        }
+      }
+    }
   }
 }
 // YAML accepts .nan/.inf, but JSON persistence silently changes them to null.
@@ -342,7 +361,9 @@ export function publishedForeachTaskController(plan:Plan,stepId:string):Step|und
   if(!Array.isArray(plan.steps))return undefined;
   for(const controller of plan.steps){
     if(controller.uses!=='flow.foreach')continue;
-    const config=controller.with,child=config.template as {id?:unknown;uses?:unknown;with?:unknown}|undefined;
+    const config=controller.with,child=(Array.isArray(config.templates)?
+      (config.templates as Array<{id?:unknown;uses?:unknown;with?:unknown}>).find(c=>c.uses==='github.run'):
+      config.template) as {id?:unknown;uses?:unknown;with?:unknown}|undefined;
     if(child?.uses!=='github.run'||typeof child.id!=='string'||
        !Number.isSafeInteger(config.max_items)||Number(config.max_items)<1||
        Number(config.max_items)>PLAN_LIMITS.maxForeachItems)continue;
@@ -429,7 +450,7 @@ export async function compilePlan(source: string|unknown, publicDefinition=false
     catch{throw new PlanError('invalid_yaml_or_json');}
   }
   validateFiniteNumbers(raw);
-  const o=object(raw,'invalid_definition');keys(o,['version','name','inputs','parameters','triggers','steps','saga']);
+  const o=object(raw,'invalid_definition');keys(o,['version','name','inputs','parameters','triggers','steps','saga','output']);
   const parameters=o.parameters===undefined?undefined:normalizeParameterContract(o.parameters);
   if(parameters!==undefined&&o.inputs!==undefined)throw new PlanError('legacy_inputs_with_parameters','/inputs');
   let saga:{on:('failure'|'cancel')[]}|undefined;
@@ -1178,7 +1199,23 @@ if(s.uses==='action.run'&&s.with.provider==='bark'&&
     throw new PlanError('invalid_dispatch_callback','/steps/'+steps.indexOf(s)+'/callback_step');
   if(saga&&!sorted.some(s=>s.compensate))
     throw new PlanError('saga_requires_compensation','/saga');
-  const plan:Plan={version:1,name:o.name,steps:sorted,...(Object.keys(trustedManifests).length?{cloudflare_action_contracts:trustedManifests}:{}),...(saga?{saga}:{}),...(o.inputs===undefined?{}:{inputs:o.inputs as Record<string,unknown>}),...(parameters===undefined?{}:{parameters}),...(triggers?{triggers}:{})};
+  let output:PublicWorkflowOutput|undefined;
+  if(o.output===null)output=null;
+  else if(o.output!==undefined){
+    const declaration=object(o.output,'invalid_output_declaration');
+    keys(declaration,['step','schema'],'/output');
+    const source=sorted.find(s=>s.id===declaration.step);
+    if(!source||!['result.emit','github.run','action.run'].includes(source.uses))
+      throw new PlanError('invalid_output_source','/output/step');
+    if(source.uses==='result.emit'){
+      if(!Object.hasOwn(declaration,'schema'))throw new PlanError('output_schema_required','/output/schema');
+      output={step:source.id,schema:normalizePublicOutputSchema(declaration.schema)};
+    }else{
+      if(Object.hasOwn(declaration,'schema'))throw new PlanError('output_schema_inherited','/output/schema');
+      output={step:source.id};
+    }
+  }
+  const plan:Plan={version:1,name:o.name,steps:sorted,...(output===undefined?{}:{output}),...(Object.keys(trustedManifests).length?{cloudflare_action_contracts:trustedManifests}:{}),...(saga?{saga}:{}),...(o.inputs===undefined?{}:{inputs:o.inputs as Record<string,unknown>}),...(parameters===undefined?{}:{parameters}),...(triggers?{triggers}:{})};
   const serial=JSON.stringify(canonical(plan));
   const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(serial));
   const digest=[...new Uint8Array(hash)].map(x=>x.toString(16).padStart(2,'0')).join('');

@@ -89,9 +89,47 @@ frozen values before dispatch instead of inventing placeholder values.
 Session duration exposes its existing integer 1–300 rule without changing
 the native review digest. New effective input rules participate in that
 digest and require the existing exact review. No existing Action needs to
-add redundant rules. This foundation does not itself enable direct Task
-bindings, change any production Action, or migrate an existing Plan; these
-remain separately coordinated under Spec #1307.
+add redundant rules. Direct Task bindings use the reviewed schema and frozen
+Run inputs. Actual production Action/Plan migration remains separately
+coordinated under Spec #1307.
+
+### Published Workflow outputs
+
+A Workflow can explicitly declare `output: null` (no public business result)
+or `output: {step: download}` to inherit an Action's reviewed output schema.
+For composition, select one existing `result.emit` projection and declare its
+closed object schema once:
+
+```yaml
+output:
+  step: report
+  schema:
+    type: object
+    additionalProperties: false
+    required: [verified, count]
+    properties:
+      verified: {type: boolean}
+      count: {type: integer, minimum: 0}
+```
+
+The public result is selected by this Step identity, not by Step completion
+order. Validation and the Published Run Interface expose the frozen schema;
+the existing workflow_result returns the selected value, or null. The selected
+emit is validated before dependent Steps. Legacy Plans without an explicit
+output retain their original result behavior during migration.
+
+GitHub Tasks can declare `WORKFLOW_ACTION_OUTPUT_KIND: structured` and a
+literal JSON `WORKFLOW_ACTION_OUTPUT_SCHEMA` using the same closed object
+shape (scalar fields and string arrays). The schema is part of the existing
+reviewed Action digest. The signed Task result is still limited to 4096 bytes;
+physical GitHub success is established independently. A missing, invalid or
+unavailable required result fails the business Step/Run with a specific
+output-contract error, preserves its successful physical Attempt, blocks
+dependents and does not trigger failure-based Saga compensation or repeat
+the external effect. Real physical failure and Unknown keep their existing
+semantics. New explicit no-output Plans do not expose diagnostic Task
+receipts. Historical Plans keep their original receipt interpretation.
+Artifact references and Session lifecycle remain separate verified facts.
 
 
 The current Cloudflare Action Provider source is maintained at [Actions](https://github.com/lirtual/actions/tree/main/apps/actions-worker). Workflow MCP remains the sole authority for the public Action Contract and execution authorization; the deployed Worker service remains `cloudflare-actions`; its source identity changes only through the coordinated Provider/Consumer release. When Workflow MCP changes, CI checks its actual discovery parser against the Actions Provider code from current `main` using only `listActions` and `getContract` with a synthetic version identity. This source check causes no external Action effect and does not establish production deployment state.
