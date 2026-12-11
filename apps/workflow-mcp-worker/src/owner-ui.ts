@@ -178,6 +178,12 @@ function closeDialog(invalidateRead=true){
  if(dialog.open)dialog.close();
  dialogMode='';if(invalidateRead)liveRead=null;
 }
+function dismissDialog(){
+ if(!$('workflow-detail').open)return;
+ closeDialog();
+ const control=Array.from(document.querySelectorAll('button[data-control-workflow]')).find(b=>b.dataset.controlWorkflow===selectedId&&!b.disabled);
+ (control||($('search-form').hidden?$('search-toggle'):$('search'))).focus();
+}
 function operationStatus(message,error=false){
  if(dialogMode&&$('workflow-detail').open)$('dialog-feedback').textContent=message||feedback.textContent;
  else if(error||!message)status.textContent=message||'';
@@ -798,7 +804,7 @@ async function handleClick(event){
  if(b.dataset.controlWorkflow)return selectWorkflow(b.dataset.controlWorkflow,b.dataset.runId||'',b.dataset.mode,b.dataset.sessionIdentity||'',b);
  if(b.dataset.runId&&dialogMode==='operation'&&activeRunIds(selected||{}).includes(b.dataset.runId))return loadRun(b.dataset.runId);
  const action=b.dataset.action||'';
- if(action==='close-dialog')return closeDialog();
+ if(action==='close-dialog')return dismissDialog();
  if(action==='open-search'){
   $('inventory-title').hidden=true;$('search-toggle').hidden=true;$('search-form').hidden=false;$('search').focus();return;
  }
@@ -841,7 +847,7 @@ document.addEventListener('click',handleClick);
 $('search-form').addEventListener('submit',event=>{event.preventDefault();if(!busy||searchTimer!==null||inventoryLoadRequest)return loadInventory($('search').value.trim());});
 $('search').addEventListener('input',()=>{if(busy&&searchTimer===null&&!inventoryLoadRequest)return;if(searchTimer!==null)clearTimeout(searchTimer);++inventoryRequestSequence;searchTimer=setTimeout(()=>{searchTimer=null;return loadInventory($('search').value.trim());},250);setBusy(true);});
 $('run-form').addEventListener('submit',submitRun);
-$('workflow-detail').addEventListener('cancel',event=>{event.preventDefault();if(!busy)closeDialog();});
+$('workflow-detail').addEventListener('cancel',event=>{event.preventDefault();if(!busy)dismissDialog();});
 document.getElementById('signin').href=config.signIn;
 const clerk=document.createElement('script');clerk.src=config.sdk;clerk.crossOrigin='anonymous';clerk.setAttribute('data-clerk-publishable-key',config.key);
 clerk.onerror=()=>status.textContent='Clerk is unavailable.';
@@ -905,6 +911,7 @@ dialog:not([open]){display:none}
 .capsule{position:relative;width:46px;min-width:46px;height:44px;border:0;padding:0;background:transparent;cursor:pointer;border-radius:999px;color:var(--fg)}
 .capsule:disabled{opacity:.45;cursor:default}
 .capsule::before{content:'';position:absolute;left:0;top:8px;width:46px;height:28px;box-sizing:border-box;border-radius:99px;background:var(--border);border:0}
+@media(prefers-color-scheme:light){.capsule::before{background:var(--control-border)}}
 .capsule::after{content:'';position:absolute;top:11px;left:3px;width:22px;height:22px;border-radius:50%;background:#fff}
 .switch-capsule[aria-checked=true]:not([data-pending=true]):not([data-unknown=true])::before{background:#269a60}
 .switch-capsule:not([data-pending=true]):not([data-unknown=true])::after{box-shadow:0 1px 3px #0003}

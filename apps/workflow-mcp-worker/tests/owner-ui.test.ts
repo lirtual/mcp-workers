@@ -95,7 +95,7 @@ async function runPage(
   const listeners=new Map<string,(event:any)=>unknown>();
   const doc:any={hidden:false,getElementById:get,createElement:(tag:string)=>{const element=create();element.tagName=tag.toUpperCase();all.push(element);return element;},
     createElementNS:(_namespace:string,tag:string)=>{const element=create();element.tagName=tag.toUpperCase();all.push(element);return element;},
-    querySelectorAll:(selector:string)=>selector==='button[data-action],button[data-control-workflow],button[data-run-id],button[type=submit]'?all.filter(x=>x.type==='button'||x.type==='submit'):[],
+    querySelectorAll:(selector:string)=>selector==='button[data-control-workflow]'?(get('workflow-list').children.flatMap(row=>row.children).filter(e=>e.dataset.controlWorkflow)):selector==='button[data-action],button[data-control-workflow],button[data-run-id],button[type=submit]'?all.filter(x=>x.type==='button'||x.type==='submit'):[],
     addEventListener:(name:string,handler:(event:any)=>unknown)=>listeners.set(name,handler),
     head:{appendChild(node:Element){doc.clerkScript=node;}}};
   const storage=new Map<string,string>(Object.entries(initialStorage));
@@ -1171,6 +1171,7 @@ test('single-list controls use matching capsule geometry, with no second page or
  assert.match(html,/<dialog id="workflow-detail"/);
  assert.doesNotMatch(html,/data-action="(?:refresh|refresh-inventory|back-inventory)"|id="run-default-options"/);
  assert.match(html,/\.capsule::before\{[^}]*width:46px;height:28px;box-sizing:border-box;border-radius:99px;background:var\(--border\);border:0/);
+ assert.match(html,/@media\(prefers-color-scheme:light\)\{\.capsule::before\{background:var\(--control-border\)\}\}/);
  assert.match(html,/\.capsule::after\{[^}]*width:22px;height:22px;border-radius:50%;background:#fff/);
  assert.match(html,/\.switch-capsule\[aria-checked=true\]:not\(\[data-pending=true\]\):not\(\[data-unknown=true\]\)::before\{background:#269a60/);
  assert.doesNotMatch(html,/clip-path:polygon/);
@@ -1206,6 +1207,41 @@ test('single-list controls use matching capsule geometry, with no second page or
  assert.equal(mutations,0);
  await page.click(page.all.find(x=>x.dataset.action==='close-dialog')!);
  assert.equal(page.elements.get('workflow-detail')?.open,false);
+ assert.equal(mutations,0);
+});
+
+test('dialog dismissal restores the current workflow control, including after inventory replacement',async()=>{
+ const other={...workflow,workflow_id:'other',name:'Other'};
+ let records=[workflow,other],mutations=0;
+ const page=await runPage(async(url)=>{
+  if(url.endsWith('/inventory'))return Response.json({workflows:records,active_runs:[],active_sessions:[]});
+  if(url.endsWith('/workflow'))return Response.json(workflow);
+  mutations++;throw Error(url);
+ });
+ const dialog=page.elements.get('workflow-detail')!;
+ const close=page.all.find(x=>x.dataset.action==='close-dialog')!;
+ const original=control(page);
+ await page.click(original);
+ assert.equal(dialog.open,true);
+ await page.inventory.refreshInventoryProjection();
+ const current=control(page);
+ assert.notEqual(original,current);
+ await page.click(close);
+ assert.equal(dialog.open,false);
+ assert.equal(current.focused,true);
+ assert.equal(original.focused,false);
+ current.focused=false;
+ await page.click(current);
+ assert.equal(dialog.open,true);
+ let prevented=false;
+ await dialog.listeners.get('cancel')!({preventDefault(){prevented=true;}});
+ assert.equal(prevented,true);
+ assert.equal(dialog.open,false);
+ assert.equal(current.focused,true);
+ await page.click(current);
+ records=[other];await page.inventory.refreshInventoryProjection();
+ await page.click(close);
+ assert.equal(page.elements.get('search-toggle')?.focused,true);
  assert.equal(mutations,0);
 });
 

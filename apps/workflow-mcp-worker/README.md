@@ -55,7 +55,9 @@ opens one parameter dialog using the actual Published interface; bounded
 integer ranges appear as placeholders only while their native number inputs
 are empty (the Duration placeholder includes the min unit). The published minimum, maximum,
 default and submitted numeric value remain unchanged; closing the dialog does
-not admit a Run.
+not admit a Run. Dismissing the dialog restores focus to the current workflow
+capsule (or search if that action is no longer available). In the light theme
+the neutral track uses the existing control-border color for legibility.
 A parameterless ordinary Workflow runs directly without opening a dialog.
 Normal confirmed Ready Stop uses the existing exact physical Session operation
 without a confirmation or redundant Ready card. The single native dialog is
