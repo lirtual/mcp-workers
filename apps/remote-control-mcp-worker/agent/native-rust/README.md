@@ -148,7 +148,7 @@ Windows uses a visible window station when available and headless otherwise.
 On Windows a new start resolves the current user's HTTPS UserChoice association
 and selects the installed Chrome or Edge Stable executable. A recognized but
 missing executable fails; an unsupported or unavailable association selects
-installed Chrome then Edge. Linux/WSL2 queries the current user's HTTPS desktop association via a bounded xdg-mime lookup; macOS uses Launch Services. Both resolve standard installed Chrome or Edge paths and launch headlessly. On all platforms the isolated probe uses the selected executable before cached reuse. Unsupported or absent associations fall back to installed Chrome then Edge; a recognized default with no executable fails explicitly. Custom browser installation paths and other distributions are not claimed as supported.
+installed Chrome then Edge. Linux/WSL2 queries the current user's HTTPS desktop association via a bounded xdg-mime lookup; macOS uses Launch Services. Both resolve standard installed Chrome or Edge paths and launch headlessly, except fixed Ubuntu Sessions: their managed launch uses a supervised local Xvfb display on demand (#1291). The isolated installation probe remains headless. On all platforms the isolated probe uses the selected executable before cached reuse. Unsupported or absent associations fall back to installed Chrome then Edge; a recognized default with no executable fails explicitly. Custom browser installation paths and other distributions are not claimed as supported.
 Chrome keeps the original managed-home and browser-profile; Edge uses separate
 managed-home-edge and browser-profile-edge directories. Daily browser data is
 not accessed, copied or attached. A new launch resolves the browser again; a
