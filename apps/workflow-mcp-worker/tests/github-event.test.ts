@@ -145,3 +145,31 @@ test('GitHub OIDC ingress admits one Run per verified Actions run; rerun replays
     'same signed identity must not reuse an old event Run under a new Published Version');
   assert.equal(s.dispatches,2);
 });
+
+test('typed GitHub event freezes business defaults separately from verified trigger identity',async t=>{
+ const s=setup(t),pair=await generateKeyPair('RS256');
+ const definition={...wf(),inputs:undefined,parameters:{
+  enabled:{type:'boolean',default:false},count:{type:'integer',default:0},
+ }};
+ await assert.rejects(()=>compilePlan({...definition,parameters:{count:{type:'integer',required:true}}}),/github_event_required_parameters/);
+ await assert.rejects(()=>compilePlan({...definition,parameters:{github:{type:'string'}}}),/invalid_parameter_name/);
+ const created=await s.service.create(JSON.stringify(definition));
+ await s.service.publish(created.workflow_id,1);
+ await assert.rejects(()=>s.service.start(created.workflow_id,{github:{repository:id}},'manual'),/unknown_input/);
+ await assert.rejects(()=>s.service.start(created.workflow_id,{},'github-event-fake'),/reserved_idempotency_key/);
+ assert.equal(s.dispatches,0);
+ const token=await sign(pair.privateKey);
+ const invoke=(jwt:string,body?:string)=>handleGithubEvent(request(created.workflow_id,jwt,body),s.env,pair.publicKey);
+ assert.equal((await invoke(token,'{"count":9}')).status,400);
+ const response=await invoke(token);
+ assert.equal(response.status,202);
+ const data=await response.json() as {run_id:string};
+ const row=s.db.prepare('SELECT inputs FROM runs WHERE id=?').get(data.run_id)!;
+ assert.deepEqual(JSON.parse(String(row.inputs)),{enabled:false,count:0,github:{
+  repository:id,repository_id:repoId,event:'push',ref,sha:'a'.repeat(40),run_id:'40196774962',
+ }});
+ const replay=await invoke(await sign(pair.privateKey,{run_attempt:'2'}));
+ assert.equal(replay.status,200);
+ assert.equal((await replay.json() as {run_id:string}).run_id,data.run_id);
+ assert.equal(s.dispatches,1);
+});

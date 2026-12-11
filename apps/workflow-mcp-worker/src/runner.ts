@@ -14,7 +14,7 @@ import {reservePortalCall} from './portal-authorization.ts';
 import {reviewedWriteTool,reviewedWriteArguments,reviewedDispatchCallback,reviewedDispatchReceipt} from './mcp-write-contract.ts';
 import {callApprovedHttp,HttpDispatchError} from './http-action.ts';
 import { runPublishedGitHubActionTask } from './github-action-task.ts';
-import {dynamicForeachTaskInputs,reviewedForeachTaskContract,checkedFrozenTaskInputs,frozenTaskInputDigest} from './github-action-foreach-inputs.ts';
+import {usesFrozenForeachTaskInputs,reviewedForeachTaskContract,checkedFrozenTaskInputs,frozenTaskInputDigest} from './github-action-foreach-inputs.ts';
 import { runPublishedGitHubActionSession } from './github-action-session.ts';
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
@@ -343,10 +343,10 @@ async function runForeachStep(
     if(Array.isArray(config.templates))
       return await runMultiForeach(env,plan,s,runId,step,ctx);
     const template=config.template as {id:string;uses:string;with:Record<string,unknown>;if?:unknown};
-    const dynamic=dynamicForeachTaskInputs(s);
+    const frozenInputs=usesFrozenForeachTaskInputs(s);
     // Never trust a shape-only check for a mutable external input:
     // the exact GitHub-reviewed contract is persisted at Publish.
-    const typedContract=dynamic?await reviewedForeachTaskContract(plan,s):undefined;
+    const typedContract=frozenInputs?await reviewedForeachTaskContract(plan,s):undefined;
     if(!['result.emit','mcp.call','github.run'].includes(template?.uses)||!Number.isSafeInteger(config.max_items)||
        Number(config.max_items)<1||Number(config.max_items)>8)
       return {status:'failed',error_code:'invalid_foreach_plan'};
@@ -398,7 +398,7 @@ async function runForeachStep(
       const outcome=template.uses==='github.run'&&entry.selected
         ? await (async():Promise<Outcome>=>{
             try{
-              if(dynamic){
+              if(frozenInputs){
                 const values=entry.output as Record<string,string>;
                 const sha=await frozenTaskInputDigest(values);
                 const marker=JSON.stringify({input_sha256:sha});
@@ -418,7 +418,7 @@ async function runForeachStep(
                 await db.prepare("INSERT INTO run_steps(run_id,step_id,status,updated_at) VALUES(?,?,'running',?) ON CONFLICT(run_id,step_id) DO NOTHING")
                   .bind(runId,entry.id,now()).run();
               }
-              const childWith=dynamic?{...template.with,action:{
+              const childWith=frozenInputs?{...template.with,action:{
                 ...(template.with.action as Record<string,unknown>),inputs:entry.output,
               }}:template.with;
               const child:Step={id:entry.id,uses:'github.run',needs:s.needs,with:childWith};

@@ -752,12 +752,13 @@ if(!Array.isArray(spec.on)||spec.on.length<1||spec.on.length>2||
         if(action.type!=='task')
           throw new PlanError('unsupported_foreach_action',target+'/action/type');
         const inputs=action.inputs as Record<string,unknown>;
-        // Only current-item ref objects or strict JSON primitives are
+        // Only current-item ref objects, string arrays or strict JSON primitives are
         // permitted. Publish checks provider types; Run checks all frozen
         // resolved values and pins the digest before any GitHub POST.
         for(const value of Object.values(inputs))
           if(typeof value!=='string'&&typeof value!=='boolean'&&
              (typeof value!=='number'||!Number.isFinite(value))&&
+             !(Array.isArray(value)&&value.every(v=>typeof v==='string'))&&
              !isForeachTaskInputRef(value))
             throw new PlanError('unsupported_foreach_inputs',target+'/action/inputs');
       }else keys(args,['data'],path+'/template/steps/0/with');

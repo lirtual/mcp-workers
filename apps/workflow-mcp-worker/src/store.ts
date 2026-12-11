@@ -16,7 +16,7 @@ import {reconcilePersistedGitHubActionAttempt} from './github-action-attempt-rec
 import {releaseVerifiedSessionSlot,releaseNeverDispatchedSessionSlot,isSingletonSessionPlan} from './github-action-session.ts';
 import { discoverGitHubActions } from './github-action-discovery.ts';
 import { verifyActionDispatchRef } from './github-action-dispatch-ref.ts';
-import {containsDynamicForeachTaskInputs,validateForeachTaskInputTemplate,isSessionDurationInputRef,validatePublicGitHubInputTemplate} from './github-action-inputs.ts';
+import {requiresFrozenForeachTaskInputs,validateForeachTaskInputTemplate,isSessionDurationInputRef,validatePublicGitHubInputTemplate} from './github-action-inputs.ts';
 import { reviewedGitHubAction, assertReviewedGitHubAction, assertReviewedGitHubActionIdentity, type ReviewedGitHubAction } from './github-action-review.ts';
 import { currentExecutorRepository } from './github-action-catalog.ts';
 import {hasHistoricalTaggedGitHubAction,isDynamicMainAction} from './github-action-main.ts';
@@ -472,7 +472,7 @@ export class WorkflowService {
       if(!candidate)throw new PlanError('github_action_not_found',path+'/workflowPath');
       try{
         const given=raw.inputs as Record<string,unknown>;
-        const isDynamic=path.includes('/template/steps/0/')&&containsDynamicForeachTaskInputs(given);
+        const isDynamic=path.includes('/template/steps/0/')&&requiresFrozenForeachTaskInputs(given);
         if(isDynamic){
           await assertReviewedGitHubActionIdentity(expected,candidate,this.env.WORKFLOW_GITHUB_ACTION_IDENTITY);
           validateForeachTaskInputTemplate(candidate.contract,given);

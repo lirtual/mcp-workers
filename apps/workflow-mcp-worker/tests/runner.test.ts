@@ -2918,3 +2918,104 @@ test('unified daily report Plan joins cron and explicit replay at one reviewed e
   missingReceipt=false;timeout=true;started=await runNatural(9);await execute(started.run_id);
   assert.equal((await service.result(started.run_id)).status,'failed');assert.equal(mailCalls,3);
 });
+
+test('typed Child admission freezes defaults and rejects bad input before capacity transfer',async t=>{
+ const {service,env,sqlite}=setup(t);
+ const child=await service.create(JSON.stringify({version:1,name:'Typed child',parameters:{
+  value:{type:'integer',required:true,minimum:1,maximum:300},
+  note:{type:'string',default:''},enabled:{type:'boolean',default:false},
+ },steps:[{id:'emit',uses:'result.emit',with:{data:{value:{ref:'inputs.value'},note:{ref:'inputs.note'},enabled:{ref:'inputs.enabled'}}}}]}));
+ const published=await service.publish(child.workflow_id,1);
+ const native={do:async(_name:unknown,_opts:unknown,fn:()=>Promise<unknown>)=>fn(),
+  sleep:async()=>{}} as unknown as WorkflowStep;
+ const created:string[]=[];
+ const execute=async(id:string)=>new WorkflowOrchestrator({} as ExecutionContext,env).run(
+  {payload:{run_id:id}} as WorkflowEvent<{run_id:string}>,native);
+ env.WORKFLOW.create=async({id})=>{
+  created.push(id);
+  const row=sqlite.prepare('SELECT parent_run_id FROM runs WHERE id=?').get(id);
+  if(row?.parent_run_id)await execute(id);
+ };
+ for(const mode of ['awaited','detached']){
+  const parent=await service.create(JSON.stringify({version:1,name:'Typed '+mode,steps:[
+   {id:'child',flow:'child',...(mode==='detached'?{mode}:{}),workflow_id:child.workflow_id,
+    version_id:published.published_version_id,inputs:{value:{ref:'inputs.value'}}},
+  ]}));
+  const checked=await service.validateDefinition((await service.get(parent.workflow_id)).definition) as
+   {valid:boolean;required_children?:Array<{workflow_id:string;version_id:string;digest:string}>};
+  assert.equal(checked.valid,true);
+  await service.publish(parent.workflow_id,1,[],false,false,[],checked.required_children!);
+  const bad=await service.start(parent.workflow_id,{value:301});
+  const before=created.length;
+  await execute(bad.run_id);
+  assert.equal(created.length,before);
+  const failed=await service.result(bad.run_id);
+  assert.equal(failed.status,'failed');
+  assert.equal(failed.steps.find(s=>s.step_id==='child')?.error_code,'invalid_input_constraint');
+  assert.equal(sqlite.prepare('SELECT count(*) AS n FROM runs WHERE parent_run_id=?').get(bad.run_id)?.n,0);
+  const good=await service.start(parent.workflow_id,{value:1});
+  await execute(good.run_id);
+  assert.equal((await service.result(good.run_id)).status,'succeeded');
+  const row=sqlite.prepare('SELECT id,inputs,version_id FROM runs WHERE parent_run_id=?').get(good.run_id)!;
+  assert.deepEqual(JSON.parse(String(row.inputs)),{value:1,note:'',enabled:false});
+  assert.equal(row.version_id,published.published_version_id);
+  assert.deepEqual((await service.result(String(row.id))).result,{value:1,note:'',enabled:false});
+  const after=created.length;
+  await execute(good.run_id);
+  assert.equal(created.length,after);
+ }
+});
+
+test('static string arrays use reviewed JSON encoding in direct Task and Foreach dispatch',async t=>{
+ const {service,admit,env,sqlite,run}=setup(t);
+ sqlite.exec('BEGIN');
+ sqlite.exec(readFileSync(new URL('../migrations/0006_action_attempt_capabilities.sql',import.meta.url),'utf8'));
+ sqlite.exec(readFileSync(new URL('../migrations/0020_github_action_main_sha.sql',import.meta.url),'utf8'));
+ sqlite.exec('COMMIT');
+ sqlite.exec(readFileSync(new URL('../migrations/0007_session_executions.sql',import.meta.url),'utf8'));
+ const contract={name:'Array task',type:'task' as const,inputs:{
+  urls:{type:'string' as const,required:true,rules:{type:'array',items:{type:'string',minLength:1},minItems:1}},
+ }};
+ const identity={repository:'lirtual/github-actions',repositoryId:123,workflowId:456,
+  workflowPath:'.github/workflows/task.yml',commitSha:'a'.repeat(40)};
+ const approved=await reviewedGitHubAction({...identity,contract});
+ const urls=['https://example.test/a','https://example.test/b'];
+ const tag='refs/tags/task-v1';
+ const task={id:'task',uses:'github.run',with:{capability:'github.action',action:{...approved,ref:tag,inputs:{urls}}}};
+ env.WORKFLOW_GITHUB_DISPATCH_TOKEN='test-token';
+ env.WORKFLOW_GITHUB_ACTION_IDENTITY=JSON.stringify({repository:identity.repository,repositoryId:123,ciWorkflowId:999});
+ env.WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE='workflow-github-action';
+ let calls=0;
+ const old=globalThis.fetch;t.after(()=>{globalThis.fetch=old;});
+ globalThis.fetch=(async(input:RequestInfo|URL,init?:RequestInit)=>{
+  const req=new Request(input,init),p=new URL(req.url).pathname;
+  if(req.method==='POST'){
+   calls++;
+   const body=await req.json() as {inputs:Record<string,string>};
+   assert.equal(body.inputs.urls,JSON.stringify(urls));
+   return Response.json({workflow_run_id:42+calls});
+  }
+  if(p.endsWith('/actions/workflows/456'))return Response.json({id:456,path:identity.workflowPath,state:'active'});
+  if(p.endsWith('/git/ref/tags/task-v1'))return Response.json({ref:tag,object:{type:'commit',sha:identity.commitSha}});
+  assert.ok(p.endsWith('/actions/runs/'+(42+calls)),p);
+  return Response.json({id:42+calls,workflow_id:456,run_attempt:1,
+   repository:{id:123,full_name:identity.repository},path:identity.workflowPath,
+   head_branch:'task-v1',head_sha:identity.commitSha,event:'workflow_dispatch',
+   status:'completed',conclusion:'failure'});
+ }) as typeof fetch;
+ for(const foreach of [false,true]){
+  const start=await admit([{id:'seed',uses:'result.emit',with:{data:'seed'}}],{items:[1]});
+  const {plan}=await compilePlan({version:1,name:'Array task',steps:foreach?[
+   {id:'each',flow:'foreach',items:{ref:'inputs.items'},max_items:1,template:{steps:[task]}},
+  ]:[task]});
+  plan.github_execution_approved=true;plan.github_action_approvals=[approved];
+  plan.github_dynamic_input_contracts=foreach?{each:contract}:{task:contract};
+  sqlite.prepare('UPDATE workflow_versions SET plan=? WHERE id=(SELECT version_id FROM runs WHERE id=?)').run(JSON.stringify(plan),start.run_id);
+  const before=calls;
+  await run(start.run_id);
+  const result=await service.result(start.run_id);
+  assert.equal(calls,before+1,JSON.stringify(result));
+  assert.equal(result.steps.find(s=>s.step_id===(foreach?'each_0_task':'task'))?.status,'failed');
+  assert.equal(sqlite.prepare('SELECT count(*) AS n FROM step_attempts WHERE run_id=?').get(start.run_id)?.n,1);
+ }
+});

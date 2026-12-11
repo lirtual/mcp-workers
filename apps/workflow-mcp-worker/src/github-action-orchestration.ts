@@ -10,7 +10,7 @@ import { recordGithubDispatchResult } from './github-claim.ts';
 import type { DispatchOutcome } from './github-dispatch.ts';
 import {isPublishedGitHubActionApproved,type ReviewedGitHubAction as PublishedAction} from './github-action-review.ts';
 import {publishedGitHubActionStep,publishedForeachTaskController,type Plan} from './plan.ts';
-import {dynamicForeachTaskInputs,reviewedForeachTaskContract,frozenTaskInputDigest} from './github-action-foreach-inputs.ts';
+import {usesFrozenForeachTaskInputs,reviewedForeachTaskContract,frozenTaskInputDigest} from './github-action-foreach-inputs.ts';
 
 type Db=Pick<D1Database,'prepare'>;
 type Http=(request:Request)=>Promise<Response>;
@@ -75,7 +75,7 @@ export async function registerAndDispatchGitHubAction(
  // native snapshot and its digest is written to D1 before an Attempt/POST.
  // The original source expression and approved Action identity stay immutable.
  const controller=publishedForeachTaskController(plan,data.stepId);
- if(controller&&dynamicForeachTaskInputs(controller)){
+ if(controller&&usesFrozenForeachTaskInputs(controller)){
   await reviewedForeachTaskContract(plan,controller);
   const digest=await frozenTaskInputDigest(data.inputs);
   const snapshot=await db.prepare(`SELECT status,output FROM run_steps

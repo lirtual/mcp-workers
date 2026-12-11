@@ -107,8 +107,8 @@ export function isForeachTaskInputRef(value:unknown):value is {ref:string}{
     /^(?:item\.index|item\.value(?:\.[A-Za-z][A-Za-z0-9_-]{0,63})*)$/.test(obj.ref)&&
     obj.ref.length<=256;
 }
-export function containsDynamicForeachTaskInputs(inputs:Record<string,unknown>):boolean{
-  return Object.values(inputs).some(isForeachTaskInputRef);
+export function requiresFrozenForeachTaskInputs(inputs:Record<string,unknown>):boolean{
+  return Object.values(inputs).some(value=>isForeachTaskInputRef(value)||Array.isArray(value));
 }
 /** Validate literal fields and declared keys without predicting runtime item
  * values. Runtime must call validateGitHubActionInputs on the frozen concrete

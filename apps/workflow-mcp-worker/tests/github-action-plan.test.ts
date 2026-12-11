@@ -79,7 +79,7 @@ test('foreach Task accepts exact current-item refs with immutable reviewed ident
  assert.deepEqual((publishedGitHubActionStep(plan,'each_0_task')!.with.action as typeof task).inputs,
   {outcome:{ref:'item.value'}});
  for(const bad of [{ref:'item.value.__proto__'},{ref:'steps.other.output'},
-  {ref:'item.index.other'}, {and:[{ref:'item.value'}]},['success']]){
+  {ref:'item.index.other'}, {and:[{ref:'item.value'}]},['success',false]]){
   const cloned=structuredClone(definition);
   cloned.steps[0]!.template.steps[0]!.with.action.inputs={outcome:bad} as never;
   await assert.rejects(()=>compilePlan(cloned),/unsupported_foreach_inputs|invalid_reference/);
@@ -105,6 +105,7 @@ test('source-reviewed types, choice membership and required fields apply before 
   {outcome:'success',enabled:true,attempts:null},
   {outcome:'success',enabled:true,attempts:1,attempt_id:'forged'},
  ])assert.throws(()=>checkedFrozenTaskInputs(contract,values));
+ assert.throws(()=>validateForeachTaskInputTemplate(contract,{outcome:['success']}),/wrong_type|invalid_choice/);
  assert.throws(()=>validateForeachTaskInputTemplate(contract,
   {outcome:{ref:'inputs.other'}}));
  assert.throws(()=>validateForeachTaskInputTemplate(contract,

@@ -245,3 +245,28 @@ test('#1046 scheduled entrypoint admits normal Cron work before best-effort proo
   assert.equal(s.dispatches,2);
   assert.equal(proofReads,1,'the existing minute tick does not query proof candidates every minute');
 });
+
+test('typed Cron admits defaults once per minute and never reinterprets earlier Run inputs',async t=>{
+ const s=setup(t),at=Date.UTC(2026,9,25,12,30);
+ const definition={...emission('Typed timer','* * * * *'),parameters:{
+  count:{type:'integer',minimum:0,maximum:3,default:0},
+  enabled:{type:'boolean',default:false},
+  note:{type:'string',default:''},
+ }};
+ await assert.rejects(()=>compilePlan({...definition,parameters:{value:{type:'string',required:true}}}),/cron_required_parameters/);
+ const wf=await s.service.create(JSON.stringify(definition));
+ const firstVersion=await s.service.publish(wf.workflow_id,1);
+ assert.equal((await admitScheduledCron(s.env,at)).started,1);
+ assert.equal((await admitScheduledCron(s.env,at)).replayed,1);
+ const old=s.db.prepare('SELECT id,inputs,version_id FROM runs').get()!;
+ assert.deepEqual(JSON.parse(String(old.inputs)),{count:0,enabled:false,note:''});
+ assert.equal(old.version_id,firstVersion.published_version_id);
+ const next={...definition,parameters:{...definition.parameters,count:{...definition.parameters.count,default:3}}};
+ await s.service.update(wf.workflow_id,1,JSON.stringify(next));
+ const secondVersion=await s.service.publish(wf.workflow_id,2);
+ assert.equal((await admitScheduledCron(s.env,at+60000)).started,1);
+ assert.equal(s.dispatches,2);
+ assert.deepEqual(s.db.prepare('SELECT inputs,version_id FROM runs WHERE id=?').get(old.id),{__proto__:null,inputs:old.inputs,version_id:old.version_id});
+ const fresh=s.db.prepare('SELECT inputs FROM runs WHERE version_id=?').get(secondVersion.published_version_id)!;
+ assert.deepEqual(JSON.parse(String(fresh.inputs)),{count:3,enabled:false,note:''});
+});
