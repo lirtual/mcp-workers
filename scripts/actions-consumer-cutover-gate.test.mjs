@@ -83,3 +83,17 @@ test('first cutover explicitly rejects absent Owner ingress-quiescence attestati
   ()=>requireIngressQuiescence(value),/quiescence/);
  assert.equal(requireIngressQuiescence('true'),true);
 });
+
+test('native release inventory allows a bounded 30-second read and identifies the timed-out status',async()=>{
+ const original=AbortSignal.timeout,observed=[];
+ AbortSignal.timeout=ms=>{observed.push(ms);return original(ms);};
+ try{
+  await checkNativeWorkflowDrain('f'.repeat(32),{authorization:'test'},async()=>({
+   ok:true,json:async()=>({success:true,result:[],result_info:{count:0}})
+  }));
+ }finally{AbortSignal.timeout=original;}
+ assert.deepEqual(observed,Array(NONTERMINAL_NATIVE_STATUSES.length).fill(30_000));
+ await assert.rejects(()=>checkNativeWorkflowDrain('f'.repeat(32),{},async()=>{
+  throw new DOMException('The operation was aborted due to timeout','TimeoutError');
+ }),/native status inventory request timed out for queued/);
+});

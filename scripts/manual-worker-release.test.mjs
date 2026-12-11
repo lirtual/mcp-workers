@@ -1610,3 +1610,21 @@ test('current Workflow release D1 evidence is read-only and API failures identif
   error.message.includes('HTTP 403 api.cloudflare.com/client/v4/accounts/')&&
   error.message.endsWith('/query)'));
 });
+
+test('Workflow release evidence reads allow 30 seconds and identify timed-out endpoints',async()=>{
+ const env={CLOUDFLARE_ACCOUNT_ID:'a'.repeat(32),CLOUDFLARE_API_TOKEN:'test-only'};
+ const original=AbortSignal.timeout,observed=[];
+ AbortSignal.timeout=ms=>{observed.push(ms);return original(ms);};
+ try{
+  const io=workflowReleaseIO(env,async url=>{
+   if(String(url).endsWith('/query'))return new Response(JSON.stringify({success:true,
+    result:[{success:true,results:[{name:'0001'}],meta:{changed_db:false,changes:0}}]}));
+   return new Response('{}',{status:404});
+  });
+  assert.deepEqual(await io.query('SELECT name FROM d1_migrations'),[{name:'0001'}]);
+  assert.equal(await io.observe({instance_id:'00000000-0000-4000-8000-000000000001'}),null);
+ }finally{AbortSignal.timeout=original;}
+ assert.deepEqual(observed,[30_000,30_000]);
+ const io=workflowReleaseIO(env,async()=>{throw new DOMException('The operation was aborted due to timeout','TimeoutError');});
+ await assert.rejects(()=>io.query('SELECT name FROM d1_migrations'),/Workflow release evidence request timed out at .*\/query/);
+});
