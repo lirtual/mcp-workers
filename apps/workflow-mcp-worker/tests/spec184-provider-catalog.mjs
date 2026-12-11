@@ -5,6 +5,7 @@ import {resolve} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {parseDocument} from 'yaml';
 import {parseGitHubAction} from '../src/github-action-contract.ts';
+import {validateActionFieldValue} from '../src/action-input-schema.ts';
 
 const appRoot=resolve(fileURLToPath(new URL('..',import.meta.url)));
 const repoRoot=resolve(appRoot,'../..');
@@ -231,12 +232,24 @@ const noProbeActions=await listAvailableGitHubActions(githubEnv,githubApi(workfl
 assert.equal(noProbeActions.actions.some(action=>action.action_id==='github.contract-probe'),false,
  'Removing an Action declaration must remove it from Consumer discovery');
 
-const makeInputs=inputs=>Object.fromEntries(Object.entries(inputs)
- .filter(([,input])=>input.required||input.default!==undefined)
- .map(([name,input])=>[name,input.default!==undefined?input.default:
-  input.type==='choice'?input.options?.[0]:
-  input.type==='boolean'?false:input.type==='number'?1:'Contract cross-check']));
-const makeGithubDefinition=action=>JSON.stringify({version:1,name:'contract cross-check '+action.action_id,steps:[{id:'action',uses:'action.run',with:{action_id:action.action_id,input:makeInputs(action.inputs)}}]});
+// Exercise the normalized public schema, not the native dispatch transport.
+// A new constraint needing a different sample must fail the cross-check,
+// rather than bypass validation or introduce an Action-name special case.
+function sampleInput(rule){
+ const candidates=rule.default!==undefined?[rule.default]:
+  Array.isArray(rule.enum)?rule.enum:
+  rule.type==='array'?[Array.from({length:rule.minItems??1},()=>sampleInput(rule.items)),[]]:
+  rule.type==='boolean'?[false,true]:
+  rule.type==='number'||rule.type==='integer'?[1,rule.minimum,rule.maximum,0]:
+  ['Contract cross-check','/contract-check','https://example.test/contract-check','2026-01-01','x'.repeat(Math.min(rule.minLength??1,4096)),''];
+ const sample=candidates.find(value=>validateActionFieldValue(rule,value)===null);
+ assert.notEqual(sample,undefined,'No valid contract cross-check sample for '+JSON.stringify(rule));
+ return sample;
+}
+const makeInputs=schema=>Object.fromEntries(Object.entries(schema.properties)
+ .filter(([name,input])=>schema.required.includes(name)||input.default!==undefined)
+ .map(([name,input])=>[name,sampleInput(input)]));
+const makeGithubDefinition=action=>JSON.stringify({version:1,name:'contract cross-check '+action.action_id,steps:[{id:'action',uses:'action.run',with:{action_id:action.action_id,input:makeInputs(action.input_schema)}}]});
 const api=githubApi(filesWithProbe);
 const previousFetch=globalThis.fetch;
 const validatedGithubActions=[];
