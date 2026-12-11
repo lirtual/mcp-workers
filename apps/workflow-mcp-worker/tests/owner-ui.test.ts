@@ -94,6 +94,7 @@ async function runPage(
   get('search').placeholder=searchInputMarkup.match(/\bplaceholder="([^"]+)"/)?.[1]||'';
   const listeners=new Map<string,(event:any)=>unknown>();
   const doc:any={hidden:false,getElementById:get,createElement:(tag:string)=>{const element=create();element.tagName=tag.toUpperCase();all.push(element);return element;},
+    createElementNS:(_namespace:string,tag:string)=>{const element=create();element.tagName=tag.toUpperCase();all.push(element);return element;},
     querySelectorAll:(selector:string)=>selector==='button[data-action],button[data-control-workflow],button[data-run-id],button[type=submit]'?all.filter(x=>x.type==='button'||x.type==='submit'):[],
     addEventListener:(name:string,handler:(event:any)=>unknown)=>listeners.set(name,handler),
     head:{appendChild(node:Element){doc.clerkScript=node;}}};
@@ -1172,7 +1173,11 @@ test('single-list controls use matching capsule geometry, with no second page or
  assert.match(html,/\.capsule::before\{[^}]*width:46px;height:28px;box-sizing:border-box;border-radius:99px;background:var\(--border\);border:0/);
  assert.match(html,/\.capsule::after\{[^}]*width:22px;height:22px;border-radius:50%;background:#fff/);
  assert.match(html,/\.switch-capsule\[aria-checked=true\]:not\(\[data-pending=true\]\):not\(\[data-unknown=true\]\)::before\{background:#269a60/);
- assert.match(html,/\.run-capsule::after\{[^}]*clip-path:polygon/);
+ assert.doesNotMatch(html,/clip-path:polygon/);
+ assert.match(html,/\.workflow-row\{[^}]*height:48px;[^}]*border-radius:16px;background:color-mix/);
+ assert.match(html,/#workflow-list\{display:flex;flex-direction:column;gap:4px\}/);
+ assert.match(html,/\.run-icon\{[^}]*left:15px;top:14px;width:16px;height:16px;pointer-events:none/);
+ assert.match(html,/\.capsule\[data-pending=true\] \.run-icon,\.capsule\[data-unknown=true\] \.run-icon\{display:none\}/);
  assert.match(html,/\.capsule\[data-pending=true\]::after\{[^}]*left:14px;top:13px;width:18px;height:18px;box-sizing:border-box;[^}]*border:2px solid var\(--fg\)/);
  assert.match(html,/\.capsule\[data-pending=true\]:disabled\{opacity:1\}/);
  assert.match(html,/\.slot-segment\[data-tone=empty\]\{background:var\(--surface\)\}/);
@@ -1188,6 +1193,13 @@ test('single-list controls use matching capsule geometry, with no second page or
  const controls=page.elements.get('workflow-list')!.children.map(r=>r.children[1]!);
  assert.equal(controls[0]?.className,'capsule switch-capsule');
  assert.equal(controls[1]?.className,'capsule run-capsule');
+ const icon=controls[1]!.children[0]!;
+ assert.equal(icon.tagName,'SVG');
+ assert.equal(icon.attributes['aria-hidden'],'true');
+ assert.equal(icon.attributes.focusable,'false');
+ assert.equal(icon.children[0]?.attributes.fill,'currentColor');
+ assert.match(icon.children[0]?.attributes.d||'',/Q/);
+ assert.equal(controls[0]!.children.length,0);
  assert.equal(controls[0]?.attributes['aria-checked'],'false');
  await page.click(controls[0]!);
  assert.equal(page.elements.get('workflow-detail')?.open,true);
