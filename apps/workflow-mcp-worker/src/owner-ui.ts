@@ -919,6 +919,9 @@ dialog:not([open]){display:none}
 .session-card h3{margin:0 0 6px}.session-card p{margin:6px 0}
 .session-card .button{margin:8px 0 0;border-radius:999px}.session-card details{margin:4px 0}
 #workflow-title{flex:1;text-align:left}#run-admission{padding:8px 0}#current-runs{margin-bottom:16px}#run-inputs:empty{display:none}
+.operation-actions{display:flex;flex-wrap:wrap;justify-content:center;gap:8px}
+.operation-actions .button{border-radius:999px;min-height:44px}
+.operation-actions:not(:has(button:not([hidden]))){display:none}
 .step-list{display:grid;gap:8px;margin-top:12px}
 .step-row{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px}
 .step-copy{display:grid;gap:2px;min-width:0}
@@ -953,7 +956,7 @@ dialog:not([open]){display:none}
    <p id="run-unavailable" class="warning" hidden></p>
    <p id="run-capacity" class="warning" hidden>All session slots occupied.</p>
    <section id="run-admission"><form id="run-form" hidden><div id="run-inputs"></div><button id="run-submit" type="submit" class="button primary">Run</button></form></section>
-   <button id="check-run" type="button" class="button" data-action="check-workflow" hidden>Check</button><button id="retry-original" type="button" class="button" data-action="retry-original" hidden>Retry original Run</button><button id="additional-run" type="button" class="button" data-action="additional-run" hidden>Run</button>
+   <div class="operation-actions"><button id="check-run" type="button" class="button" data-action="check-workflow" hidden>Check</button><button id="retry-original" type="button" class="button" data-action="retry-original" hidden>Retry original Run</button><button id="additional-run" type="button" class="button" data-action="additional-run" hidden>Run another</button></div>
  </dialog>
 </div>`, script });
   const csp = ["default-src 'none'", "base-uri 'none'", "object-src 'none'", "frame-ancestors 'none'", "form-action 'self'",
