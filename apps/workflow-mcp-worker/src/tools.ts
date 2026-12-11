@@ -1,3 +1,4 @@
+import {WorkflowInputError} from './workflow-parameters.ts';
 import {matchingCandidates} from './discovery-query.ts';
 import {listUnifiedActions} from './action-catalog.ts';
 import { McpServer } from '@modelcontextprotocol/server';
@@ -43,7 +44,7 @@ const externalRead={...read,openWorldHint:true};
 const externalWrite={...write,openWorldHint:true};
 const externalReconcile={...reconcile,openWorldHint:true};
 export function success(body:unknown){const text=JSON.stringify(body);if(new TextEncoder().encode(text).byteLength>64*1024)return {isError:true,content:[{type:'text' as const,text:'{"error":"result_too_large"}'}]};return {content:[{type:'text' as const,text}]};}
-async function safe(f:()=>Promise<unknown>){try{return success(await f());}catch(e){return {isError:true,content:[{type:'text' as const,text:JSON.stringify({error:cleanError(e)})}]};}}
+async function safe(f:()=>Promise<unknown>){try{return success(await f());}catch(e){return {isError:true,content:[{type:'text' as const,text:JSON.stringify({error:cleanError(e),...(e instanceof WorkflowInputError&&e.field?{field:e.field}:{})})}]};}}
 export function buildMcpServer(env:Env){
  const service=new WorkflowService(env);
  const server=new McpServer({name:'workflow-mcp-worker',version:'0.1.0'},

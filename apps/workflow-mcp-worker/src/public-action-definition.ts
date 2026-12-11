@@ -3,6 +3,7 @@ import type {Env} from './store.ts';
 import {discoverCloudflareActionCatalog} from './action-catalog.ts';
 import {listAvailableGitHubActions} from './github-action-catalog.ts';
 import {PlanError} from './plan.ts';
+import {publicParameterName,publicInputReference,normalizeParameterContract,reviewedActionParameter,intersectParameterRule} from './workflow-parameters.ts';
 import {CLOUDFLARE_ACTION_ID,GITHUB_ACTION_ID} from './action-contract.ts';
 
 const record=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
@@ -30,7 +31,60 @@ export async function resolvePublicActionDefinition(definition:string,env:Pick<E
    if(Array.isArray(raw.template.steps))
      for(const child of raw.template.steps)visit(child,true);
  }
- if(!generic.length)return {definition,manifests:{}};
+ // A direct binding is authoring syntax only: the compiler emits the
+ // existing inputs.<name> ref and freezes the reviewed field's effective rule.
+ let parameters:Record<string,unknown>|undefined;
+ const inherited=new Set<string>();
+ const bound=new Set<string>();
+ if(parsed.parameters!==undefined){
+   if(!record(parsed.parameters)||Object.keys(parsed.parameters).length>32)
+     throw new PlanError('invalid_parameters','/parameters');
+   parameters=Object.fromEntries(Object.entries(parsed.parameters));
+   for(const [name,entry] of Object.entries(parameters)){
+     const path='/parameters/'+name;
+     if(!publicParameterName(name))throw new PlanError('invalid_parameter_name','/parameters');
+     if(!record(entry))throw new PlanError('invalid_parameter_declaration',path);
+     if(!Object.hasOwn(entry,'bind'))continue;
+     const {bind,...rule}=entry;
+     if(!record(bind)||Object.keys(bind).length!==2||typeof bind.step!=='string'||typeof bind.input!=='string')
+       throw new PlanError('invalid_parameter_binding',path);
+     const targets=generic.filter(item=>!item.nested&&item.step.id===bind.step);
+     const target=targets.length===1?targets[0]:undefined;
+     const data=target?.step.with as Record<string,unknown>|undefined;
+     if(!data||!record(data.input))throw new PlanError('invalid_parameter_binding',path);
+     const key=bind.input;
+     if(!publicParameterName(key))throw new PlanError('invalid_parameter_binding',path);
+     if(Object.hasOwn(data.input,key))throw new PlanError('parameter_binding_conflict',path);
+     data.input[key]={ref:'inputs.'+name};
+     parameters[name]=rule;
+     inherited.add(name);
+   }
+ }
+ const applyRules=(withData:Record<string,unknown>,schema:unknown,nested:boolean,allow:boolean)=>{
+   if(!parameters)return;
+   for(const [key,value] of Object.entries(withData.input as Record<string,unknown>)){
+     const name=publicInputReference(value);
+     if(!name)continue;
+     const path='/parameters/'+name;
+     if(!Object.hasOwn(parameters,name))throw new PlanError('unknown_public_parameter',path);
+     if(nested||!allow)throw new PlanError('unsupported_parameter_binding',path);
+     const rule=reviewedActionParameter(schema,key,name);
+     const current=parameters[name] as Record<string,unknown>;
+     if(inherited.has(name)&&!bound.has(name)){
+       parameters[name]=intersectParameterRule(name,rule,current);
+       bound.add(name);
+     }else{
+       if(inherited.has(name))throw new PlanError('parameter_binding_conflict',path);
+       if(current.type===undefined)throw new PlanError('invalid_parameter_declaration',path);
+       const {default:_,...constraint}=rule;
+       parameters[name]=intersectParameterRule(name,constraint,current);
+     }
+   }
+ };
+ if(!generic.length){
+   if(parameters)parsed.parameters=normalizeParameterContract(parameters);
+   return {definition:parameters?JSON.stringify(parsed):definition,manifests:{}};
+ }
  if(generic.length>128)throw new PlanError('too_many_action_steps','/steps');
  const manifests:Record<string,Record<string,unknown>>={};
  let cloudflare:Awaited<ReturnType<typeof discoverCloudflareActionCatalog>>|undefined;
@@ -46,6 +100,7 @@ export async function resolvePublicActionDefinition(definition:string,env:Pick<E
      github??=await listAvailableGitHubActions(env);
      const action=github.actions.find(a=>'github.'+a.workflowPath.split('/').at(-1)!.replace(/\.ya?ml$/,'')===actionId);
      if(!action)throw new PlanError('action_not_discovered','/steps');
+     applyRules(withData,action.input_schema,nested,action.type==='task');
      step.with={executor:'github',capability:'github.action',action:{
        repository:action.repository,repositoryId:action.repositoryId,
        workflowId:action.workflowId,workflowPath:action.workflowPath,
@@ -57,10 +112,16 @@ export async function resolvePublicActionDefinition(definition:string,env:Pick<E
      cloudflare??=await discoverCloudflareActionCatalog(env);
      const action=cloudflare.actions.find(a=>a.action_id===actionId);
      if(!action)throw new PlanError('action_not_discovered','/steps');
+     // Provider argument bindings are enabled in the provider-specific slice.
+     applyRules(withData,action.input_schema,nested,false);
      step.with={executor:'cloudflare',provider:action.provider,action:actionId,
        contract_digest:action.contract_digest,input:withData.input};
      manifests[String(step.id)]={...action.manifest,contract_digest:action.contract_digest};
    }
+ }
+ if(parameters){
+   if([...inherited].some(name=>!bound.has(name)))throw new PlanError('invalid_parameter_binding','/parameters');
+   parsed.parameters=normalizeParameterContract(parameters);
  }
  return {definition:JSON.stringify(parsed),manifests};
 }

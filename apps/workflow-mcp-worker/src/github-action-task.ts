@@ -1,3 +1,5 @@
+import {hasPublicTaskInputs,resolvePublicTaskInputs} from './github-action-public-inputs.ts';
+import {WorkflowInputError} from './workflow-parameters.ts';
 import type {WorkflowStep} from 'cloudflare:workers';
 import {verifyPinnedGitHubActionIdentity,type GithubActionKeys} from './github-action-oidc-claim.ts';
 import type {Env} from './store.ts';
@@ -46,8 +48,19 @@ export async function runPublishedGitHubActionTask(
     isDynamicMainAction(identity,raw.ref,plan.name))||
     !raw.inputs||typeof raw.inputs!=='object'||Array.isArray(raw.inputs))
   return {status:'failed',error_code:'github_action_invalid_publication'};
- const inputs:Record<string,string>={};
- for(const [key,value] of Object.entries(raw.inputs)){
+ let inputs:Record<string,string>={};
+ if(hasPublicTaskInputs(plan,stepPlan)){
+  try{
+   const row=await env.DB.prepare('SELECT inputs FROM runs WHERE id=?')
+     .bind(runId).first<{inputs:string}>();
+   if(!row)return {status:'failed',error_code:'github_action_publication_missing'};
+   inputs=await resolvePublicTaskInputs(plan,stepPlan,JSON.parse(row.inputs));
+  }catch(error){
+   return error instanceof WorkflowInputError
+     ?{status:'failed',error_code:error.code}
+     :{status:'indeterminate',error_code:'github_action_input_snapshot_unconfirmed'};
+  }
+ }else for(const [key,value] of Object.entries(raw.inputs)){
   if(typeof value!=='string'&&typeof value!=='boolean'&&
      (typeof value!=='number'||!Number.isFinite(value)))
    return {status:'failed',error_code:'github_action_invalid_publication'};

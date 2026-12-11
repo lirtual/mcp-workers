@@ -1,3 +1,4 @@
+import {resolveWorkflowParameters,WorkflowInputError} from './workflow-parameters.ts';
 import {admittedTriggerType,cronScheduledAt} from './cron.ts';
 import {runPublishedCloudflareAction} from './cloudflare-action-executor.ts';
 import {cloudflareSelectedFilePlan} from './cloudflare-selected-file.ts';
@@ -725,10 +726,18 @@ async function runAwaitedChild(
    // predicate as the final authority if this state races with a change.
    if(published.state!=='active'||published.active_version_id!==version)
      return {status:'failed',error_code:'child_target_unavailable'};
+   let inputJson=frozen.inputJson;
+   if((childPlan as Plan).parameters!==undefined){
+     try{inputJson=canonicalJsonString(limitResult(resolveWorkflowParameters(childPlan as Plan,JSON.parse(frozen.inputJson))));}
+     catch(error){
+       if(error instanceof WorkflowInputError)return {status:'failed',error_code:error.code};
+       throw error;
+     }
+   }
    const reservation={parentRunId:runId,parentStepId:s.id,childRunId:childId,
      childWorkflowId:target,childVersionId:version,
      admissionKey:'child-'+childId,requestDigest:frozen.digest,
-     inputJson:frozen.inputJson,timestamp:now()};
+     inputJson,timestamp:now()};
    if(detached)await admitDetachedChild(env.DB,reservation);
    else await transferAwaitedChildCapacity(env.DB,reservation);
  }catch(error){

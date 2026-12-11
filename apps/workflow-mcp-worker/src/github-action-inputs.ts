@@ -1,5 +1,6 @@
 import {githubActionInputSchema,githubActionDefault, type DiscoveredAction} from './github-action-contract.ts';
 import {validateActionInputValues} from './action-input-schema.ts';
+import {publicInputReference,reviewedActionParameter,intersectParameterRule,sameParameterRule,type ParameterContract} from './workflow-parameters.ts';
 
 // Only explicitly reviewed runtime GitHub Session overrides. An immutable Plan opts
 // in explicitly; arbitrary run inputs never become GitHub dispatch parameters.
@@ -45,6 +46,10 @@ const forbidden = (key: string): boolean =>
  * Strictly validate MCP-provided inputs before dispatch.
  * Never accept internal execution identity, arbitrary command or secret inputs.
  */
+export class GitHubActionInputError extends Error{
+ readonly field?:string;
+ constructor(code:string,field?:string){super(code);this.field=field;}
+}
 export function validateGitHubActionInputs(
   action: DiscoveredAction,
   supplied: Record<string, unknown>,
@@ -71,20 +76,20 @@ function validateAndEncodeGitHubActionInputs(
   }
   const issue=validateActionInputValues(githubActionInputSchema(action),values,isDynamicRef);
   if(issue?.kind==='schema')throw Error('github_action_invalid_inputs');
-  if(issue?.kind==='unknown')throw Error('github_action_unknown_input');
-  if(issue?.kind==='required')throw Error('github_action_required_input');
-  if(issue?.kind==='invalid_choice')throw Error('github_action_invalid_choice');
+  if(issue?.kind==='unknown')throw new GitHubActionInputError('github_action_unknown_input',issue.field);
+  if(issue?.kind==='required')throw new GitHubActionInputError('github_action_required_input',issue?.field);
+  if(issue?.kind==='invalid_choice')throw new GitHubActionInputError('github_action_invalid_choice',issue?.field);
   if(issue?.field==='duration_minutes'&&action.type==='session'&&
      (issue.kind==='constraint'||issue.kind==='wrong_type'))
-    throw Error('github_action_invalid_duration');
-  if(issue?.kind==='constraint')throw Error('github_action_invalid_constraint');
-  if(issue)throw Error('github_action_wrong_type');
+    throw new GitHubActionInputError('github_action_invalid_duration',issue.field);
+  if(issue?.kind==='constraint')throw new GitHubActionInputError('github_action_invalid_constraint',issue?.field);
+  if(issue)throw new GitHubActionInputError('github_action_wrong_type',issue?.field);
   const result:Record<string,string>=Object.create(null) as Record<string,string>;
   for(const [name,value] of Object.entries(values)){
     if(isDynamicRef?.(value))continue;
     const encoded=Array.isArray(value)?JSON.stringify(value):String(value);
     if(new TextEncoder().encode(encoded).byteLength>4096)
-      throw Error('github_action_input_too_large');
+      throw new GitHubActionInputError('github_action_input_too_large',name);
     result[name]=encoded;
   }
   if (Object.keys(values).length > 10) throw Error('github_action_too_many_inputs');
@@ -124,4 +129,25 @@ export function validateForeachTaskInputTemplate(
       throw Error('github_action_invalid_dynamic_input');
   }
   validateAndEncodeGitHubActionInputs(action,inputs,isForeachTaskInputRef);
+}
+
+
+/** Only exact declared public values may vary a top-level Task's arguments. */
+export function validatePublicTaskInputTemplate(action:DiscoveredAction,inputs:Record<string,unknown>,parameters:ParameterContract):void{
+ if(action.type!=='task'||!inputs||typeof inputs!=='object'||Array.isArray(inputs))
+   throw Error('github_action_invalid_publication');
+ const schema=githubActionInputSchema(action);
+ for(const [key,value] of Object.entries(inputs)){
+   const name=publicInputReference(value);
+   if(name){
+     if(!Object.hasOwn(parameters,name))throw Error('github_action_unknown_input');
+     const {default:_,...constraint}=reviewedActionParameter(schema,key,name);
+     const field=parameters[name]!;
+     const merged=intersectParameterRule(name,constraint,field);
+     if(!sameParameterRule(field,merged))throw Error('github_action_parameter_constraint_mismatch');
+   }else if(value!==null&&typeof value==='object'&&!Array.isArray(value)){
+     throw Error('github_action_invalid_dynamic_input');
+   }
+ }
+ validateAndEncodeGitHubActionInputs(action,inputs,value=>publicInputReference(value)!==null);
 }

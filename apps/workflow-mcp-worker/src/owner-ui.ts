@@ -1,3 +1,4 @@
+import {WorkflowInputError} from './workflow-parameters.ts';
 import { CLERK_ACCOUNT_PORTAL, CLERK_BROWSER_SDK, CLERK_CONNECT_SOURCES,
   CLERK_FRAME_SOURCES, CLERK_PUBLISHABLE_KEY, CLERK_SCRIPT_SOURCES,
   CLERK_WORKER_SOURCES } from '@mcp-workers/portal-auth/clerk-public';
@@ -1110,6 +1111,7 @@ export async function handleOwnerUi(request: Request, env: Env): Promise<Respons
     }
     return json(404,'not_found');
   }catch(error){
+    if(error instanceof WorkflowInputError)return Response.json({error:error.code,...(error.field?{field:error.field}:{})},{status:422,headers});
     if(error instanceof StateError)return json(409,error.code);
     return json(503,'workflow_state_unavailable');
   }

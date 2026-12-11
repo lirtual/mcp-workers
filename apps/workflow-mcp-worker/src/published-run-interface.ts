@@ -17,10 +17,11 @@ export function publishedRunInterface(plan:Plan,published_version_id:string){
  const inputs:Record<string,unknown>=Object.create(null) as Record<string,unknown>;
  const session=plan.steps.some(s=>s.uses==='github.run'&&(s.with.action as {type?:unknown})?.type==='session');
  for(const key of declared)if(!session||key!=='profile_mode')inputs[key]=UNKNOWN;
+ if(plan.parameters!==undefined)Object.assign(inputs,plan.parameters);
  const base={
    published_version_id,
    inputs,
-   undeclared_input_policy:'not_declared',
+   undeclared_input_policy:plan.parameters===undefined?'not_declared':'reject',
    idempotency_key:'optional',
    execution:'published_plan_only',
  };
@@ -49,5 +50,6 @@ export function publishedRunInterface(plan:Plan,published_version_id:string){
    inputs.duration_minutes={type:'integer',required:false,default:300,
      minimum:1,maximum:300};
  }
+ if(plan.parameters!==undefined)return {...base,kind:'generic'};
  return {...base,kind:'generic',note:'Unproven field types, required flags and defaults are not declared.'};
 }

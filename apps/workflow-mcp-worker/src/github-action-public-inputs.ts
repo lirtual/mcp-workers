@@ -1,0 +1,41 @@
+import type {Plan,Step} from './plan.ts';
+import {publicInputReference,WorkflowInputError} from './workflow-parameters.ts';
+import {validateGitHubActionInputs,GitHubActionInputError} from './github-action-inputs.ts';
+import {reviewedGitHubAction,isPublishedGitHubActionApproved,type ReviewedGitHubAction} from './github-action-review.ts';
+
+/** An ordinary Task uses the same immutable Run values at admission, execution
+ * and the independent dispatch-registration fence. Historical Tasks and
+ * Foreach retain their original frozen-input semantics. */
+export function hasPublicTaskInputs(plan:Plan,step:Step):boolean{
+ return plan.parameters!==undefined&&step.uses==='github.run'&&
+   (step.with.action as {type?:unknown}|undefined)?.type==='task'&&
+   plan.steps.some(s=>s.id===step.id&&s.uses==='github.run');
+}
+export async function resolvePublicTaskInputs(plan:Plan,step:Step,supplied:Record<string,unknown>):Promise<Record<string,string>>{
+ const raw=step.with.action as ReviewedGitHubAction & {inputs:Record<string,unknown>};
+ const contract=plan.github_dynamic_input_contracts?.[step.id];
+ if(!contract||contract.type!=='task')throw Error('github_action_input_contract_missing');
+ const reviewed=await reviewedGitHubAction({...raw,contract});
+ const identity:ReviewedGitHubAction={repository:raw.repository,repositoryId:raw.repositoryId,
+   workflowId:raw.workflowId,workflowPath:raw.workflowPath,commitSha:raw.commitSha,
+   type:raw.type,contractDigest:raw.contractDigest};
+ if(!isPublishedGitHubActionApproved([reviewed],identity)||
+    !isPublishedGitHubActionApproved(plan.github_action_approvals,identity))
+   throw Error('github_action_input_contract_changed');
+ const values:Record<string,unknown>=Object.create(null);
+ for(const [key,value] of Object.entries(raw.inputs)){
+   const name=publicInputReference(value);
+   if(name){
+     if(!Object.hasOwn(plan.parameters??{},name))throw Error('github_action_input_contract_changed');
+     if(Object.hasOwn(supplied,name))values[key]=supplied[name];
+   }else values[key]=value;
+ }
+ try{return validateGitHubActionInputs(contract,values);}
+ catch(error){
+   if(error instanceof GitHubActionInputError){
+     const field=error.field?publicInputReference(raw.inputs[error.field])??undefined:undefined;
+     throw new WorkflowInputError(error.message,field);
+   }
+   throw error;
+ }
+}
