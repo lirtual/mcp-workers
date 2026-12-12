@@ -885,7 +885,10 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
     if(hasRetiredWeixinAction(plan))throw Error('weixin_action_retired');
     const triggerType=admittedTriggerType(plan.triggers,row.admission_key,row.created_at,row.parent_run_id);
     const scheduledAt=triggerType==='cron'?cronScheduledAt(row.admission_key,row.created_at):null;
-    const ctx={inputs:JSON.parse(row.inputs) as Record<string,unknown>,steps:{} as Record<string,Outcome>,
+    const inputs=JSON.parse(row.inputs) as Record<string,unknown>;
+    if(triggerType==='email'&&inputs.email&&typeof inputs.email==='object')
+      inputs.email={...inputs.email,received_at:new Date(row.created_at).toISOString()};
+    const ctx={inputs,steps:{} as Record<string,Outcome>,
       trigger:{type:triggerType,...(scheduledAt===null?{}:{utc_date:new Date(scheduledAt).toISOString().slice(0,10)})}};
     if(row.outcome==='queued'){
       // A native child create can become visible AFTER a cancellation request

@@ -230,6 +230,7 @@ export class WorkflowService {
       run_id:run.id,published_version_id:run.version_id,created_at:run.created_at,
       updated_at:run.updated_at,start_state:run.start_state,
       recorded_outcome:run.outcome,error_code:run.error_code,
+      ...(run.trigger_type==='email'&&/^email-[a-f0-9]{64}$/.test(run.admission_key??'')?{trigger_type:'email'}:{}),
       cron_scheduled_at:run.trigger_type==='cron'?cronScheduledAt(run.admission_key,run.created_at):null,
     }))};
   }
@@ -619,7 +620,7 @@ export class WorkflowService {
         code.startsWith('invalid_github_event_')||code==='unsupported_github_event'?
         'Use one push event with an exact repository name/id, branch ref and trusted .github/workflows/*.yml relay; declare inputs.github and consult the Workflow Skill and validate the Draft.':
         code==='unsupported_trigger'||code==='invalid_triggers'?
-        'Use exactly one supported Cron or Webhook trigger in the Workflow Skill.':
+        'Use exactly one supported Cron, Webhook, Email or GitHub event trigger in the Workflow Skill.':
         code==='invalid_cron_schedule'?
         'Use one supported five-field UTC Cron schedule in the Workflow Skill; no timezone or Quartz extensions.':
         code==='invalid_webhook_token_hash'?
@@ -1172,8 +1173,9 @@ assertId(expected_published_version_id);
     }
     if(idempotency_key!==undefined&&(idempotency_key.length>128||!safeId(idempotency_key)))throw new StateError('invalid_idempotency_key');
     // The platform's minute identity cannot be impersonated by manual callers.
-    if((idempotency_key?.startsWith('cron-')||idempotency_key?.startsWith('webhook-')||idempotency_key?.startsWith('github-event-'))&&!expected_version_id)
+    if((idempotency_key?.startsWith('cron-')||idempotency_key?.startsWith('webhook-')||idempotency_key?.startsWith('github-event-')||idempotency_key?.startsWith('email-'))&&!expected_version_id)
 throw new StateError('reserved_idempotency_key');
+    const trustedEmail=!!expected_version_id&&/^email-[a-f0-9]{64}$/.test(idempotency_key??'');
     let inputJson=json(inputs);
     let request_digest=await digest(canonicalJsonString(inputs));
     // An accepted admission keeps its pinned version across republish/pause.
@@ -1196,7 +1198,7 @@ throw new StateError('reserved_idempotency_key');
           // Terminal Weixin history is read-only, including its original ACK
           // ambiguity. Neither native status reads nor receipt reads can amend it.
           if(original.request_digest!==request_digest)throw new StateError('idempotency_conflict');
-          if(expected_version_id&&original.version_id!==expected_version_id)throw new StateError('published_version_changed');
+          if(expected_version_id&&original.version_id!==expected_version_id&&!trustedEmail)throw new StateError('published_version_changed');
           return {run_id:original.id,published_version_id:original.version_id,
             status:original.outcome,start_state:original.start_state,idempotent_replay:true};
         }
@@ -1210,7 +1212,7 @@ throw new StateError('reserved_idempotency_key');
           throw new StateError('historical_run_cannot_be_replayed');
         if(original.request_digest!==request_digest)
           throw new StateError('idempotency_conflict');
-        if(expected_version_id&&original.version_id!==expected_version_id)
+        if(expected_version_id&&original.version_id!==expected_version_id&&!trustedEmail)
           throw new StateError('published_version_changed');
         return this.reconcileStart(original);
       }
@@ -1230,6 +1232,9 @@ throw new StateError('reserved_idempotency_key');
     try{activePlan=JSON.parse(published.plan) as Plan;}
     catch{throw new StateError('published_plan_invalid');}
     if(!Array.isArray(activePlan.steps))throw new StateError('published_plan_invalid');
+    if(activePlan.triggers?.[0]?.type==='email'&&Object.hasOwn(inputs,'email')&&!trustedEmail)
+      throw new StateError('reserved_email_input');
+    if(trustedEmail&&activePlan.triggers?.[0]?.type!=='email')throw new StateError('invalid_email_admission');
     if(hasRetiredWeixinAction(activePlan))throw new StateError('weixin_action_retired');
     if(hasHistoricalTaggedGitHubAction(activePlan))throw new StateError('tagged_plan_admission_retired');
     if(activePlan.steps.some(s=>s.approval?.required))
@@ -1283,7 +1288,9 @@ throw new StateError('reserved_idempotency_key');
       const trustedGithub=expected_version_id&&idempotency_key?.startsWith('github-event-')&&
         activePlan.triggers?.[0]?.type==='github_event';
       const {github,...business}=inputs;
-      const effective=resolveWorkflowParameters(activePlan,trustedGithub?business:inputs);
+      const {email,...emailBusiness}=inputs;
+      const effective=resolveWorkflowParameters(activePlan,trustedGithub?business:trustedEmail?emailBusiness:inputs);
+      if(trustedEmail)effective.email=email;
       if(trustedGithub)effective.github=github;
       for(const step of activePlan.steps){
         if(hasPublicGitHubInputs(activePlan,step))await resolvePublicGitHubInputs(activePlan,step,effective);
@@ -1317,9 +1324,10 @@ throw new StateError('reserved_idempotency_key');
       }
     }
     const id=crypto.randomUUID(),t=now();
+    const emailRouteGuard=` AND (SELECT COUNT(*) FROM workflows ew JOIN workflow_versions ev ON ev.id=ew.active_version_id WHERE ew.state='active' AND ew.deleted_at IS NULL AND json_extract(ev.plan,'$.triggers[0].type')='email' AND json_extract(ev.plan,'$.triggers[0].address')=?)=1`;
     const insert=await this.db.prepare(
-      `INSERT OR IGNORE INTO runs(id,workflow_id,version_id,instance_id,admission_key,request_digest,inputs,start_state,outcome,created_at,updated_at,capacity_weight) SELECT ?,?,?,?,?,?,?, 'reserved','queued',?,?,? WHERE EXISTS (SELECT 1 FROM workflows WHERE id=? AND state='active' AND deleted_at IS NULL AND active_version_id=?) AND ${capacityAdmissionPredicate(weight as 1|2)}`
-    ).bind(id,workflow_id,version,id,idempotency_key??null,request_digest,inputJson,t,t,weight,workflow_id,version).run();
+      `INSERT OR IGNORE INTO runs(id,workflow_id,version_id,instance_id,admission_key,request_digest,inputs,start_state,outcome,created_at,updated_at,capacity_weight) SELECT ?,?,?,?,?,?,?, 'reserved','queued',?,?,? WHERE EXISTS (SELECT 1 FROM workflows WHERE id=? AND state='active' AND deleted_at IS NULL AND active_version_id=?) AND ${capacityAdmissionPredicate(weight as 1|2)}${trustedEmail?emailRouteGuard:''}`
+    ).bind(id,workflow_id,version,id,idempotency_key??null,request_digest,inputJson,t,t,weight,workflow_id,version,...(trustedEmail?[(activePlan.triggers![0] as {address:string}).address]:[])).run();
     if(!insert.meta.changes){
       if(idempotency_key){const prior=await this.db.prepare('SELECT * FROM runs WHERE workflow_id=? AND admission_key=?').bind(workflow_id,idempotency_key).first<RunRow>();
         if(prior){
@@ -1327,7 +1335,7 @@ throw new StateError('reserved_idempotency_key');
             throw new StateError('published_version_changed');
           if(allowTransientFile)throw new StateError('selected_file_duplicate_admission');
           if(prior.request_digest!==request_digest)throw new StateError('idempotency_conflict');
-          if(expected_version_id&&prior.version_id!==expected_version_id)
+          if(expected_version_id&&prior.version_id!==expected_version_id&&!trustedEmail)
             throw new StateError('published_version_changed');
           return this.reconcileStart(prior);
         }

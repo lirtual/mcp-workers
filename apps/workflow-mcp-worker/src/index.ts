@@ -7,6 +7,7 @@ import { WorkflowOrchestrator } from './runner.ts';
 import {admitScheduledCron} from './scheduled.ts';
 import {collectNativeTerminalProofs} from './instance-observation.ts';
 import {handleWorkflowWebhook} from './webhook.ts';
+import {handleWorkflowEmail} from './email.ts';
 import {handleWaitEvent} from './wait-event-ingress.ts';
 import {handleGithubEvent} from './github-event.ts';
 import { handleGithubActionClaimRequest } from './github-action-ingress.ts';
@@ -16,6 +17,9 @@ import { handleOwnerUi, isOwnerUiPath } from './owner-ui.ts';
 export { WorkflowOrchestrator };
 const error=(status:number,code:string)=>Response.json({error:code},{status,headers:{'cache-control':'no-store',...(status===401?{'www-authenticate':'Bearer'}:{})}});
 export default {
+ async email(message:ForwardableEmailMessage,env:Env):Promise<void>{
+  await handleWorkflowEmail(message,env);
+ },
  async scheduled(controller:ScheduledController,env:Env):Promise<void>{
   if(!env.DB||!env.WORKFLOW)throw Error('workflow_bindings_missing');
   // Reuse the existing minute tick; no extra scheduler or sensitive logging.

@@ -11,7 +11,7 @@ For dynamic main dispatch, resolve current main and read only the approved, acti
 - Validate a definition before creating or updating a Draft. Publish and trigger changes require independent review of the actual effects and explicit authorization. Action approvals use one public contract: review `workflow_validate.reviewed_actions`, then submit only exact required candidates from `workflow_validate.required_action_approvals` as `workflow_publish.approved_actions`. This includes GitHub source approvals and only Cloudflare effects that need explicit Owner approval; automatically derived Cloudflare grants are not submitted. A missing/unconfirmed deployment or changed contract requires fresh review, not a guessed grant.
 - Reviewed Portal `github-actions_workflow_dispatch` can dispatch an explicitly approved literal repository, workflow, ref and bounded string inputs, including from Cron. It reuses the existing exact schema grant, write approval, connection generation and one-shot call fence. A successful Workflow MCP step records dispatch acceptance, not the GitHub job outcome; reconcile the returned Run ID with GitHub before claiming execution or retrying an unknown effect. No new PAT or executor repository is required.
 - Reviewed dispatch Steps may set `callback_step` to the single native `wait_event` Step in the same Plan. The wait must follow dispatch or join it in a common downstream Step; it cannot precede dispatch. The runner adds the reserved string input `workflow_event_path=/events/{run_id}/{step_id}` from its own Run identity, never from caller inputs. The target workflow must declare this input; the path is not authentication. The existing bearer hash, event identity, byte limit and cancellation fence apply. An acknowledged event is not a confirmed dispatch or email.
-- Top-level Step conditions may reference `trigger.type` (`cron`, `manual`, or `other`) and `trigger.utc_date` (the UTC calendar date of the verified scheduled minute, Cron only), derived from the pinned Plan and server admission record. Caller inputs cannot create Cron provenance. No arbitrary Run context or dynamic write input is exposed. A callback-enabled dispatch exposes `steps.<id>.output.workflow_run_id` as a decimal string from the reviewed receipt; an unrecognized receipt is indeterminate, never a confirmed dispatch. Use top-level `result.emit` with optional `with.require` (same condition grammar) to explicitly fail a required result check: a false, invalid or unresolved condition fails the Step and blocks successors. Ordinary `if` and result emission without `require` keep their prior semantics.
+- Top-level Step conditions may reference `trigger.type` (`cron`, `email`, `manual`, or `other`) and `trigger.utc_date` (the UTC calendar date of the verified scheduled minute, Cron only), derived from the pinned Plan and server admission record. Caller inputs cannot create Cron provenance. No arbitrary Run context or dynamic write input is exposed. A callback-enabled dispatch exposes `steps.<id>.output.workflow_run_id` as a decimal string from the reviewed receipt; an unrecognized receipt is indeterminate, never a confirmed dispatch. Use top-level `result.emit` with optional `with.require` (same condition grammar) to explicitly fail a required result check: a false, invalid or unresolved condition fails the Step and blocks successors. Ordinary `if` and result emission without `require` keep their prior semantics.
 - For an approved Portal GitHub dispatch Step, `workflow_result({run_id,step_id})` reads its persisted status and safe GitHub Run identity without waiting for or reconciling the enclosing Run. A missing/unrecognized receipt is null, not a fabricated GitHub Run ID; other internal Step outputs are not exposed. Omitting `step_id` retains the historical whole-Run contract.
 - Ordinary known Published runs use `workflow_run` and `workflow_result`; inspect `workflow_get` when the Published input contract is unknown. For natural Cron verification, opt into `recent_runs_limit` and match `cron_scheduled_at` (UTC epoch milliseconds) to the exact scheduled minute, then verify the pinned Published Version and terminal Run result. A null value does not establish Cron origin; matching a Run creation-time window alone is insufficient. No caller-supplied admission keys are exposed.
 - Find unknown IDs with `workflow_list({query:"name or ID"})` and reviewed Actions with `workflow_action_list({query:"keyword"})`; explicitly use `source:"portal"` for approved MCP tools. Omit query for inventory. Search returns complete matches, retains global Session holders, and rejects oversized results without silent truncation; unfiltered Workflow List covers only the latest 100 non-deleted entries.
@@ -21,6 +21,54 @@ For dynamic main dispatch, resolve current main and read only the approved, acti
 - Spec #1172: private Web Session admission is limited to reviewed code-server and independent Chrome sessions. It requires a claimed, physically running Attempt, exact signed Ready origin and frozen effective duration, then rechecks the admission fence. It grants no device rights. Old OTP Ready records without a duration remain outside this admission. Roll out compatible Workflow and RCA Workers before synchronizing the executor; source changes alone do not authorize rollout.
 
 For current accepted values and input schemas, use the live Workflow MCP tools, compiler and Action manifests rather than copying example payloads from README.
+
+### Email trigger
+
+An Email Routing address directed to this Worker can admit a published Plan:
+
+```yaml
+version: 1
+name: mail-event
+triggers:
+  - type: email
+    address: alerts@example.com
+steps:
+  - id: received
+    uses: result.emit
+    if: {eq: [{ref: trigger.type}, email]}
+    with:
+      data:
+        subject: {ref: inputs.email.subject}
+        text: {ref: inputs.email.text}
+        received_at: {ref: inputs.email.received_at}
+```
+
+The configured address is matched case-insensitively to the SMTP envelope
+recipient of exactly one active Published Plan, not the message's To header.
+No active route or an ambiguous route rejects the delivery. Email Routing
+configuration remains a separate deployment operation.
+
+`inputs.email` is server-owned for an email Plan: `message_id` (nullable),
+`delivery_id`, SMTP `from` and `to`, `header_from` (nullable),
+decoded `subject`, `text` (plain text preferred, HTML converted otherwise),
+and `received_at` (UTC ISO timestamp of the first durable Run admission).
+The envelope and header sender are data, not workflow authorizations.
+No raw MIME or attachments are persisted; the event uses the existing
+48 KiB serialized result budget. Required business parameters without
+defaults are not allowed on email-triggered Plans. The reserved email
+admission key and input cannot be supplied by a manual caller.
+Recent Run history reports `trigger_type: email` only for genuine email
+admissions.
+
+Redelivery uses the same sender/recipient/Message-ID identity, with a
+normalized content fingerprint when Message-ID is absent. Changed content
+under the same identity is rejected; a missing-ID identical message is
+deduplicated, but a changed ID or forwarding wrapper may be a different
+delivery. Receive time is derived from the existing durable Run timestamp,
+not from a varying request digest. Temporary admission errors throw so
+Cloudflare can return SMTP 4xx; permanent route/identity rejections use
+`setReject`. Once admission is durably recoverable, normal Run recovery
+owns execution; no second mailbox, queue or scheduler is introduced.
 
 ### Published Workflow parameters
 
@@ -63,7 +111,7 @@ fields and effect-free/read-only Actions; an email recipient remains literal.
 
 The immutable Plan stores the effective contract; Run admission validates
 typed parameters, freezes defaults in the existing Run inputs and retains
-the original request digest for idempotency. Cron/GitHub push triggers
+the original request digest for idempotency. Cron/GitHub push/email triggers
 cannot require business inputs without defaults. Signed trigger identity
 remains separate. Direct GitHub dispatch rechecks the frozen Run values;
 Provider JSON values retain native types. Portal uses typed controls,

@@ -124,7 +124,9 @@ export const GITHUB_EVENT_PATTERNS=Object.freeze({
   ref:/^refs\/heads\/(?!.*(?:\.\.|\/\/|\/$))[A-Za-z0-9][A-Za-z0-9._\/-]{0,119}$/,
   workflow_path:/^\.github\/workflows\/(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9_.-]{0,100}\.ya?ml$/,
 });
-export type WorkflowTrigger = CronTrigger | WebhookTrigger | GithubEventTrigger;
+export type EmailTrigger = {type:'email';address:string};
+export const emailAddressPattern=/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+export type WorkflowTrigger = CronTrigger | WebhookTrigger | GithubEventTrigger | EmailTrigger;
 export type PublicWorkflowOutput={step:string;schema?:Record<string,unknown>}|null;
 export type Plan = { version: 1; output?:PublicWorkflowOutput; name: string; steps: Step[]; saga?:{on:('failure'|'cancel')[]}; saga_compensation_approved?:true; inputs?: Record<string, unknown>; parameters?:ParameterContract; triggers?: WorkflowTrigger[]; mcp_approvals?: ReadonlyOperation[]; mcp_target_risks_accepted?: true; mcp_write_execution_approved?:true; mcp_connection_generation?: number; http_approvals?:HttpOperation[]; http_execution_approved?:true; http_connection_generation?:number; github_execution_approved?: true; cloudflare_execution_approved?: true; cloudflare_action_approvals?:Array<{executor:'cloudflare';provider:string;action:string;contract_digest:string;deployment_id:string}>;  github_action_approvals?: Array<{repository:string;repositoryId:number;workflowId:number;workflowPath:string;commitSha:string;type:'task'|'session';contractDigest:string}>; github_dynamic_input_contracts?:Record<string,DiscoveredAction>; child_approvals?:Array<{workflow_id:string;version_id:string;digest:string}>; cloudflare_action_contracts?:Record<string,Record<string,unknown>> };
 const SAFE_ID = /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/;
@@ -331,7 +333,7 @@ export async function toolSchemaDigest(inputSchema:unknown, outputSchema?:unknow
   const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(serial));
   return [...new Uint8Array(hash)].map(v=>v.toString(16).padStart(2,'0')).join('');
 }
-export function evaluateExpression(v: unknown, ctx: {inputs:Record<string,unknown>;steps:Record<string,{status:string;output?:unknown}>;item?:{value:unknown;index:number};trigger?:{type:'cron'|'manual'|'other';utc_date?:string}},requireResolvedRefs=false): any {
+export function evaluateExpression(v: unknown, ctx: {inputs:Record<string,unknown>;steps:Record<string,{status:string;output?:unknown}>;item?:{value:unknown;index:number};trigger?:{type:'cron'|'manual'|'other'|'email';utc_date?:string}},requireResolvedRefs=false): any {
   if(Array.isArray(v))return v.map(x=>evaluateExpression(x,ctx,requireResolvedRefs));
   if(v===null||typeof v!=='object')return v;
   const o=v as Record<string,unknown>;
@@ -347,7 +349,7 @@ export function evaluateExpression(v: unknown, ctx: {inputs:Record<string,unknow
   }
   return Object.fromEntries(Object.entries(o).map(([k,x])=>[k,evaluateExpression(x,ctx,requireResolvedRefs)]));
 }
-export function evaluateCondition(condition: unknown, ctx: {inputs:Record<string,unknown>;steps:Record<string,{status:string;output?:unknown}>;item?:{value:unknown;index:number};trigger?:{type:'cron'|'manual'|'other';utc_date?:string}},requireResolvedRefs=false): boolean {
+export function evaluateCondition(condition: unknown, ctx: {inputs:Record<string,unknown>;steps:Record<string,{status:string;output?:unknown}>;item?:{value:unknown;index:number};trigger?:{type:'cron'|'manual'|'other'|'email';utc_date?:string}},requireResolvedRefs=false): boolean {
   const value=evaluateExpression(condition,ctx,requireResolvedRefs);
   if(typeof value!=='boolean')throw new PlanError('non_boolean_condition');
   return value;
@@ -485,6 +487,14 @@ if(!Array.isArray(spec.on)||spec.on.length<1||spec.on.length>2||
       if(typeof item.token_sha256!=='string'||!/^[a-f0-9]{64}$/.test(item.token_sha256))
         throw new PlanError('invalid_webhook_token_hash','/triggers/0/token_sha256');
       triggers=[{type:'webhook',token_sha256:item.token_sha256}];
+    }else if(item.type==='email'){
+      keys(item,['type','address'],'/triggers/0');
+      if(typeof item.address!=='string'||item.address.length>254||!emailAddressPattern.test(item.address))
+        throw new PlanError('invalid_email_address','/triggers/0/address');
+      if(parameters&&Object.values(parameters).some(rule=>rule.required))throw new PlanError('email_required_parameters','/parameters');
+      if(parameters&&Object.hasOwn(parameters,'email'))throw new PlanError('invalid_parameter_name','/parameters/email');
+      if(o.inputs&&Object.hasOwn(o.inputs,'email'))throw new PlanError('reserved_email_input','/inputs/email');
+      triggers=[{type:'email',address:item.address.toLowerCase()}];
     }else if(item.type==='github_event'){
       keys(item,['type','repository','repository_id','event','ref','workflow_path'],'/triggers/0');
       const repo=typeof item.repository==='string'&&GITHUB_EVENT_PATTERNS.repository.test(item.repository);
@@ -1174,6 +1184,7 @@ if(s.uses==='action.run'&&s.with.provider==='bark'&&
       if(Object.keys(obj).length===1&&typeof obj.ref==='string'&&obj.ref.startsWith('inputs.')){
         const [,name,...tail]=obj.ref.split('.');
         if(name==='github'&&triggers?.[0]?.type==='github_event')return;
+        if(name==='email'&&triggers?.[0]?.type==='email')return;
         if(!Object.hasOwn(parameters,name)||tail.length)
           throw new PlanError('unknown_public_parameter',path+'/ref');
       }

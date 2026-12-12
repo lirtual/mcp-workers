@@ -72,8 +72,9 @@ export function cronScheduledAt(key:string|null,createdAt:number):number|null {
 export function admittedTriggerType(
   triggers:readonly {type:string;schedule?:string}[]|undefined,
   key:string|null,createdAt:number,parentRunId:string|null,
-):'cron'|'manual'|'other'{
+):'cron'|'manual'|'other'|'email'{
   if(parentRunId!==null)return 'other';
+  if(key?.startsWith('email-'))return triggers?.some(t=>t.type==='email')&&/^email-[a-f0-9]{64}$/.test(key)?'email':'other';
   const cron=triggers?.find(t=>t.type==='cron');
   const scheduled=cronScheduledAt(key,createdAt);
   if(cron?.schedule&&scheduled!==null&&cronMatchesUtc(cron.schedule,scheduled))return 'cron';
