@@ -53,14 +53,18 @@ export async function handleWorkflowEmail(message:InboundEmail,env:Env):Promise<
     throw error;
   }
   try{
-    await new WorkflowService(env).start(route.id,{email},'email-'+email.delivery_id,route.active_version_id);
+    const admission=await new WorkflowService(env).start(route.id,{email},'email-'+email.delivery_id,route.active_version_id);
+    // A reservation alone does not establish a native execution. Keep SMTP
+    // redelivery available for the original Run, even if its recovery window
+    // has expired; never acknowledge an unconfirmed start or create a new Run.
+    if(admission.start_state!=='started')throw Error('workflow_email_start_unconfirmed');
   }catch(error){
     if(error instanceof StateError&&error.code==='idempotency_conflict'){
       message.setReject('Conflicting Workflow email delivery identity');
       return;
     }
-    // An uncaught handler failure yields SMTP 4xx; do not acknowledge a
-    // transient failure before a recoverable Run reservation exists.
+    // An uncaught handler failure yields SMTP 4xx, including a durable
+    // reservation whose native start is still unconfirmed.
     throw error;
   }
 }
