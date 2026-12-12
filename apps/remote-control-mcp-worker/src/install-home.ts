@@ -1,7 +1,5 @@
 import { renderPage } from "@mcp-workers/ui";
 /** Public onboarding page: it has no credential, live device list or remote operation. */
-// Download before execution, preserving terminal stdin and nonzero download failures.
-const macosCommand = `s=$(curl -fsS https://rca.lirtual.dpdns.org/install-macos.sh) && [ -n "$s" ] && sh -c "$s" rca-install`;
 export function renderInstallHome(readiness: {windows: boolean; linux: boolean; macos?: boolean} = {windows:false,linux:false}): string {
   return renderPage({title:"Remote Control Agent · Install", label:"Remote Control Agent", heading:"Install your device", width:"wide",
     styles:`
@@ -55,12 +53,12 @@ li strong{color:var(--fg);display:block;font-size:14px;margin-bottom:3px}
 <p>Defaults to your computer name and permanent installation. To customize, use the example for your operating system and replace WORK with your preferred device name. Remove the temporary option for a permanent device.</p>
 <div id="options-windows"><p><code>&amp; ([scriptblock]::Create((irm https://rca.lirtual.dpdns.org/install.ps1))) -Name "WORK" -Temporary</code></p></div>
 <div id="options-linux" hidden><p><code>curl -fsSL https://rca.lirtual.dpdns.org/install.sh | sh -s -- --name "WORK" --temporary</code></p></div>
-<div id="options-macos" hidden><p>Append <code>--name "WORK" --temporary</code> to the macOS command above.</p></div>
+<div id="options-macos" hidden><p><code>curl -fsSL https://rca.lirtual.dpdns.org/install-macos.sh | sh -s -- --name "WORK" --temporary</code></p></div>
 <p>To rename an existing device, use the Remote Control device rename tool.</p></details>
 <ol role="list"><li><strong>1 · Install</strong>Permanent by default; optional name and temporary mode above</li><li><strong>2 · Approve if new</strong>For first pairing, open the Agent authorization link and review the fingerprint and grant</li><li><strong>3 · Verify</strong>Confirm online status with a safe read</li></ol>
 `,
     script:`
-(()=>{'use strict';const cmds={windows:'irm https://rca.lirtual.dpdns.org/install.ps1 | iex',linux:'curl -fsSL https://rca.lirtual.dpdns.org/install.sh | sh',macos:${JSON.stringify(macosCommand)}};
+(()=>{'use strict';const cmds={windows:'irm https://rca.lirtual.dpdns.org/install.ps1 | iex',linux:'curl -fsSL https://rca.lirtual.dpdns.org/install.sh | sh',macos:'curl -fsSL https://rca.lirtual.dpdns.org/install-macos.sh | sh'};
 const ready={windows:${readiness.windows},linux:${readiness.linux},macos:${readiness.macos===true}};
 const tabs={windows:document.getElementById('windows'),linux:document.getElementById('linux'),macos:document.getElementById('macos')};
 const field=document.getElementById('command'),shellLabel=document.getElementById('shell-label'),message=document.getElementById('message'),copy=document.getElementById('copy');
