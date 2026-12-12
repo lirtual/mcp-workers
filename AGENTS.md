@@ -14,6 +14,10 @@ Five canonical roles (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-fo
 
 Multi-context layout defined by `CONTEXT-MAP.md` and app-scoped `CONTEXT.md` / ADRs. See `docs/agents/domain.md`.
 
+### Workflow and parameter lifecycle
+
+Before adding or retiring a workflow, inspect triggers, call chains, Required Checks and actual consumers; reuse an existing entry when it fits. Temporary issue-specific workflows require a linked issue/PR and an observable exit condition; retire the workflow and its one-off runner/tests when complete, preserving GitHub run history. For public inputs, follow `apps/workflow-mcp-worker/README.md` as the authority; each field needs a real consumer and must not be duplicated across layers or promoted from test-only values.
+
 ### Retirement and configuration changes
 
 When removing or renaming an active Worker, workflow, credential, binding or release entry, update its source, tests, CI, Wrangler, relevant `CONTEXT.md`/README and operator runbooks in the same PR. Check examples against the real release target and Secret/Variable types; use the existing CI contract tests for safety-critical drift. Keep applied D1 migrations and deployed Durable Object compatibility until separately verified safe to retire. Removing code is not authorization to delete GitHub Environments, Secrets, Cloudflare resources or forked upstream projects; report these as separate cleanup tasks. Passing CI is not production/Portal acceptance.
