@@ -71,7 +71,7 @@ export function resolveHttpFields(source:Record<string,unknown>,env:Env,evaluate
  const secrets:string[]=[];
  function walk(v:unknown):unknown{
   if(isHttpSecretRef(v)){
-   const binding='WORKFLOW_HTTP_SECRET_'+v.secret;
+   const binding='WORKFLOW_SECRET_'+v.secret;
    const value=(env as unknown as Record<string,unknown>)[binding];
    if(!Object.hasOwn(env,binding)||typeof value!=='string'||!value)return invalid('http_secret_unavailable');
    secrets.push(value);return value;

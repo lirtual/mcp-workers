@@ -13,7 +13,7 @@
 | Repository Variable | `CLOUDFLARE_ACCOUNT_ID`、`DATABASE_CONNECTIONS`、`WORKFLOW_GITHUB_ACTION_REPOSITORY`、`WORKFLOW_MCP_PORTAL_CLIENT_ID` |
 | Repository Secret | `CLOUDFLARE_API_TOKEN`、`DATABASE_B2B_PASSWORD`、`DATABASE_SCRAPE_RELAY_PASSWORD`、`MCP_ACCESS_TOKEN`、`ACTIONS_GITHUB_DISPATCH_TOKENS`、`RAINDROP_ACCESS_TOKEN`、`SSH_ENCRYPTION_KEY`、`WORKFLOW_GITHUB_DISPATCH_TOKEN`、`WORKFLOW_MCP_PORTAL_CLIENT_SECRET` |
 
-当前有效配置由源码白名单及各 Worker 契约确定；#849 初始迁移清单不能作为后续配置数量上限。GitHub Environments 为 0。Workflow Client ID 是非秘密输入；原值迁移证据保留在 #849，不得擅自轮换或替换现有凭据。IMA 已按 #1215 退役：源码、发布入口、生产 Worker、Portal/Access 注册、空 DO namespace 和专属仓库配置均已删除；Owner 已确认删除专属 Clerk OAuth Resource。共享凭据及上游数据保留。
+当前有效配置由源码中的必需名称、业务命名空间及各 Worker 契约确定；#849 初始迁移清单不能作为后续配置数量上限。GitHub Environments 为 0。Workflow Client ID 是非秘密输入；原值迁移证据保留在 #849，不得擅自轮换或替换现有凭据。IMA 已按 #1215 退役：源码、发布入口、生产 Worker、Portal/Access 注册、空 DO namespace 和专属仓库配置均已删除；Owner 已确认删除专属 Clerk OAuth Resource。共享凭据及上游数据保留。
 
 `DATABASE_CONNECTIONS` 是现行 Database 连接清单；引用的密码依旧是独立 GitHub Repository Secrets，Hyperdrive 在 Cloudflare 原生管理，不能恢复旧 D1 Setup 方案。`WORKFLOW_GITHUB_ACTION_REPOSITORY` 指向受控目标仓库，旧批准列表不再是配置源。
 
@@ -27,7 +27,7 @@
 | `ssh-mcp-worker` | `SSH_ENCRYPTION_KEY` | 无 |
 | `remote-control-mcp-worker` | 无额外 Secret | 复用 `CLERK_OWNER_USER_ID` |
 | `github-actions-mcp-worker` | `ACTIONS_GITHUB_DISPATCH_TOKENS` | 无 |
-| `workflow-mcp-worker` | `WORKFLOW_MCP_PORTAL_CLIENT_SECRET`、`WORKFLOW_GITHUB_DISPATCH_TOKEN` | `WORKFLOW_MCP_PORTAL_CLIENT_ID`、`WORKFLOW_GITHUB_ACTION_REPOSITORY` |
+| `workflow-mcp-worker` | `WORKFLOW_MCP_PORTAL_CLIENT_SECRET`、`WORKFLOW_GITHUB_DISPATCH_TOKEN`、按需配置的 `WORKFLOW_SECRET_<NAME>` | `WORKFLOW_MCP_PORTAL_CLIENT_ID`、`WORKFLOW_GITHUB_ACTION_REPOSITORY` |
 | `mcp-gateway-worker` | `CLERK_SECRET_KEY`、`MCP_GATEWAY_PORTAL_CLIENT_SECRET`（不使用共享 `MCP_ACCESS_TOKEN`） | `MCP_GATEWAY_PORTAL_CLIENT_ID`；与 RCA 共用 `CLERK_OWNER_USER_ID` |
 
 ## 二、配置维护边界
@@ -41,9 +41,9 @@ Repository Secrets 对仓库内符合条件的工作流开放，不能再视为�
 打开 [Release Worker](https://github.com/lirtual/mcp-workers/actions/workflows/release.yml)，固定 `main`，选择一个 `worker`，填写审核过的完整 `expected_release_sha`；生产发布需显式授权并设置 `deploy_to_production=true`。当前工作流持续执行 Owner/main/SHA/CI/互斥与 Worker 范围检查，先行校验必需配置。所有选中 Worker 的普通发布都会同步 GitHub 配置；Workflow 另外支持保留实际活跃代码的 operation=sync。其他 Worker 的独立配置同步尚未实现，当前会明确拒绝；生产凭据轮换、Drop RSA Secret 删除仍需具体授权，Drop 旧绑定默认保留，不阻断配置同步；删除仅允许在独立授权的普通代码发布中显式确认。
 
 - 现行七个业务 Worker 使用共享 `MCP_ACCESS_TOKEN`；`CLOUDFLARE_API_TOKEN` 仅供必要的受控发布步骤使用。
-- Workflow 必需 `WORKFLOW_MCP_PORTAL_CLIENT_ID`（Repository Variable）和 `WORKFLOW_MCP_PORTAL_CLIENT_SECRET`、`WORKFLOW_GITHUB_DISPATCH_TOKEN`（Repository Secrets），原运行时绑定名不变。
+- Workflow 必需 `WORKFLOW_MCP_PORTAL_CLIENT_ID`（Repository Variable）和 `WORKFLOW_MCP_PORTAL_CLIENT_SECRET`、`WORKFLOW_GITHUB_DISPATCH_TOKEN`（Repository Secrets），原运行时绑定名不变。业务 HTTP Secret 按 [运行时配置契约](runtime-configuration.md) 在 Repository 中配置，由现有 release/sync 完整同步，不单独维护 Cloudflare 值。
 - SSH 继续用原始 `SSH_ENCRYPTION_KEY`；GitHub Actions MCP 继续用原始可多行 `ACTIONS_GITHUB_DISPATCH_TOKENS`；Raindrop 使用 `RAINDROP_ACCESS_TOKEN`。数据库继续使用现有命名密码 Secrets。
-- 非目标 Worker 的 Secret 不注入通用暂存步骤。代码仅在选中 Worker 的步骤里暂存其必需项，不改变 GitHub Repository Secrets 对仓库工作流的访问信任边界。
+- 普通暂存仅注入选中 Worker 的必需项；选中 Workflow Worker 时，现有 Secret 暂存步骤还读取完整 GitHub Secret 上下文（可能含其他仓库凭据及 GITHUB_TOKEN），只将平台必需项和合法业务命名空间写入目标暂存文件，后续步骤不接收完整上下文。不改变 Repository Secrets 对仓库工作流的访问信任边界。
 - 固定 Database SQL limits、Raindrop 只读重试次数和 RCA 设备离线期限由源码维护，不再接受 Repository Variable 覆盖；真实可变配置按选中 Worker 的明确入口暂存。
 
 每次实际发布都要独立核对 100% 活跃版本、运行时 Secret/Variable 类型、DO/D1/Service Bindings，以及已授权的只读功能；**修改 GitHub Settings 或合并代码不等于部署 Cloudflare**。不得重建历史 UU Session Secret、旧 SSH Secret、旧 Browser 手工 Audience 或旧 Weixin 来源。

@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {readFileSync} from "node:fs";
-import { BOOTSTRAP_SECRETS, collectBootstrapSecrets } from "./bootstrap-worker-secrets.mjs";
+import {readFileSync, mkdtempSync, rmSync, statSync, existsSync} from "node:fs";
+import {spawnSync} from "node:child_process";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {fileURLToPath} from "node:url";
+import { BOOTSTRAP_SECRETS, collectBootstrapSecrets as collect } from "./bootstrap-worker-secrets.mjs";
 
 const fixtures = {
   "transcript-mcp-worker": { MCP_ACCESS_TOKEN: "portal" },
@@ -13,6 +17,62 @@ const fixtures = {
   "github-actions-mcp-worker": { MCP_ACCESS_TOKEN: "portal", ACTIONS_GITHUB_DISPATCH_TOKENS: "github-test-token" },
   "workflow-mcp-worker": { MCP_ACCESS_TOKEN: "portal", WORKFLOW_MCP_PORTAL_CLIENT_SECRET: "test-secret", WORKFLOW_GITHUB_DISPATCH_TOKEN: "x".repeat(24) },
 };
+
+// Existing platform-credential cases use a valid context with no business keys.
+function collectBootstrapSecrets(worker, env) {
+  return collect(worker, worker === "workflow-mcp-worker"
+    ? {...env, WORKFLOW_REPOSITORY_SECRETS: JSON.stringify(env)} : env);
+}
+
+test("Workflow stages dynamic Repository business credentials only from a valid context", () => {
+  const worker = "workflow-mcp-worker";
+  const required = fixtures[worker];
+  const first = {...required, WORKFLOW_SECRET_ALPHA: "new-value", WORKFLOW_SECRET_B2: "another-value",
+    OTHER_CREDENTIAL: "ignored", GITHUB_TOKEN: "ignored", WORKFLOW_SECRET_123: "ignored"};
+  const stage = context => collect(worker, {...required, WORKFLOW_REPOSITORY_SECRETS: context});
+  assert.deepEqual(stage(JSON.stringify(first)), {...required,
+    WORKFLOW_SECRET_ALPHA: "new-value", WORKFLOW_SECRET_B2: "another-value"});
+  assert.deepEqual(stage(JSON.stringify({...required, WORKFLOW_SECRET_ALPHA: "rotated"})),
+    {...required, WORKFLOW_SECRET_ALPHA: "rotated"});
+  assert.deepEqual(stage(JSON.stringify(required)), required);
+  for (const invalid of [undefined, "", "{", "null", "[]", "{}", JSON.stringify({...required, WORKFLOW_SECRET_ALPHA: 3}),
+    JSON.stringify({...required, WORKFLOW_SECRET_ALPHA: " "}),
+    JSON.stringify({...required, WORKFLOW_GITHUB_DISPATCH_TOKEN: "different"})]) {
+    assert.throws(() => stage(invalid), /Workflow .*Secret/);
+  }
+  for (const [other,env] of Object.entries(fixtures).filter(([name]) => name !== worker)) {
+    assert.deepEqual(collect(other, {...env, WORKFLOW_REPOSITORY_SECRETS: JSON.stringify(first)}), collect(other, env));
+  }
+  const release = readFileSync(new URL("../.github/workflows/release.yml",import.meta.url),"utf8");
+  assert.equal((release.match(/toJSON\(secrets\)/g) || []).length, 1);
+  assert.match(release, /WORKFLOW_REPOSITORY_SECRETS: .*inputs\.worker == 'workflow-mcp-worker' && toJSON\(secrets\)/);
+});
+
+test("Workflow stage CLI writes only selected credentials without logging values", () => {
+  const worker = "workflow-mcp-worker";
+  const required = fixtures[worker];
+  const dir = mkdtempSync(join(tmpdir(), "workflow-secret-stage-"));
+  const path = join(dir, "selected.json");
+  const value = 'synthetic-quote-"\nsecond-line';
+  const unrelated = "synthetic-unrelated-secret";
+  const source = {...required, WORKFLOW_SECRET_SAMPLE: value, OTHER_SECRET: unrelated};
+  const run = raw => spawnSync(process.execPath, [
+    fileURLToPath(new URL("./bootstrap-worker-secrets.mjs", import.meta.url)), worker, path
+  ], {encoding: "utf8", env: {...required, RUNNER_TEMP: dir, WORKFLOW_REPOSITORY_SECRETS: raw}});
+  try {
+    const failed = run("malformed-" + unrelated);
+    assert.equal(failed.status, 1);
+    assert.equal(existsSync(path), false);
+    assert.ok(!failed.stderr.includes(unrelated));
+    const ok = run(JSON.stringify(source));
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), {...required, WORKFLOW_SECRET_SAMPLE: value});
+    assert.equal(statSync(path).mode & 0o777, 0o600);
+    for (const secret of [value, unrelated, ...Object.values(required)]) {
+      assert.ok(!(ok.stdout + ok.stderr).includes(secret));
+    }
+  } finally { rmSync(dir, {recursive:true, force:true}); }
+});
 
 test("bootstrap supports all selected Workers, including isolated Remote Control", () => {
   assert.deepEqual(Object.keys(BOOTSTRAP_SECRETS).sort(), Object.keys(fixtures).sort());

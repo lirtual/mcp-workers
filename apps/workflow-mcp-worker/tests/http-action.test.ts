@@ -83,7 +83,7 @@ test('transport loss and timeout stay unknown, body failure retains status, inva
 test('business secret comes only from immutable syntax; default redirect manual, known echoes scrubbed',async t=>{
  const f=await running(t);
  const secret='token/example+secret';
- Object.assign(f.env,{WORKFLOW_HTTP_SECRET_TEST:secret,MCP_ACCESS_TOKEN:'internal-only'});
+ Object.assign(f.env,{WORKFLOW_SECRET_TEST:secret,MCP_ACCESS_TOKEN:'internal-only'});
  const source={url:{concat:['https://example.com/',{secret:'TEST'}]},method:'POST',
   headers:{authorization:{concat:['Bearer ',{secret:'TEST'}]}},body:{ref:'inputs.payload'}};
  await compilePlan(definition(source));
