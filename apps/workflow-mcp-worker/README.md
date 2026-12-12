@@ -132,8 +132,27 @@ Secret named `WORKFLOW_HTTP_SECRET_NAME` at execution. Names are uppercase
 letters, digits and underscores, starting with a letter. Use the existing
 Worker Secret management with explicit configuration authorization.
 Platform tokens and caller-supplied secret-shaped data are not resolved.
-HTTP-specific `{concat: [part, ...]}` joins scalar values for URL/header
-composition; use complete secret URLs or Query fields for URL encoding.
+General text expressions work in conditions and ordinary expression values,
+including HTTP requests and result projections:
+
+- `{matches: [text, pattern, flags?]}`: boolean regular-expression match.
+- `{extract: [text, pattern, flags?]}`: first capture group (or the entire
+  match when there are no groups); returns null for no match or a missing
+  first group.
+- `{concat: [part, ...]}`: joins nonempty lists of strings, finite numbers
+  and booleans without a separator. Null and objects are invalid operands.
+
+Patterns and optional flags are literal Plan strings, using JavaScript
+regular-expression syntax and the optional i, m, s, u flags. Invalid
+patterns are rejected at compilation. Text operands can be dynamic;
+non-string text operands fail. Prefer short, specific patterns for untrusted
+input; avoid ambiguous nested repetitions. Test for null before concatenating
+an optional extraction. For example, a condition can match a project line
+with `{matches: [{ref: inputs.email.text}, '^project: example$', 'm']}`.
+
+HTTP concatenation also supports literal business-secret parts; other
+operators cannot access secrets. Use complete secret URLs or Query fields
+for URL encoding.
 Never place credential values in a Draft, inputs or literal header.
 Explicit `redirect: follow` uses native Fetch behavior: [Cloudflare can
 forward sensitive custom headers across origins](https://developers.cloudflare.com/workers/runtime-apis/request/).

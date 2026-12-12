@@ -21,7 +21,7 @@ function reviewedDispatchArguments(args:Record<string,unknown>):boolean {
   if(!Object.hasOwn(args,'inputs'))return true;
   if(!inputs||typeof inputs!=='object'||Array.isArray(inputs))return false;
   const entries=Object.entries(inputs);
-  if(entries.length===1&&['ref','eq','ne','gt','lt','and','or','not'].includes(entries[0][0]))return false;
+  if(entries.length===1&&['ref','eq','ne','gt','lt','and','or','not','matches','extract','concat'].includes(entries[0][0]))return false;
   return entries.length<=25&&entries.every(([key,value])=>
     key.length<=100&&!['__proto__','prototype','constructor'].includes(key)&&
     typeof value==='string'&&value.length<=1000);

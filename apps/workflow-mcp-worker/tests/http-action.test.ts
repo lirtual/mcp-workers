@@ -125,3 +125,15 @@ test('large complete JSON can retain raw body even when duplicate parsed output 
  assert.equal(result.output?.json_state,'unavailable');
  assert.equal(result.output?.json,undefined);
 });
+
+test('HTTP text expressions share matching, extraction and concatenation semantics',async()=>{
+ const source=definition({url,method:'POST',body:{
+  id:{extract:[{concat:['id=',{ref:'inputs.message'}]},'^id=(.+)$']},
+  accepted:{matches:[{ref:'inputs.message'},'^你']},
+  title:{concat:['告警：',{extract:[{ref:'inputs.message'},'^(.+)$']}]},
+ }});
+ const plan=(await compilePlan(source)).plan;
+ const req=resolveHttpFields(plan.steps[0].with,{} as Env,v=>evaluateArguments(v,{inputs:source.inputs,steps:{}},true));
+ assert.deepEqual(JSON.parse(req.body!),{id:'你好',accepted:true,title:'告警：你好'});
+ await assert.rejects(()=>compilePlan(definition({url,method:'POST',body:{extract:[{concat:['id=',{secret:'TEST'}]},'^id=(.+)$']}})));
+});
