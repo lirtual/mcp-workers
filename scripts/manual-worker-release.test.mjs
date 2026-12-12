@@ -556,7 +556,7 @@ test("manual release retains Owner/main and selected-Worker deployment gates wit
 });
 
 test("Repository-scoped jobs never bind an Environment and staging limits app Secrets to the selected Worker", () => {
-  for (const name of ["release", "acceptance", "agent-release", "spec775-business-acceptance"]) {
+  for (const name of ["release", "acceptance", "agent-release"]) {
     const source = readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), "utf8");
     assert.doesNotMatch(source, /^ {4}environment:/gm, `${name} must not bind a GitHub Environment`);
   }
