@@ -1,6 +1,6 @@
 import type {Plan,Step} from './plan.ts';
 import {publicInputReference,WorkflowInputError} from './workflow-parameters.ts';
-import {validateGitHubActionInputs,GitHubActionInputError} from './github-action-inputs.ts';
+import {validateGitHubActionInputs,GitHubActionInputError,isSessionDurationInputRef,resolveSessionActionInputs} from './github-action-inputs.ts';
 import {reviewedGitHubAction,isPublishedGitHubActionApproved,type ReviewedGitHubAction} from './github-action-review.ts';
 
 /** An ordinary Task or Session uses the same immutable Run values at admission, execution
@@ -40,4 +40,24 @@ export async function resolvePublicGitHubInputs(plan:Plan,step:Step,supplied:Rec
    }
    throw error;
  }
+}
+
+export type SessionTiming={mode:unknown;minutes:unknown};
+
+/** Resolve the exact Published native inputs, not the name of a public
+ * parameter or a mutable repository default. Old Plans keep their original
+ * literal/bound duration semantics. Both the watcher and authorization use
+ * this same duration source. */
+export async function resolvePublishedSessionTiming(
+ plan:Plan,step:Step,supplied:Record<string,unknown>,
+):Promise<SessionTiming>{
+ const pinned=(step.with.action as {type:string;inputs:Record<string,unknown>}).inputs;
+ if(hasPublicGitHubInputs(plan,step)){
+  const inputs=await resolvePublicGitHubInputs(plan,step,supplied);
+  return {mode:inputs.duration_mode,minutes:Number(inputs.duration_minutes)};
+ }
+ const minutes=isSessionDurationInputRef(pinned.duration_minutes)
+  ?Number(resolveSessionActionInputs(pinned,plan.inputs,supplied).duration_minutes)
+  :pinned.duration_minutes;
+ return {mode:pinned.duration_mode,minutes};
 }

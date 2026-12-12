@@ -273,3 +273,58 @@ test('Ubuntu GUI parent requires a fixed physical Session, frozen deadline and u
   assert.deepEqual(await admit(),{allowed:false});
  }finally{f.db.close();}
 });
+
+import {reviewedGitHubAction} from '../src/github-action-review.ts';
+import type {DiscoveredAction} from '../src/github-action-contract.ts';
+
+test('typed Session bindings retain physical authorization across all four connection paths',async()=>{
+ const contract:DiscoveredAction={name:'Session fixture',type:'session',inputs:{
+  duration_mode:{type:'choice',required:false,options:['explicit','repository'],default:'explicit'},
+  duration_minutes:{type:'number',required:false,default:300},
+ }};
+ const started=Date.now()-60_000;
+ for(const name of ['ubuntu','windows','chrome','code-server']){
+  for(const key of ['duration_minutes','minutes']){
+   const f=fixture();
+   try{
+    const grant=await reviewedGitHubAction({...action,workflowPath:'.github/workflows/'+name+'.yml',contract});
+    const typed={...plan,parameters:{[key]:{type:'integer',minimum:1,maximum:300,required:false,default:300}},
+     github_action_approvals:[grant],github_dynamic_input_contracts:{launch:contract},
+     steps:[{id:'launch',uses:'github.run',needs:[],with:{capability:'github.action',
+      action:{...grant,ref,inputs:{duration_mode:'explicit',duration_minutes:{ref:'inputs.'+key}}}}}]};
+    f.db.prepare("UPDATE workflow_versions SET plan=? WHERE id='v'").run(JSON.stringify(typed));
+    f.db.prepare("UPDATE runs SET inputs=? WHERE id=?").run(JSON.stringify({[key]:60}),runId);
+    f.db.prepare("UPDATE step_attempts SET workflow_ref=? WHERE attempt_id=?")
+      .run(grant.repository+'/'+grant.workflowPath+'@'+ref,attemptId);
+    f.db.prepare("UPDATE session_executions SET fixed_key='fixed-session',rca_duration_minutes=60,session_url=? WHERE run_id=?")
+      .run(origin+'/',runId);
+    const services={...f.services,jobStart:async()=>started};
+    const invoke=()=>name==='ubuntu'||name==='windows'?
+      decideSessionAdmission(f.env,{attempt_id:attemptId,oidc_jwt:'signed'},services):
+      decideWebSessionAdmission(f.env,{attempt_id:attemptId,session_url:origin},services);
+    const allowed=await invoke();
+    assert.equal(allowed.allowed,true,name+'/'+key);
+    if(allowed.allowed)assert.equal(allowed.expires_at,started+60*60_000);
+    if(name==='ubuntu'){
+     const browser=await decideUbuntuBrowserParent(f.env,{attempt_id:attemptId},services);
+     assert.equal(browser.allowed,true,key);
+     if(browser.allowed)assert.equal(browser.expires_at,started+60*60_000);
+    }
+    f.db.prepare("UPDATE session_executions SET rca_duration_minutes=61").run();
+    assert.deepEqual(await invoke(),{allowed:false},'signed Ready duration mismatch');
+    f.db.prepare("UPDATE session_executions SET rca_duration_minutes=60").run();
+    for(const invalid of [0,301,1.5,'60']){
+     f.db.prepare("UPDATE runs SET inputs=? WHERE id=?").run(JSON.stringify({[key]:invalid}),runId);
+     assert.deepEqual(await invoke(),{allowed:false});
+    }
+    f.db.prepare("UPDATE runs SET inputs=? WHERE id=?").run(JSON.stringify({[key]:60}),runId);
+    const changed={...typed,github_dynamic_input_contracts:{launch:{...contract,name:'unreviewed'}}};
+    f.db.prepare("UPDATE workflow_versions SET plan=? WHERE id='v'").run(JSON.stringify(changed));
+    assert.deepEqual(await invoke(),{allowed:false},'contract digest mismatch');
+    f.db.prepare("UPDATE workflow_versions SET plan=? WHERE id='v'").run(JSON.stringify(typed));
+    f.cancel();
+    assert.deepEqual(await invoke(),{allowed:false},'durable cancel');
+   }finally{f.db.close();}
+  }
+ }
+});
