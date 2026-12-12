@@ -1727,6 +1727,7 @@ test('typed Run controls use native values and recover a confirmed parameter rej
  field('urls').value='https://example.test/c';
  await page.input(field('urls'));
  assert.equal(field('urls').getAttribute('aria-invalid'),null);
+ assert.equal(page.elements.get('dialog-feedback')!.textContent,'');
  await page.submit(page.elements.get('run-form')!);
  assert.equal(sent.length,2);
  assert.notEqual(sent[1].idempotency_key,sent[0].idempotency_key);
