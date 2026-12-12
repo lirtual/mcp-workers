@@ -505,7 +505,7 @@ function makeInputForm(w){
   const shape=inputs[key];
   if(!shape||typeof shape!=='object'||!['string','integer','number','boolean','array'].includes(shape.type))continue;
   if(shape.type==='array'&&(shape.items?.type!=='string'||(Array.isArray(shape.default)&&shape.default.some(v=>typeof v!=='string'||v.includes('\\n')||v.includes('\\r')))))continue;
-  const wrap=node('label',key==='duration_minutes'?'Duration':key);
+  const wrap=node('label',key);
   wrap.htmlFor='input-'+key;
   if(shape.required===true)wrap.appendChild(node('span',' *'));
   let input;
@@ -533,7 +533,7 @@ function makeInputForm(w){
     if(Number.isFinite(shape.minimum))input.min=String(shape.minimum);
     if(Number.isFinite(shape.maximum))input.max=String(shape.maximum);
     if(Number.isFinite(shape.minimum)&&Number.isFinite(shape.maximum))
-     input.placeholder=shape.minimum+'–'+shape.maximum+(key==='duration_minutes'?' min':'');
+     input.placeholder=shape.minimum+'–'+shape.maximum;
     input.required=shape.required===true;
    }else{
     input.type=shape.format==='date'?'date':'text';
@@ -553,8 +553,9 @@ function makeInputForm(w){
    if(Number.isInteger(shape.minItems))hints.push('Minimum '+shape.minItems+' items');
    if(Number.isInteger(shape.maxItems))hints.push('Maximum '+shape.maxItems+' items');
   }
-  if(Number.isFinite(shape.minimum))hints.push('Min '+shape.minimum);
-  if(Number.isFinite(shape.maximum))hints.push('Max '+shape.maximum);
+  if(Number.isFinite(shape.minimum)&&Number.isFinite(shape.maximum))hints.push(shape.minimum+'–'+shape.maximum);
+   else if(Number.isFinite(shape.minimum))hints.push('Min '+shape.minimum);
+  else if(Number.isFinite(shape.maximum))hints.push('Max '+shape.maximum);
   if(hints.length)wrap.appendChild(node('small',hints.join(' · '),'field-hint'));
   known.push({key,shape});host.appendChild(wrap);
  }

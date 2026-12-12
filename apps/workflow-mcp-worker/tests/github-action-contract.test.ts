@@ -291,3 +291,31 @@ test('structured Task output is a source-reviewed closed shape and changes the d
  assert.throws(()=>parseGitHubAction(declare(schema).replace('WORKFLOW_ACTION_OUTPUT_KIND: structured','WORKFLOW_ACTION_OUTPUT_KIND: none')),/invalid_output_declaration/);
  assert.throws(()=>parseGitHubAction(declare(schema).replace('- run: echo hello','- run: echo hello\n        env:\n          WORKFLOW_ACTION_OUTPUT_SCHEMA: "{}"')),/shadowed_type/);
 });
+
+
+test('explicit Session duration rules use the ordinary declaration and validation path',async()=>{
+ const declare=(rules:unknown)=>valid.replace('WORKFLOW_ACTION_TYPE: session',
+  "WORKFLOW_ACTION_TYPE: session\n  WORKFLOW_ACTION_INPUT_RULES: '"+JSON.stringify({duration_minutes:rules})+"'");
+ const declared=parseGitHubAction(declare({type:'integer',minimum:5,maximum:90}));
+ assert.deepEqual(declared.inputs.duration_minutes.rules,{type:'integer',minimum:5,maximum:90});
+ assert.deepEqual((githubActionInputSchema(declared) as any).properties.duration_minutes,
+  {type:'integer',minimum:5,maximum:90,default:10});
+ assert.equal(validateGitHubActionInputs(declared,{duration_minutes:5}).duration_minutes,'5');
+ assert.equal(validateGitHubActionInputs(declared,{duration_minutes:90}).duration_minutes,'90');
+ assert.throws(()=>validateGitHubActionInputs(declared,{duration_minutes:4}),/invalid_constraint/);
+ assert.throws(()=>validateGitHubActionInputs(declared,{duration_minutes:91}),/invalid_constraint/);
+ assert.throws(()=>validateGitHubActionInputs(declared,{duration_minutes:'10'}),/wrong_type/);
+ // Session execution still has an absolute physical lifetime bound.
+ for(const rules of [{type:'integer',minimum:0,maximum:300},{type:'integer',minimum:1,maximum:301},
+  {minimum:1,maximum:300},{type:'integer',maximum:300},{type:'integer',minimum:1}])
+  assert.throws(()=>parseGitHubAction(declare(rules)),/invalid_session_duration/);
+ const source={repository:'lirtual/actions',repositoryId:123,workflowId:456,
+  workflowPath:'.github/workflows/ubuntu.yml',commitSha:'a'.repeat(40)};
+ const legacy=parseGitHubAction(valid);
+ const equivalent=parseGitHubAction(declare({type:'integer',minimum:1,maximum:300}));
+ assert.deepEqual(githubActionInputSchema(equivalent),githubActionInputSchema(legacy));
+ assert.equal((await reviewedGitHubAction({...source,contract:equivalent})).contractDigest,
+  (await reviewedGitHubAction({...source,contract:legacy})).contractDigest);
+ assert.notEqual((await reviewedGitHubAction({...source,contract:declared})).contractDigest,
+  (await reviewedGitHubAction({...source,contract:legacy})).contractDigest);
+});

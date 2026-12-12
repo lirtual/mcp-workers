@@ -79,7 +79,7 @@ function validateAndEncodeGitHubActionInputs(
   if(issue?.kind==='unknown')throw new GitHubActionInputError('github_action_unknown_input',issue.field);
   if(issue?.kind==='required')throw new GitHubActionInputError('github_action_required_input',issue?.field);
   if(issue?.kind==='invalid_choice')throw new GitHubActionInputError('github_action_invalid_choice',issue?.field);
-  if(issue?.field==='duration_minutes'&&action.type==='session'&&
+  if(issue?.field==='duration_minutes'&&action.type==='session'&&!action.inputs.duration_minutes?.rules&&
      (issue.kind==='constraint'||issue.kind==='wrong_type'))
     throw new GitHubActionInputError('github_action_invalid_duration',issue.field);
   if(issue?.kind==='constraint')throw new GitHubActionInputError('github_action_invalid_constraint',issue?.field);

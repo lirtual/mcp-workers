@@ -1,5 +1,6 @@
 import type { GitHubActionSource } from './github-action-discovery.ts';
 import { currentExecutorRepository } from './github-action-catalog.ts';
+import { LEGACY_SESSION_DURATION_RULES } from './github-action-contract.ts';
 import { validateGitHubActionInputs } from './github-action-inputs.ts';
 
 export type ReviewedGitHubAction = {
@@ -29,6 +30,17 @@ function canonical(value: unknown): unknown {
  * It is evidence for owner review, not a grant or a dispatched execution.
  */
 export async function reviewedGitHubAction(source: GitHubActionSource): Promise<ReviewedGitHubAction> {
+  // Moving the exact historical implicit duration rule into its native
+  // declaration does not change the reviewed semantics. Keep the original
+  // digest for that equivalence only; narrower rules (and all other native
+  // metadata changes) remain part of the review.
+  let inputs=source.contract.inputs;
+  const duration=inputs.duration_minutes;
+  if(source.contract.type==='session'&&duration?.type==='number'&&duration.rules&&
+     JSON.stringify(canonical(duration.rules))===JSON.stringify(canonical(LEGACY_SESSION_DURATION_RULES))){
+    const {rules:_,...native}=duration;
+    inputs={...inputs,duration_minutes:native};
+  }
   return {
     repository: source.repository,
     repositoryId: source.repositoryId,
@@ -38,7 +50,7 @@ export async function reviewedGitHubAction(source: GitHubActionSource): Promise<
     type: source.contract.type,
     // A main visibility marker is not part of the business contract digest.
     contractDigest: await hash(JSON.stringify(canonical({
-      name:source.contract.name,type:source.contract.type,inputs:source.contract.inputs,
+      name:source.contract.name,type:source.contract.type,inputs,
       ...(source.contract.outputSchema?{output_schema:source.contract.outputSchema}:{}),
       }))),
   };
