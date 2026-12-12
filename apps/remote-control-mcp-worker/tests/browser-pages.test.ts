@@ -18,8 +18,8 @@ async function page(path: string) {
   return { html: await response.text(), headers: response.headers };
 }
 
-test("all three served pages use a shared shell and retain response security contracts", async () => {
-  const pages = await Promise.all(["/", "/pair", inputPath].map(page));
+test("all four served pages use a shared shell and retain response security contracts", async () => {
+  const pages = await Promise.all(["/", "/pair", inputPath, "/web-session"].map(page));
   for (const { html } of pages) {
     assert.equal((html.match(/<!doctype html>/g) ?? []).length, 1);
     assert.match(html, /<main><header><span class="page-label">Remote Control Agent<\/span><h1>/);
@@ -28,7 +28,7 @@ test("all three served pages use a shared shell and retain response security con
   }
   const common = pages.map(({ html }) => /<style[^>]*>([\s\S]*?@media\(max-width:520px\)\{[\s\S]*?\n\})/.exec(html)?.[1]);
   assert.ok(common[0]);
-  assert.deepEqual(common, [common[0], common[0], common[0]]);
+  assert.deepEqual(common, [common[0], common[0], common[0], common[0]]);
   for (const { html, headers } of pages.slice(1)) {
     const nonce = /<script nonce="([^"]+)">/.exec(html)?.[1];
     assert.ok(nonce);

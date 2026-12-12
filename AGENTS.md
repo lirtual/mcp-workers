@@ -28,4 +28,4 @@ For outbound HTTP requests and other platform APIs, check the target Cloudflare 
 
 ### Project-owned browser pages
 
-Use the internal `@mcp-workers/ui` page renderer and semantic styles for new or changed project-owned HTML pages. Keep routes, credentials, authorization, state transitions, CSP and secret handling in the owning application. Shared UI is a build-time source dependency: no hosted assets or additional frontend runtime. When adding a consumer, include its package check and affected-app selection in the same change.
+Follow [shared UI design guidance](packages/ui/DESIGN.md). Use the internal `@mcp-workers/ui` page renderer and semantic styles for new or changed project-owned HTML pages. Keep routes, credentials, authorization, state transitions, CSP and secret handling in the owning application. Shared UI is a build-time source dependency: no hosted assets or additional frontend runtime. When adding a consumer, include its package check and affected-app selection in the same change.

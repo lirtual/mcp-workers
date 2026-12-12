@@ -305,7 +305,7 @@ function renderInventory(result){
   const observed=runIds.some(id=>watches.has(id)&&watching(watches.get(id)));
   const activity=unknown?'Check result':stopIntent?.state==='blocked'?'Stop blocked':pending?'Stopping':session?(session.recorded_state==='ready'?'':friendlyState(session.recorded_state)):held.length>1?held.length+' Sessions':w.runs.length?'Running':'';
   const admission=w.state==='paused'?'Paused':w.state&&!w.published_version_id?'Not published':w.state&&w.state!=='active'?friendlyState(w.state):'';
-  const row=node('div',undefined,'workflow-row');host.appendChild(row);
+  const row=node('div',undefined,'workflow-row surface');host.appendChild(row);
   const name=node('div',undefined,'workflow-name');name.dataset.workflowId=w.workflow_id;name.title=String(w.name).toUpperCase();
   const copy=node('span',undefined,'row-copy');copy.appendChild(node('span',String(w.name).toUpperCase(),'row-title'));
   name.appendChild(copy);
@@ -544,7 +544,7 @@ function makeInputForm(w){
     if(Number.isInteger(shape.maxLength))input.maxLength=shape.maxLength;
    }
   }
-  input.id='input-'+key;
+  input.className='field';input.id='input-'+key;
   writeRunField(input,shape,shape.default,Object.hasOwn(shape,'default'));
   input.addEventListener('input',()=>{input.dataset.supplied='true';input.removeAttribute('aria-invalid');if($('dialog-feedback').textContent.startsWith(key+': '))show('');});
   wrap.appendChild(input);
@@ -923,7 +923,7 @@ body>main>header{display:none}
 #run-detail-content .session-card{background:transparent;padding:16px 0;text-align:center}
 #run-detail-content .session-card h3{font-size:15px;font-weight:500;color:var(--muted);margin-bottom:12px}
 #run-detail-content .session-card button{display:flex;width:fit-content;max-width:100%;min-width:80px;min-height:44px;justify-content:center;margin:8px auto 0}
-#inventory-retry{margin:0 0 16px;border-radius:999px}
+#inventory-retry{margin:0 0 16px}
 #signin-panel{margin:16px 0}#layout{max-width:560px;margin:0 auto}
 dialog{width:min(500px,calc(100% - 32px));max-height:calc(100% - 32px);overflow:auto;padding:20px;border:1px solid var(--border);border-radius:24px;background:var(--bg);color:var(--fg)}
 dialog::backdrop{background:rgba(0,0,0,.48)}
@@ -936,9 +936,8 @@ dialog:not([open]){display:none}
 #dialog-feedback:empty,body:has(dialog[open]) #feedback{display:none}
 .toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px}
 .toolbar h2,.toolbar h3{margin:0;min-width:0;overflow-wrap:anywhere}
-.toolbar button,.icon-button{flex:none}
-.icon-button{min-width:44px;min-height:44px;border:0;border-radius:999px;padding:8px;background:transparent;color:var(--fg);font-size:18px;cursor:pointer}
-.icon-button:hover{background:var(--surface)}
+.toolbar button{flex:none}
+.icon-button{font-size:18px}
 .subtle{color:var(--muted);font-size:14px;margin:6px 0 12px}
 #status{margin:0 0 8px}#status:empty,#workflow-state:empty,#inventory-meta:empty,#run-detail-time:empty{display:none}
 #feedback{margin:8px 0 16px;white-space:pre-wrap;overflow-wrap:anywhere}
@@ -958,7 +957,7 @@ dialog:not([open]){display:none}
 .slot-segment[data-tone=yellow]{background:#dba719}
 .slot-segment[data-tone=red]{background:#e34c4c}
 #workflow-list{display:flex;flex-direction:column;gap:4px}
-.workflow-row{display:flex;align-items:center;gap:8px;height:48px;padding-right:6px;border-radius:16px;background:color-mix(in srgb,var(--surface) 75%,var(--bg))}
+.workflow-row{display:flex;align-items:center;gap:8px;height:48px;padding-right:6px}
 .workflow-name{flex:1;min-width:0;display:flex;align-items:center;gap:8px;min-height:44px;padding:10px 8px}
 .workflow-slot-markers{display:flex;align-items:center;gap:4px;flex:none}
 .workflow-slot-marker{width:8px;height:8px;flex:none;border-radius:50%;background:var(--control-border)}
@@ -993,14 +992,14 @@ dialog:not([open]){display:none}
 #workflow-title{font-size:24px;letter-spacing:-.025em;line-height:1.3;margin:0}
 #search-toggle{flex:none}
 #run-inputs{display:grid;gap:12px;margin:8px 0 14px}#run-inputs label{display:block;font-size:14px}
-#run-form input,#run-form textarea,#run-form select{display:block;max-width:100%;width:100%;margin:6px 0;padding:12px;border:1px solid var(--control-border);border-radius:16px;background:var(--bg);color:var(--fg);min-height:44px}
-#run-form [aria-invalid=true]{border-color:var(--danger,#b42318)}\n#run-form .primary{border-radius:999px;width:100%;min-height:44px}
-.session-card{background:var(--surface);border-radius:16px;padding:14px;margin:8px 0}
+#run-form .field{margin:6px 0}
+#run-form textarea.field{min-height:44px}
+#run-form [aria-invalid=true]{border-color:var(--danger,#b42318)}\n#run-form .primary{width:100%}
+.session-card{background:var(--surface);border-radius:var(--radius);padding:14px;margin:8px 0}
 .session-card h3{margin:0 0 6px}.session-card p{margin:6px 0}
-.session-card .button{margin:8px 0 0;border-radius:999px}.session-card details{margin:4px 0}
+.session-card .button{margin:8px 0 0}.session-card details{margin:4px 0}
 #workflow-title{flex:1;text-align:left}#run-admission{padding:8px 0}#current-runs{margin-bottom:16px}#run-inputs:empty{display:none}
 .operation-actions{display:flex;flex-wrap:wrap;justify-content:center;gap:8px}
-.operation-actions .button{border-radius:999px;min-height:44px}
 .operation-actions:not(:has(button:not([hidden]))){display:none}
 .step-list{display:grid;gap:8px;margin-top:12px}
 .step-row{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px}

@@ -27,3 +27,15 @@ test('escapes metadata, preserves trusted slots, and applies the same response n
   assert.match(html, /<meta name="referrer" content="no-referrer">/);
   assert.match(html, /<p>Trusted<\/p>/);
 });
+
+test('shared task surfaces, actions and form controls provide consistent geometry', () => {
+  const html = renderPage({ title: 'Title', heading: 'Heading', label: 'App',
+    content: '<section class="surface"><button class="button primary">Continue</button><input class="field"></section>' });
+  assert.match(html, /--radius:16px/);
+  assert.match(html, /\.surface,\.panel\{border-radius:var\(--radius\);background:color-mix/);
+  assert.match(html, /\.button\{[^}]*min-height:44px;[^}]*border-radius:999px/);
+  assert.match(html, /\.icon-button\{[^}]*min-width:44px;min-height:44px/);
+  assert.match(html, /\.field\{[^}]*min-height:44px;[^}]*border:1px solid var\(--control-border\);border-radius:var\(--radius\)/);
+  assert.match(html, /\.button\.primary:hover:not\(:disabled\)\{background:var\(--fg\);opacity:\.85\}/);
+  assert.match(html, /select,summary\):focus-visible/);
+});

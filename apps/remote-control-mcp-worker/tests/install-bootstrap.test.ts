@@ -303,14 +303,14 @@ test('mobile home stays compact, uses semantic numbered steps and follows OS the
   assert.match(html, /@media\(prefers-color-scheme:dark\)/);
   assert.match(html, /color-scheme:light/);
   assert.match(html, /color-scheme:dark/);
-  for(const token of ['--bg','--fg','--muted','--surface','--border','--icon-hover']){
+  for(const token of ['--bg','--fg','--muted','--surface','--border']){
     assert.ok(html.includes(token), 'missing theme variable '+token);
   }
   assert.match(html, /@media\(max-width:520px\)/);
   assert.match(html, /<html lang="en">/);
   assert.match(html, /Install your device/);
   assert.match(html, /rca update/);
-  assert.match(html, /For a new installation, open the Agent authorization link in your browser/);
+  assert.match(html, /For first pairing, open the Agent authorization link and review the fingerprint and grant/);
   assert.match(html, /Copy install command/);
   assert.doesNotMatch(html, /[\u3400-\u9fff]/, "install page must use English throughout");
   assert.match(html, /-webkit-text-size-adjust:100%/);
@@ -324,7 +324,7 @@ test('mobile home stays compact, uses semantic numbered steps and follows OS the
   assert.match(html, /class="command-scroll"/);
   assert.match(html, /overflow-x:auto/);
   assert.match(html, /white-space:pre/);
-  assert.match(html, /border-radius:calc\(var\(--radius\) \* 2\)/);
+  assert.match(html, /\.surface,\.panel\{border-radius:var\(--radius\);background:color-mix/);
   assert.match(html, /aria-hidden="true" focusable="false"/);
   assert.match(html, /class="icon-copy"/);
   assert.match(html, /class="icon-check"/);
@@ -347,9 +347,9 @@ test('mobile install card uses compact proportional sizes and wraps complete com
   assert.match(mobile,/h1\{font-size:27px/);
   assert.match(mobile,/min-height:100svh;display:flex;flex-direction:column/);
   assert.match(mobile,/\.wide main\{margin:auto\}/);
-  assert.match(mobile,/\.command\{border-radius:20px;padding:16px 17px 18px\}/);
+  assert.match(mobile,/\.command\{padding:16px\}/); assert.match(html,/class="command surface"/);
   assert.match(mobile,/\.command-label\{font-size:15px\}/);
-  assert.match(mobile,/button\.copy\{width:44px;height:44px/);
+  assert.match(html,/button\.copy\{width:44px;height:44px/);
   assert.match(mobile,/button\.copy svg\{width:22px;height:22px\}/);
   assert.match(mobile,/\.command-scroll\{overflow-x:visible\}/);
   assert.match(mobile,/code\{width:auto;max-width:100%;font-size:13px;line-height:1\.6;white-space:normal;overflow-wrap:anywhere;word-break:normal\}/);
@@ -522,14 +522,14 @@ test('icon copy card adapts to system light/dark color scheme and remains access
   const html=renderInstallHome({windows:true,linux:true});
   assert.ok(html.includes('--surface:#f4f4f5'));
   assert.ok(html.includes('--surface:#23242a'));
-  assert.ok(html.includes('--icon-hover:rgba(20,20,24,.07)'));
-  assert.ok(html.includes('--icon-hover:rgba(255,255,255,.1)'));
-  assert.ok(html.includes('button.copy{display:inline-flex'));
+  assert.ok(html.includes('class="copy icon-button"'));
+  assert.ok(html.includes('.icon-button{display:inline-flex'));
+  assert.ok(html.includes('.icon-button:hover:not(:disabled){background:var(--surface)}'));
   assert.ok(html.includes('background:transparent;color:var(--fg)'));
   assert.ok(html.includes('stroke:currentColor'));
   assert.ok(html.includes('button.copy[data-copied="true"] .icon-copy{display:none}'));
   assert.ok(html.includes('button.copy[data-copied="true"] .icon-check{display:block}'));
-  assert.ok(html.includes('button.copy:disabled{opacity:.45;cursor:not-allowed}'));
+  assert.ok(html.includes('.icon-button:disabled{opacity:.5;cursor:not-allowed}'));
   assert.ok(html.includes("copy.setAttribute('data-copied','true')"));
   assert.ok(html.includes("copy.removeAttribute('data-copied')"));
   assert.doesNotMatch(html,/--copied-bg|--copied-fg/);
