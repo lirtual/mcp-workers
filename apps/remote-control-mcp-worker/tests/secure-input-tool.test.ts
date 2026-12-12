@@ -625,7 +625,8 @@ test("dynamic form renders native input types and submits complete values once",
   // The dynamically inserted labels/inputs must not use the browser's inline
   // defaults: each field has its own row and a full-width, touch-sized control.
   assert.match(f.html, /#form-fields label\{display:block;/);
-  assert.match(f.html, /#form-fields input\{display:block;width:100%;min-width:0;min-height:44px;[^}]*font-size:16px/);
+  assert.match(f.html, /\.field\{display:block;width:100%;min-width:0;max-width:100%;min-height:44px;[^}]*font-size:16px/);
+  assert.match(f.html, /input.className = "field"/);
 
   f.element("field-USER").value = " 中文 ";
   await f.invoke("secure-form", "submit");

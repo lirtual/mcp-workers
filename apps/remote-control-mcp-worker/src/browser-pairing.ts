@@ -28,11 +28,12 @@ function render(key: string): Response {
     lookup:lookupPath,approve:approvePath,
   });
   const html=renderPage({title:"Authorize RCA device", label:"Remote Control Agent", heading:"Authorize device", nonce,
+    styles:`#fingerprint{font-family:ui-monospace,SFMono-Regular,Consolas,monospace} #approve{width:100%;margin-top:8px} #cancel{display:flex;margin:0 auto}`,
     content:`
 <p id="status" class="status" role="status" aria-live="polite">Preparing authorization…</p>
 <button class="button primary" id="login" hidden>Sign in with Clerk</button>
 <section class="panel" id="details" hidden><dl><dt>Device</dt><dd id="name"></dd><dt>Fingerprint</dt><dd id="fingerprint"></dd><dt>Grant</dt><dd id="mode"></dd><dt>Expires</dt><dd id="expiry"></dd></dl>
-<p>Remote operations run with the Agent's local OS permissions. Approve only a device you recognize. Compare the fingerprint shown by your installer.</p>
+<p>Remote operations run with the Agent's local OS permissions. Approve only a device you recognize and compare the full fingerprint with your installer.</p>
 <label class="check"><input type="checkbox" id="match"> The fingerprint matches my terminal.</label>
 <button class="button primary" id="approve" disabled>Approve device</button></section>
 <button class="button" id="cancel">Cancel</button>

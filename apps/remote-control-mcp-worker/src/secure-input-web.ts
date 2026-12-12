@@ -66,6 +66,7 @@ function renderFields(target) {
   if (!fields) return;
   for (const entry of fields) {
     const label = document.createElement("label"), input = document.createElement("input");
+    input.className = "field";
     input.id = "field-" + entry.id;
     label.htmlFor = input.id;
     label.textContent = entry.label;
@@ -92,7 +93,7 @@ function formValue() {
 function text(id, value) { document.getElementById(id).textContent = value == null ? "—" : String(value); }
 function describeTarget(target) {
   if (!target || typeof target.kind !== "string") return "Unsupported target";
-  if (target.kind === "task_process") return "Process input · " + (target.fields ? target.fields.length + " fields" : target.name);
+  if (target.kind === "task_process") return target.fields ? "Process input" : "Process input · " + target.name;
   if (target.kind === "github_repository_secret" || target.kind === "github_repository_variable") {
     const kind = target.kind.endsWith("_variable") ? "Variable" : "Secret";
     return "GitHub repository " + kind + " · " + target.repository + " · " + target.name;
@@ -383,7 +384,10 @@ document.getElementById("refresh").addEventListener("click", async () => {
     styles:`#target-summary p{margin:6px 0} #secret{-webkit-text-security:disc} #effect{font-size:.9rem} #refresh{margin-top:10px}
 #form-fields:not(:empty){margin-top:12px}
 #form-fields label{display:block;margin:0 0 6px;line-height:1.5}
-#form-fields input{display:block;width:100%;min-width:0;min-height:44px;margin:0 0 12px;padding:10px;border:1px solid var(--control-border);border-radius:var(--radius);background:var(--bg);color:var(--fg);font-size:16px}
+#form-fields .field{margin:0 0 12px}
+#secret{margin:6px 0 12px}
+#pending-info{margin:12px 0}
+#purpose{margin-bottom:8px}
 `,
     content:`
 <section id="signin-panel" hidden><a class="button primary" id="signin" href="${escapeHtml(clerkOwnerSignInUrl("/secure-input/" + requestId))}">Sign in with Clerk</a></section>
@@ -399,7 +403,7 @@ document.getElementById("refresh").addEventListener("click", async () => {
 <small><span id="scope"></span> · Expires at <span id="expires"></span></small></div>
 <form id="secure-form" hidden>
 <div id="single-value"><label for="secret">Value</label>
-<textarea id="secret" disabled autocomplete="off" autocapitalize="off" spellcheck="false" required></textarea></div>
+<textarea class="field" id="secret" disabled autocomplete="off" autocapitalize="off" spellcheck="false" required></textarea></div>
 <div id="form-fields"></div>
 <div id="production-authorization" hidden><label class="check warning"><input id="production-authorized" type="checkbox"> I authorize this production operation.</label></div>
 <div class="actions"><button class="button primary" id="submit" type="submit" disabled>Confirm &amp; submit</button>

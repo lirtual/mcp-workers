@@ -1205,7 +1205,7 @@ test('single-list controls use matching capsule geometry, with no second page or
  assert.match(html,/\.capsule::after\{[^}]*width:22px;height:22px;border-radius:50%;background:#fff/);
  assert.match(html,/\.switch-capsule\[aria-checked=true\]:not\(\[data-pending=true\]\):not\(\[data-unknown=true\]\)::before\{background:#269a60/);
  assert.doesNotMatch(html,/clip-path:polygon/);
- assert.match(html,/\.workflow-row\{[^}]*height:48px;[^}]*border-radius:16px;background:color-mix/);
+ assert.match(html,/\.workflow-row\{[^}]*height:48px;/); assert.match(html,/\.surface,\.panel\{[^}]*border-radius:var\(--radius\);background:color-mix/); assert.match(html,/workflow-row surface/);
  assert.match(html,/#workflow-list\{display:flex;flex-direction:column;gap:4px\}/);
  assert.match(html,/\.run-icon\{[^}]*left:14px;top:13px;width:18px;height:18px;pointer-events:none/);
  assert.match(html,/\.capsule\[data-pending=true\] \.run-icon,\.capsule\[data-unknown=true\] \.run-icon\{display:none\}/);

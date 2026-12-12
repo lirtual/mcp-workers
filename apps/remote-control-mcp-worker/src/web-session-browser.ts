@@ -10,7 +10,7 @@ export function isWebSessionPath(path:string){return path===base||path===issue||
 function page(key:string):Response{
  const nonce=crypto.randomUUID().replaceAll("-","");
  const config=JSON.stringify({sdk:clerkBrowserSdk,key,issue,login:clerkOwnerSignInUrl(base)});
- const html=renderPage({title:"Authorize web session",label:"Remote Control Agent",heading:"Open web session",nonce,
+ const html=renderPage({title:"Authorize web session",label:"Remote Control Agent",heading:"Authorize web session",nonce,
  content:'<p id="status" class="status" role="status" aria-live="polite">Preparing authorization…</p>',
  script:`
 const config=${config},status=document.getElementById("status");
