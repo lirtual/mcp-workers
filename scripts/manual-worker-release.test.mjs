@@ -501,20 +501,34 @@ test("Workflow release stages GitHub credentials, while config sync copies activ
  assert.deepEqual(readWorkflowStagedVariables('A:a\nB:b\n'),{A:'a',B:'b'});
  assert.throws(()=>readWorkflowStagedVariables('A:x\nA:y'),/duplicate/);
  assert.equal(body.bindings.some(b=>b.type==='inherit'),false);
- // Business secrets are configured on the Worker, not copied from a GitHub PAT
- // or the most recently uploaded (possibly inactive) version.
- const businessName='WORKFLOW_HTTP_SECRET_NOTIFICATION_URL';
- const businessVersion={...version,bindings:[...version.bindings,{name:businessName,type:'secret_text'}]};
- const businessBody=pinnedWorkflowVersionBody(businessVersion,modules,sha,{secrets,variables},sourceConfig);
+ // GitHub is the complete desired business configuration; active values are
+ // neither inherited nor retained when retired.
+ const businessName='WORKFLOW_SECRET_NOTIFICATION_URL';
+ const retired='WORKFLOW_SECRET_RETIRED';
+ const added='WORKFLOW_SECRET_NEW';
+ const businessVersion={...version,bindings:[...version.bindings,
+   {name:businessName,type:'secret_text'},{name:retired,type:'secret_text'}]};
+ const desired={...secrets,[businessName]:'rotated',[added]:'new'};
+ const businessBody=pinnedWorkflowVersionBody(businessVersion,modules,sha,{secrets:desired,variables},sourceConfig);
  assert.deepEqual(businessBody.bindings.find(b=>b.name===businessName),
-   {name:businessName,type:'inherit',version_id:activeId});
+   {name:businessName,type:'secret_text',text:'rotated'});
+ assert.deepEqual(businessBody.bindings.find(b=>b.name===added),
+   {name:added,type:'secret_text',text:'new'});
+ assert.equal(businessBody.bindings.some(b=>b.name===retired||b.type==='inherit'),false);
  assert.equal(businessBody.bindings.find(b=>b.name==='WORKFLOW_GITHUB_DISPATCH_TOKEN').text,
    secrets.WORKFLOW_GITHUB_DISPATCH_TOKEN);
  const businessCandidate={...candidate,bindings:businessBody.bindings.map(b=>
-   b.type==='inherit'||b.type==='secret_text'?{name:b.name,type:'secret_text'}:b)};
+   b.type==='secret_text'?{name:b.name,type:'secret_text'}:b)};
  assert.equal(reviewedWorkflowConfigDigest(businessBody),configurationDigest(businessCandidate));
- assert.throws(()=>verifyWorkflowCandidate({...previous,
-   desiredWorkflowConfigDigest:reviewedWorkflowConfigDigest(businessBody)},candidate,candidateId,sha),/candidate/);
+ const expected={...previous,desiredWorkflowConfigDigest:reviewedWorkflowConfigDigest(businessBody)};
+ assert.equal(verifyWorkflowCandidate(expected,businessCandidate,candidateId,sha),true);
+ for(const drift of [candidate,{...businessCandidate,bindings:[...businessCandidate.bindings,{name:retired,type:'secret_text'}]},
+   {...businessCandidate,bindings:businessCandidate.bindings.map(b=>b.name===added?{...b,type:'plain_text',text:'unexpected'}:b)}]){
+   assert.throws(()=>verifyWorkflowCandidate(expected,drift,candidateId,sha),/candidate/);
+ }
+ const empty=pinnedWorkflowVersionBody(businessVersion,modules,sha,{secrets,variables},sourceConfig);
+ assert.deepEqual(empty.bindings,body.bindings);
+ assert.throws(()=>pinnedWorkflowVersionBody(version,modules,sha,{secrets:{...secrets,OTHER_CREDENTIAL:'x'},variables}),/Secrets missing/);
 
  assert.throws(()=>pinnedWorkflowVersionBody({...version,bindings:[...version.bindings,
    {name:'UNREVIEWED_SECRET',type:'secret_text'}]},modules,sha,{secrets,variables}),/unexpected active Secret/);
@@ -846,10 +860,10 @@ test("Workflow readback verifies one integrated runtime, GitHub Action audience 
   const check=(list=bindings,ss=secrets)=>
     verifyBindings("workflow-mcp-worker",{...settings,bindings:list},ss,{mode:"readback",expectedWorkflowIdentity:executorIdentity});
   assert.equal(check(),true);
-  const name='WORKFLOW_HTTP_SECRET_WEBHOOK';
+  const name='WORKFLOW_SECRET_WEBHOOK';
   assert.equal(check([...bindings,{name,type:'secret_text'}],[...secrets,{name}]),true);
   assert.throws(()=>check([...bindings,{name,type:'plain_text',text:'fixture'}]),/Unexpected runtime Secret/);
-  const malformed='WORKFLOW_HTTP_SECRET_invalid';
+  const malformed='WORKFLOW_SECRET_invalid';
   assert.throws(()=>check([...bindings,{name:malformed,type:'secret_text'}],[...secrets,{name:malformed}]),/Unexpected runtime Secret/);
   // Configuration sync may repair an old, drifted value without requiring
   // that the old running Worker already matches GitHub.

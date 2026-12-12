@@ -18,6 +18,23 @@ export const BOOTSTRAP_SECRETS = Object.freeze({
   "workflow-mcp-worker": ["MCP_ACCESS_TOKEN", "WORKFLOW_MCP_PORTAL_CLIENT_SECRET", "WORKFLOW_GITHUB_DISPATCH_TOKEN"],
 });
 
+export const workflowBusinessSecretName = name => typeof name === "string" &&
+  /^WORKFLOW_SECRET_[A-Z][A-Z0-9_]{0,79}$/.test(name);
+
+function workflowBusinessSecrets(raw, required) {
+  let context;
+  try { context = JSON.parse(raw); }
+  catch { throw new Error("Workflow Repository Secret context unavailable or invalid"); }
+  if (!context || typeof context !== "object" || Array.isArray(context) ||
+      Object.values(context).some(value => typeof value !== "string") ||
+      Object.entries(required).some(([name,value]) => context[name] !== value))
+    throw new Error("Workflow Repository Secret context invalid");
+  const entries = Object.entries(context).filter(([name]) => workflowBusinessSecretName(name));
+  if (entries.some(([,value]) => !value.trim()))
+    throw new Error("Workflow business Secret is empty");
+  return Object.fromEntries(entries);
+}
+
 export function collectBootstrapSecrets(worker, env) {
   const required = BOOTSTRAP_SECRETS[worker];
   if (!required) throw new Error("Bootstrap is not enabled for this Worker");
@@ -41,6 +58,9 @@ export function collectBootstrapSecrets(worker, env) {
       payload.WORKFLOW_GITHUB_DISPATCH_TOKEN.length > 512 ||
       /\s/.test(payload.WORKFLOW_GITHUB_DISPATCH_TOKEN)))
     throw new Error("Invalid WORKFLOW_GITHUB_DISPATCH_TOKEN");
+  if (worker === "workflow-mcp-worker") {
+    Object.assign(payload, workflowBusinessSecrets(env.WORKFLOW_REPOSITORY_SECRETS, payload));
+  }
   if (worker === "ssh-mcp-worker") {
     const key = payload.SSH_ENCRYPTION_KEY;
     if (!/^[A-Za-z0-9+/]{43}=$/.test(key) || Buffer.from(key, "base64").length !== 32 || Buffer.from(key, "base64").toString("base64") !== key) throw new Error("SSH_ENCRYPTION_KEY must be canonical Base64 for a 32-byte key");

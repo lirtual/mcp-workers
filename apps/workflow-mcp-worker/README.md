@@ -128,12 +128,14 @@ Request fields support ordinary expressions and previous dependency outputs:
 | redirect | manual (default; returns redirect status and headers), follow |
 
 Use literal `{secret: NAME}` only in HTTP fields to resolve a Worker
-Secret named `WORKFLOW_HTTP_SECRET_NAME` at execution. Names are uppercase
-letters, digits and underscores, starting with a letter. Use the existing
-Worker Secret management with explicit configuration authorization. Code releases
-and configuration sync retain these business Secrets from the exact active
-Worker Version, not the latest uploaded candidate. Platform credentials
-continue to be staged from GitHub.
+Secret named `WORKFLOW_SECRET_NAME` at execution. Names are uppercase
+letters, digits and underscores, starting with a letter. Add, rotate or retire
+the corresponding GitHub Repository Secret with explicit configuration
+authorization, then use the existing Release Worker workflow (release or sync).
+Both operations stage the current GitHub credential set for the selected
+Worker; Cloudflare stores runtime bindings only. Do not configure business
+credentials directly on Cloudflare. Sync preserves the active code version;
+publish compatible code before using newly supported bindings.
 Platform tokens and caller-supplied secret-shaped data are not resolved.
 General text expressions work in conditions and ordinary expression values,
 including HTTP requests and result projections. A single-key object named

@@ -1,3 +1,4 @@
+import {workflowBusinessSecretName} from './bootstrap-worker-secrets.mjs';
 import {resolvePersistedGitHubAction,observeGitHubTaskTerminalFact} from '../apps/workflow-mcp-worker/src/github-action-attempt-inspection.ts';
 import {selectWorkflowSchemaRelease} from './workflow-release-schema-selection.mjs';
 import {connectionInventory} from '../apps/database-mcp-worker/src/catalog.ts';
@@ -41,9 +42,7 @@ function isHistoricalDubEnvshareBarkPair(steps) {
 }
 
 const WORKERS = new Set(["mcp-gateway-worker", "raindrop-mcp-worker", "database-mcp-worker", "ssh-mcp-worker", "transcript-mcp-worker", "remote-control-mcp-worker", "github-actions-mcp-worker", "workflow-mcp-worker"]);
-// Business HTTP credentials use the existing Worker Secret namespace.
-const workflowBusinessSecretName=name=>typeof name==='string'&&
-  /^WORKFLOW_HTTP_SECRET_[A-Z][A-Z0-9_]{0,79}$/.test(name);
+
 export const REQUIRED_SECRETS = {
   "mcp-gateway-worker": ["CLERK_SECRET_KEY", "CF_ACCESS_CLIENT_SECRET"],
   "raindrop-mcp-worker": ["MCP_ACCESS_TOKEN", "RAINDROP_ACCESS_TOKEN"],
@@ -1144,7 +1143,7 @@ export function verifyWorkflowActiveExecutorBaseline(settingsBindings,activeVers
   return active;
 }
 
-// Native Version API: pin Secret inheritance to the active version, not latest upload.
+// Native Version API: pin resources and code to the exact active version.
 const VERSION_METADATA=new Set(['id','number','created_on','startup_time_ms','main_module',
   'annotations','urls','source','author_id','author_email','env','modules','package_dependencies']);
 const VERSION_CONFIG=new Set(['bindings','compatibility_date','compatibility_flags','usage_model',
@@ -1240,8 +1239,7 @@ export function workflowModulesDigest(modules){
   return createHash('sha256').update(JSON.stringify(digests)).digest('hex');
 }
 /** Use the *staged GitHub values* for the candidate; a previous active
- * Version supplies immutable resources and explicitly namespaced business
- * Secrets, never stale GitHub-managed credentials.
+ * Version supplies immutable resources, never stale GitHub-managed credentials.
  * Nothing is deployed by constructing this body. */
 export function pinnedWorkflowVersionBody(version,modules,sourceSha,staged,sourceConfig){
   invariant(/^[a-f0-9-]{36}$/i.test(version?.id??'')&&/^[a-f0-9]{40}$/.test(sourceSha),
@@ -1255,7 +1253,9 @@ export function pinnedWorkflowVersionBody(version,modules,sourceSha,staged,sourc
     staged.variables&&typeof staged.variables==='object'&&!Array.isArray(staged.variables),
     'Workflow GitHub configuration stage required');
   const secretNames=Object.keys(staged.secrets).sort();
-  invariant(JSON.stringify(secretNames)===JSON.stringify([...REQUIRED_SECRETS['workflow-mcp-worker']].sort())&&
+  const required=REQUIRED_SECRETS['workflow-mcp-worker'];
+  invariant(required.every(name=>secretNames.includes(name))&&
+    secretNames.every(name=>required.includes(name)||workflowBusinessSecretName(name))&&
     secretNames.every(k=>typeof staged.secrets[k]==='string'&&staged.secrets[k].trim().length>0),
     'Workflow GitHub Secrets missing, unexpected or empty');
   const variableNames=Object.keys(staged.variables).sort();
@@ -1266,13 +1266,9 @@ export function pinnedWorkflowVersionBody(version,modules,sourceSha,staged,sourc
       staged.variables[k].trim().length>0),
     'Workflow GitHub Variables missing, unexpected or empty');
   const previously=version.bindings.filter(b=>b.type==='secret_text').map(b=>b.name);
-  invariant(previously.every(k=>secretNames.includes(k)||workflowBusinessSecretName(k))&&
+  invariant(previously.every(k=>required.includes(k)||workflowBusinessSecretName(k))&&
     version.bindings.every(b=>!workflowBusinessSecretName(b.name)||b.type==='secret_text'),
     'Workflow unexpected active Secret requires independent maintenance');
-  // The native Worker Version API accepts the exact version_id, unlike the
-  // script upload API. Never inherit from the latest (possibly inactive) upload.
-  const businessSecrets=previously.filter(workflowBusinessSecretName).sort()
-    .map(name=>({name,type:'inherit',version_id:version.id}));
   const resourceBindings=version.bindings.filter(b=>!['secret_text','plain_text'].includes(b.type));
   if(sourceConfig){
     invariant(Array.isArray(sourceConfig.services),'Workflow source Service Bindings unavailable');
@@ -1301,7 +1297,6 @@ export function pinnedWorkflowVersionBody(version,modules,sourceSha,staged,sourc
   const bindings=[
     ...resourceBindings,
     ...secretNames.map(name=>({name,type:'secret_text',text:staged.secrets[name]})),
-    ...businessSecrets,
     ...variableNames.map(name=>({name,type:'plain_text',text:staged.variables[name]})),
   ];
   invariant(new Set(bindings.map(b=>b.name)).size===bindings.length,
@@ -1312,13 +1307,7 @@ export function pinnedWorkflowVersionBody(version,modules,sourceSha,staged,sourc
 export function reviewedWorkflowConfigDigest(body){
   return configurationDigest({id:'candidate',compatibility_date:body.compatibility_date,
     ...Object.fromEntries(Object.entries(body).filter(([k])=>VERSION_CONFIG.has(k))),
-    bindings:body.bindings.map(binding=>{
-      if(binding.type!=='inherit')return binding;
-      invariant(workflowBusinessSecretName(binding.name)&&/^[a-f0-9-]{36}$/i.test(binding.version_id??'')&&
-        Object.keys(binding).sort().join(',')==='name,type,version_id',
-        'Workflow invalid inherited business Secret');
-      return {name:binding.name,type:'secret_text'};
-    })});
+    bindings:body.bindings});
 }
 export function readWorkflowStagedVariables(content){
   const result={};
