@@ -474,10 +474,22 @@ function Assert-AutomaticUpdateBinding([string]$targetVersion='') {
   $null = & $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'windows-user-task.ps1') @args
   if ($LASTEXITCODE -ne 0) { throw 'Continuing automatic update authority unconfirmed' }
 }
-# Windows PowerShell 5.1 (and PowerShell 7 Legacy mode) passes native
-# arguments through a command line. Quote the label once for that parser.
-function ConvertTo-LegacyNativeArgument([string]$Value) {
-  return '"' + ($Value -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
+# Construct the Windows command line directly, bypassing PowerShell's
+# native argument rewriting. Inherit the owner console for attended pairing.
+function Invoke-NativeConsoleProcess([string]$Executable, [string[]]$Arguments) {
+  $start = New-Object System.Diagnostics.ProcessStartInfo
+  $start.FileName = $Executable
+  $start.UseShellExecute = $false
+  $start.Arguments = ($Arguments | ForEach-Object {
+    '"' + ($_ -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
+  }) -join ' '
+  $process = [System.Diagnostics.Process]::Start($start)
+  try {
+    $process.WaitForExit()
+    return $process.ExitCode
+  } finally {
+    $process.Dispose()
+  }
 }
 # Native first activation requires the owner console. An admitted detached
 # stable upgrade may only invoke the existing transactional Task switch.
@@ -572,11 +584,8 @@ function Complete-NativeInstall([string]$directory) {
     Write-Output "Automatic updates for this new permanent device default to on after signed activation; disable with: $managerCommand update --auto off"
   }
   $label = if ($DeviceName) { $DeviceName } else { [Environment]::MachineName }
-  if ($PSVersionTable.PSVersion -lt [version]'7.3' -or $PSNativeCommandArgumentPassing -eq 'Legacy') {
-    $label = ConvertTo-LegacyNativeArgument $label
-  }
-  & $entry --pair-local $origin $label $mode
-  if ($LASTEXITCODE -ne 0) { throw 'Native authorization incomplete; existing identity retained' }
+  $pairExit = Invoke-NativeConsoleProcess $entry @('--pair-local', $origin, $label, $mode)
+  if ($pairExit -ne 0) { throw 'Native authorization incomplete; existing identity retained' }
   if ($mode -ceq 'temporary') {
     Write-Output 'Temporary foreground only. Closing the terminal disconnects, not revokes.'
     & $entry --cli run --endpoint $origin
