@@ -544,7 +544,7 @@ function makeInputForm(w){
   }
   input.id='input-'+key;
   writeRunField(input,shape,shape.default,Object.hasOwn(shape,'default'));
-  input.addEventListener('input',()=>{input.dataset.supplied='true';input.removeAttribute('aria-invalid');});
+  input.addEventListener('input',()=>{input.dataset.supplied='true';input.removeAttribute('aria-invalid');if($('dialog-feedback').textContent.startsWith(key+': '))show('');});
   wrap.appendChild(input);
   const hints=[];
   if(shape.description)hints.push(shape.description);
