@@ -159,3 +159,18 @@ test('lost native start ACK is reconciled without creating a second physical ins
  assert.equal(s.db.prepare('SELECT start_state FROM runs').get()?.start_state,'started');
  assert.equal(s.db.prepare('SELECT count(*) AS n FROM runs').get()?.n,1);
 });
+
+test('durable terminal outcome confirms delivery even when native start ACK is unavailable',async t=>{
+ for(const outcome of ['succeeded','failed','cancelled']){
+   const s=fixture(t);const created=await s.service.create(JSON.stringify({...definition,name:'Terminal '+outcome}));
+   await s.service.publish(created.workflow_id,1);
+   s.loseAck=true;s.failLookup=true;
+   await assert.rejects(()=>handleWorkflowEmail(message(),s.env),/workflow_email_start_unconfirmed/);
+   s.db.prepare('UPDATE runs SET outcome=?').run(outcome);
+   const retry=message({received:'terminal retry'});
+   await handleWorkflowEmail(retry,s.env);
+   assert.equal(retry.rejected.length,0);
+   assert.equal(s.dispatches,1);assert.equal(s.attempts.length,1);
+   assert.equal(s.db.prepare('SELECT outcome FROM runs').get()?.outcome,outcome);
+ }
+});
