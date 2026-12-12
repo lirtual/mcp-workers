@@ -8,7 +8,7 @@ import type {Env} from '../src/store.ts';
 
 test('unchanged Draft reuses only the same reviewed Provider version, and repins after version rotation',async t=>{
  const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());
- for(const migration of ['0001_s1.sql','0014_workflow_deletion.sql'])
+ for(const migration of ['0001_s1.sql','0014_workflow_deletion.sql','0025_trigger_context.sql'])
   sqlite.exec(readFileSync(new URL('../migrations/'+migration,import.meta.url),'utf8'));
  const db={
   prepare(sql:string){

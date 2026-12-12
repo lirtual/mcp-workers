@@ -175,7 +175,7 @@ function setup(t:test.TestContext){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
  for(const name of ['0001_s1','0014_workflow_deletion','0002_native_complete_seen',
  '0003_s3_attempt_claim','0004_s3_callback_receipts','0005_github_workflow_check',
- '0006_action_attempt_capabilities','0011_awaited_child_capacity','0020_github_action_main_sha'])
+ '0006_action_attempt_capabilities','0011_awaited_child_capacity','0020_github_action_main_sha','0025_trigger_context'])
   db.exec(readFileSync(new URL('../migrations/'+name+'.sql',import.meta.url),'utf8'));
  let creates=0;
  const config={...env,WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:'workflow-github-test',

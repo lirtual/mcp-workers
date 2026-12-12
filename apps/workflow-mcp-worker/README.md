@@ -22,6 +22,24 @@ For dynamic main dispatch, resolve current main and read only the approved, acti
 
 For current accepted values and input schemas, use the live Workflow MCP tools, compiler and Action manifests rather than copying example payloads from README.
 
+### Multiple automatic triggers and incremental sources
+
+A Published Plan can combine automatic sources. If it has more than one trigger, give each a unique stable ID; routing and idempotency use that ID, never array position. A single legacy trigger keeps its existing route and deduplication behavior.
+
+Poll sources use type=poll with an ID, interval_minutes (5, 10, 15, 30, or 60), source, items_path, id_field, initial, optional watch_fields, batch_size, input, and pagination. HTTP GET/POST supports REST and GraphQL; a GraphQL request is a POST with a JSON body containing query and optional variables. HTTP may use named Worker Secrets through the existing secret reference. RSS/Atom uses source type=feed and normalizes entries to an items array with stable GUID/Atom ID and link fallbacks. Defaults are root items and ID field id for JSON, and items/id for feeds.
+
+For a Portal MCP source, first call workflow_action_list with source=portal and a narrow tool-name query. Copy the exact endpoint, tool, schemas, and schema digest into the source. Publish requires the matching exact read grant and target-risk acceptance. At runtime the Worker checks the fixed Portal, current connection generation, exact live schema, and readOnlyHint. Revoking or changing the Portal connection blocks the next check; another plugin connection does not grant Portal access.
+
+The first complete successful check defaults to baseline: it records current IDs without starting Runs, even when the source is empty. Set initial=process to admit existing items. Stable IDs survive reordering and temporary disappearance. watch_fields compares only selected paths and emits confirmed transitions such as A→B→A. Without watch_fields, same-ID content edits do not trigger. Missing records are not treated as deletions. A change to source, item identity, watched fields, input alias, or pagination semantics establishes a new baseline; changing Steps or the polling interval keeps existing source state.
+
+Pagination is optional. cursor_field reads the next page token, request_field places it in the next GET query or top-level POST body/MCP arguments, and max_pages is 1–4. Repeated identities/cursors, incomplete pages, malformed responses, and oversized responses do not advance state. Discovered events remain pending until Run admission succeeds; a capacity limit preserves them, and an unknown native start retries with the same admission key. Delivery is not promised if an upstream item appears and disappears between checks.
+
+batch_size defaults to 1 and is limited to 8. A single event is available as trigger.event; trigger.events is an array suitable for flow.foreach with a matching max_items. An optional input alias maps the event object or array into one declared input. Trusted source details are available as trigger.source_id, trigger.source_type, and trigger.event_id; watched changes include trigger.previous and trigger.changed_fields. trigger.type remains other for these sources. workflow_get returns bounded source_checks and safe failure codes; it does not return full responses, cursors, or credentials.
+
+GitHub event sources retain push and add release, issues, pull_request, workflow_run, and repository_dispatch. Use the existing signed relay route /triggers/github/{workflow_id}/{trigger_id}. Push keeps its empty-body protocol. Other events POST the payload from the configured GitHub Actions workflow. The Worker verifies OIDC issuer, audience, repository ID, event name, an exact ref or bounded tag/PR ref pattern, and the separately pinned workflow_ref (which defaults to the exact branch for legacy definitions). This allows tags and PR merge refs to vary while the relay workflow file remains pinned. It then checks the payload repository and required event fields. Payload business fields come from the authenticated relay; they are not signed OIDC claims. No PAT or second GitHub executor is introduced.
+
+The existing minute Cron handles ordinary Cron admission first, then checks up to 10 due data sources and 32 pages per tick. It distributes page capacity round-robin; saved cursors resume on later ticks, and Portal MCP shares one read-only connection during the tick. Excess due checks continue on later ticks. A no-change poll creates no business Run or Cloudflare Workflow instance. D1 keeps only stable item identities, selected watch values, bounded pending events, cursors, and the latest check summary.
+
 ### Email trigger
 
 An Email Routing address directed to this Worker can admit a published Plan:

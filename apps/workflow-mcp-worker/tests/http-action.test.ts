@@ -14,7 +14,7 @@ const definition=(withData:Record<string,unknown>)=>({
 const step=(await compilePlan(definition({url}))).plan.steps[0]!;
 function fixture(t:test.TestContext){
  const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());
- for(const name of ['0001_s1.sql','0014_workflow_deletion.sql','0016_portal_connection_revocation.sql','0002_native_complete_seen.sql','0011_awaited_child_capacity.sql'])
+ for(const name of ['0001_s1.sql','0014_workflow_deletion.sql','0016_portal_connection_revocation.sql','0002_native_complete_seen.sql','0011_awaited_child_capacity.sql','0025_trigger_context.sql'])
   sqlite.exec(readFileSync(new URL('../migrations/'+name,import.meta.url),'utf8'));
  const db={prepare(sql:string){let args:any[]=[];return {bind(...v:any[]){args=v;return this;},
    async first(){return sqlite.prepare(sql).get(...args)??null;},

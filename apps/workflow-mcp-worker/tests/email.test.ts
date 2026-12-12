@@ -24,7 +24,7 @@ function message({to=address,id='<unique@example.com>',body='5L2g5aW9',received=
 function fixture(t:test.TestContext){
  const db=new DatabaseSync(':memory:');
  t.after(()=>db.close());
- for(const file of ['0001_s1.sql','0014_workflow_deletion.sql','0002_native_complete_seen.sql','0011_awaited_child_capacity.sql'])
+ for(const file of ['0001_s1.sql','0014_workflow_deletion.sql','0002_native_complete_seen.sql','0011_awaited_child_capacity.sql','0025_trigger_context.sql'])
    db.exec(readFileSync(new URL('../migrations/'+file,import.meta.url),'utf8'));
  let dispatches=0,failAdmission=false,failCreate=false,loseAck=false,failLookup=false;
  const attempts:string[]=[],instances=new Set<string>();

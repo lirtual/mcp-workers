@@ -52,7 +52,7 @@ async function boundedInputs(request:Request):Promise<Record<string,unknown>|nul
  */
 export async function handleWorkflowWebhook(request:Request,env:Env):Promise<Response>{
   const path=new URL(request.url).pathname;
-  const match=/^\/triggers\/webhook\/([^/]+)$/.exec(path);
+  const match=/^\/triggers\/webhook\/([^/]+)(?:\/([^/]+))?$/.exec(path);
   if(!match||!UUID.test(match[1]))return response(404,'not_found');
   if(request.method!=='POST')return response(405,'method_not_allowed');
   if(!env.DB||!env.WORKFLOW)return response(503,'workflow_bindings_missing');
@@ -64,15 +64,15 @@ export async function handleWorkflowWebhook(request:Request,env:Env):Promise<Res
     if(!row)return response(404,'not_found');
     let plan:Plan;
     try{plan=JSON.parse(row.plan) as Plan;}catch{return response(503,'published_plan_invalid');}
-    const trigger=plan.triggers?.length===1&&plan.triggers[0].type==='webhook'?
-      plan.triggers[0]:null;
-    if(!trigger)return response(404,'not_found');
+    const sources=plan.triggers?.filter((item):item is Extract<NonNullable<Plan['triggers']>[number],{type:'webhook'}>=>item.type==='webhook')??[];
     const auth=request.headers.get('authorization');
     if(!auth?.startsWith('Bearer ')||!TOKEN.test(auth.slice(7)))
       return response(401,'unauthorized');
     const actual=await sha256(auth.slice(7));
-    if(!constantTimeDigestEqual(actual,trigger.token_sha256))
-      return response(401,'unauthorized');
+    const trigger=match[2]?sources.find(item=>item.id===match[2]):
+      sources.find(item=>constantTimeDigestEqual(actual,item.token_sha256));
+    if(!trigger)return response(match[2]?404:401,match[2]?'not_found':'unauthorized');
+    if(!constantTimeDigestEqual(actual,trigger.token_sha256))return response(401,'unauthorized');
     if(row.state!=='active')return response(409,'workflow_not_active');
     const eventId=request.headers.get('x-workflow-event-id');
     if(eventId!==null&&!EVENT_ID.test(eventId))return response(400,'invalid_event_id');
@@ -85,9 +85,11 @@ export async function handleWorkflowWebhook(request:Request,env:Env):Promise<Res
     const defined=plan.inputs??{};
     if(plan.parameters===undefined&&Object.keys(inputs).some(key=>!Object.hasOwn(defined,key)))
       return response(422,'unknown_input');
-    const key='webhook-'+(eventId===null?crypto.randomUUID():await sha256(eventId));
+    const key=eventId===null?'webhook-'+crypto.randomUUID():
+      'webhook-'+await sha256(trigger.id===undefined?eventId:trigger.id+':'+eventId);
     try{
-      const started=await new WorkflowService(env).start(match[1],inputs,key,row.active_version_id);
+      const started=await new WorkflowService(env).start(match[1],inputs,key,row.active_version_id,false,undefined,
+        trigger.id===undefined?undefined:{type:'other',source_id:trigger.id,source_type:'webhook',event_id:eventId??key,event:inputs});
       return Response.json({...started,deduplication:eventId===null?'none':'stable_event_id'},{
         status:'idempotent_replay' in started&&started.idempotent_replay?200:202,
         headers:{'cache-control':'no-store'},

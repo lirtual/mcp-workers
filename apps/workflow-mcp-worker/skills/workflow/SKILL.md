@@ -24,6 +24,18 @@ Use `workflow_action_list({query:"known keyword"})` to choose source-reviewed Gi
 
 Search is literal (ASCII case-insensitive) and returns complete matching contracts, not an authorization or automatic selection. Use a narrower query on `result_too_large`; no match is not a reason to automatically fetch the entire catalog. Omit query only for inventory or when no useful keyword is known. Unfiltered Workflow List covers the latest 100 updated non-deleted workflows, not the entire history; targeted search covers all non-deleted workflows and retains global Session slots. Search optimizes response size, not underlying discovery calls.
 
+## Multiple triggers and incremental data
+
+A Workflow can have several automatic sources. Give each trigger a unique stable ID when there is more than one; IDs do not depend on array position. A lone legacy trigger keeps its route.
+
+Poll sources use type=poll, a stable ID, interval_minutes (5/10/15/30/60), a source, items_path, id_field, and optional watch_fields, initial, batch_size, input, and pagination. HTTP GET/POST supports REST and GraphQL. RSS/Atom sources use type=feed and normalize entries to items. For Portal MCP, call workflow_action_list with source=portal and a narrow tool query; copy the exact read-only tool schema and digest. Publish requires exact read permission and target-risk acceptance. Runtime checks the current Portal connection generation; other plugin connections do not grant Portal access.
+
+The first complete check defaults to baseline-only. initial=process admits existing items. Stable item IDs survive reordering and reappearance. watch_fields emit selected-value transitions and do not infer deletions. Pagination uses cursor_field, request_field, and max_pages (1–4). The minute tick shares 32 pages round-robin across up to 10 due sources; saved cursors resume later, and Portal MCP reuses one read-only connection per tick. Failed, repeated, or incomplete pages do not advance the cursor. Events remain pending until Run admission succeeds; an unknown start retries with its existing admission key.
+
+Use trigger.event for one event and trigger.events for a bounded event array that can feed flow.foreach. trigger.source_id, trigger.source_type, and trigger.event_id identify the source; trigger.previous and trigger.changed_fields describe watched changes. trigger.type remains other for poll sources. workflow_get reports bounded source_checks.
+
+GitHub Event supports push, release, issues, pull_request, workflow_run, and repository_dispatch on the existing signed relay route. Push keeps an empty body. Other relay payloads are checked against verified OIDC event/repository identity, an exact ref or bounded tag/PR ref pattern, and a separately pinned workflow_ref. Body fields supply bounded business data but are not GitHub-signed OIDC claims. No PAT or new executor is needed.
+
 ## Draft language quick reference
 
 A definition is YAML/JSON with `version: 1`, `name`, optional `inputs` and `triggers`, and bounded `steps`. For a simple manual workflow, a single result emitter is enough:

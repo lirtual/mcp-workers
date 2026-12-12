@@ -52,7 +52,7 @@ test('source-reviewed Cloudflare file ingress makes exactly one bounded private 
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
  for(const migration of ['0001_s1.sql','0014_workflow_deletion.sql','0002_native_complete_seen.sql',
    '0011_awaited_child_capacity.sql','0013_cloudflare_action_invocations.sql',
-   '0018_cloudflare_action_migration_fence.sql'])
+   '0018_cloudflare_action_migration_fence.sql','0025_trigger_context.sql'])
   db.exec(readFileSync(new URL('../migrations/'+migration,import.meta.url),'utf8'));
  const workflow='11111111-1111-4111-8111-111111111111';
  const version='33333333-3333-4333-8333-333333333333';

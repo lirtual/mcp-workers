@@ -75,6 +75,26 @@ test('compiler pins only one supported UTC Cron, rejects unapproved syntax with 
     (e:unknown)=>e instanceof PlanError && e.path==='/triggers/0/schedule');
 });
 
+test('multiple same-type automatic sources require stable IDs and preserve legacy single-source digest',async()=>{
+  const legacy=await compilePlan(emission('Legacy','0 9 * * *'));
+  const sameLegacy=await compilePlan(emission('Legacy','0 9 * * *'));
+  assert.deepEqual(legacy.plan.triggers,sameLegacy.plan.triggers);
+  assert.equal(legacy.digest,sameLegacy.digest,'legacy single-source identity remains unchanged');
+  const mixed=await compilePlan({...emission('Multiple'),triggers:[
+    {type:'cron',schedule:'0 9 * * *',id:'morning'},
+    {type:'cron',schedule:'30 9 * * *',id:'late'},
+  ]});
+  assert.deepEqual(mixed.plan.triggers?.map(trigger=>(trigger as {id?:string}).id),['morning','late']);
+  await assert.rejects(()=>compilePlan({...emission('Ambiguous'),triggers:[
+    {type:'cron',schedule:'0 9 * * *'},
+    {type:'cron',schedule:'30 9 * * *'},
+  ]}),/trigger_id_required/);
+  await assert.rejects(()=>compilePlan({...emission('Duplicate'),triggers:[
+    {type:'cron',schedule:'0 9 * * *',id:'same'},
+    {type:'cron',schedule:'30 9 * * *',id:'same'},
+  ]}),/duplicate_trigger_id/);
+});
+
 test('scheduled admission is version-pinned, minute-idempotent, and uses the existing Run quota',async t=>{
   const s=setup(t);
   const wf=await s.service.create(JSON.stringify(emission('Timed','* * * * *')));
@@ -269,4 +289,16 @@ test('typed Cron admits defaults once per minute and never reinterprets earlier 
  assert.deepEqual(s.db.prepare('SELECT inputs,version_id FROM runs WHERE id=?').get(old.id),{__proto__:null,inputs:old.inputs,version_id:old.version_id});
  const fresh=s.db.prepare('SELECT inputs FROM runs WHERE version_id=?').get(secondVersion.published_version_id)!;
  assert.deepEqual(JSON.parse(String(fresh.inputs)),{count:3,enabled:false,note:''});
+});
+
+test('two same-type Cron sources admit independently under stable trigger IDs',async t=>{
+ const s=setup(t);const definition={version:1,name:'two clocks',triggers:[
+  {type:'cron',id:'half_hour',schedule:'30 * * * *'},
+  {type:'cron',id:'every_half_hour',schedule:'*/30 * * * *'},
+ ],steps:[{id:'out',uses:'result.emit',with:{data:'ok'}}]};
+ const wf=await s.service.create(JSON.stringify(definition));await s.service.publish(wf.workflow_id,1);
+ const tick=Date.UTC(2026,9,25,12,30);const result=await admitScheduledCron(s.env,tick);
+ assert.equal(result.started,2);assert.equal(s.dispatches,2);
+ const keys=s.db.prepare('SELECT admission_key FROM runs ORDER BY admission_key').all() as Array<{admission_key:string}>;
+ assert.deepEqual(keys.map(x=>x.admission_key),['cron-every_half_hour-'+Math.floor(tick/60000).toString(36),'cron-half_hour-'+Math.floor(tick/60000).toString(36)].sort());
 });

@@ -28,7 +28,7 @@ const dispatchDefinition=(args:unknown=dispatchArgs)=>({version:1,name:'Reviewed
 function fixture(){
   const sqlite=new DatabaseSync(':memory:');
   for(const file of ['0001_s1.sql','0014_workflow_deletion.sql',
-    '0016_portal_connection_revocation.sql','0017_http_connection_auth.sql'])
+    '0016_portal_connection_revocation.sql','0017_http_connection_auth.sql','0025_trigger_context.sql'])
     sqlite.exec(readFileSync(new URL('../migrations/'+file,import.meta.url),'utf8'));
   const prepare=(sql:string)=>{
     let args:unknown[]=[];

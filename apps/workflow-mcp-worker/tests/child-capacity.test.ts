@@ -14,6 +14,7 @@ function fixture(t:test.TestContext){
   sqlite.exec(readFileSync(new URL('../migrations/0001_s1.sql',import.meta.url),'utf8'));
   sqlite.exec(readFileSync(new URL('../migrations/0014_workflow_deletion.sql',import.meta.url),'utf8'));
   sqlite.exec(readFileSync(new URL('../migrations/0011_awaited_child_capacity.sql',import.meta.url),'utf8'));
+  sqlite.exec(readFileSync(new URL('../migrations/0025_trigger_context.sql',import.meta.url),'utf8'));
   function prepare(sql:string){
     let bindings:(string|number|null)[]=[];
     return {
@@ -479,7 +480,7 @@ test('Spec775 pause wins against a stale Active read at the actual top-level INS
     .replace('$'+"{trustedEmail?emailRouteGuard:''}",'');
   assert.ok(!sql.includes('$'+'{'),'unhandled SQL interpolation');
   const insert=(id:string)=>f.sqlite.prepare(sql).run(
-    id,'parent','v-parent',id,id,'digest','{}',2000,2000,1,'parent','v-parent');
+    id,'parent','v-parent',id,id,'digest','{}',null,2000,2000,1,'parent','v-parent');
   assert.equal(insert('before-pause').changes,1,'positive control: Active admits');
   f.sqlite.prepare("UPDATE workflows SET state='paused' WHERE id='parent'").run();
   assert.equal(insert('after-pause').changes,0);
