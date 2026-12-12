@@ -20,6 +20,10 @@ export type DiscoveredAction = {
   outputSchema?: Record<string,unknown>;
 };
 
+/** The pre-declaration Session contract. Retain this only for older native
+ * revisions and persisted Action contracts that did not carry explicit rules. */
+export const LEGACY_SESSION_DURATION_RULES={type:'integer',minimum:1,maximum:300} as const;
+
 /** Derive the shared public JSON Schema from native workflow_dispatch inputs. */
 export function githubActionInputSchema(action:Pick<DiscoveredAction,'inputs'|'type'>):Record<string,unknown>{
   const {inputs}=action;
@@ -29,11 +33,9 @@ export function githubActionInputSchema(action:Pick<DiscoveredAction,'inputs'|'t
     const property:Record<string,unknown>={type:input.type==='choice'?'string':input.type};
     if(input.type==='choice'&&input.options)property.enum=input.options;
     if(input.description!==undefined)property.description=input.description;
-    // The Session duration rule already applies at execution. Expose it
-    // without changing the native inputs hashed by the existing approval.
-    if(action.type==='session'&&name==='duration_minutes')
-      Object.assign(property,{type:'integer',minimum:1,maximum:300});
-    if(input.rules)Object.assign(property,input.rules);
+    const rules=input.rules??(action.type==='session'&&name==='duration_minutes'
+      ?LEGACY_SESSION_DURATION_RULES:undefined);
+    if(rules)Object.assign(property,rules);
     if(input.default!==undefined)property.default=githubActionDefault(input);
     properties[name]=property;
     if(input.required&&input.default===undefined)required.push(name);
@@ -116,7 +118,7 @@ function inputRules(value:unknown,field:ActionInput):Record<string,unknown>{
  return value;
 }
 
-function applyInputRules(raw:unknown,inputs:Record<string,ActionInput>,type:unknown){
+function applyInputRules(raw:unknown,inputs:Record<string,ActionInput>){
  if(raw===undefined)return;
  if(!literal(raw))fail('invalid_input_rules');
  let rules:unknown;
@@ -124,7 +126,6 @@ function applyInputRules(raw:unknown,inputs:Record<string,ActionInput>,type:unkn
  if(!record(rules)||!Object.keys(rules).length)fail('invalid_input_rules');
  for(const [name,value] of Object.entries(rules)){
    if(!Object.hasOwn(inputs,name))fail('invalid_input_rules');
-   if(type==='session'&&name==='duration_minutes')fail('invalid_input_rules');
    const field=inputs[name]!;
    field.rules=inputRules(value,field);
    if(field.default!==undefined){
@@ -220,7 +221,7 @@ export function parseGitHubAction(yaml: string): DiscoveredAction {
     inputs[name] = input;
     if (Object.keys(inputs).length > 10) fail('invalid_inputs');
   }
-  applyInputRules(env[RULES_ENV],inputs,env.WORKFLOW_ACTION_TYPE);
+  applyInputRules(env[RULES_ENV],inputs);
   if (env.WORKFLOW_ACTION_TYPE === 'session') {
     // One physical Job owns Ready, Tailscale and cleanup. The Runner itself
     // must stop the session at or before 300 minutes FROM JOB START, not
@@ -236,6 +237,12 @@ export function parseGitHubAction(yaml: string): DiscoveredAction {
     if(!duration || duration.type!=='number' ||
        duration.required || !Number.isSafeInteger(duration.default) ||
        (duration.default as number)<1 || (duration.default as number)>300)
+      fail('invalid_session_duration');
+    // A declaration may narrow the public lifetime, but cannot promise a
+    // fractional or unbounded Session outside the Runner's real limits.
+    if(duration.rules&&(duration.rules.type!=='integer'||
+      typeof duration.rules.minimum!=='number'||duration.rules.minimum<1||
+      typeof duration.rules.maximum!=='number'||duration.rules.maximum>300))
       fail('invalid_session_duration');
   }
   // No native GitHub workflow currently consumes the old encrypted-locator

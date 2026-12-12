@@ -190,7 +190,7 @@ function setup(t:test.TestContext){
  return {db,env:config,service:new WorkflowService(config),created:()=>creates};
 }
 
-test('typed Session binding exposes only duration and validates it before admission',async t=>{
+for(const explicit of [false,true])test((explicit?'declared':'historical')+' typed Session binding exposes only duration and validates it before admission',async t=>{
  const previous=globalThis.fetch;t.after(()=>{globalThis.fetch=previous;});
  const names=['ubuntu','windows','chrome','code-server','openlist'];
  const sessionYaml=(name:string)=>[
@@ -202,6 +202,7 @@ test('typed Session binding exposes only duration and validates it before admiss
   '      duration_mode: {type: choice, options: [explicit, repository], default: explicit}',
   '      session_mode: {type: choice, options: [fixed, temporary], default: fixed}',
   'env:','  WORKFLOW_ACTION_TYPE: session','  WORKFLOW_ACTION_PUBLIC: "true"',
+  ...(explicit?["  WORKFLOW_ACTION_INPUT_RULES: '{\"duration_minutes\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":300}}'"]:[]),
   'jobs:','  session:','    runs-on: ubuntu-latest','    timeout-minutes: 360',
   '    steps: [{run: echo synthetic}]',
  ].join('\n');

@@ -369,12 +369,6 @@ export class WorkflowService {
     if(plans.length!==1)throw new StateError(plans.length?'fixed_ubuntu_plan_ambiguous':'fixed_ubuntu_plan_unavailable');
     const selected=plans[0]!;
     const meta=await this.get(selected.id,5);
-    const duration=meta.published_run_interface &&
-      typeof meta.published_run_interface==='object' &&
-      (meta.published_run_interface as {inputs?:Record<string,unknown>}).inputs?.duration_minutes;
-    const durationShape=duration && typeof duration==='object' ? duration as Record<string,unknown> : null;
-    const available=durationShape?.type==='integer'&&durationShape.required===false&&
-      durationShape.default===300&&durationShape.minimum===1&&durationShape.maximum===300;
     const active=(await this.db.prepare(`SELECT s.run_id,s.step_id,s.state,s.fixed_key,
         a.attempt_id,a.candidate_run_id,a.candidate_run_attempt
       FROM session_executions s JOIN runs r ON r.id=s.run_id
@@ -396,7 +390,6 @@ export class WorkflowService {
     return {
       workflow:{workflow_id:selected.id,name:selected.name,state:selected.state,
         published_version_id:selected.active_version_id},
-      duration:{available,default:available?300:undefined,minimum:available?1:undefined,maximum:available?300:undefined},
       recent_runs:meta.recent_runs??[],session,
       slots:all.active_sessions,
     };

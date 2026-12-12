@@ -168,6 +168,7 @@ test('fixed Ubuntu resource lookup remains available while its Workflow is pause
   const snapshot=await service.ownerUbuntuSnapshot();
   assert.equal(snapshot.workflow.workflow_id,workflow_id);
   assert.equal(snapshot.workflow.state,'paused');
+  assert.equal(Object.hasOwn(snapshot,'duration'),false);
   const generic=await service.ownerUiWorkflow(workflow_id);
   assert.equal(generic.is_fixed_ubuntu,true);
   assert.equal(generic.is_singleton_session,true);

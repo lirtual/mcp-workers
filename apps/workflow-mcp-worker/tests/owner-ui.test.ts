@@ -1684,7 +1684,7 @@ test('dialog starts at a static focus anchor and does not display raw Session co
 
 
 test('bounded integer inputs use generic empty placeholders without changing Published numeric values',async()=>{
- const wf={...workflow,published_run_interface:{kind:'generic',inputs:{duration_minutes:{type:'integer',required:true,minimum:5,maximum:90,default:17},batch_size:{type:'integer',required:false,minimum:1,maximum:12}}}};
+ const wf={...workflow,published_run_interface:{kind:'generic',inputs:{duration_minutes:{type:'integer',description:'Session lifetime (minutes)',required:true,minimum:5,maximum:90,default:17},batch_size:{type:'integer',required:false,minimum:1,maximum:12}}}};
  let received:any;
  const page=await runPage(async(url,init)=>{
   if(url.endsWith('/inventory'))return Response.json({workflows:[wf],active_runs:[],active_sessions:[]});
@@ -1696,15 +1696,17 @@ test('bounded integer inputs use generic empty placeholders without changing Pub
  await page.click(page.elements.get('workflow-list')!.children[0]!.children[1]!);
  const input=page.elements.get('input-duration_minutes')!;
  assert.equal(input.type,'number');assert.equal(input.min,'5');assert.equal(input.max,'90');assert.equal(input.value,'17');assert.equal(input.required,true);
- assert.equal(input.placeholder,'5–90 min');
- assert.equal(page.elements.get('run-inputs')?.children[0]?.textContent,'Duration');
+ assert.equal(input.placeholder,'5–90');
+ assert.equal(page.elements.get('run-inputs')?.children[0]?.textContent,'duration_minutes');
+ assert.equal(page.elements.get('run-inputs')?.children[0]?.children.at(-1)?.textContent,'Session lifetime (minutes) · 5–90');
+ assert.equal(page.elements.get('run-inputs')?.children[1]?.children.at(-1)?.textContent,'1–12');
  const generic=page.elements.get('input-batch_size')!;
  assert.equal(generic.type,'number');assert.equal(generic.min,'1');assert.equal(generic.max,'12');
  assert.equal(generic.placeholder,'1–12');assert.equal(generic.value,'');
  assert.equal(page.all.some(e=>e.className==='bounded-input'),false);
  input.value='';
  assert.equal(input.value,'');
- assert.equal(input.placeholder,'5–90 min');
+ assert.equal(input.placeholder,'5–90');
  input.value='23';
  await page.submit(page.elements.get('run-form')!);
  assert.equal(received.inputs.duration_minutes,23);

@@ -88,11 +88,13 @@ The GitHub adapter validates typed values and encodes arrays as JSON before
 applying the existing dispatch byte budget. Foreach checks reference syntax,
 known index type and literal values at publication; it validates concrete
 frozen values before dispatch instead of inventing placeholder values.
-Session duration exposes its existing integer 1–300 rule without changing
-the native review digest. New effective input rules participate in that
-digest and require the existing exact review. No existing Action needs to
-add redundant rules. Direct Task bindings use the reviewed schema and frozen
-Run inputs. Actual production Action/Plan migration remains separately
+Current Session Actions declare their integer lifetime bounds through the
+same input rules. Historical native revisions and frozen contracts without
+rules retain the old 1–300 behavior and digest; the exactly equivalent rule
+declaration alone keeps that digest, whereas narrower bounds and native
+metadata changes require the existing exact review. The Runner's physical
+Session lifetime remains bounded independently. Direct Task and Session
+duration bindings use the reviewed schema and frozen Run inputs. Actual production Action/Plan migration remains separately
 coordinated under Spec #1307.
 
 ### Published Workflow outputs
