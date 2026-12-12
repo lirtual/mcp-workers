@@ -79,7 +79,7 @@ export function resolveHttpFields(source:Record<string,unknown>,env:Env,evaluate
   if(Array.isArray(v))return v.map(walk);
   if(record(v)){
    if(Object.keys(v).length===1&&Array.isArray(v.concat))return v.concat.map(x=>scalar(walk(x))).join('');
-   if(Object.keys(v).length===1&&['ref','eq','ne','gt','lt','and','or','not'].includes(Object.keys(v)[0]!)){
+   if(Object.keys(v).length===1&&['ref','eq','ne','gt','lt','and','or','not','matches','extract'].includes(Object.keys(v)[0]!)){
     const result=evaluate(v);if(result===undefined)return invalid('http_unresolved_reference');return result;
    }
    return Object.fromEntries(Object.entries(v).map(([k,x])=>[k,walk(x)]));

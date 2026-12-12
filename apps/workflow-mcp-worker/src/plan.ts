@@ -170,6 +170,18 @@ function expression(v: unknown, step?: {id:string; needs:string[]}, depth=0, opa
     if(typeof o.ref!=='string') throw new PlanError('invalid_reference',path+'/ref');
     refCheck(o.ref,step,allowItem,path+'/ref',allowTrigger);return;
   }
+  if(names.length===1 && ['matches','extract','concat'].includes(names[0])){
+    const op=names[0],arg=o[op];
+    if(op==='concat'){
+      if(!Array.isArray(arg)||!arg.length||arg.length>100)throw new PlanError('invalid_operator',path+'/concat');
+      for(const [index,x] of arg.entries())expression(x,step,depth+1,opaqueKeys,allowItem,path+'/concat/'+index,allowTrigger);
+    }else{
+      if(!Array.isArray(arg)||arg.length<2||arg.length>3)throw new PlanError('invalid_operator',path+'/'+op);
+      textPattern(arg[1],arg.length===3?arg[2]:'',path+'/'+op);
+      expression(arg[0],step,depth+1,opaqueKeys,allowItem,path+'/'+op+'/0',allowTrigger);
+    }
+    return;
+  }
   if(names.length===1 && ['eq','ne','gt','lt','and','or','not'].includes(names[0])) {
     const op=names[0], arg=o[op];
     if(op==='not'){expression(arg,step,depth+1,opaqueKeys,allowItem,path+'/not',allowTrigger);return;}
@@ -191,7 +203,13 @@ function expression(v: unknown, step?: {id:string; needs:string[]}, depth=0, opa
 type KnownOutput = {known:false}|{known:true;type:string};
 const unknownOutput:KnownOutput={known:false};
 const typeOf=(value:unknown)=>value===null?'null':Array.isArray(value)?'array':typeof value;
-const expressionOperators=new Set(['ref','eq','ne','gt','lt','and','or','not']);
+const expressionOperators=new Set(['ref','eq','ne','gt','lt','and','or','not','matches','extract','concat']);
+function textPattern(pattern:unknown,flags:unknown,path='/'):RegExp{
+  // Patterns are authored in the immutable Plan, never supplied by external input.
+  if(typeof pattern!=='string'||typeof flags!=='string'||!/^[imsu]*$/.test(flags))
+    throw new PlanError('invalid_text_pattern',path);
+  try{return new RegExp(pattern,flags);}catch{throw new PlanError('invalid_text_pattern',path);}
+}
 function literalOutputAt(value:unknown,fields:string[],path:string):KnownOutput {
   for(const field of fields){
     if(value&&typeof value==='object'&&!Array.isArray(value)){
@@ -339,6 +357,26 @@ export function evaluateExpression(v: unknown, ctx: {inputs:Record<string,unknow
   const o=v as Record<string,unknown>;
   if(Object.keys(o).length===1){
     if('ref' in o) {let parts=String(o.ref).split('.');let value:any=parts[0]==='inputs'?ctx.inputs:parts[0]==='item'?ctx.item:parts[0]==='steps'?ctx.steps:parts[0]==='trigger'?ctx.trigger:undefined; for(const p of parts.slice(1)) {if(value===null||(typeof value!=='object'&&typeof value!=='function')||!Object.hasOwn(value,p)){if(requireResolvedRefs)throw new PlanError('unresolved_required_reference');return undefined;}value=value[p];}if(value===undefined&&requireResolvedRefs)throw new PlanError('unresolved_required_reference');return value;}
+    if('matches' in o||'extract' in o){
+      const match='matches' in o;
+      const args=o[match?'matches':'extract'];
+      if(!Array.isArray(args)||args.length<2||args.length>3)throw new PlanError('invalid_operator');
+      const input=evaluateExpression(args[0],ctx,requireResolvedRefs);
+      const pattern=textPattern(args[1],args.length===3?args[2]:'');
+      if(typeof input!=='string')throw new PlanError('invalid_text_operand');
+      if(match)return pattern.test(input);
+      const result=pattern.exec(input);
+      return result===null?null:result.length>1?result[1]??null:result[0];
+    }
+    if('concat' in o){
+      if(!Array.isArray(o.concat)||!o.concat.length||o.concat.length>100)throw new PlanError('invalid_operator');
+      return o.concat.map(x=>{
+        const value=evaluateExpression(x,ctx,requireResolvedRefs);
+        if(typeof value!=='string'&&typeof value!=='boolean'&&!(typeof value==='number'&&Number.isFinite(value)))
+          throw new PlanError('invalid_text_operand');
+        return String(value);
+      }).join('');
+    }
     if('eq' in o) {const [a,b]=(o.eq as unknown[]).map(x=>evaluateExpression(x,ctx,requireResolvedRefs));return a===b;}
     if('ne' in o) {const [a,b]=(o.ne as unknown[]).map(x=>evaluateExpression(x,ctx,requireResolvedRefs));return a!==b;}
     if('gt' in o) {const [a,b]=(o.gt as unknown[]).map(x=>evaluateExpression(x,ctx,requireResolvedRefs));return typeof a==='number'&&typeof b==='number'&&a>b;}
@@ -446,10 +484,9 @@ function httpExpression(value:unknown,step:Step,path:string):void{
       dynamic=true;return null;
     }
     if(names.length===1&&names[0]==='concat'){
-      if(inOperator||!Array.isArray(o.concat)||!o.concat.length||o.concat.length>100)throw new PlanError('invalid_http_concat',path);
+      if(!Array.isArray(o.concat)||!o.concat.length||o.concat.length>100)throw new PlanError('invalid_http_concat',path);
       dynamic=true;
-      for(const part of o.concat)expression(walk(part,depth+1),step,depth+1,true,false,path);
-      return null;
+      return {concat:o.concat.map(part=>walk(part,depth+1,inOperator))};
     }
     const operator=names.length===1&&expressionOperators.has(names[0]!);
     if(operator)dynamic=true;
@@ -663,7 +700,7 @@ if(!Array.isArray(spec.on)||spec.on.length<1||spec.on.length>2||
       const op=candidate.condition&&typeof candidate.condition==='object'&&
         !Array.isArray(candidate.condition)?Object.keys(candidate.condition):[];
       if(typeof candidate.condition!=='boolean'&&
-         !(op.length===1&&['ref','eq','ne','gt','lt','and','or','not'].includes(op[0])))
+         !(op.length===1&&['ref','eq','ne','gt','lt','and','or','not','matches'].includes(op[0])))
         throw new PlanError('invalid_loop_condition',path+'/condition');
       if(template.uses==='mcp.call')
         expression(withData.arguments,ctx,0,true,true,path+'/template/with/arguments');
@@ -1156,7 +1193,7 @@ if(s.uses==='action.run'&&s.with.provider==='bark'&&
         if(child.if!==undefined){
           checkChild(child.if,childPath+'/if');
           const op=child.if&&typeof child.if==='object'&&!Array.isArray(child.if)?Object.keys(child.if):[];
-          if(typeof child.if!=='boolean'&&!(op.length===1&&['ref','eq','ne','gt','lt','and','or','not'].includes(op[0])))
+          if(typeof child.if!=='boolean'&&!(op.length===1&&['ref','eq','ne','gt','lt','and','or','not','matches'].includes(op[0])))
             throw new PlanError('invalid_condition',childPath+'/if');
         }
       }
@@ -1177,13 +1214,13 @@ if(s.uses==='action.run'&&s.with.provider==='bark'&&
       expression(s.with.data,s,0,false,false,path+'/data');
       expression(s.with.require,s,0,false,false,path+'/require',true);
       const op=s.with.require&&typeof s.with.require==='object'&&!Array.isArray(s.with.require)?Object.keys(s.with.require):[];
-      if(typeof s.with.require!=='boolean'&&!(op.length===1&&['ref','eq','ne','gt','lt','and','or','not'].includes(op[0])))
+      if(typeof s.with.require!=='boolean'&&!(op.length===1&&['ref','eq','ne','gt','lt','and','or','not','matches'].includes(op[0])))
         throw new PlanError('invalid_condition',path+'/require');
     } else expression(s.with,s,0,false,false,'/steps/'+steps.indexOf(s)+'/with');
     if(s.if!==undefined){
       expression(s.if,s,0,false,false,'/steps/'+steps.indexOf(s)+'/if',true);
       const op=s.if && typeof s.if==='object' && !Array.isArray(s.if)?Object.keys(s.if):[];
-      if(typeof s.if!=='boolean' && !(op.length===1 && ['ref','eq','ne','gt','lt','and','or','not'].includes(op[0])))throw new PlanError('invalid_condition');
+      if(typeof s.if!=='boolean' && !(op.length===1 && ['ref','eq','ne','gt','lt','and','or','not','matches'].includes(op[0])))throw new PlanError('invalid_condition');
     }
   }
   if(parameters!==undefined){

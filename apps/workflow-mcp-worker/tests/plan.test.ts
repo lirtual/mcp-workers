@@ -632,3 +632,25 @@ test('bounded while/until compile reviewed read-only MCP templates, without nest
  await assert.rejects(()=>compilePlan(overflow),
    (error:unknown)=>error instanceof PlanError&&error.message==='invalid_step_count');
 });
+
+test('text expressions filter and extract fields and concatenate text through compiled Plan',async()=>{
+  const input={text:'Problem:\n## 中文告警 ##\nproject:\nscrape_relay\nView incident:\nhttps://uptime.betterstack.com/mobile/incidents/1067025414?token=synthetic',sender:'alerts@example.com'};
+  const ref={ref:'inputs.text'};
+  const capture={extract:[ref,'^View incident:\\nhttps://uptime\\.betterstack\\.com/mobile/incidents/([0-9]+)','m']};
+  const condition={and:[{matches:[ref,'^project:\\nscrape_relay$','m']},{ne:[capture,null]}]};
+  const plan=(await compilePlan({version:1,name:'Text',steps:[
+    {id:'emit',uses:'result.emit',if:condition,with:{data:{title:{extract:[ref,'^Problem:\\n## (.+) ##$','m']},link:{concat:['https://example.com/incidents/',capture]}}}}
+  ]})).plan;
+  const step=plan.steps[0]!;
+  const ctx={inputs:input,steps:{}};
+  assert.equal(evaluateCondition(step.if,ctx),true);
+  assert.deepEqual(evaluateArguments(step.with.data,ctx),{title:'中文告警',link:'https://example.com/incidents/1067025414'});
+  assert.equal(evaluateCondition(step.if,{...ctx,inputs:{...input,text:input.text.replace('scrape_relay','other')}}),false);
+  assert.equal(evaluateCondition(step.if,{...ctx,inputs:{...input,text:input.text.split('View incident:')[0]}}),false);
+  assert.equal(evaluateExpression({extract:['abc','xyz']},ctx),null);
+  assert.equal(evaluateExpression({matches:['abc','xyz']},ctx),false);
+  assert.equal(evaluateExpression({extract:['abc','b']},ctx),'b');
+  assert.throws(()=>evaluateExpression({concat:['a',null]},ctx),PlanError);
+  for(const data of [{matches:[ref,'[']},{extract:[ref,{ref:'inputs.pattern'}]},{extract:[ref,'x','g']},{concat:[]}])
+    await assert.rejects(()=>compilePlan({version:1,name:'Bad text',steps:[{id:'emit',uses:'result.emit',with:{data}}]}),PlanError);
+});
