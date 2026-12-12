@@ -130,12 +130,17 @@ try {
       const rows=[...document.querySelectorAll('.workflow-row')], b=q('[data-control-workflow=long]'), r=rect(b), i=rect(b.firstElementChild);
       const canvas=document.createElement('canvas');canvas.width=canvas.height=1;const ctx=canvas.getContext('2d');
       function lum(color){ctx.clearRect(0,0,1,1);ctx.fillStyle=color;ctx.fillRect(0,0,1,1);return [...ctx.getImageData(0,0,1,1).data].slice(0,3).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4).reduce((s,v,k)=>s+v*[.2126,.7152,.0722][k],0);}
-      const a=lum(getComputedStyle(b,'::before').backgroundColor), c=lum(getComputedStyle(b.parentElement).backgroundColor);
+      const off=q('[data-control-workflow=ubuntu]');
+      const contrast=(a,c)=>(Math.max(a,c)+.05)/(Math.min(a,c)+.05);
+      const track=lum(getComputedStyle(b,'::before').backgroundColor);
+      const icon=lum(getComputedStyle(b.querySelector('path')).fill);
+      const offTrack=lum(getComputedStyle(off,'::before').backgroundColor);
+      const thumb=lum(getComputedStyle(off,'::after').backgroundColor);
       return { viewport:innerWidth, scroll:document.documentElement.scrollWidth,
         rows:rows.map(row=>({left:rect(row).left,right:rect(row).right,height:rect(row).height,button:rect(row.lastElementChild).width,touch:rect(row.lastElementChild).height})),
         center:[i.x+i.width/2-r.x-r.width/2,i.y+i.height/2-r.y-r.height/2],
         target:document.elementFromPoint(i.x+i.width/2,i.y+i.height/2)===b,
-        contrast:(Math.max(a,c)+.05)/(Math.min(a,c)+.05),
+        runContrast:contrast(icon,track), thumbContrast:contrast(thumb,offTrack),
         slots:[...q('#session-slots').children].map(e=>e.dataset.tone),
         markers:[...document.querySelectorAll('.workflow-slot-marker')].map(e=>e.dataset.tone),
         pending:q('[data-control-workflow=pending]').dataset.pending,
@@ -144,7 +149,10 @@ try {
     assert.equal(layout.viewport, width); assert.ok(layout.scroll <= width, 'viewport overflow');
     assert.ok(layout.rows.every(row=>row.left>=0&&row.right<=width&&row.touch>=44&&row.button===layout.rows[0].button&&row.height===layout.rows[0].height), 'row/control geometry');
     assert.ok(layout.center.every(n=>Math.abs(n)<1)&&layout.target, 'icon alignment and hit target');
-    if (theme === 'light') assert.ok(layout.contrast >= 3, 'light capsule contrast');
+    if (theme === 'light') {
+      assert.ok(layout.runContrast >= 3, 'light Run icon/track contrast');
+      assert.ok(layout.thumbContrast >= 3, 'light off-switch thumb/track contrast');
+    }
     assert.deepEqual(layout.slots,['green','yellow','red','unknown']); assert.deepEqual(layout.markers,layout.slots);
     assert.equal(layout.pending,'true'); assert.equal(layout.unknown,'true'); assert.ok(layout.paused);
     const before = reads;
