@@ -95,7 +95,7 @@ function renderNativeMacInstallShell(origin: string): string {
     'while [ "$#" -gt 0 ]; do',
     '  case "$1" in',
     '    --temporary) [ "$temporary" -eq 0 ] || { echo "Duplicate installer option" >&2; exit 2; }; temporary=1 ;;',
-    '    --name) [ "$name_set" -eq 0 ] || { echo "Duplicate installer option" >&2; exit 2; }; [ "$#" -ge 2 ] || { echo "--name requires a value" >&2; exit 2; }; name=$2; name_set=1; shift ;;',
+    '    --name) [ "$name_set" -eq 0 ] || { echo "Duplicate installer option" >&2; exit 2; }; [ "$#" -ge 2 ] || { echo "--name requires a value" >&2; exit 2; }; case "$2" in --*) echo "--name requires a value" >&2; exit 1 ;; esac; name=$2; name_set=1; shift ;;',
     '    *) echo "Unsupported installer option" >&2; exit 2 ;;',
     '  esac',
     '  shift',

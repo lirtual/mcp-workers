@@ -23,6 +23,10 @@ button.copy[data-copied="true"] .icon-check{display:block}
 @media(prefers-reduced-motion:no-preference){button.copy{transition:background-color .15s ease}}
 #message{margin:8px 0 0;color:var(--muted);font-size:13px;line-height:1.4}
 #message:empty{display:none}
+details.install-options{margin-top:16px;color:var(--muted);font-size:13px}
+details.install-options summary{cursor:pointer;padding:8px 0}
+details.install-options code{overflow-wrap:anywhere;white-space:normal}
+details.install-options p{margin:8px 0}
 ol{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;list-style:none;padding:24px 0;margin:28px 0 23px}
 li{min-width:0;line-height:1.6;font-size:13px;color:var(--muted)}
 li strong{color:var(--fg);display:block;font-size:14px;margin-bottom:3px}
@@ -48,7 +52,13 @@ li strong{color:var(--fg);display:block;font-size:14px;margin-bottom:3px}
 <p>To update an existing Mac Agent, run <code>rca update</code> on that device; its identity and receipts stay in place.</p>
 <div role="tablist" aria-label="Operating system"><button type="button" id="windows" role="tab" aria-controls="installer" aria-selected="false">Windows</button><button type="button" id="linux" role="tab" aria-controls="installer" aria-selected="false">Linux</button><button type="button" id="macos" role="tab" aria-controls="installer" aria-selected="false">macOS</button></div>
 <section id="installer" role="tabpanel" aria-label="Install command"><div class="command surface"><div class="command-head"><span id="shell-label" class="command-label">PowerShell</span><button type="button" class="copy icon-button" id="copy" aria-label="Copy install command" title="Copy install command"><svg class="icon-copy" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="8" y="3" width="13" height="13" rx="2"></rect><rect x="3" y="8" width="13" height="13" rx="2"></rect></svg><svg class="icon-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 12l5 5L20 6"></path></svg></button></div><div class="command-scroll"><code id="command"></code></div></div><div id="message" role="status" aria-live="polite"></div></section>
-<ol role="list"><li><strong>1 · Install</strong>Permanent by default; temporary mode is available explicitly</li><li><strong>2 · Approve if new</strong>For first pairing, open the Agent authorization link and review the fingerprint and grant</li><li><strong>3 · Verify</strong>Confirm online status with a safe read</li></ol>
+<details class="install-options" id="install-options"><summary>Installation options</summary>
+<p>Defaults to your computer name and permanent installation. To customize, use the example for your operating system and replace WORK with your preferred device name. Remove the temporary option for a permanent device.</p>
+<div id="options-windows"><p><code>&amp; ([scriptblock]::Create((irm https://rca.lirtual.dpdns.org/install.ps1))) -Name "WORK" -Temporary</code></p></div>
+<div id="options-linux" hidden><p><code>curl -fsSL https://rca.lirtual.dpdns.org/install.sh | sh -s -- --name "WORK" --temporary</code></p></div>
+<div id="options-macos" hidden><p>Append <code>--name "WORK" --temporary</code> to the macOS command above.</p></div>
+<p>To rename an existing device, use the Remote Control device rename tool.</p></details>
+<ol role="list"><li><strong>1 · Install</strong>Permanent by default; optional name and temporary mode above</li><li><strong>2 · Approve if new</strong>For first pairing, open the Agent authorization link and review the fingerprint and grant</li><li><strong>3 · Verify</strong>Confirm online status with a safe read</li></ol>
 `,
     script:`
 (()=>{'use strict';const cmds={windows:'irm https://rca.lirtual.dpdns.org/install.ps1 | iex',linux:'curl -fsSL https://rca.lirtual.dpdns.org/install.sh | sh',macos:${JSON.stringify(macosCommand())}};
@@ -66,6 +76,12 @@ function resetCopyFeedback(){
 function select(value){
   resetCopyFeedback();
   platform=value;
+  const details=document.getElementById('install-options');
+  if(details) details.hidden=!ready[value];
+  for(const name of Object.keys(tabs)){
+    const options=document.getElementById('options-'+name);
+    if(options) options.hidden=name!==value;
+  }
   shellLabel.textContent=value==='windows'?'PowerShell':'Shell';
   field.textContent=ready[value]?cmds[value]:'Not available';
   // Let narrow screens wrap at the URL path boundary, never inside .ps1/.sh.

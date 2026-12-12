@@ -207,6 +207,9 @@ test("Rust-only macOS install shell selects the stable asset and invokes only th
   const missing = spawnSync("sh", ["-c", script, "rca", "--name"], {encoding:"utf8"});
   assert.notEqual(missing.status, 0);
   assert.match(missing.stderr, /--name requires a value/);
+  const missingBeforeFlag = spawnSync("sh", ["-c", script, "rca", "--name", "--temporary"], {encoding:"utf8"});
+  assert.notEqual(missingBeforeFlag.status, 0);
+  assert.match(missingBeforeFlag.stderr, /--name requires a value/);
   const empty = spawnSync("sh", ["-c", script, "rca", "--name", ""], {encoding:"utf8"});
   assert.notEqual(empty.status, 0);
   assert.match(empty.stderr, /Device name must not be empty/);

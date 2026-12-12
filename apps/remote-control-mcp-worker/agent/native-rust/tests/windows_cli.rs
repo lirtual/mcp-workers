@@ -43,7 +43,8 @@ fn owner_readonly_status_and_doctor_are_json_without_creating_state() {
     };
     let help = invoke(&["--cli", "--help"]);
     assert!(help.status.success(), "{:?}", help);
-    assert!(String::from_utf8_lossy(&help.stdout).contains("doctor"));
+    assert!(String::from_utf8_lossy(&help.stdout).contains("--diagnose"));
+    assert_eq!(invoke(&["--cli"]).stdout, help.stdout);
     assert!(!invoke(&["--cli", "--help", "extra"]).status.success());
     let status = invoke(&["--cli", "status", "--json"]);
     assert!(status.status.success(), "{:?}", status);
@@ -61,6 +62,12 @@ fn owner_readonly_status_and_doctor_are_json_without_creating_state() {
     let doctor = invoke(&["--cli", "doctor", "--json"]);
     assert!(doctor.status.success(), "{:?}", doctor);
     let diagnosis: serde_json::Value = serde_json::from_slice(&doctor.stdout).unwrap();
+    let canonical = invoke(&["--cli", "status", "--diagnose", "--json"]);
+    assert!(canonical.status.success());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&canonical.stdout).unwrap(),
+        diagnosis
+    );
     assert_eq!(diagnosis["status"], state);
     assert!(diagnosis["findings"]
         .as_array()

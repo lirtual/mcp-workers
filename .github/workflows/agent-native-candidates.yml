@@ -444,26 +444,10 @@ jobs:
           assert.deepEqual(doctor.status,status);
           assert.ok(Array.isArray(doctor.findings));
           JS
-          if HOME="$cli_home" "$native_cli" </dev/null > "$temp_dir/menu.txt" 2>&1; then
-            echo 'Noninteractive menu unexpectedly accepted' >&2; exit 1
-          fi
-          grep -q 'Interactive menu requires a local terminal' "$temp_dir/menu.txt"
-          python3 - "$native_cli" "$cli_home" <<'PYMENU'
-          import os, pty, subprocess, sys
-          for selection, expected in [(b'0\n', 0), (b'\n', 0), (b'99\n', 1)]:
-              master, slave = pty.openpty()
-              child = subprocess.Popen([sys.argv[1]], stdin=slave, stdout=slave,
-                  stderr=slave, env={**os.environ, 'HOME': sys.argv[2]})
-              try:
-                  os.write(master, selection)
-                  assert child.wait(timeout=5) == expected
-              finally:
-                  if child.poll() is None:
-                      child.kill()
-                      child.wait(timeout=5)
-                  os.close(master)
-                  os.close(slave)
-          PYMENU
+          HOME="$cli_home" "$native_cli" </dev/null > "$temp_dir/noargs.txt"
+          cmp "$temp_dir/help.txt" "$temp_dir/noargs.txt"
+          HOME="$cli_home" "$native_cli" status --diagnose --json > "$temp_dir/diagnose.json"
+          cmp "$temp_dir/doctor.json" "$temp_dir/diagnose.json"
           test -z "$(ls -A "$cli_home")"
           lifecycle_digest="$(shasum -a 256 "$archive" | cut -d' ' -f1)"
           # Native-only local upgrade/recovery, disposable stopped state.
@@ -689,6 +673,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Windows owner CLI integration acceptance failed' }
           # The packaged native CLI must remain offline and read-only even
           # before a device is paired; there is no bundled Node executable.
+          $nativeHelp = @(& (Join-Path $nativeStage 'rca.cmd') --help)
+          if ($LASTEXITCODE -ne 0) { throw 'CLI help failed' }
+          $nativeNoArgs = @(& (Join-Path $nativeStage 'rca.cmd'))
+          if ($LASTEXITCODE -ne 0 -or ($nativeNoArgs -join [Environment]::NewLine) -cne ($nativeHelp -join [Environment]::NewLine)) { throw 'No-argument CLI must display help' }
+          $nativeDiagnosis = & (Join-Path $nativeStage 'rca.cmd') status --diagnose --json | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $null -eq $nativeDiagnosis.findings) { throw 'CLI diagnosis failed' }
+          node --experimental-strip-types --import ./apps/remote-control-mcp-worker/scripts/register-ps1-text.mjs --test --test-name-pattern='Windows legacy native arguments preserve' apps/remote-control-mcp-worker/tests/install-bootstrap.test.ts
+          if ($LASTEXITCODE -ne 0) { throw 'Windows native name argument acceptance failed' }
           $nativeStatus = & (Join-Path $nativeStage 'rca.cmd') status | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0 -or $nativeStatus.platform -cne 'win32' -or
               $nativeStatus.identity_present -ne $false -or $null -ne $nativeStatus.device_id -or

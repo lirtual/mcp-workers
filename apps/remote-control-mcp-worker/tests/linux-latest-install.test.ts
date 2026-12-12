@@ -39,6 +39,7 @@ test("first-install Linux script is static, no Worker GitHub API or old reposito
   assert.match(script, /--name "\$name"/);
   for (const [args, error] of [
     [["--name"], /--name requires a value/],
+    [["--name", "--temporary"], /--name requires a value/],
     [["--name", ""], /Device name must not be empty/],
     [["--name", "A", "--name", "B"], /Duplicate installer option/],
     [["--upgrade", "--name", "A"], /cannot be combined/],

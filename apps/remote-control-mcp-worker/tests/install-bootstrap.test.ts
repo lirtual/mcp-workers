@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { handleAgentInstallerRequest } from "../src/install-bootstrap.ts";
@@ -219,6 +222,40 @@ Write-Output 'ISOLATION_OK'
   ]);
 });
 
+test("Windows legacy native arguments preserve the chosen label", async (t) => {
+  const {renderAgentInstallPowerShell}=await import("../src/install-bootstrap.ts");
+  const dir=mkdtempSync(join(tmpdir(),"rca-name-"));
+  try {
+    const file=join(dir,"probe.cjs");
+    writeFileSync(file,"console.log(process.argv[2])");
+    const probe=String.raw`
+$ErrorActionPreference = 'Stop'
+$source = [Console]::In.ReadToEnd()
+$tokens = $null; $errors = $null
+$ast = [Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[ref]$errors)
+if ($errors.Count) { throw 'Installer syntax invalid' }
+$definition = $ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'ConvertTo-LegacyNativeArgument'},$true)
+if (-not $definition) { throw 'Native argument encoder missing' }
+. ([scriptblock]::Create($definition.Extent.Text))
+if ($PSVersionTable.PSVersion -ge [version]'7.3') { $PSNativeCommandArgumentPassing = 'Legacy' }
+foreach ($label in @('WORK','RAY "WORK"','A B\','A\" B','a"b','a\')) {
+  $argument = ConvertTo-LegacyNativeArgument $label
+  $actual = & $env:RCA_ARG_PROBE_EXEC $env:RCA_ARG_PROBE_FILE $argument
+  if ($LASTEXITCODE -ne 0 -or $actual -cne $label) { throw "Native label changed: [$label] -> [$actual]" }
+}
+Write-Output 'NATIVE_NAME_OK'
+`;
+    const r=spawnSync(process.platform==="win32"?"powershell.exe":"pwsh",["-NoProfile","-NonInteractive","-Command",probe],{
+      input:renderAgentInstallPowerShell(origin),encoding:"utf8",timeout:15000,
+      env:{...process.env,RCA_ARG_PROBE_EXEC:process.execPath,RCA_ARG_PROBE_FILE:file},
+    });
+    if ((r.error as NodeJS.ErrnoException|undefined)?.code==="ENOENT"&&!process.env.CI) {t.skip("PowerShell unavailable outside CI");return;}
+    assert.ifError(r.error);
+    assert.equal(r.status,0,r.stderr);
+    assert.match(r.stdout,/NATIVE_NAME_OK/);
+  } finally {rmSync(dir,{recursive:true,force:true});}
+});
+
 test('homepage copy state follows the separately verified platform pins',async()=>{
   const {renderInstallHome}=await import('../src/install-home.ts');
   const closed=renderInstallHome();
@@ -230,6 +267,10 @@ test('homepage copy state follows the separately verified platform pins',async()
   assert.match(closed,/field\.textContent=ready\[value\]\?cmds\[value\]:'Not available'/);
   assert.match(closed,/copy\.disabled=!ready\[value\]/);
   assert.match(closed,/if\(!ready\[platform\]\)return;/);
+  assert.match(closed, /<details class="install-options" id="install-options"><summary>Installation options/);
+  assert.match(closed, /-Name "WORK" -Temporary/);
+  assert.match(closed, /sh -s -- --name "WORK" --temporary/);
+  assert.match(closed, /Append <code>--name "WORK" --temporary/);
   const custom='https://rca.lirtual.dpdns.org';
   const resp=requestInstall(new Request(custom+'/'),custom);
   assert.match(await resp.text(),/const ready=\{windows:true,linux:true,macos:true\}/);
@@ -407,7 +448,9 @@ test('narrow install commands break only at URL path while copied text stays exa
     };
   }
   const windows=element(),linux=element(),macos=element(),copy=element(),shellLabel=element(),message=element();
+  const installOptions={hidden:false}, windowsOptions={hidden:false}, linuxOptions={hidden:true}, macosOptions={hidden:true};
   const elems:Record<string,unknown>={windows,linux,macos,copy,'shell-label':shellLabel,message,command:code,
+    'install-options':installOptions,'options-windows':windowsOptions,'options-linux':linuxOptions,'options-macos':macosOptions,
     'mac-action':element(),'mac-install':element(),'mac-upgrade':element()};
   const copied:string[]=[];
   runInNewContext(source,{
@@ -421,14 +464,19 @@ test('narrow install commands break only at URL path while copied text stays exa
   assert.deepEqual(codeNodes.map(n=>n.tagName??n.data),[
     'irm https://rca.lirtual.dpdns.org/','WBR','install.ps1 | iex',
   ]);
+  assert.deepEqual([installOptions.hidden,windowsOptions.hidden,linuxOptions.hidden,macosOptions.hidden],[false,false,true,true]);
   await (copy.handlers.click as ()=>Promise<void>)();
   assert.equal(copied[0],'irm https://rca.lirtual.dpdns.org/install.ps1 | iex');
   linux.handlers.click!();
+  assert.deepEqual([installOptions.hidden,windowsOptions.hidden,linuxOptions.hidden,macosOptions.hidden],[false,true,false,true]);
   assert.deepEqual(codeNodes.map(n=>n.tagName??n.data),[
     'curl -fsSL https://rca.lirtual.dpdns.org/','WBR','install.sh | sh',
   ]);
   await (copy.handlers.click as ()=>Promise<void>)();
   assert.equal(copied[1],'curl -fsSL https://rca.lirtual.dpdns.org/install.sh | sh');
+  macos.handlers.click!();
+  assert.equal(installOptions.hidden,true);
+  assert.equal(copy.disabled,true);
   assert.doesNotMatch(source,/innerHTML/);
 });
 

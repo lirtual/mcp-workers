@@ -57,7 +57,7 @@ export function renderLinuxLatestInstallShell(origin: string): string {
     '    --upgrade) [ "$upgrade" -eq 0 ] || { echo "Duplicate installer option" >&2; exit 1; }; upgrade=1 ;;',
     '    --temporary) [ "$temporary" -eq 0 ] || { echo "Duplicate installer option" >&2; exit 1; }; temporary=1 ;;',
     '    --allow-root) [ "$allow_root" -eq 0 ] || { echo "Duplicate installer option" >&2; exit 1; }; allow_root=1 ;;',
-    '    --name) [ "$name_set" -eq 0 ] || { echo "Duplicate installer option" >&2; exit 1; }; [ "$#" -ge 2 ] || { echo "--name requires a value" >&2; exit 1; }; name=$2; name_set=1; shift ;;',
+    '    --name) [ "$name_set" -eq 0 ] || { echo "Duplicate installer option" >&2; exit 1; }; [ "$#" -ge 2 ] || { echo "--name requires a value" >&2; exit 1; }; case "$2" in --*) echo "--name requires a value" >&2; exit 1 ;; esac; name=$2; name_set=1; shift ;;',
     '    *) echo "Unsupported installer action" >&2; exit 1 ;;',
     '  esac',
     '  shift',

@@ -10,7 +10,7 @@ import sys
 
 APP = Path("apps/remote-control-agent")
 UNIT = "remote-control-agent.service"
-USAGE = "Usage: rca [status|doctor|pair|logs|stop|start|restart|update|recover|uninstall|secure-input REQUEST_ID|mcp-enable MCP_ID|mcp-disable MCP_ID|--version|--help]"
+USAGE = "Usage: rca [status [--diagnose] [--json]|pair|logs|stop|start|restart|update|recover|uninstall|secure-input REQUEST_ID|mcp-enable MCP_ID|mcp-disable MCP_ID|--version|--help]"
 VERSION = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[a-z0-9.-]+)?\Z")
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 ASSET_SHA = re.compile(r"[0-9a-f]{64}\Z")
@@ -188,13 +188,13 @@ def dispatch(command, args, root, info, bootstrap):
         print("Pairing / repair uses the browser authorization link shown by the Agent.")
         print("Usage: rca pair [--allow-root] [--temporary] [https://approved-worker-origin/].")
         print("Without an installed permanent service, provide the approved HTTPS origin explicitly.")
-        print("Without arguments: open the interactive local Agent manager.")
+        print("Without arguments: show this help.")
         if info["target"] == bootstrap.LEGACY_TARGET:
             print("Legacy: use an attended fixed-version upgrade with tag, commit and SHA-256; no Latest or automatic updates.")
             return 0
         print("Check the reviewed stable Latest without installing: rca update --check.")
         print("Automatic update consent: rca update --auto [on|off].")
-        print("status [--json] and doctor [--json] inspect local state without changing it.")
+        print("status [--diagnose] [--json] inspects local state without changing it.")
         print("Status reports local update activity/result; Latest refresh uses update --check.")
         print("Update from the reviewed stable Latest: rca update (upgrade is an alias).")
         print("Approved remote update of a running permanent stable Linux Agent: rca update --unattended.")
@@ -207,9 +207,11 @@ def dispatch(command, args, root, info, bootstrap):
         print(info["version"])
         return 0
     if command in ("status", "doctor"):
-        if args not in ([], ["--json"]):
-            raise ValueError(command + " accepts only --json")
-        (status if command == "status" else doctor)(bootstrap, info, structured=bool(args))
+        allowed = {"--json", "--diagnose"} if command == "status" else {"--json"}
+        if len(set(args)) != len(args) or not set(args) <= allowed:
+            raise ValueError("Use status [--diagnose] [--json]")
+        diagnose = command == "doctor" or "--diagnose" in args
+        (doctor if diagnose else status)(bootstrap, info, structured="--json" in args)
         return 0
     if command == "logs":
         if args:
@@ -263,41 +265,7 @@ def dispatch(command, args, root, info, bootstrap):
 
 def main():
     root, info, bootstrap = local_runtime()
-    if len(sys.argv) > 1:
-        return dispatch(sys.argv[1], sys.argv[2:], root, info, bootstrap)
-    if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        raise ValueError("Interactive menu needs a local TTY; use 'status' for scripted checks.")
-    while True:
-        print("\nRemote Control Agent " + info["version"])
-        print("1. Status   2. " + "Pair / repair" + "   3. Logs")
-        print("4. Update   5. Uninstall       6. Exit")
-        print("7. Recover interrupted installation/upgrade   8. Doctor")
-        print("9. Start   10. Stop   11. Restart")
-        try:
-            choice = input("Choose an option: ").strip()
-        except EOFError:
-            return 0
-        if choice in ("6", "q", "Q"):
-            return 0
-        mapping = {"1": "status", "2": "pair", "3": "logs", "4": "update",
-                   "5": "uninstall", "7": "recover", "8": "doctor",
-                   "9": "start", "10": "stop", "11": "restart"}
-        if choice not in mapping:
-            print("Choose 1–11.")
-            continue
-        action = mapping[choice]
-        if action == "pair" and not installed_endpoint(bootstrap):
-            args = [input("Approved HTTPS Worker origin: ").strip()]
-        else:
-            args = []
-        try:
-            result = dispatch(action, args, root, info, bootstrap)
-            if action == "uninstall" and result == 0:
-                return 0
-            if result:
-                print("Operation was not completed; existing identity was not discarded.")
-        except (ValueError, OSError, subprocess.SubprocessError) as exc:
-            print("Operation refused: " + str(exc), file=sys.stderr)
+    return dispatch(sys.argv[1] if len(sys.argv) > 1 else "--help", sys.argv[2:], root, info, bootstrap)
 
 
 if __name__ == "__main__":

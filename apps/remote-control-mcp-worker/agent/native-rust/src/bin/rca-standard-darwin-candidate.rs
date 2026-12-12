@@ -2860,65 +2860,22 @@ mod darwin {
     }
 
     fn public_help() {
-        println!("Usage: rca [status [--json]|doctor [--json]|logs|start|stop|restart|pair|recover|uninstall|update [--check|--auto [on|off]]|secure-input REQUEST_ID|mcp-enable MCP_ID|mcp-disable MCP_ID|--version|--help]");
+        println!("Usage: rca [status [--diagnose] [--json]|logs|start|stop|restart|pair|recover|uninstall|update [--check|--auto [on|off]]|secure-input REQUEST_ID|mcp-enable MCP_ID|mcp-disable MCP_ID|--version|--help]");
         println!("Use rca update to install the newest verified Stable release, or rca update --check to inspect it. Use rca update --auto to inspect automatic-update status.");
         if !AUTOMATIC_UPDATE_AVAILABLE {
             println!("Automatic update is not available on macOS in this release.");
         }
     }
 
-    fn interactive_menu() -> Result<Option<String>, ()> {
-        use std::io::{IsTerminal, Write};
-        if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
-            eprintln!(
-                "Interactive menu requires a local terminal; use rca status --json or rca --help."
-            );
-            return Err(());
-        }
-        let actions = [
-            "status",
-            "doctor",
-            "logs",
-            "start",
-            "stop",
-            "restart",
-            "pair",
-            "recover",
-            "uninstall",
-            "update",
-        ];
-        for (index, action) in actions.iter().enumerate() {
-            println!("{}. {action}", index + 1);
-        }
-        println!("0. Exit");
-        print!("Select an action: ");
-        std::io::stdout().flush().map_err(|_| ())?;
-        let mut choice = String::new();
-        if std::io::stdin().read_line(&mut choice).map_err(|_| ())? == 0
-            || matches!(choice.trim(), "" | "0")
-        {
-            return Ok(None);
-        }
-        let index = choice
-            .trim()
-            .parse::<usize>()
-            .map_err(|_| ())?
-            .checked_sub(1)
-            .ok_or(())?;
-        Ok(Some(actions.get(index).ok_or(())?.to_string()))
-    }
-
     pub fn run() -> Result<(), ()> {
         native_host()?;
-        let mut arguments: Vec<String> = std::env::args_os()
+        let arguments: Vec<String> = std::env::args_os()
             .skip(1)
             .map(|value| value.into_string().map_err(|_| ()))
             .collect::<Result<_, _>>()?;
         if arguments.is_empty() {
-            let Some(action) = interactive_menu()? else {
-                return Ok(());
-            };
-            arguments.push(action);
+            public_help();
+            return Ok(());
         }
         if let [action] = arguments.as_slice() {
             if action == "--help" {
@@ -2966,6 +2923,18 @@ mod darwin {
         if let [action, option, value] = arguments.as_slice() {
             if matches!(action.as_str(), "update" | "upgrade") && option == "--auto" {
                 return update_policy(Some(value));
+            }
+        }
+        if let [action, option] = arguments.as_slice() {
+            if action == "status" && option == "--diagnose" {
+                return diagnose("doctor", false);
+            }
+        }
+        if let [action, a, b] = arguments.as_slice() {
+            if action == "status"
+                && ((a == "--diagnose" && b == "--json") || (a == "--json" && b == "--diagnose"))
+            {
+                return diagnose("doctor", true);
             }
         }
         if let [action, request_id] = arguments.as_slice() {

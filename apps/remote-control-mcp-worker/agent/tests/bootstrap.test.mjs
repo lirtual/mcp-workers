@@ -68,6 +68,35 @@ assert dispatch[0][1]["native_install"] and dispatch[0][1]["temporary"],dispatch
   assert.equal(r.status,0,r.stderr);
 });
 
+test("Linux no-argument manager displays help and diagnostic flags preserve the old output", () => {
+  const body=String.raw`import builtins, importlib.util, pathlib, sys, types, contextlib, io
+spec=importlib.util.spec_from_file_location("manager", pathlib.Path(sys.argv[1]).with_name("manage-v2.py"))
+m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
+boot=types.SimpleNamespace(LEGACY_TARGET="legacy")
+info={"target":"linux-x64-glibc","version":"v0.1.0"}
+m.local_runtime=lambda: (None,info,boot)
+builtins.input=lambda *args: (_ for _ in ()).throw(AssertionError("unexpected input"))
+def invoke(args):
+    sys.argv=["rca",*args]
+    out=io.StringIO()
+    with contextlib.redirect_stdout(out): assert m.main()==0
+    return out.getvalue()
+assert invoke([])==invoke(["--help"])
+calls=[]
+m.status=lambda *args,**kw: calls.append(("status",kw["structured"]))
+m.doctor=lambda *args,**kw: calls.append(("doctor",kw["structured"]))
+for args in [["status"],["status","--json"],["status","--diagnose"],["status","--diagnose","--json"],["status","--json","--diagnose"],["doctor","--json"]]:
+    invoke(args)
+assert calls==[("status",False),("status",True),("doctor",False),("doctor",True),("doctor",True),("doctor",True)],calls
+for args in [["status","--diagnose","--diagnose"],["status","--repair"]]:
+    try: invoke(args)
+    except ValueError: pass
+    else: raise AssertionError(args)
+`;
+  const r=python(["-c",body,script]);
+  assert.equal(r.status,0,r.stderr);
+});
+
 test("#914 native recovery requires a real owner TTY",()=>{
   const r=python([script,"--recover-native"],{input:""});
   assert.equal(r.status,1);
