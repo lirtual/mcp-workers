@@ -270,7 +270,7 @@ test('homepage copy state follows the separately verified platform pins',async()
   assert.match(closed, /<details class="install-options" id="install-options"><summary>Installation options/);
   assert.match(closed, /-Name "WORK" -Temporary/);
   assert.match(closed, /sh -s -- --name "WORK" --temporary/);
-  assert.match(closed, /Append <code>--name "WORK" --temporary/);
+  assert.match(closed, /install-macos\.sh \| sh -s -- --name "WORK" --temporary/);
   const custom='https://rca.lirtual.dpdns.org';
   const resp=requestInstall(new Request(custom+'/'),custom);
   assert.match(await resp.text(),/const ready=\{windows:true,linux:true,macos:true\}/);
@@ -408,7 +408,7 @@ test('mobile install card uses compact proportional sizes and wraps complete com
 
 test('narrow install commands break only at URL path while copied text stays exact', async () => {
   const {renderInstallHome}=await import('../src/install-home.ts');
-  const html=renderInstallHome({windows:true,linux:true});
+  const html=renderInstallHome({windows:true,linux:true,macos:true});
   const source=html.split('<script>')[1]?.split('</script>')[0];
   assert.ok(source);
   const codeNodes:{data?:string;tagName?:string;splitText?:(at:number)=>unknown}[]=[];
@@ -475,8 +475,13 @@ test('narrow install commands break only at URL path while copied text stays exa
   await (copy.handlers.click as ()=>Promise<void>)();
   assert.equal(copied[1],'curl -fsSL https://rca.lirtual.dpdns.org/install.sh | sh');
   macos.handlers.click!();
-  assert.equal(installOptions.hidden,true);
-  assert.equal(copy.disabled,true);
+  assert.deepEqual([installOptions.hidden,windowsOptions.hidden,linuxOptions.hidden,macosOptions.hidden],[false,true,true,false]);
+  assert.equal(copy.disabled,false);
+  assert.deepEqual(codeNodes.map(n=>n.tagName??n.data),[
+    'curl -fsSL https://rca.lirtual.dpdns.org/','WBR','install-macos.sh | sh',
+  ]);
+  await (copy.handlers.click as ()=>Promise<void>)();
+  assert.equal(copied[2],'curl -fsSL https://rca.lirtual.dpdns.org/install-macos.sh | sh');
   assert.doesNotMatch(source,/innerHTML/);
 });
 

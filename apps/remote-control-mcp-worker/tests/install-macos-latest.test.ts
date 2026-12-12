@@ -216,6 +216,70 @@ test("Rust-only macOS install shell selects the stable asset and invokes only th
   assert.doesNotMatch(script, /bin\/node|macos-local\.mjs|macos-remote-upgrade\.mjs/);
 });
 
+test("macOS public pipe installer requires a controlling terminal and preserves native pairing arguments", async (t) => {
+  if (process.platform !== "linux") { t.skip("Linux PTY fixture"); return; }
+  const {renderInstallHome}=await import("../src/install-home.ts");
+  const home=renderInstallHome({windows:true,linux:true,macos:true});
+  const match=home.match(/macos:'([^']+)'/);
+  assert.ok(match);
+  const command=match[1]!;
+  assert.equal(command, 'curl -fsSL https://rca.lirtual.dpdns.org/install-macos.sh | sh');
+  const root=mkdtempSync(path.join(tmpdir(),"rca-mac-pipe-"));
+  try {
+    const shim=path.join(root,"shim"), stage=path.join(root,"fixture");
+    const candidate=path.join(stage,"apps/remote-control-agent/.build/rca-standard-darwin-candidate");
+    mkdirSync(path.dirname(candidate),{recursive:true});
+    mkdirSync(shim);
+    const put=(file:string,body:string)=>writeFileSync(file,body,{mode:0o700});
+    put(path.join(root,"installer.sh"),renderLatestMacInstallShell(ORIGIN));
+    put(candidate,'#!/bin/sh\nif [ "$1" = --verify-bundle ]; then printf "%s\\n" "$RCA_SOURCE"; exit 0; fi\n[ -t 0 ] && [ -t 1 ] || exit 88\nprintf "PAIR:%s\\n" "$@"\n');
+    writeFileSync(path.join(stage,"bundle.json"),"{}\n");
+    const archive=path.join(root,"archive.tar.gz");
+    const tar=spawnSync("tar",["-czf",archive,"-C",stage,"bundle.json","apps"],{encoding:"utf8"});
+    assert.equal(tar.status,0,tar.stderr);
+    const bytes=readFileSync(archive);
+    writeFileSync(path.join(root,"manifest"),"rca-release-v1 "+TAG+"\n"+
+      ["linux-x64-glibc","linux-arm64-glibc","windows-x64","darwin-arm64","darwin-x64"].map(target=>target+" "+bytes.length+" "+sha256(bytes)).join("\n")+"\n");
+    put(path.join(shim,"uname"),'#!/bin/sh\ncase "$1" in -s) echo Darwin;; -m) echo arm64;; *) exit 2;; esac\n');
+    put(path.join(shim,"id"),"#!/bin/sh\necho 501\n");
+    put(path.join(shim,"sw_vers"),"#!/bin/sh\necho 26.0\n");
+    put(path.join(shim,"hostname"),"#!/bin/sh\necho MAC-FIXTURE\n");
+    put(path.join(shim,"curl"),`#!/bin/sh
+set -eu
+url=; out=
+while [ "$#" -gt 0 ]; do
+ case "$1" in
+   https://*) url=$1;;
+   -o) shift; out=$1;;
+ esac
+ shift
+done
+case "$url" in
+ https://rca.lirtual.dpdns.org/install-macos.sh) cat "$RCA_FIXTURE/installer.sh";;
+ */remote-control-agent-manifest.txt) echo manifest >> "$RCA_FIXTURE/download.log"; cp "$RCA_FIXTURE/manifest" "$out"; printf '%s' "$url";;
+ */remote-control-agent-v0.2.0-darwin-arm64.tar.gz) cp "$RCA_FIXTURE/archive.tar.gz" "$out"; printf '%s' "$url";;
+ *) exit 99;;
+esac
+`);
+    const env={...process.env,PATH:shim+":"+process.env.PATH,HOME:root,TMPDIR:root,RCA_FIXTURE:root,RCA_SOURCE:NEW_COMMIT};
+    for (const shell of ["sh","bash --posix"]) {
+      const pipe=command.replace(/ \| sh$/, " | "+shell);
+      const denied=spawnSync("setsid",["--wait","sh","-c",pipe],{env,encoding:"utf8",timeout:10000});
+      assert.notEqual(denied.status,0,shell);
+      assert.match(denied.stderr,/Ordinary interactive Terminal required/,shell);
+      assert.throws(()=>readFileSync(path.join(root,"download.log")),/ENOENT/);
+      const run=(value:string)=>spawnSync("script",["-qec",value,"/dev/null"],{env,input:"",encoding:"utf8",timeout:10000});
+      const normal=run(pipe);
+      assert.equal(normal.status,0,normal.stdout+"\n"+normal.stderr);
+      assert.match(normal.stdout,/PAIR:--install-local\r?\nPAIR:https:\/\/rca\.lirtual\.dpdns\.org\/\r?\nPAIR:MAC-FIXTURE\r?\nPAIR:v0\.2\.0/);
+      const temporary=run(pipe+' -s -- --name "RAY WORK" --temporary');
+      assert.equal(temporary.status,0,temporary.stdout+"\n"+temporary.stderr);
+      assert.match(temporary.stdout,/PAIR:--temporary-local\r?\nPAIR:https:\/\/rca\.lirtual\.dpdns\.org\/\r?\nPAIR:RAY WORK\r?\n/);
+      rmSync(path.join(root,"download.log"));
+    }
+  } finally {rmSync(root,{recursive:true,force:true});}
+});
+
 test("packaged macOS updater validates the exact local Rust archive without a runtime manager", () => {
   const script = renderPackagedMacUpdateShell();
   assert.equal(spawnSync("sh", ["-n"], { input: script, encoding: "utf8" }).status, 0);

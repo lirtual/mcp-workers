@@ -104,7 +104,7 @@ function renderNativeMacInstallShell(origin: string): string {
     '[ "$name_set" -eq 1 ] || name=$(hostname)',
     '[ "$(uname -s)" = Darwin ] || { echo "macOS only" >&2; exit 1; }',
     '[ "$(id -u)" -ne 0 ] || { echo "Non-root macOS owner required" >&2; exit 1; }',
-    '[ -t 0 ] && [ -t 1 ] || { echo "Ordinary interactive Terminal required" >&2; exit 1; }',
+    '( [ -t 0 ] && [ -t 1 ] ) 2>/dev/null < /dev/tty || { echo "Ordinary interactive Terminal required" >&2; exit 1; }',
     "for tool in curl shasum tar mktemp uname id sw_vers awk wc sort uniq tr; do command -v \"$tool\" >/dev/null 2>&1 || { echo \"Missing macOS installer tool\" >&2; exit 1; }; done",
     "major=$(sw_vers -productVersion | awk -F. '{print $1}')",
     'case "$major" in ""|*[!0-9]*) exit 1 ;; esac',
