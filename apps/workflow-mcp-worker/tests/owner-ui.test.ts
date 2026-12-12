@@ -121,8 +121,7 @@ function deferred<T>(){
 }
 
 const workflow={workflow_id:'wf-example',name:'Daily report',state:'active',published_version_id:'published-1',
-  published_run_interface:{kind:'generic',inputs:{duration_minutes:{type:'integer',required:false,default:300,minimum:1,maximum:300},
-    download_batches:{type:'not_declared',required:'not_declared',default:'not_declared'}}},
+  published_run_interface:{kind:'generic',inputs:{duration_minutes:{type:'integer',required:false,default:300,minimum:1,maximum:300}}},
   recent_runs:[{run_id:'run-old',published_version_id:'published-1',start_state:'started',recorded_outcome:'succeeded',created_at:1}],
   active_runs:[],
   session_runs:[],active_sessions:[],is_fixed_ubuntu:false};
@@ -258,14 +257,13 @@ test('Owner dynamically selects a workflow and submits only its declared interfa
   assert.equal(page.elements.get('workflow-detail')?.open,true);
   assert.equal(page.elements.get('run-admission')?.hidden,false);
   assert.equal(page.elements.get('run-inputs')?.children[0]?.children[0]?.id,'input-duration_minutes');
-  assert.equal(page.elements.get('run-inputs')?.children[1]?.children[0]?.id,'json-inputs');
+  assert.equal(page.elements.get('json-inputs'),undefined);
   page.elements.get('input-duration_minutes')!.value='99';
-  page.elements.get('json-inputs')!.value='{"download_batches":[{"id":"batch-1"}]}';
   await page.submit(page.elements.get('run-form')!);
   const run=calls.find(x=>x.path.endsWith('/run'))!;
   assert.equal(run.body.workflow_id,'wf-example');
   assert.equal(run.body.expected_published_version_id,'published-1');
-  assert.deepEqual(run.body.inputs,{duration_minutes:99,download_batches:[{id:'batch-1'}]});
+  assert.deepEqual(run.body.inputs,{duration_minutes:99});
   assert.equal(typeof run.body.idempotency_key,'string');
   assert.ok(calls.filter(x=>x.path.endsWith('/workflow')).length>=2);
 });
@@ -319,9 +317,9 @@ test('a confirmed Published Version conflict releases the rejected Run intent af
   assert.notEqual(keys[1],firstKey);
 });
 
-test('unknown input fields stay explicit JSON and are not inferred from plan literals',async()=>{
+test('unknown input fields require MCP instead of a JSON editor',async()=>{
   let submitted=false;
-  const unknownWorkflow={...workflow,published_run_interface:{kind:'generic',inputs:{opaque:{type:'not_declared',required:'not_declared',default:'not_declared'}}}};
+  const unknownWorkflow={...workflow,published_run_interface:{kind:'generic',inputs:{...workflow.published_run_interface.inputs,opaque:{type:'not_declared',required:'not_declared',default:'not_declared'}}}};
   const page=await runPage(async(url,init)=>{
     const path=new URL(url,'https://workflow.lirtual.dpdns.org').pathname;
     if(path.endsWith('/inventory'))return Response.json({workflows:[workflow],active_runs:[],active_sessions:[],truncated:false});
@@ -330,11 +328,40 @@ test('unknown input fields stay explicit JSON and are not inferred from plan lit
     throw Error(path);
   });
   await page.click(control(page));
-  assert.equal(page.elements.get('json-inputs')?.placeholder,'{}');
+  assert.equal(page.elements.get('json-inputs'),undefined);
   assert.equal(page.elements.get('input-opaque'),undefined);
-  page.elements.get('json-inputs')!.value='{"opaque":"known-value"}';
+  assert.equal(page.elements.get('run-unavailable')?.hidden,false);
+  assert.match(page.elements.get('run-unavailable')!.textContent,/Workflow MCP/);
+  assert.equal(page.elements.get('run-submit')?.disabled,true);
   await page.submit(page.elements.get('run-form')!);
-  assert.equal(submitted,true);
+  assert.equal(submitted,false);
+});
+
+test('retiring the JSON editor preserves an unresolved legacy admission for receipt lookup',async()=>{
+ const original={key:'original-key',published_version_id:'published-1',state:'unknown',inputs:{opaque:{nested:['old-value']}}};
+ const w={...workflow,published_run_interface:{kind:'generic',inputs:{opaque:{type:'not_declared',required:'not_declared',default:'not_declared'}}}};
+ let recovered=false,reads=0,submissions=0;
+ const page=await runPage(async(url,init)=>{
+  const b=JSON.parse(String(init.body||'{}'));
+  if(url.endsWith('/inventory'))return Response.json({workflows:[w],active_runs:[],active_sessions:[]});
+  if(url.endsWith('/workflow')){
+   assert.equal(b.idempotency_key,original.key);reads++;
+   return Response.json({...w,run_recovery:recovered?{run_id:'run-old',published_version_id:'published-1',start_state:'started',recorded_outcome:'succeeded'}:null});
+  }
+  if(url.endsWith('/status'))return Response.json({run_id:b.run_id,status:'succeeded',steps:[]});
+  if(url.endsWith('/run'))submissions++;
+  throw Error(url);
+ },true,{'workflow-owner-run:wf-example':JSON.stringify(original)});
+ await page.click(control(page));
+ assert.equal(page.elements.get('json-inputs'),undefined);
+ assert.deepEqual(JSON.parse(page.storage.get('workflow-owner-run:wf-example')!),original);
+ await page.submit(page.elements.get('run-form')!);
+ assert.equal(submissions,0);
+ recovered=true;
+ await page.click(page.elements.get('check-run')!);
+ assert.equal(reads,2);
+ assert.equal(page.storage.has('workflow-owner-run:wf-example'),false);
+ assert.equal(submissions,0);
 });
 
 test('file-capable workflow is discoverable but the page does not submit an unsupported file input',async()=>{

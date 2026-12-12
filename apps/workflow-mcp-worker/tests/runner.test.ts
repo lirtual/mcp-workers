@@ -2785,7 +2785,7 @@ test('callback dispatch binds actual Run, exposes persisted receipt during wait 
   assert.equal(calls,2);
 });
 
-test('unified daily report Plan joins cron and explicit replay at one reviewed email Action',async t=>{
+for(const typed of [false,true])test((typed?'typed':'legacy')+' unified daily report Plan joins cron and explicit replay at one reviewed email Action',async t=>{
   const {service,env,sqlite}=setup(t);
   const target=ECHO_GRANT.endpoint;
   let calls=0,buffered:unknown=null,loseAck=false,activeRun='';
@@ -2848,7 +2848,10 @@ test('unified daily report Plan joins cron and explicit replay at one reviewed e
       return {status:'accepted',message_id:'fixture-receipt',input_digest:payload.input_digest};}};
   const cron={eq:[{ref:'trigger.type'},'cron']};
   const replay={and:[{eq:[{ref:'trigger.type'},'manual']},{eq:[{ref:'inputs.resend'},true]}]};
-  const definition={version:1,name:'Unified daily report fixture',inputs:{resend:false,day:'',source_run_id:'',source_run_attempt:''},
+  const defaults={resend:false,day:'',source_run_id:'',source_run_attempt:''};
+  const definition={version:1,name:'Unified daily report fixture',...(typed
+    ?{parameters:Object.fromEntries(Object.entries(defaults).map(([key,value])=>[key,{type:typeof value,default:value}]))}
+    :{inputs:defaults}),
     triggers:[{type:'cron',schedule:'15 23 * * *'}],steps:[
       {id:'gate',uses:'result.emit',if:{or:[cron,replay]},with:{data:null}},
       {id:'dispatch',uses:'mcp.call',needs:['gate'],if:cron,callback_step:'signal',with:{endpoint:target,
@@ -2888,11 +2891,18 @@ test('unified daily report Plan joins cron and explicit replay at one reviewed e
     await new WorkflowOrchestrator({} as ExecutionContext,env).run({payload:{run_id}} as WorkflowEvent<{run_id:string}>,step);};
   const report=(isManual:boolean,status='Pass',offset=0)=>({manual:isManual,statistics_status:status,day:dateFor(offset),github_run_id:'777',github_run_attempt:'1',code_sha:'a'.repeat(40),subject:'日报',text:'正文',html:'<p>正文</p>'});
   const runNatural=async(offset:number)=>service.start(created.workflow_id,{},'cron-'+(minute-offset*1440).toString(36),version);
-  let started=await service.start(created.workflow_id,{trigger:{type:'cron'},resend:false});
+  if(typed){
+    await assert.rejects(()=>service.start(created.workflow_id,{trigger:{type:'cron'},resend:false}),/unknown_input/);
+    await assert.rejects(()=>service.start(created.workflow_id,{resend:'true'}),/invalid_input_wrong_type/);
+    await assert.rejects(()=>service.start(created.workflow_id,{source_run_attempt:1}),/invalid_input_wrong_type/);
+    assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM runs').get()?.n,0);
+  }
+  let started=await service.start(created.workflow_id,typed?{}:{trigger:{type:'cron'},resend:false});
+  if(typed)assert.deepEqual(JSON.parse(String(sqlite.prepare('SELECT inputs FROM runs WHERE id=?').get(started.run_id)?.inputs)),defaults);
   await execute(started.run_id);assert.equal(calls,0);assert.equal(mailCalls,0);
   assert.equal((await service.result(started.run_id)).result,null);
   assert.equal((await service.result(started.run_id)).steps.find(s=>s.step_id==='email')?.status,'skipped');
-  event=report(false);started=await service.start(created.workflow_id,{day:'1999-01-01',trigger:{utc_date:'1999-01-01'}},'cron-'+minute.toString(36),version);await execute(started.run_id);
+  event=report(false);started=await service.start(created.workflow_id,typed?{day:'1999-01-01'}:{day:'1999-01-01',trigger:{utc_date:'1999-01-01'}},'cron-'+minute.toString(36),version);await execute(started.run_id);
   assert.deepEqual((await service.result(started.run_id)).result,{status:'accepted',message_id:'fixture-receipt'});
   assert.equal(calls,1);assert.equal(mailCalls,1);
   manual=true;event=report(true,'Partial');started=await service.start(created.workflow_id,{resend:true,day:dateFor(0),source_run_id:'777',source_run_attempt:'1'},'manual-fixture');await execute(started.run_id);
