@@ -989,8 +989,7 @@ dialog:not([open]){display:none}
 .capsule[data-unknown=true]::after{content:'?';left:0;top:8px;width:46px;height:28px;line-height:28px;text-align:center;color:var(--fg);background:none;clip-path:none;border-radius:0}
 @media(prefers-color-scheme:light){
  .slot-segment[data-tone=empty]{background:var(--border)}
- .switch-capsule[aria-checked=false]:not([data-pending=true]):not([data-unknown=true])::before{border:1px solid var(--control-border)}
- .switch-capsule[aria-checked=false]:not([data-pending=true]):not([data-unknown=true])::after{box-shadow:inset 0 0 0 1px var(--control-border),0 1px 3px #0003}
+ .switch-capsule[aria-checked=false]:not([data-pending=true]):not([data-unknown=true])::after{background:color-mix(in srgb,var(--control-border) 95%,var(--fg));box-shadow:none}
 }
 @keyframes turn{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){.capsule[data-pending=true]::after{animation:none}}
