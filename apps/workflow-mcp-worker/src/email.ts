@@ -54,10 +54,11 @@ export async function handleWorkflowEmail(message:InboundEmail,env:Env):Promise<
   }
   try{
     const admission=await new WorkflowService(env).start(route.id,{email},'email-'+email.delivery_id,route.active_version_id);
-    // A reservation alone does not establish a native execution. Keep SMTP
-    // redelivery available for the original Run, even if its recovery window
-    // has expired; never acknowledge an unconfirmed start or create a new Run.
-    if(admission.start_state!=='started')throw Error('workflow_email_start_unconfirmed');
+    // D1's definite terminal disposition is also authoritative when the
+    // native start ACK was lost. A reservation or an indeterminate outcome
+    // without a confirmed start is not sufficient to acknowledge delivery.
+    if(admission.start_state!=='started'&&!['succeeded','failed','cancelled'].includes(admission.status))
+      throw Error('workflow_email_start_unconfirmed');
   }catch(error){
     if(error instanceof StateError&&error.code==='idempotency_conflict'){
       message.setReject('Conflicting Workflow email delivery identity');
