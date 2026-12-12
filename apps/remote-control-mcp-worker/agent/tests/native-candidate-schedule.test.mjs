@@ -70,7 +70,7 @@ test('five native candidate jobs are scheduled only by applicable main validatio
   const macJob=macosReview;
   assert.equal((macJob.match(/cargo build --locked --release/g)||[]).length,1);
   assert.equal((macJob.match(/cc -std=c11/g)||[]).length,1);
-  for (const marker of ['Interactive menu requires a local terminal','pty.openpty()', 'doctor.findings', 'macos-native-local-lifecycle.integration.mjs','cmp "$temp_dir/first/$asset" "$temp_dir/second/$asset"']) {
+  for (const marker of ['noargs.txt','status --diagnose --json', 'doctor.findings', 'macos-native-local-lifecycle.integration.mjs','cmp "$temp_dir/first/$asset" "$temp_dir/second/$asset"']) {
     assert.ok(macJob.includes(marker), marker);
   }
   assert.equal(selectionDetails(['apps/remote-control-mcp-worker/agent/native-rust/src/lib.rs']).agentNativeChanged,true);

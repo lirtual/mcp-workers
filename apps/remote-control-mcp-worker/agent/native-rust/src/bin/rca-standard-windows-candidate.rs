@@ -12,7 +12,7 @@ mod windows {
     use rca_native_agent::windows_log;
     use rca_native_agent::windows_managed::WindowsManagedSessions;
     use std::fs;
-    use std::io::{ErrorKind, IsTerminal, Read, Write};
+    use std::io::{ErrorKind, IsTerminal, Read};
     use std::path::{Path, PathBuf};
     use std::process::Command;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -718,7 +718,10 @@ mod windows {
         {
             return Err(());
         }
-        let args: Vec<String> = std::env::args().skip(1).collect();
+        let mut args: Vec<String> = std::env::args().skip(1).collect();
+        if args.as_slice() == ["--cli"] {
+            args.push("--help".to_owned());
+        }
         if let [command, endpoint, name, mode] = args.as_slice() {
             if command == "--pair-local" {
                 return pair_local(endpoint, name, mode);
@@ -730,32 +733,10 @@ mod windows {
         if args.as_slice() == ["--verify-upgrade-state"] {
             return verify_upgrade_state();
         }
-        if args.as_slice() == ["--menu-choice"] {
-            if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
-                return Err(());
-            }
-            println!("1. Status   2. Pair / repair   3. Logs\n4. Update   5. Uninstall   6. Exit\n7. Recover   8. Doctor\n9. Start   10. Stop   11. Restart");
-            print!("Choose an option: ");
-            std::io::stdout().flush().map_err(|_| ())?;
-            let mut choice = String::new();
-            if std::io::stdin().read_line(&mut choice).map_err(|_| ())? == 0 {
-                return Ok(());
-            }
-            match choice.trim() {
-                "6" | "" => return Ok(()),
-                value => {
-                    let n = value.parse::<i32>().map_err(|_| ())?;
-                    if !(1..=11).contains(&n) || n.to_string() != value {
-                        return Err(());
-                    }
-                    std::process::exit(10 + n);
-                }
-            }
-        }
         if args.first().map(String::as_str) == Some("--cli") {
             return match args.as_slice() {
                 [_, command] if command == "--help" || command == "help" => {
-                    println!("Usage: rca [status [--json]|doctor [--json]|logs|start|stop|restart|update [--check|--auto [on|off]|--version <staged-tag>]|pair|recover|uninstall|secure-input REQUEST_ID|mcp-enable MCP_ID|mcp-disable MCP_ID|--version|--help]");
+                    println!("Usage: rca [status [--diagnose] [--json]|logs|start|stop|restart|update [--check|--auto [on|off]|--version <staged-tag>]|pair|recover|uninstall|secure-input REQUEST_ID|mcp-enable MCP_ID|mcp-disable MCP_ID|--version|--help]");
                     println!("Bare update or upgrade uses the packaged owner installer from rca.cmd. Use the official installer for initial installation.");
                     Ok(())
                 }
@@ -766,6 +747,16 @@ mod windows {
                     if (command == "status" || command == "doctor") && flag == "--json" =>
                 {
                     local_status(command == "doctor", true)
+                }
+                [_, command, flag] if command == "status" && flag == "--diagnose" => {
+                    local_status(true, false)
+                }
+                [_, command, a, b]
+                    if command == "status"
+                        && ((a == "--diagnose" && b == "--json")
+                            || (a == "--json" && b == "--diagnose")) =>
+                {
+                    local_status(true, true)
                 }
                 [_, command] if command == "logs" => {
                     print!(

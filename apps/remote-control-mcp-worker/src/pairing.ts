@@ -9,7 +9,7 @@ const MAX_REGISTRATIONS_PER_MINUTE = 12;
 const MAX_LOOKUPS_PER_MINUTE = 30;
 const MAX_APPROVALS_PER_MINUTE = 8;
 const te = new TextEncoder();
-import { issueSessionChallenge, authorizeSession, acceptAuthenticatedSocket, handleIdleSocketMessage, handleDeviceInfoMessage, listApprovedDevices, deviceIsAuthorized, listLiveGrants, TEMPORARY_GRANT_MS, PERMANENT_IDLE_MS, recordVerifiedSocketClose, grantCurrent, revokedSessionAttemptKey, type DeviceRecord, type SessionCheck } from "./session.ts";
+import { issueSessionChallenge, authorizeSession, acceptAuthenticatedSocket, handleIdleSocketMessage, handleDeviceInfoMessage, listApprovedDevices, deviceIsAuthorized, deviceStillGranted, listLiveGrants, TEMPORARY_GRANT_MS, PERMANENT_IDLE_MS, recordVerifiedSocketClose, grantCurrent, revokedSessionAttemptKey, type DeviceRecord, type SessionCheck } from "./session.ts";
 import { sessionAllowedByWorkflow, type WorkflowSessionAuthorization } from "./session-workflow-authorization.ts";
 import {issueOwnerIntentChallenge,commitOwnerIntent} from './owner-intent.ts';
 import { SecureInputCoordinator } from "./secure-input-coordinator.ts";
@@ -596,7 +596,7 @@ export class OwnerCoordinator {
     const deviceId = args.device_id, name = args.name;
     const result = await this.state.storage.transaction(async txn => {
       const device = await txn.get<DeviceRecord>("device:" + deviceId);
-      if (!deviceIsAuthorized(device)) return null;
+      if (!deviceStillGranted(device)) return null;
       await txn.put("device:" + deviceId, { ...device, name });
       return { device_id: deviceId, name };
     });

@@ -12,10 +12,19 @@ param(
   [switch]$UpdateOnly,
   [switch]$Automatic,
   [ValidatePattern('^[0-9a-f]{64}$')][string]$AutomaticBinding,
-  [ValidatePattern('^[0-9a-f]{32}$')][string]$AutomaticOperation
+  [ValidatePattern('^[0-9a-f]{32}$')][string]$AutomaticOperation,
+  [Alias('Name')][string]$DeviceName,
+  [switch]$Temporary
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+if ($PSBoundParameters.ContainsKey('DeviceName') -and
+    (-not $DeviceName -or $DeviceName.Length -gt 64 -or $DeviceName.Trim() -cne $DeviceName -or $DeviceName -match '[\x00-\x1f]')) {
+  throw 'Device name must be 1-64 characters without surrounding whitespace or control characters'
+}
+if (($DeviceName -or $Temporary) -and ($CheckOnly -or $StageOnly -or $UpdateOnly -or $Automatic -or $OfflineArchive)) {
+  throw 'Name and Temporary are only valid for a first installation'
+}
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT -or
     -not [Environment]::Is64BitOperatingSystem -or -not $env:LOCALAPPDATA -or
     $env:LOCALAPPDATA -notmatch '^[A-Za-z]:[\\/]') {
@@ -465,6 +474,11 @@ function Assert-AutomaticUpdateBinding([string]$targetVersion='') {
   $null = & $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'windows-user-task.ps1') @args
   if ($LASTEXITCODE -ne 0) { throw 'Continuing automatic update authority unconfirmed' }
 }
+# Windows PowerShell 5.1 (and PowerShell 7 Legacy mode) passes native
+# arguments through a command line. Quote the label once for that parser.
+function ConvertTo-LegacyNativeArgument([string]$Value) {
+  return '"' + ($Value -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
+}
 # Native first activation requires the owner console. An admitted detached
 # stable upgrade may only invoke the existing transactional Task switch.
 function Complete-NativeInstall([string]$directory) {
@@ -534,18 +548,12 @@ function Complete-NativeInstall([string]$directory) {
   if (Test-Path -LiteralPath $modePath) {
     $mode = (Get-Content -LiteralPath $modePath -Raw).Trim()
     if ($mode -cnotin @('permanent','temporary')) { throw 'Untrusted install mode' }
+    if ($Temporary -and $mode -cne 'temporary') { throw 'Existing identity has permanent install mode' }
   } else {
     if ($state.installed -or (Test-Path -LiteralPath $identityFile) -or (Test-Path -LiteralPath $idFile)) {
       throw 'Existing identity requires explicit management'
     }
-    Write-Host -NoNewline 'Install mode [1] permanent / [2] temporary: '
-    try { $selected = $Host.UI.RawUI.ReadKey('NoEcho,IncludeKeyDown') } catch { throw 'Real owner console required' }
-    Write-Host ''
-    $mode = switch -CaseSensitive ($selected.Character) {
-      '1' { 'permanent' }
-      '2' { 'temporary' }
-      default { throw 'Cancelled. No identity changes.' }
-    }
+    $mode = if ($Temporary) { 'temporary' } else { 'permanent' }
   }
   if ($state.installed -and ($mode -eq 'temporary' -or -not (Test-Path -LiteralPath $idFile))) {
     throw 'Existing Task conflicts with pairing'
@@ -563,12 +571,11 @@ function Complete-NativeInstall([string]$directory) {
   if ($newStablePolicy) {
     Write-Output "Automatic updates for this new permanent device default to on after signed activation; disable with: $managerCommand update --auto off"
   }
-  $name = [Environment]::MachineName
-  if (-not (Test-Path -LiteralPath $idFile)) {
-    $entered = Read-Host ('Device name [' + $name + ']')
-    if ($entered.Trim()) { $name = $entered.Trim() }
+  $label = if ($DeviceName) { $DeviceName } else { [Environment]::MachineName }
+  if ($PSVersionTable.PSVersion -lt [version]'7.3' -or $PSNativeCommandArgumentPassing -eq 'Legacy') {
+    $label = ConvertTo-LegacyNativeArgument $label
   }
-  & $entry --pair-local $origin $name $mode
+  & $entry --pair-local $origin $label $mode
   if ($LASTEXITCODE -ne 0) { throw 'Native authorization incomplete; existing identity retained' }
   if ($mode -ceq 'temporary') {
     Write-Output 'Temporary foreground only. Closing the terminal disconnects, not revokes.'
@@ -620,6 +627,7 @@ if ($CheckOnly) {
 # This opt-in is only valid for an existing approved, currently running Task.
 $detachedUpgrade = $env:RCA_UNATTENDED_UPGRADE -ceq 'owner-approved-task-v1'
 $detachedRequest = $env:RCA_UNATTENDED_UPGRADE -ceq 'launch-approved-task-v1'
+if (($DeviceName -or $Temporary) -and ($detachedUpgrade -or $detachedRequest)) { throw 'Name and Temporary are only valid for a first installation' }
 if ($Automatic) {
   if ($detachedUpgrade -or $detachedRequest -or $Version -or $OfflineArchive -or $ExpectedSha256 -or
       $StageOnly -or $UpdateOnly -or [bool]$SelectedTag -ne [bool]$AutomaticBinding -or
@@ -853,6 +861,9 @@ try {
   $nativeOnboarding = $candidateOnboarding -or $stableOnboarding
   $upgradeExisting = $false
   if ($alreadyPaired) {
+    if ($DeviceName -or ($Temporary -and $task)) {
+      throw 'Name and Temporary are first-install options; use owner MCP device_rename for an existing device'
+    }
     if (-not (Test-Path -LiteralPath $identityFile -PathType Leaf)) {
       throw 'Existing device ID has no private key; refusing upgrade'
     }

@@ -7,9 +7,9 @@ const one = "11111111-1111-4111-8111-111111111111";
 const two = "22222222-2222-4222-8222-222222222222";
 const revoked = "33333333-3333-4333-8333-333333333333";
 
-test("owner rename changes only the label; duplicate names require UUID disambiguation", async () => {
+test("owner can rename a stopped device without changing its grant; duplicate names require UUID disambiguation", async () => {
   const rows = new Map<string, unknown>([
-    ["device:" + one, { device_id: one, name: "Windows", public_key: "key1", fingerprint: "fp1", approved_at: Date.now(), revoked: false, last_verified_online_at: Date.now(), idle_window_ms: 14 * 86_400_000 }],
+    ["device:" + one, { device_id: one, name: "Windows", public_key: "key1", fingerprint: "fp1", approved_at: Date.now(), revoked: false, owner_stopped: true, last_verified_online_at: Date.now(), idle_window_ms: 14 * 86_400_000 }],
     ["device:" + two, { device_id: two, name: "Ubuntu", public_key: "key2", fingerprint: "fp2", approved_at: Date.now(), revoked: false, last_verified_online_at: Date.now(), idle_window_ms: 14 * 86_400_000 }],
     ["device:" + revoked, { device_id: revoked, name: "retired", public_key: "key3", fingerprint: "fp3", approved_at: Date.now(), revoked: true }],
     ["session:epoch:" + one, "unchanged-epoch"],

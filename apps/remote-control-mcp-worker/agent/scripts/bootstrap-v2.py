@@ -1670,7 +1670,7 @@ def native_initial_state(home, root, endpoint, allow_repair=False):
 def native_pair_local(root, endpoint, name, temporary=False, repair_phase=None, lock_fd=None):
     import socket
     suggested = socket.gethostname()
-    label = name if name is not None else input("Device name [" + suggested + "]: ").strip() or suggested
+    label = name if name is not None else suggested
     binary = root / APP / ".build/rca-standard-linux-candidate"
     try:
         probe = subprocess.run([str(root / APP / ".build/session-supervisor"), "--probe"],
@@ -2961,11 +2961,11 @@ def main():
                     native_upgrade=args.native_upgrade, native_install=args.native_install,
                     local_archive=args.local_archive, allow_root=args.allow_root, legacy=True)
         elif args.latest_archive is not None:
-            if not args.tag or not args.endpoint or args.commit or args.name:
+            if not args.tag or not args.endpoint or args.commit:
                 raise ValueError("Public archive requires stable tag, origin and reviewed SHA-256")
             if args.temporary and args.upgrade:
                 raise ValueError("Temporary mode is only available for first installation")
-            install(args.tag, None, args.endpoint, asset_sha256=args.asset_sha256,
+            install(args.tag, None, args.endpoint, args.name, asset_sha256=args.asset_sha256,
                     native_upgrade=args.upgrade, native_install=not args.upgrade,
                     temporary=args.temporary, latest_archive=args.latest_archive,
                     allow_root=args.allow_root)
