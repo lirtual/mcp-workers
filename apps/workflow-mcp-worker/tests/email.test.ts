@@ -26,7 +26,8 @@ function fixture(t:test.TestContext){
  t.after(()=>db.close());
  for(const file of ['0001_s1.sql','0014_workflow_deletion.sql','0002_native_complete_seen.sql','0011_awaited_child_capacity.sql'])
    db.exec(readFileSync(new URL('../migrations/'+file,import.meta.url),'utf8'));
- let dispatches=0,failAdmission=false;
+ let dispatches=0,failAdmission=false,failCreate=false,loseAck=false,failLookup=false;
+ const attempts:string[]=[],instances=new Set<string>();
  const env={DB:{prepare(sql:string){let args:any[]=[];return {
    bind(...v:any[]){args=v;return this;},
    async first(){return db.prepare(sql).get(...args)??null;},
@@ -34,10 +35,22 @@ function fixture(t:test.TestContext){
    async run(){if(failAdmission&&sql.startsWith('INSERT OR IGNORE INTO runs'))throw Error('temporary');
      return {meta:{changes:Number(db.prepare(sql).run(...args).changes)}};}
  };},async batch(items:{run:()=>Promise<unknown>}[]){return Promise.all(items.map(x=>x.run()));}},
- WORKFLOW:{async create(){dispatches++;},async get(){return {async status(){return {status:'running'};}};}}
+ WORKFLOW:{async create({id}:{id:string}){
+   attempts.push(id);
+   if(failCreate)throw Error('temporary create failure');
+   if(instances.has(id))throw Error('duplicate instance');
+   instances.add(id);dispatches++;
+   if(loseAck)throw Error('lost create ACK');
+ },async get(id:string){
+   if(failLookup)throw Error('temporary lookup failure');
+   if(!instances.has(id))throw Error('instance.not_found');
+   return {async status(){return {status:'running'};}};
+ }}
  } as unknown as Env;
  return {db,env,service:new WorkflowService(env),get dispatches(){return dispatches;},
-   set failAdmission(v:boolean){failAdmission=v;}};
+   set failAdmission(v:boolean){failAdmission=v;},
+   set failCreate(v:boolean){failCreate=v;},set loseAck(v:boolean){loseAck=v;},
+   set failLookup(v:boolean){failLookup=v;},attempts,instances};
 }
 test('compiler declares exact normalized recipient and reserves email input',async()=>{
  const {plan}=await compilePlan(definition);
@@ -98,4 +111,66 @@ test('temporary database failure is not acknowledged or permanently rejected; re
  s.failAdmission=true;const first=message();await assert.rejects(()=>handleWorkflowEmail(first,s.env),/temporary/);
  assert.equal(first.rejected.length,0);assert.equal(s.dispatches,0);
  s.failAdmission=false;await handleWorkflowEmail(message(),s.env);assert.equal(s.dispatches,1);
+});
+
+test('native start failure after durable admission requests redelivery and recovers the original Run',async t=>{
+ const s=fixture(t);const created=await s.service.create(JSON.stringify(definition));
+ await s.service.publish(created.workflow_id,1);
+ s.failCreate=true;
+ const first=message();
+ await assert.rejects(()=>handleWorkflowEmail(first,s.env),/workflow_email_start_unconfirmed/);
+ assert.equal(first.rejected.length,0);assert.equal(s.dispatches,0);
+ const row=s.db.prepare('SELECT id,start_state FROM runs').get() as {id:string;start_state:string};
+ assert.equal(row.start_state,'start_unknown');
+ assert.equal(s.db.prepare('SELECT count(*) AS n FROM runs').get()?.n,1);
+ s.failCreate=false;
+ await handleWorkflowEmail(message({received:'retry'}),s.env);
+ await handleWorkflowEmail(message({received:'second retry'}),s.env);
+ assert.equal(s.dispatches,1);
+ assert.equal(s.db.prepare('SELECT count(*) AS n FROM runs').get()?.n,1);
+ assert.equal(s.db.prepare('SELECT start_state FROM runs WHERE id=?').get(row.id)?.start_state,'started');
+ assert.ok(s.attempts.every(id=>id===row.id));
+});
+test('delayed redelivery beyond start recovery window cannot acknowledge a never-started Run',async t=>{
+ const s=fixture(t);const created=await s.service.create(JSON.stringify(definition));
+ await s.service.publish(created.workflow_id,1);
+ s.failCreate=true;
+ await assert.rejects(()=>handleWorkflowEmail(message(),s.env),/workflow_email_start_unconfirmed/);
+ s.db.prepare('UPDATE runs SET created_at=?').run(Date.now()-11*60_000);
+ const attempts=s.attempts.length;
+ s.failCreate=false;
+ const retry=message({received:'late retry'});
+ await assert.rejects(()=>handleWorkflowEmail(retry,s.env),/workflow_email_start_unconfirmed/);
+ assert.equal(retry.rejected.length,0);
+ assert.equal(s.attempts.length,attempts);assert.equal(s.dispatches,0);
+ assert.equal(s.db.prepare('SELECT outcome FROM runs').get()?.outcome,'indeterminate');
+ assert.equal(s.db.prepare('SELECT count(*) AS n FROM runs').get()?.n,1);
+});
+test('lost native start ACK is reconciled without creating a second physical instance',async t=>{
+ const s=fixture(t);const created=await s.service.create(JSON.stringify(definition));
+ await s.service.publish(created.workflow_id,1);
+ s.loseAck=true;s.failLookup=true;
+ await assert.rejects(()=>handleWorkflowEmail(message(),s.env),/workflow_email_start_unconfirmed/);
+ assert.equal(s.dispatches,1);assert.equal(s.attempts.length,1);
+ s.failLookup=false;
+ await handleWorkflowEmail(message({received:'retry'}),s.env);
+ await handleWorkflowEmail(message({received:'second retry'}),s.env);
+ assert.equal(s.dispatches,1);assert.equal(s.attempts.length,1);
+ assert.equal(s.db.prepare('SELECT start_state FROM runs').get()?.start_state,'started');
+ assert.equal(s.db.prepare('SELECT count(*) AS n FROM runs').get()?.n,1);
+});
+
+test('durable terminal outcome confirms delivery even when native start ACK is unavailable',async t=>{
+ for(const outcome of ['succeeded','failed','cancelled']){
+   const s=fixture(t);const created=await s.service.create(JSON.stringify({...definition,name:'Terminal '+outcome}));
+   await s.service.publish(created.workflow_id,1);
+   s.loseAck=true;s.failLookup=true;
+   await assert.rejects(()=>handleWorkflowEmail(message(),s.env),/workflow_email_start_unconfirmed/);
+   s.db.prepare('UPDATE runs SET outcome=?').run(outcome);
+   const retry=message({received:'terminal retry'});
+   await handleWorkflowEmail(retry,s.env);
+   assert.equal(retry.rejected.length,0);
+   assert.equal(s.dispatches,1);assert.equal(s.attempts.length,1);
+   assert.equal(s.db.prepare('SELECT outcome FROM runs').get()?.outcome,outcome);
+ }
 });
