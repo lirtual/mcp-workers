@@ -559,17 +559,11 @@ function makeInputForm(w){
   known.push({key,shape});host.appendChild(wrap);
  }
  const unsupported=keys.filter(key=>!known.some(x=>x.key===key));
- const unknown=iface?.undeclared_input_policy==='reject'?[]:unsupported;
- if(unknown.length){
-  const label=node('label','Additional JSON inputs (only enter fields you know are supported)');
-  const area=node('textarea');area.id='json-inputs';area.rows=5;area.spellcheck=false;
-  area.placeholder='{}';label.appendChild(area);host.appendChild(label);
- }
  const unavailableReason=iface?.top_level_file
   ?'This workflow requires a file input that this page cannot provide. Use the existing Workflow MCP interface.'
   :iface?.available===false?'This Published Workflow is unavailable here ('+(iface.reason||'unsupported interface')+').'
-  :iface?.undeclared_input_policy==='reject'&&unsupported.length?'Use Workflow MCP for this input contract.':'';
- return {inputs,known,unknown,unavailable:Boolean(unavailableReason),unavailableReason};
+  :unsupported.length?'Use Workflow MCP for this input contract.':'';
+ return {inputs,known,unavailable:Boolean(unavailableReason),unavailableReason};
 }
 function restoreRunFields(form,values,locked){
  for(const {key,shape} of form.known){
@@ -577,11 +571,6 @@ function restoreRunFields(form,values,locked){
   const input=$('input-'+key);
   writeRunField(input,shape,values[key],Object.hasOwn(values,key));
   input.disabled=locked;
- }
- if(form.unknown.length){
-  const area=$('json-inputs');
-  area.value=JSON.stringify(Object.fromEntries(Object.entries(values).filter(([key])=>!form.known.some(item=>item.key===key))),null,2);
-  area.disabled=locked;
  }
 }
 function renderOriginalInputs(w,form){
@@ -635,10 +624,9 @@ async function submitRun(event){
  event.preventDefault();if(busy||!selected||selected.state!=='active'||!selected.published_version_id)return;
  if(hasHeldUbuntu()||hasHeldSingleton()){show('An existing Session is active. Stop it before starting another.');return;}
  if(formSpec?.unavailable){show(formSpec.unavailableReason);return;}
- const form=formSpec||{known:[],unknown:[]},inputs=Object.create(null);
+ const form=formSpec||{known:[]},inputs=Object.create(null);
  try{
   for(const {key,shape} of form.known){const field=readRunField($('input-'+key),shape);if(field.present)inputs[key]=field.value;}
-  if(form.unknown.length){const raw=$('json-inputs').value.trim();if(raw){const parsed=JSON.parse(raw);if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw new Error('JSON inputs must be an object');if(Object.keys(parsed).some(key=>form.known.some(item=>item.key===key)))throw new Error('JSON inputs cannot replace a typed field');Object.assign(inputs,parsed);}}
  }catch(e){show(String(e.message||'Invalid inputs'));return;}
  const storageKey='workflow-owner-run:'+selected.workflow_id;let intent;
  try{intent=JSON.parse(sessionStorage.getItem(storageKey)||'null');}catch{}

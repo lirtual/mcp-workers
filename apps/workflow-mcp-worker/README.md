@@ -67,9 +67,11 @@ the original request digest for idempotency. Cron/GitHub push triggers
 cannot require business inputs without defaults. Signed trigger identity
 remains separate. Direct GitHub dispatch rechecks the frozen Run values;
 Provider JSON values retain native types. Portal uses typed controls, with
-one string-array item per line. Complex or file inputs use MCP. Legacy
-`inputs` and their existing JSON/Session behavior remain only during the
-coordinated migration; a new typed Plan cannot combine both declarations.
+one string-array item per line. Complex, file or unproven inputs use MCP
+until their Plan declares a supported public contract; the Portal has no
+generic JSON editor. Legacy `inputs` and Session resolution remain for
+existing Published Plans and recovery; a new typed Plan cannot combine both
+declarations.
 
 ### GitHub Action input rules
 
