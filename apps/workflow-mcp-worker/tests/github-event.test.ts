@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import {generateKeyPair,SignJWT} from 'jose';
-import {handleGithubEvent,verifyGithubPushEvent} from '../src/github-event.ts';
+import {handleGithubEvent,verifyGithubPushEvent,verifyGithubEventPayload} from '../src/github-event.ts';
 import {WorkflowService,StateError,type Env} from '../src/store.ts';
 import {compilePlan,PlanError} from '../src/plan.ts';
 import {admitScheduledCron} from '../src/scheduled.ts';
@@ -23,7 +23,7 @@ const wf=(overrides:Record<string,unknown>={})=>({
 function setup(t:test.TestContext){
   const db=new DatabaseSync(':memory:');
   t.after(()=>db.close());
-  for(const file of ['0001_s1.sql','0014_workflow_deletion.sql','0002_native_complete_seen.sql','0011_awaited_child_capacity.sql'])
+  for(const file of ['0001_s1.sql','0014_workflow_deletion.sql','0002_native_complete_seen.sql','0011_awaited_child_capacity.sql','0025_trigger_context.sql'])
     db.exec(readFileSync(new URL('../migrations/'+file,import.meta.url),'utf8'));
   let dispatches=0;
   const env={WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:aud,
@@ -60,8 +60,8 @@ test('GitHub event compiler enforces one exact repository, branch, relay and dec
   const valid=await compilePlan(wf());
   assert.equal(valid.plan.triggers?.[0].type,'github_event');
   for(const change of [
-    {repository:'../../forged'}, {repository_id:0},{event:'pull_request'},
-    {ref:'refs/heads/../main'}, {ref:'refs/tags/latest'},
+    {repository:'../../forged'}, {repository_id:0},{event:'watch'},
+    {ref:'refs/heads/../main'}, {ref:'refs/pull/0/merge'},
     {workflow_path:'.github/workflows/../bad.yml'},
     {workflow_path:'../other.yml'},
     {secret:'should-not-be-in-plan'},
@@ -70,6 +70,37 @@ test('GitHub event compiler enforces one exact repository, branch, relay and dec
   assert.equal(wf().steps[0].with.data.ref,'inputs.github');
   assert.ok(Object.hasOwn(wf().inputs,'github'),
     'GitHub event Plan must declare its referenced input');
+});
+
+test('additional GitHub event types bind OIDC identity to bounded payload and stable event identity',async t=>{
+ const pair=await generateKeyPair('RS256');
+ for(const event of ['release','issues','pull_request','workflow_run','repository_dispatch']){
+  const eventRef=event==='release'?'refs/tags/v1.2.3':event==='pull_request'?'refs/pull/9/merge':ref;
+  const configuredRef=event==='release'?'refs/tags/*':event==='pull_request'?'refs/pull/*/merge':ref;
+  const source={...wf({event}),triggers:[{type:'github_event',repository:id,repository_id:repoId,event,ref:configuredRef,workflow_ref:ref,workflow_path:relay}]};
+  const compiled=await compilePlan(source),trigger=compiled.plan.triggers![0];
+  assert.equal(trigger?.type,'github_event');if(trigger.type!=='github_event')throw Error('bad trigger');
+  const body=event==='issues'?{action:'opened',repository:{id:repoId,full_name:id},issue:{id:88,number:8,title:'bug',state:'open',updated_at:'2026-01-01T00:00:00Z',user:{login:'author'}}}:
+   event==='pull_request'?{action:'opened',repository:{id:repoId,full_name:id},pull_request:{id:99,number:9,title:'change',state:'open',updated_at:'2026-01-01T00:00:00Z',user:{login:'author'},base:{ref:'main'},head:{ref:'feature',sha:'b'.repeat(40)}}}:
+   event==='release'?{action:'published',repository:{id:repoId,full_name:id},release:{id:77,tag_name:'v1',published_at:'2026-01-01T00:00:00Z'}}:
+   event==='workflow_run'?{action:'completed',repository:{id:repoId,full_name:id},workflow_run:{id:66,name:'CI',event:'push',status:'completed',conclusion:'success'}}:
+   {action:'deploy',repository:{id:repoId,full_name:id},client_payload:{environment:'preview'}};
+  const token=await sign(pair.privateKey,{event_name:event,ref:eventRef,workflow_ref:id+'/'+relay+'@'+ref});
+  const signed=await verifyGithubEventPayload(token,aud,trigger,body,pair.publicKey);assert.ok(signed);assert.ok(signed.payload);assert.equal(signed.ref,eventRef);
+  assert.equal(await verifyGithubEventPayload(await sign(pair.privateKey,{event_name:'push',ref:eventRef}),aud,trigger,body,pair.publicKey),null);
+  assert.equal(await verifyGithubEventPayload(await sign(pair.privateKey,{event_name:event,ref:'refs/heads/attacker',workflow_ref:id+'/'+relay+'@'+ref}),aud,trigger,body,pair.publicKey),null);
+  const forged=structuredClone(body) as any;forged.repository.full_name='someone/else';assert.equal(await verifyGithubEventPayload(token,aud,trigger,forged,pair.publicKey),null);
+ }
+ const s=setup(t),source={...wf({event:'issues'}),triggers:[{type:'github_event',repository:id,repository_id:repoId,event:'issues',ref,workflow_path:relay}]};
+ const created=await s.service.create(JSON.stringify(source));await s.service.publish(created.workflow_id,1);
+ const payload={action:'opened',repository:{id:repoId,full_name:id},issue:{id:88,number:8,title:'bug',state:'open',updated_at:'2026-01-01T00:00:00Z',user:{login:'author'}}};
+ const invoke=(updated:string)=>handleGithubEvent(request(created.workflow_id,awaitToken,' '),s.env,pair.publicKey);
+ const awaitToken=await sign(pair.privateKey,{event_name:'issues'});
+ const send=()=>handleGithubEvent(new Request(base+created.workflow_id,{method:'POST',headers:{authorization:'Bearer '+awaitToken},body:JSON.stringify(payload)}),s.env,pair.publicKey);
+ assert.equal((await send()).status,202);assert.equal((await send()).status,200);assert.equal(s.dispatches,1);
+ payload.issue.updated_at='2026-01-02T00:00:00Z';assert.equal((await send()).status,202);assert.equal(s.dispatches,2);
+ const run=s.db.prepare('SELECT inputs FROM runs ORDER BY created_at LIMIT 1').get() as {inputs:string};
+ assert.equal(JSON.parse(run.inputs).github.event,'issues');assert.equal(JSON.parse(run.inputs).github.payload.issue.number,8);
 });
 
 test('signed GitHub identity is verified against every immutable trigger binding',async()=>{
@@ -172,4 +203,21 @@ test('typed GitHub event freezes business defaults separately from verified trig
  assert.equal(replay.status,200);
  assert.equal((await replay.json() as {run_id:string}).run_id,data.run_id);
  assert.equal(s.dispatches,1);
+});
+
+test('stable GitHub trigger IDs deduplicate per source and route independently of array order',async t=>{
+ const s=setup(t),pair=await generateKeyPair('RS256');
+ const def=(reverse=false)=>({...wf(),triggers:(reverse?
+  [{...wf().triggers[0],id:'second'},{...wf().triggers[0],id:'first'}]:
+  [{...wf().triggers[0],id:'first'},{...wf().triggers[0],id:'second'}])});
+ const created=await s.service.create(JSON.stringify(def()));await s.service.publish(created.workflow_id,1);
+ const invoke=(source:string,jwt:string)=>handleGithubEvent(new Request(base+created.workflow_id+'/'+source,{method:'POST',headers:{authorization:'Bearer '+jwt}}),s.env,pair.publicKey);
+ const token=await sign(pair.privateKey);
+ assert.equal((await invoke('first',token)).status,202);assert.equal((await invoke('first',token)).status,200);
+ assert.equal((await invoke('second',token)).status,202);assert.equal(s.dispatches,2);
+ const contexts=s.db.prepare('SELECT trigger_context FROM runs ORDER BY created_at').all() as Array<{trigger_context:string}>;
+ assert.deepEqual(contexts.map(x=>JSON.parse(x.trigger_context).source_id),['first','second']);
+ await s.service.update(created.workflow_id,1,JSON.stringify(def(true)));await s.service.publish(created.workflow_id,2);
+ const fresh=await sign(pair.privateKey,{run_id:'40196774963'});
+ assert.equal((await invoke('second',fresh)).status,202);assert.equal((await invoke('first',fresh)).status,202);assert.equal(s.dispatches,4);
 });

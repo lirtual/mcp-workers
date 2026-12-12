@@ -11,7 +11,7 @@ type PortalTool={
 };
 type PortalToolContract={
  tool:string;endpoint:string;scope:'read'|'write';input_schema:unknown;
- output_schema?:unknown;schema_digest:string;arguments:{repo:string;workflow:string;ref:string;inputs:Record<string,string>};
+ output_schema?:unknown;schema_digest:string;arguments:Record<string,unknown>;
  availability:'discovered_not_executed';
 };
 type PortalDiscovery={availability:'verified_contract'|'unavailable'|'not_authorized';
@@ -20,6 +20,20 @@ type PortalDiscovery={availability:'verified_contract'|'unavailable'|'not_author
 /** Read the actual restricted Portal catalog with the same credential/URL
  * boundary as runtime. Never call a tool during discovery, never leak errors.
  */
+export async function reviewedPortalReadTools(tools:PortalTool[]):Promise<PortalToolContract[]>{
+ const found:PortalToolContract[]=[];
+ for(const tool of tools){
+  if(tools.filter(x=>x.name===tool.name).length!==1||
+     !/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}$/.test(tool.name)||
+     tool.annotations?.readOnlyHint!==true||tool.annotations?.destructiveHint===true)continue;
+  try{found.push({tool:tool.name,endpoint:PRODUCTION_PORTAL_ENDPOINT,scope:'read',
+   input_schema:tool.inputSchema,...(tool.outputSchema?{output_schema:tool.outputSchema}:{}),
+   schema_digest:await toolSchemaDigest(tool.inputSchema,tool.outputSchema),arguments:{},
+   availability:'discovered_not_executed'});}catch{}
+ }
+ return found;
+}
+
 export async function reviewedPortalWriteTools(tools:PortalTool[]):Promise<PortalToolContract[]>{
   const found:PortalToolContract[]=[];
   for(const name of REVIEWED_WRITE_TOOLS){
@@ -58,10 +72,10 @@ export async function discoverPortalTools(env:PortalConfig):Promise<PortalDiscov
  try{
    await client.connect(transport);
    const result=await client.listTools();
-   const write_tools=await reviewedPortalWriteTools(result.tools);
-   return {availability:write_tools.length?'verified_contract':'not_authorized',
-     tools:[],write_tools,
-     ...(!write_tools.length?{reason:'approved_portal_tool_not_present_or_schema_changed'}:{})};
+   const [tools,write_tools]=await Promise.all([reviewedPortalReadTools(result.tools),reviewedPortalWriteTools(result.tools)]);
+   return {availability:tools.length||write_tools.length?'verified_contract':'not_authorized',
+     tools,write_tools,
+     ...(!tools.length&&!write_tools.length?{reason:'portal_tool_not_present_or_schema_changed'}:{})};
  }catch{
    return {availability:authDenied?'not_authorized':'unavailable',
      tools:[],reason:authDenied?'portal_access_denied':'portal_unreachable'};

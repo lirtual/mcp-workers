@@ -15,7 +15,7 @@ const baseManifest={executor:'cloudflare',provider:'json',action:'json.mark',ver
 
 async function fixture(t:test.TestContext,changes:Record<string,unknown>){
  const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());
- for(const name of ['0001_s1.sql','0014_workflow_deletion.sql'])
+ for(const name of ['0001_s1.sql','0014_workflow_deletion.sql','0025_trigger_context.sql'])
   sqlite.exec(readFileSync(new URL('../migrations/'+name,import.meta.url),'utf8'));
  const manifest={...baseManifest,...changes};
  const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(canonical(manifest))));

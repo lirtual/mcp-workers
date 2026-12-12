@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {reviewedPortalWriteTools} from '../src/portal-discovery.ts';
+import {reviewedPortalReadTools,reviewedPortalWriteTools} from '../src/portal-discovery.ts';
+import {toolSchemaDigest} from '../src/plan.ts';
+import {PRODUCTION_PORTAL_ENDPOINT} from '../src/mcp-public-fetch.ts';
 import {REVIEWED_DISPATCH_TOOL} from '../src/mcp-write-contract.ts';
 
 const dispatch={name:REVIEWED_DISPATCH_TOOL,inputSchema:{type:'object',
@@ -19,4 +21,20 @@ test('Portal discovery returns only explicitly reviewed maintained operations',a
   assert.equal(result[0].scope,'write');
   assert.equal(result[0].availability,'discovered_not_executed');
   assert.deepEqual(await reviewedPortalWriteTools([dispatch,dispatch]),[]);
+});
+
+test('Portal read discovery exposes exact read contract without granting or executing it',async()=>{
+ const read={name:'catalog_lookup',inputSchema:{type:'object',properties:{q:{type:'string'}}},
+  outputSchema:{type:'object'},annotations:{readOnlyHint:true,destructiveHint:false}};
+ const result=await reviewedPortalReadTools([read,
+  {...read,name:'not_read',annotations:{readOnlyHint:false}},
+  {...read,name:'destructive_read',annotations:{readOnlyHint:true,destructiveHint:true}},
+  read]);
+ assert.equal(result.length,0,'duplicate names remain unavailable instead of looking like two grantable tools');
+ const exact=await reviewedPortalReadTools([read]);
+ assert.equal(exact.length,1);assert.equal(exact[0].scope,'read');
+ assert.equal(exact[0].endpoint,PRODUCTION_PORTAL_ENDPOINT);
+ assert.equal(exact[0].availability,'discovered_not_executed');
+ assert.equal(exact[0].schema_digest,await toolSchemaDigest(read.inputSchema,read.outputSchema));
+ assert.deepEqual(exact[0].arguments,{});
 });

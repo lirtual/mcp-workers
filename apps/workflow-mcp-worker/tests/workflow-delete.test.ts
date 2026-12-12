@@ -13,15 +13,14 @@ const fails=async (fn:()=>Promise<unknown>,code:string)=>
 function setup(t:test.TestContext){
   const db=new DatabaseSync(':memory:');
   t.after(()=>db.close());
-  for(let i=1;i<=14;i++){
-    const names=['0001_s1','0002_native_complete_seen','0003_s3_attempt_claim',
-      '0004_s3_callback_receipts','0005_github_workflow_check',
-      '0006_action_attempt_capabilities','0007_session_executions',
-      '0008_session_locator','0009_fixed_sessions','0010_session_runtime_data',
-      '0011_awaited_child_capacity','0012_event_wait_receipts',
-      '0013_cloudflare_action_invocations','0014_workflow_deletion'];
+  const names=['0001_s1','0002_native_complete_seen','0003_s3_attempt_claim',
+    '0004_s3_callback_receipts','0005_github_workflow_check',
+    '0006_action_attempt_capabilities','0007_session_executions',
+    '0008_session_locator','0009_fixed_sessions','0010_session_runtime_data',
+    '0011_awaited_child_capacity','0012_event_wait_receipts',
+    '0013_cloudflare_action_invocations','0014_workflow_deletion','0025_trigger_context'];
+  for(let i=1;i<=names.length;i++)
     db.exec(readFileSync(new URL('../migrations/'+names[i-1]+'.sql',import.meta.url),'utf8'));
-  }
   const env={
     DB:{
       prepare(sql:string){let args:any[]=[];return {

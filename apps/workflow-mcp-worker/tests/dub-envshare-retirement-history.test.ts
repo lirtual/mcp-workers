@@ -65,7 +65,7 @@ async function fixture(t:test.TestContext,options:{
   '0003_s3_attempt_claim.sql','0004_s3_callback_receipts.sql','0005_github_workflow_check.sql',
   '0006_action_attempt_capabilities.sql','0007_session_executions.sql','0011_awaited_child_capacity.sql',
   '0013_cloudflare_action_invocations.sql','0018_cloudflare_action_migration_fence.sql',
-  '0023_execution_terminal_proof.sql'])
+  '0023_execution_terminal_proof.sql','0025_trigger_context.sql'])
   sqlite.exec(readFileSync(new URL('../migrations/'+name,import.meta.url),'utf8'));
  const planJSON=JSON.stringify(options.plan),now=Date.now();
  sqlite.prepare('INSERT INTO workflows(id,name,draft,draft_revision,state,active_version_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)')

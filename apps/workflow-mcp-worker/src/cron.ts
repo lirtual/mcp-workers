@@ -3,7 +3,7 @@
  * Reject unsupported syntax at Draft validation rather than guessing.
  */
 const BOUNDS = [[0,59],[0,23],[1,31],[1,12],[0,7]] as const;
-export type CronTrigger = { type:'cron'; schedule:string };
+export type CronTrigger = { type:'cron'; id?:string; schedule:string };
 
 type CronField = {wildcard:boolean; values:Set<number>};
 function parseField(source:string,min:number,max:number):CronField {
@@ -59,10 +59,11 @@ export function cronMatchesUtc(schedule:string,scheduledTime:number):boolean {
  */
 export function cronScheduledAt(key:string|null,createdAt:number):number|null {
   if(typeof key!=='string')return null;
-  const match=/^cron-([0-9a-z]+)$/.exec(key);
+  const match=/^cron-(?:[A-Za-z][A-Za-z0-9_-]{0,63}-)?([0-9a-z]+)$/.exec(key);
   if(!match)return null;
-  const minute=Number.parseInt(match[1],36),scheduledAt=minute*60000;
-  if(!Number.isSafeInteger(scheduledAt)||scheduledAt<0||minute.toString(36)!==match[1]||
+  const encoded=match[1];
+  const minute=Number.parseInt(encoded,36),scheduledAt=minute*60000;
+  if(!Number.isSafeInteger(scheduledAt)||scheduledAt<0||minute.toString(36)!==encoded||
      !Number.isFinite(new Date(scheduledAt).getTime())||scheduledAt>createdAt)return null;
   return scheduledAt;
 }

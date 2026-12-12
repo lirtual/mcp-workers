@@ -33,25 +33,28 @@ export async function admitScheduledCron(env:Env,scheduledTime:number):Promise<C
       try{plan=JSON.parse(row.plan) as Plan;}catch{stats.failed++;continue;}
       const triggers=plan.triggers;
       if(!triggers?.length)continue;
-      if(triggers.length!==1){stats.failed++;continue;}
-      // Other registered Trigger kinds are not malformed Cron schedules.
-      if(triggers[0].type!=='cron')continue;
-      let due=false;
-      try{due=cronMatchesUtc((triggers[0] as CronTrigger).schedule,scheduledTime);}
-      catch{stats.failed++;continue;}
-      if(!due)continue;
-      stats.due++;
-      try{
-        const result=await service.start(row.id,{},'cron-'+minute.toString(36),row.active_version_id);
-        if('idempotent_replay' in result && result.idempotent_replay)stats.replayed++;
-        else stats.started++;
-      }catch(error){
-        if(error instanceof StateError && error.code==='run_capacity_exceeded')
-          stats.capacity_skipped++;
-        else if(error instanceof StateError &&
-          ['workflow_not_active','published_version_changed','published_version_missing'].includes(error.code))
-          stats.version_skipped++;
-        else stats.failed++;
+      for(const trigger of triggers){
+        if(trigger.type!=='cron')continue;
+        let due=false;
+        try{due=cronMatchesUtc((trigger as CronTrigger).schedule,scheduledTime);}
+        catch{stats.failed++;continue;}
+        if(!due)continue;
+        stats.due++;
+        const key=trigger.id===undefined?'cron-'+minute.toString(36):
+          'cron-'+trigger.id+'-'+minute.toString(36);
+        try{
+          const result=await service.start(row.id,{},key,row.active_version_id,false,undefined,
+            trigger.id===undefined?undefined:{type:'cron',source_id:trigger.id,source_type:'cron',event_id:String(minute)});
+          if('idempotent_replay' in result && result.idempotent_replay)stats.replayed++;
+          else stats.started++;
+        }catch(error){
+          if(error instanceof StateError && error.code==='run_capacity_exceeded')
+            stats.capacity_skipped++;
+          else if(error instanceof StateError &&
+            ['workflow_not_active','published_version_changed','published_version_missing'].includes(error.code))
+            stats.version_skipped++;
+          else stats.failed++;
+        }
       }
     }
     if(results.length<100)return stats;

@@ -10,7 +10,7 @@ const v2='44444444-4444-4444-8444-444444444444';
 
 test('same Draft, changed actual action Worker version gets new immutable grant; identical approvals reuse',async t=>{
  const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());
- for(const file of ['0001_s1.sql','0014_workflow_deletion.sql'])
+ for(const file of ['0001_s1.sql','0014_workflow_deletion.sql','0025_trigger_context.sql'])
   sqlite.exec(readFileSync(new URL('../migrations/'+file,import.meta.url),'utf8'));
  const manifest=await cloudflareActionManifest('bark');
  const definition={version:1,name:'Bark',steps:[{id:'notify',uses:'action.run',with:{

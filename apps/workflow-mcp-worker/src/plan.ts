@@ -6,7 +6,7 @@ import {DOWNLOAD_COMPLETED_TEXT} from './download-notification-executor.ts';
 import {HTTP_FIELDS,isHttpSecretRef,prepareHttp} from './http-action.ts';
 import {cloudflareActionManifest,TRUSTED_BARK_SESSION_WORKFLOW_PATHS,TRUSTED_WEIXIN_SESSION_WORKFLOW_PATHS,isRetiredWeixinAction} from './cloudflare-action-contract.ts';
 import {parseUtcCron, type CronTrigger} from './cron.ts';
-import { publicMcpEndpoint } from './mcp-public-fetch.ts';
+import { publicMcpEndpoint, PRODUCTION_PORTAL_ENDPOINT } from './mcp-public-fetch.ts';
 import {reviewedWriteArguments,reviewedDispatchCallback} from './mcp-write-contract.ts';
 import {isForeachTaskInputRef,isSessionDurationInputRef} from './github-action-inputs.ts';
 import type {DiscoveredAction} from './github-action-contract.ts';
@@ -117,16 +117,19 @@ export function auxiliaryBarkStepId(plan:Plan):string|null{
   plan.steps[1]!.id:null;
 }
 export type ReadonlyOperation = { endpoint:string; tool:string; scope:'read'|'write'; schema_digest:string };
-export type WebhookTrigger = {type:'webhook';token_sha256:string};
-export type GithubEventTrigger = {type:'github_event';repository:string;repository_id:number;event:'push';ref:string;workflow_path:string};
+export type WebhookTrigger = {type:'webhook';id?:string;token_sha256:string};
+export type GithubEventName='push'|'release'|'issues'|'pull_request'|'workflow_run'|'repository_dispatch';
+export type GithubEventTrigger = {type:'github_event';id?:string;repository:string;repository_id:number;event:GithubEventName;ref:string;workflow_ref?:string;workflow_path:string};
 export const GITHUB_EVENT_PATTERNS=Object.freeze({
   repository:/^(?!.*\.\.)[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/,
-  ref:/^refs\/heads\/(?!.*(?:\.\.|\/\/|\/$))[A-Za-z0-9][A-Za-z0-9._\/-]{0,119}$/,
+  ref:/^(?:(?:refs\/(?:heads|tags)\/(?:\*|(?!.*(?:\.\.|\/\/|\/$))[A-Za-z0-9][A-Za-z0-9._\/-]{0,119}))|refs\/pull\/(?:\*|[1-9][0-9]{0,8})\/merge)$/,
+  workflow_ref:/^refs\/(?:heads|tags)\/(?!.*(?:\.\.|\/\/|\/$))[A-Za-z0-9][A-Za-z0-9._\/-]{0,119}$/,
   workflow_path:/^\.github\/workflows\/(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9_.-]{0,100}\.ya?ml$/,
 });
-export type EmailTrigger = {type:'email';address:string};
+export type EmailTrigger = {type:'email';id?:string;address:string};
+export type PollTrigger={type:'poll';id:string;interval_minutes:number;source:Record<string,unknown>;items_path:string;id_field:string;initial:'baseline'|'process';watch_fields:string[];batch_size:number;input?:string;pagination?:{cursor_field:string;request_field:string;max_pages:number}};
 export const emailAddressPattern=/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
-export type WorkflowTrigger = CronTrigger | WebhookTrigger | GithubEventTrigger | EmailTrigger;
+export type WorkflowTrigger = CronTrigger | WebhookTrigger | GithubEventTrigger | EmailTrigger | PollTrigger;
 export type PublicWorkflowOutput={step:string;schema?:Record<string,unknown>}|null;
 export type Plan = { version: 1; output?:PublicWorkflowOutput; name: string; steps: Step[]; saga?:{on:('failure'|'cancel')[]}; saga_compensation_approved?:true; inputs?: Record<string, unknown>; parameters?:ParameterContract; triggers?: WorkflowTrigger[]; mcp_approvals?: ReadonlyOperation[]; mcp_target_risks_accepted?: true; mcp_write_execution_approved?:true; mcp_connection_generation?: number; github_execution_approved?: true; cloudflare_execution_approved?: true; cloudflare_action_approvals?:Array<{executor:'cloudflare';provider:string;action:string;contract_digest:string;deployment_id:string}>;  github_action_approvals?: Array<{repository:string;repositoryId:number;workflowId:number;workflowPath:string;commitSha:string;type:'task'|'session';contractDigest:string}>; github_dynamic_input_contracts?:Record<string,DiscoveredAction>; child_approvals?:Array<{workflow_id:string;version_id:string;digest:string}>; cloudflare_action_contracts?:Record<string,Record<string,unknown>> };
 const SAFE_ID = /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/;
@@ -149,44 +152,46 @@ function object(value: unknown, message: string): Record<string, unknown> {
   if(!value || typeof value !== 'object' || Array.isArray(value)) throw new PlanError(message);
   return value as Record<string, unknown>;
 }
-function refCheck(ref: string, step?: {id:string;needs:string[]}, allowItem=false, path='/', allowTrigger=false) {
+function refCheck(ref: string, step?: {id:string;needs:string[]}, allowItem=false, path='/', allowTrigger=false, allowTriggerCondition=false) {
   const parts=ref.split('.');
   if(parts.length<2 || parts.slice(1).some(p=>!SAFE_ID.test(p)||['__proto__','constructor','prototype'].includes(p))) throw new PlanError('invalid_reference',path);
   if(parts[0]==='inputs') return;
-  if(allowTrigger&&['trigger.type','trigger.utc_date'].includes(ref))return;
+  if(allowTriggerCondition&&['trigger.type','trigger.utc_date'].includes(ref))return;
+  if(allowTrigger&&( /^trigger\.(?:source_id|source_type|event_id)(?:\.[A-Za-z][A-Za-z0-9_-]{0,63})*$/.test(ref)||
+      /^trigger\.(?:event|events|previous|changed_fields)(?:\.[A-Za-z][A-Za-z0-9_-]{0,63})*$/.test(ref)))return;
   if(allowItem&&parts[0]==='item'&&['value','index'].includes(parts[1])&&
      (parts[1]==='value'||parts.length===2))return;
   if(parts[0]==='steps' && step && step.needs.includes(parts[1]) && parts.length>=3 && ['status','output'].includes(parts[2])) return;
   throw new PlanError('invalid_step_reference',path);
 }
-function expression(v: unknown, step?: {id:string; needs:string[]}, depth=0, opaqueKeys=false, allowItem=false, path='/', allowTrigger=false): void {
+function expression(v: unknown, step?: {id:string; needs:string[]}, depth=0, opaqueKeys=false, allowItem=false, path='/', allowTrigger=false, allowTriggerCondition=false): void {
   if(depth>15) throw new PlanError('expression_too_deep',path);
   if(v===null || typeof v==='string'||typeof v==='number'||typeof v==='boolean') return;
-  if(Array.isArray(v)) { if(v.length>100) throw new PlanError('expression_too_large',path); for(const [index,x] of v.entries()) expression(x,step,depth+1,opaqueKeys,allowItem,path+'/'+index,allowTrigger); return; }
+  if(Array.isArray(v)) { if(v.length>100) throw new PlanError('expression_too_large',path); for(const [index,x] of v.entries()) expression(x,step,depth+1,opaqueKeys,allowItem,path+'/'+index,allowTrigger,allowTriggerCondition); return; }
   if(!v||typeof v!=='object')throw new PlanError('invalid_expression',path);
   const o=object(v,'invalid_expression');
   const names=Object.keys(o);
   if(names.length===1 && names[0]==='ref'){
     if(typeof o.ref!=='string') throw new PlanError('invalid_reference',path+'/ref');
-    refCheck(o.ref,step,allowItem,path+'/ref',allowTrigger);return;
+    refCheck(o.ref,step,allowItem,path+'/ref',allowTrigger,allowTriggerCondition);return;
   }
   if(names.length===1 && ['matches','extract','concat'].includes(names[0])){
     const op=names[0],arg=o[op];
     if(op==='concat'){
       if(!Array.isArray(arg)||!arg.length||arg.length>100)throw new PlanError('invalid_operator',path+'/concat');
-      for(const [index,x] of arg.entries())expression(x,step,depth+1,opaqueKeys,allowItem,path+'/concat/'+index,allowTrigger);
+      for(const [index,x] of arg.entries())expression(x,step,depth+1,opaqueKeys,allowItem,path+'/concat/'+index,allowTrigger,allowTriggerCondition);
     }else{
       if(!Array.isArray(arg)||arg.length<2||arg.length>3)throw new PlanError('invalid_operator',path+'/'+op);
       textPattern(arg[1],arg.length===3?arg[2]:'',path+'/'+op);
-      expression(arg[0],step,depth+1,opaqueKeys,allowItem,path+'/'+op+'/0',allowTrigger);
+      expression(arg[0],step,depth+1,opaqueKeys,allowItem,path+'/'+op+'/0',allowTrigger,allowTriggerCondition);
     }
     return;
   }
   if(names.length===1 && ['eq','ne','gt','lt','and','or','not'].includes(names[0])) {
     const op=names[0], arg=o[op];
-    if(op==='not'){expression(arg,step,depth+1,opaqueKeys,allowItem,path+'/not',allowTrigger);return;}
+    if(op==='not'){expression(arg,step,depth+1,opaqueKeys,allowItem,path+'/not',allowTrigger,allowTriggerCondition);return;}
     if(!Array.isArray(arg)||arg.length<(op==='and'||op==='or'?1:2)||arg.length>(op==='and'||op==='or'?16:2))throw new PlanError('invalid_operator',path+'/'+op);
-    for(const [index,x] of arg.entries())expression(x,step,depth+1,opaqueKeys,allowItem,path+'/'+op+'/'+index,allowTrigger);
+    for(const [index,x] of arg.entries())expression(x,step,depth+1,opaqueKeys,allowItem,path+'/'+op+'/'+index,allowTrigger,allowTriggerCondition);
     return;
   }
   for(const [name,x] of Object.entries(o)){
@@ -194,7 +199,7 @@ function expression(v: unknown, step?: {id:string; needs:string[]}, depth=0, opa
     if(!opaqueKeys&&RESERVED.has(name.toLowerCase()))throw new PlanError('unsafe_expression',path);
     // Arbitrary object keys may contain secrets; only include a known schema key in a public path.
     expression(x,step,depth+1,opaqueKeys,allowItem,
-      ['data','arguments','inputs','notification'].includes(name)?path+'/'+name:path,allowTrigger);
+      ['data','arguments','inputs','notification'].includes(name)?path+'/'+name:path,allowTrigger,allowTriggerCondition);
   }
 }
 // Only prove facts about locally literal outputs or a source-reviewed, closed
@@ -351,7 +356,7 @@ export async function toolSchemaDigest(inputSchema:unknown, outputSchema?:unknow
   const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(serial));
   return [...new Uint8Array(hash)].map(v=>v.toString(16).padStart(2,'0')).join('');
 }
-export function evaluateExpression(v: unknown, ctx: {inputs:Record<string,unknown>;steps:Record<string,{status:string;output?:unknown}>;item?:{value:unknown;index:number};trigger?:{type:'cron'|'manual'|'other'|'email';utc_date?:string}},requireResolvedRefs=false): any {
+export function evaluateExpression(v: unknown, ctx: {inputs:Record<string,unknown>;steps:Record<string,{status:string;output?:unknown}>;item?:{value:unknown;index:number};trigger?:{type:'cron'|'manual'|'other'|'email';utc_date?:string;source_id?:string;source_type?:string;event_id?:string;event?:unknown;events?:unknown[];previous?:unknown;changed_fields?:string[]}},requireResolvedRefs=false): any {
   if(Array.isArray(v))return v.map(x=>evaluateExpression(x,ctx,requireResolvedRefs));
   if(v===null||typeof v!=='object')return v;
   const o=v as Record<string,unknown>;
@@ -387,7 +392,7 @@ export function evaluateExpression(v: unknown, ctx: {inputs:Record<string,unknow
   }
   return Object.fromEntries(Object.entries(o).map(([k,x])=>[k,evaluateExpression(x,ctx,requireResolvedRefs)]));
 }
-export function evaluateCondition(condition: unknown, ctx: {inputs:Record<string,unknown>;steps:Record<string,{status:string;output?:unknown}>;item?:{value:unknown;index:number};trigger?:{type:'cron'|'manual'|'other'|'email';utc_date?:string}},requireResolvedRefs=false): boolean {
+export function evaluateCondition(condition: unknown, ctx: {inputs:Record<string,unknown>;steps:Record<string,{status:string;output?:unknown}>;item?:{value:unknown;index:number};trigger?:{type:'cron'|'manual'|'other'|'email';utc_date?:string;source_id?:string;source_type?:string;event_id?:string;event?:unknown;events?:unknown[];previous?:unknown;changed_fields?:string[]}},requireResolvedRefs=false): boolean {
   const value=evaluateExpression(condition,ctx,requireResolvedRefs);
   if(typeof value!=='boolean')throw new PlanError('non_boolean_condition');
   return value;
@@ -528,49 +533,178 @@ if(!Array.isArray(spec.on)||spec.on.length<1||spec.on.length>2||
   if(o.inputs!==undefined) {const inp=object(o.inputs,'invalid_inputs');if(Object.keys(inp).length>PLAN_LIMITS.maxInputs)throw new PlanError('too_many_inputs');}
   let triggers:WorkflowTrigger[]|undefined;
   if(o.triggers!==undefined){
-    if(!Array.isArray(o.triggers)||o.triggers.length!==1)
+    if(!Array.isArray(o.triggers)||o.triggers.length<1||o.triggers.length>16)
       throw new PlanError('invalid_triggers','/triggers');
-    const item=object(o.triggers[0],'invalid_trigger');
-    if(item.type==='cron'){
-      keys(item,['type','schedule'],'/triggers/0');
-      try{parseUtcCron(item.schedule);}
-      catch{throw new PlanError('invalid_cron_schedule','/triggers/0/schedule');}
-      if(parameters&&Object.values(parameters).some(rule=>rule.required))throw new PlanError('cron_required_parameters','/parameters');
-      triggers=[{type:'cron',schedule:item.schedule as string}];
-    }else if(item.type==='webhook'){
-      keys(item,['type','token_sha256'],'/triggers/0');
-      if(typeof item.token_sha256!=='string'||!/^[a-f0-9]{64}$/.test(item.token_sha256))
-        throw new PlanError('invalid_webhook_token_hash','/triggers/0/token_sha256');
-      triggers=[{type:'webhook',token_sha256:item.token_sha256}];
-    }else if(item.type==='email'){
-      keys(item,['type','address'],'/triggers/0');
-      if(typeof item.address!=='string'||item.address.length>254||!emailAddressPattern.test(item.address))
-        throw new PlanError('invalid_email_address','/triggers/0/address');
-      if(parameters&&Object.values(parameters).some(rule=>rule.required))throw new PlanError('email_required_parameters','/parameters');
-      if(parameters&&Object.hasOwn(parameters,'email'))throw new PlanError('invalid_parameter_name','/parameters/email');
-      if(o.inputs&&Object.hasOwn(o.inputs,'email'))throw new PlanError('reserved_email_input','/inputs/email');
-      triggers=[{type:'email',address:item.address.toLowerCase()}];
-    }else if(item.type==='github_event'){
-      keys(item,['type','repository','repository_id','event','ref','workflow_path'],'/triggers/0');
-      const repo=typeof item.repository==='string'&&GITHUB_EVENT_PATTERNS.repository.test(item.repository);
-      if(!repo)throw new PlanError('invalid_github_event_repository','/triggers/0/repository');
-      if(!Number.isSafeInteger(item.repository_id)||Number(item.repository_id)<=0)
-        throw new PlanError('invalid_github_event_repository_id','/triggers/0/repository_id');
-      if(item.event!=='push')throw new PlanError('unsupported_github_event','/triggers/0/event');
-      const ref=typeof item.ref==='string'&&GITHUB_EVENT_PATTERNS.ref.test(item.ref);
-      if(!ref)throw new PlanError('invalid_github_event_ref','/triggers/0/ref');
-      const workflow=typeof item.workflow_path==='string'&&
-        GITHUB_EVENT_PATTERNS.workflow_path.test(item.workflow_path);
-      if(!workflow)throw new PlanError('invalid_github_event_workflow','/triggers/0/workflow_path');
-      if(parameters===undefined&&(!o.inputs||typeof o.inputs!=='object'||Array.isArray(o.inputs)||
-         !Object.hasOwn(o.inputs,'github')))
-        throw new PlanError('invalid_github_event_inputs','/inputs/github');
-      if(parameters&&Object.values(parameters).some(rule=>rule.required))throw new PlanError('github_event_required_parameters','/parameters');
-      triggers=[{type:'github_event',repository:item.repository as string,
-        repository_id:item.repository_id as number,event:'push',
-        ref:item.ref as string,workflow_path:item.workflow_path as string}];
-    }else throw new PlanError('unsupported_trigger','/triggers/0/type');
+    const ids=new Set<string>();
+    const emailAddresses=new Set<string>(),webhookTokens=new Set<string>();
+    triggers=[];
+    for(const [triggerIndex,rawTrigger] of o.triggers.entries()){
+      const path='/triggers/'+triggerIndex;
+      const item=object(rawTrigger,'invalid_trigger');
+      const id=item.id;
+      if(id!==undefined&&(typeof id!=='string'||!SAFE_ID.test(id)))
+        throw new PlanError('invalid_trigger_id',path+'/id');
+      if(o.triggers.length>1&&id===undefined)
+        throw new PlanError('trigger_id_required',path+'/id');
+      if(typeof id==='string'){
+        if(ids.has(id))throw new PlanError('duplicate_trigger_id',path+'/id');
+        ids.add(id);
+      }
+      const baseId=id===undefined?{}:{id};
+      if(item.type==='cron'){
+        keys(item,['type','id','schedule'],path);
+        try{parseUtcCron(item.schedule);}
+        catch{throw new PlanError('invalid_cron_schedule',path+'/schedule');}
+        if(parameters&&Object.values(parameters).some(rule=>rule.required))
+          throw new PlanError('cron_required_parameters','/parameters');
+        triggers.push({type:'cron',schedule:item.schedule as string,...baseId});
+      }else if(item.type==='webhook'){
+        keys(item,['type','id','token_sha256'],path);
+        if(typeof item.token_sha256!=='string'||!/^[a-f0-9]{64}$/.test(item.token_sha256))
+          throw new PlanError('invalid_webhook_token_hash',path+'/token_sha256');
+        if(webhookTokens.has(item.token_sha256))throw new PlanError('duplicate_webhook_source',path);
+        webhookTokens.add(item.token_sha256);
+        triggers.push({type:'webhook',token_sha256:item.token_sha256,...baseId});
+      }else if(item.type==='email'){
+        keys(item,['type','id','address'],path);
+        if(typeof item.address!=='string'||item.address.length>254||!emailAddressPattern.test(item.address))
+          throw new PlanError('invalid_email_address',path+'/address');
+        const address=item.address.toLowerCase();
+        if(emailAddresses.has(address))throw new PlanError('duplicate_email_route',path+'/address');
+        emailAddresses.add(address);
+        if(parameters&&Object.values(parameters).some(rule=>rule.required))throw new PlanError('email_required_parameters','/parameters');
+        if(parameters&&Object.hasOwn(parameters,'email'))throw new PlanError('invalid_parameter_name','/parameters/email');
+        if(o.inputs&&Object.hasOwn(o.inputs,'email'))throw new PlanError('reserved_email_input','/inputs/email');
+        triggers.push({type:'email',address,...baseId});
+      }else if(item.type==='github_event'){
+        keys(item,['type','id','repository','repository_id','event','ref','workflow_ref','workflow_path'],path);
+        const repo=typeof item.repository==='string'&&GITHUB_EVENT_PATTERNS.repository.test(item.repository);
+        if(!repo)throw new PlanError('invalid_github_event_repository',path+'/repository');
+        if(!Number.isSafeInteger(item.repository_id)||Number(item.repository_id)<=0)
+          throw new PlanError('invalid_github_event_repository_id',path+'/repository_id');
+        if(!['push','release','issues','pull_request','workflow_run','repository_dispatch'].includes(String(item.event)))throw new PlanError('unsupported_github_event',path+'/event');
+        if(item.event==='push'&&!String(item.ref).startsWith('refs/heads/'))throw new PlanError('invalid_github_event_ref',path+'/ref');
+        const ref=typeof item.ref==='string'&&GITHUB_EVENT_PATTERNS.ref.test(item.ref);
+        if(!ref)throw new PlanError('invalid_github_event_ref',path+'/ref');
+        const workflowRef=item.workflow_ref===undefined?(String(item.ref).startsWith('refs/heads/')&&!String(item.ref).includes('*')?item.ref:undefined):item.workflow_ref;
+        if(workflowRef!==undefined&&(typeof workflowRef!=='string'||!GITHUB_EVENT_PATTERNS.workflow_ref.test(workflowRef)))
+          throw new PlanError('invalid_github_event_workflow_ref',path+'/workflow_ref');
+        if(item.event!=='push'&&workflowRef===undefined)
+          throw new PlanError('github_event_workflow_ref_required',path+'/workflow_ref');
+        const workflow=typeof item.workflow_path==='string'&&GITHUB_EVENT_PATTERNS.workflow_path.test(item.workflow_path);
+        if(!workflow)throw new PlanError('invalid_github_event_workflow',path+'/workflow_path');
+        if(parameters===undefined&&(!o.inputs||typeof o.inputs!=='object'||Array.isArray(o.inputs)||!Object.hasOwn(o.inputs,'github')))
+          throw new PlanError('invalid_github_event_inputs','/inputs/github');
+        if(parameters&&Object.values(parameters).some(rule=>rule.required))throw new PlanError('github_event_required_parameters','/parameters');
+        triggers.push({type:'github_event',repository:item.repository as string,
+          repository_id:item.repository_id as number,event:item.event as GithubEventName,ref:item.ref as string,
+          ...(workflowRef===undefined?{}:{workflow_ref:workflowRef as string}),workflow_path:item.workflow_path as string,...baseId});
+      }else if(item.type==='poll'){
+        keys(item,['type','id','interval_minutes','source','items_path','id_field','initial','watch_fields','batch_size','input','pagination'],path);
+        if(typeof id!=='string')throw new PlanError('trigger_id_required',path+'/id');
+        const interval=item.interval_minutes??5;
+        if(!Number.isSafeInteger(interval)||![5,10,15,30,60].includes(Number(interval)))
+          throw new PlanError('invalid_poll_interval',path+'/interval_minutes');
+        const source=object(item.source,'invalid_poll_source');
+        let compiledSource:Record<string,unknown>;
+        if(source.type==='http'){
+          keys(source,['type','request'],path+'/source');
+          const request=object(source.request,'invalid_poll_request');
+          keys(request,['url','method','headers','query','body','body_format','timeout_ms','redirect'],path+'/source/request');
+          const hasDynamicRef=(value:unknown):boolean=>Array.isArray(value)?value.some(hasDynamicRef):!!value&&typeof value==='object'&&!Array.isArray(value)?(Object.keys(value as Record<string,unknown>).length===1&&['ref','eq','ne','gt','lt','and','or','not','matches','extract'].includes(Object.keys(value as Record<string,unknown>)[0]!)||Object.values(value as Record<string,unknown>).some(hasDynamicRef)):false;
+          if(hasDynamicRef(request))throw new PlanError('poll_request_requires_static_fields',path+'/source/request');
+          if(typeof request.url!=='string')throw new PlanError('invalid_http_url',path+'/source/request/url');
+          const method=String(request.method??'GET').toUpperCase();
+          if(!['GET','POST'].includes(method))
+            throw new PlanError('invalid_poll_method',path+'/source/request/method');
+          if(method==='POST'){
+            const body=request.body;
+            const query=body&&typeof body==='object'&&!Array.isArray(body)?(body as Record<string,unknown>).query:undefined;
+            if(typeof query!=='string')throw new PlanError('poll_post_requires_graphql_query',path+'/source/request/body/query');
+            let code='',i=0;const quote='"',triple=quote.repeat(3);
+            while(i<query.length){
+              if(query[i]==='#'){while(i<query.length&&query[i]!=='\n'&&query[i]!=='\r')i++;continue;}
+              if(query[i]===quote){const block=query.startsWith(triple,i);i+=block?3:1;
+                while(i<query.length){if(block&&query.startsWith(triple,i)){i+=3;break;}if(!block&&query[i]===quote){i++;break;}if(!block&&query[i]==='\\')i+=2;else i++;}
+                code+=' ';continue;
+              }
+              code+=query[i++];
+            }
+            const document=code.replace(/^(?:\s|#[^\n\r]*(?:\r?\n|$))*/, '');
+            const names=document.match(/[A-Za-z_][A-Za-z0-9_]*/g)??[];
+            if(!/^(?:query\b|\{)/.test(document)||names.some(x=>x==='mutation'||x==='subscription'))
+              throw new PlanError('poll_post_requires_graphql_query',path+'/source/request/body/query');
+          }
+          try{httpExpression(request,{id:'poll',uses:'http.request',needs:[],with:{}},path+'/source/request');}
+          catch(error){throw error instanceof PlanError?error:new PlanError('invalid_poll_request',path+'/source/request');}
+          compiledSource={type:'http',request};
+        }else if(source.type==='feed'){
+          keys(source,['type','url'],path+'/source');
+          if(typeof source.url!=='string'||!/^https?:\/\//.test(source.url)||source.url.length>2048)
+            throw new PlanError('invalid_feed_url',path+'/source/url');
+          try{const url=new URL(source.url);if(url.username||url.password||url.hash)throw Error();}
+          catch{throw new PlanError('invalid_feed_url',path+'/source/url');}
+          compiledSource={type:'feed',url:source.url};
+        }else if(source.type==='mcp'){
+          keys(source,['type','endpoint','tool','arguments','input_schema','output_schema'],path+'/source');
+          if(typeof source.endpoint!=='string')throw new PlanError('invalid_endpoint',path+'/source/endpoint');
+          try{if(publicMcpEndpoint(source.endpoint).href!==source.endpoint)throw Error('noncanonical');}
+          catch{throw new PlanError('invalid_endpoint',path+'/source/endpoint');}
+          if(source.endpoint!==PRODUCTION_PORTAL_ENDPOINT)
+            throw new PlanError('poll_mcp_portal_only',path+'/source/endpoint');
+          if(typeof source.tool!=='string'||!/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}$/.test(source.tool))
+            throw new PlanError('invalid_tool',path+'/source/tool');
+          if(!object(source.arguments,'invalid_step_arguments'))throw new PlanError('invalid_step_arguments',path+'/source/arguments');
+          const schema_digest=await toolSchemaDigest(source.input_schema,source.output_schema);
+          compiledSource={...source,schema_digest};
+        }else throw new PlanError('invalid_poll_source_type',path+'/source/type');
+        const items_path=item.items_path??(compiledSource.type==='feed'?'items':'');
+        const id_field=item.id_field??'id';
+        if(typeof items_path!=='string'||items_path.length>240||items_path.split('.').some(k=>k&&!SAFE_ID.test(k)))
+          throw new PlanError('invalid_poll_items_path',path+'/items_path');
+        if(typeof id_field!=='string'||id_field.length>240||id_field.split('.').some(k=>!SAFE_ID.test(k)))
+          throw new PlanError('invalid_poll_id_field',path+'/id_field');
+        const initial=item.initial??'baseline';
+        if(initial!=='baseline'&&initial!=='process')throw new PlanError('invalid_poll_initial',path+'/initial');
+        const watchFields=item.watch_fields??[];
+        if(!Array.isArray(watchFields)||watchFields.length>8||watchFields.some(f=>typeof f!=='string'||f.length>240||f.split('.').some(k=>!SAFE_ID.test(k)))||new Set(watchFields).size!==watchFields.length)
+          throw new PlanError('invalid_poll_watch_fields',path+'/watch_fields');
+        const batchSize=item.batch_size??1;
+        if(!Number.isSafeInteger(batchSize)||Number(batchSize)<1||Number(batchSize)>8)
+          throw new PlanError('invalid_poll_batch_size',path+'/batch_size');
+        if(item.input!==undefined&&(!SAFE_ID.test(String(item.input))||String(item.input)==='trigger'))
+          throw new PlanError('invalid_poll_input',path+'/input');
+        if(item.input!==undefined&&parameters&&!Object.hasOwn(parameters,String(item.input)))
+          throw new PlanError('invalid_poll_input',path+'/input');
+        if(item.input!==undefined&&o.inputs&&!Object.hasOwn(o.inputs,String(item.input)))
+          throw new PlanError('invalid_poll_input',path+'/input');
+        if(parameters&&Object.entries(parameters).some(([name,rule])=>rule.required&&item.input!==name))
+          throw new PlanError('poll_required_parameters',path+'/input');
+        let pagination:PollTrigger['pagination'];
+        if(item.pagination!==undefined){
+          const page=object(item.pagination,'invalid_poll_pagination');
+          keys(page,['cursor_field','request_field','max_pages'],path+'/pagination');
+          if(typeof page.cursor_field!=='string'||!page.cursor_field.split('.').every(k=>SAFE_ID.test(k))||
+             typeof page.request_field!=='string'||!SAFE_ID.test(page.request_field)||
+             !Number.isSafeInteger(page.max_pages)||Number(page.max_pages)<1||Number(page.max_pages)>4)
+            throw new PlanError('invalid_poll_pagination',path+'/pagination');
+          pagination={cursor_field:page.cursor_field,request_field:page.request_field,max_pages:Number(page.max_pages)};
+        }
+        if(compiledSource.type==='feed'&&pagination)throw new PlanError('feed_pagination_unsupported',path+'/pagination');
+        if(compiledSource.type==='mcp'&&pagination){
+          const schema=object(compiledSource.input_schema,'invalid_poll_mcp_schema'),properties=object(schema.properties,'invalid_poll_mcp_schema');
+          const field=properties[pagination.request_field];
+          const fieldSchema=field&&typeof field==='object'&&!Array.isArray(field)?field as Record<string,unknown>:undefined;
+          const types=fieldSchema?(Array.isArray(fieldSchema.type)?fieldSchema.type:[fieldSchema.type]):[];
+          if(!fieldSchema||!types.includes('string'))throw new PlanError('poll_mcp_cursor_field_unavailable',path+'/pagination/request_field');
+        }
+        triggers.push({type:'poll',id,interval_minutes:Number(interval),source:compiledSource,
+          items_path,id_field,initial,watch_fields:watchFields as string[],batch_size:Number(batchSize),
+          ...(item.input===undefined?{}:{input:String(item.input)}),...(pagination?{pagination}:{})});
+      }else throw new PlanError('unsupported_trigger',path+'/type');
+    }
   }
+
   // Literal repeat compiles to ordinary DAG Steps. Dynamic foreach/loop
   // reserve the full possible expansion budget before any execution.
   const expanded:unknown[]=[];
@@ -1158,21 +1292,21 @@ if(s.uses==='action.run'&&s.with.provider==='bark'&&
       }
     }else if(s.uses==='flow.foreach'){
       const sourcePath='/steps/'+steps.indexOf(s);
-      const check=(value:unknown,path:string,allowItem=false)=>{
-        try{expression(value,s,0,false,allowItem,path);}
+      const check=(value:unknown,path:string,allowItem=false,allowTrigger=false)=>{
+        try{expression(value,s,0,false,allowItem,path,allowTrigger);}
         catch(error){
           if(error instanceof PlanError)throw new PlanError(error.message,error.path==='/'?path:error.path);
           throw error;
         }
       };
-      check(s.with.items,sourcePath+'/items');
+      check(s.with.items,sourcePath+'/items',false,true);
       const children=(Array.isArray(s.with.templates)?s.with.templates:[s.with.template]) as
         Array<{id:string;uses:string;with:{data?:unknown;arguments?:unknown};if?:unknown}>;
       for(const [index,child] of children.entries()){
         const childPath=sourcePath+'/template/steps/'+index;
         const localStep={id:child.id,needs:[...s.needs,...children.slice(0,index).map(x=>x.id)]};
         const checkChild=(value:unknown,path:string,opaque=false)=>{
-          try{expression(value,localStep,0,opaque,true,path);}
+          try{expression(value,localStep,0,opaque,true,path,true);}
           catch(error){
             if(error instanceof PlanError)throw new PlanError(error.message,error.path==='/'?path:error.path);
             throw error;
@@ -1199,7 +1333,7 @@ if(s.uses==='action.run'&&s.with.provider==='bark'&&
       }
     }else if(s.uses==='http.request'){
       httpExpression(s.with,s,'/steps/'+steps.indexOf(s)+'/with');
-    }else if(s.uses==='mcp.call') expression(s.with.arguments,s,0,true,false,'/steps/'+steps.indexOf(s)+'/with/arguments');
+    }else if(s.uses==='mcp.call') expression(s.with.arguments,s,0,true,false,'/steps/'+steps.indexOf(s)+'/with/arguments',true);
     else if(s.uses==='github.run' && s.with.capability==='github.action') {
       // Action identity is an immutable literal, never a runtime expression.
       const a=s.with.action as Record<string,unknown>;
@@ -1211,14 +1345,14 @@ if(s.uses==='action.run'&&s.with.provider==='bark'&&
       expression((s.with.input as {notification:unknown}).notification,s,0,true,false,'/steps/'+steps.indexOf(s)+'/with/input/notification');
     } else if(s.uses==='result.emit'&&s.with.require!==undefined){
       const path='/steps/'+steps.indexOf(s)+'/with';
-      expression(s.with.data,s,0,false,false,path+'/data');
-      expression(s.with.require,s,0,false,false,path+'/require',true);
+      expression(s.with.data,s,0,false,false,path+'/data',true);
+      expression(s.with.require,s,0,false,false,path+'/require',true,true);
       const op=s.with.require&&typeof s.with.require==='object'&&!Array.isArray(s.with.require)?Object.keys(s.with.require):[];
       if(typeof s.with.require!=='boolean'&&!(op.length===1&&['ref','eq','ne','gt','lt','and','or','not','matches'].includes(op[0])))
         throw new PlanError('invalid_condition',path+'/require');
-    } else expression(s.with,s,0,false,false,'/steps/'+steps.indexOf(s)+'/with');
+    } else expression(s.with,s,0,false,false,'/steps/'+steps.indexOf(s)+'/with',true);
     if(s.if!==undefined){
-      expression(s.if,s,0,false,false,'/steps/'+steps.indexOf(s)+'/if',true);
+      expression(s.if,s,0,false,false,'/steps/'+steps.indexOf(s)+'/if',true,true);
       const op=s.if && typeof s.if==='object' && !Array.isArray(s.if)?Object.keys(s.if):[];
       if(typeof s.if!=='boolean' && !(op.length===1 && ['ref','eq','ne','gt','lt','and','or','not','matches'].includes(op[0])))throw new PlanError('invalid_condition');
     }
@@ -1230,8 +1364,8 @@ if(s.uses==='action.run'&&s.with.provider==='bark'&&
       const obj=value as Record<string,unknown>;
       if(Object.keys(obj).length===1&&typeof obj.ref==='string'&&obj.ref.startsWith('inputs.')){
         const [,name,...tail]=obj.ref.split('.');
-        if(name==='github'&&triggers?.[0]?.type==='github_event')return;
-        if(name==='email'&&triggers?.[0]?.type==='email')return;
+        if(name==='github'&&triggers?.some(trigger=>trigger.type==='github_event'))return;
+        if(name==='email'&&triggers?.some(trigger=>trigger.type==='email'))return;
         if(!Object.hasOwn(parameters,name)||tail.length)
           throw new PlanError('unknown_public_parameter',path+'/ref');
       }

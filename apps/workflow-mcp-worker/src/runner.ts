@@ -855,7 +855,7 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
   async run(event:WorkflowEvent<{run_id:string}>,step:WorkflowStep){
     const id=event.payload.run_id;
     const db=this.env.DB;
-    const row=await db.prepare('SELECT version_id,inputs,outcome,error_code,admission_key,created_at,parent_run_id FROM runs WHERE id=?').bind(id).first<{version_id:string;inputs:string;outcome:string;error_code:string|null;admission_key:string|null;created_at:number;parent_run_id:string|null}>();
+    const row=await db.prepare('SELECT version_id,inputs,trigger_context,outcome,error_code,admission_key,created_at,parent_run_id FROM runs WHERE id=?').bind(id).first<{version_id:string;inputs:string;trigger_context:string|null;outcome:string;error_code:string|null;admission_key:string|null;created_at:number;parent_run_id:string|null}>();
     if(!row)throw Error('run_missing');
     const version=await db.prepare('SELECT plan FROM workflow_versions WHERE id=?').bind(row.version_id).first<{plan:string}>();
     if(!version)throw Error('version_missing');
@@ -889,8 +889,10 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
     const inputs=JSON.parse(row.inputs) as Record<string,unknown>;
     if(triggerType==='email'&&inputs.email&&typeof inputs.email==='object')
       inputs.email={...inputs.email,received_at:new Date(row.created_at).toISOString()};
+    let triggerContext:Record<string,unknown>|undefined;
+    try{triggerContext=row.trigger_context?JSON.parse(row.trigger_context) as Record<string,unknown>:undefined;}catch{throw Error('trigger_context_invalid');}
     const ctx={inputs,steps:{} as Record<string,Outcome>,
-      trigger:{type:triggerType,...(scheduledAt===null?{}:{utc_date:new Date(scheduledAt).toISOString().slice(0,10)})}};
+      trigger:{type:triggerType,...(scheduledAt===null?{}:{utc_date:new Date(scheduledAt).toISOString().slice(0,10)}),...(triggerContext??{})}};
     if(row.outcome==='queued'){
       // A native child create can become visible AFTER a cancellation request
       // (e.g. when create() loses its ACK). Fence the first business step with

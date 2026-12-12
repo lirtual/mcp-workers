@@ -5,6 +5,7 @@ import { authenticatePortalRequest } from '@mcp-workers/portal-auth';
 import { buildMcpServer } from './tools.ts';
 import { WorkflowOrchestrator } from './runner.ts';
 import {admitScheduledCron} from './scheduled.ts';
+import {runScheduledSourcePolls} from './source-poll.ts';
 import {collectNativeTerminalProofs} from './instance-observation.ts';
 import {handleWorkflowWebhook} from './webhook.ts';
 import {handleWorkflowEmail} from './email.ts';
@@ -26,6 +27,10 @@ export default {
   const result=await admitScheduledCron(env,controller.scheduledTime);
   if(result.capacity_skipped||result.failed)
     console.warn('workflow_cron_tick',JSON.stringify(result));
+  try{
+    const polls=await runScheduledSourcePolls(env,controller.scheduledTime);
+    if(polls.failed||polls.capacity_limited||polls.deferred||polls.budget_deferred)console.warn('workflow_source_poll_tick',JSON.stringify(polls));
+  }catch{console.warn('workflow_source_poll_tick_unavailable');}
   // Admission is authoritative and runs first. A failed evidence read or
   // persistence must never suppress the normal minute-tick behavior.
   try{

@@ -88,6 +88,8 @@ export type Env = {
   // Legacy personal direct-target mode requires a separate explicit opt-in.
   // Without it, MCP must have a pinned Portal endpoint at Publish and Run.
 };
+export type TriggerContext={type:string;source_id:string;source_type:string;event_id?:string;event?:unknown;events?:unknown[];previous?:unknown;changed_fields?:string[]};
+
 export class StateError extends Error {
   code:string;
   constructor(code: string) { super(code); this.code=code; this.name='StateError'; }
@@ -130,7 +132,8 @@ export function applyStatus(native:string, outcome:string):string {
 }
 type WorkflowRow={id:string;name:string;draft:string;draft_revision:number;active_version_id:string|null;state:string;deleted_at:number|null};
 type VersionRow={id:string;plan:string;digest:string};
-type RunRow={id:string;parent_run_id:string|null;workflow_id:string;version_id:string;instance_id:string;request_digest:string;start_state:string;outcome:string;result:string|null;error_code:string|null;inputs:string;created_at:number;updated_at:number;native_complete_seen_at:number|null;execution_terminal_proof:string|null};
+type RunRow={id:string;parent_run_id:string|null;workflow_id:string;version_id:string;instance_id:string;request_digest:string;start_state:string;outcome:string;result:string|null;error_code:string|null;inputs:string;trigger_context:string|null;created_at:number;updated_at:number;native_complete_seen_at:number|null;execution_terminal_proof:string|null};
+const SAFE_TRIGGER_ID=/^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 const workflowView=(row:WorkflowRow)=>({workflow_id:row.id,name:row.name,draft_revision:row.draft_revision,definition:row.draft,published_version_id:row.active_version_id,state:row.state});
 type RecentRunSnapshot={run_id:string;published_version_id:string;created_at:number;
   updated_at:number;start_state:string;recorded_outcome:string;error_code:string|null;
@@ -138,11 +141,12 @@ type RecentRunSnapshot={run_id:string;published_version_id:string;created_at:num
 type WorkflowGetResponse=ReturnType<typeof workflowView>&{
   published_run_interface:ReturnType<typeof publishedRunInterface>|null;
   recent_runs?:RecentRunSnapshot[];
+  source_checks?:Array<{trigger_id:string;source_type:'http'|'mcp'|'feed';interval_minutes:number;last_checked_at:number|null;status:string;error_code:string|null}>;
 };
 // A bounded dynamic MCP child requires the same explicit Publish grant as an
 // ordinary Step; the compiler has already pinned its exact tool schema.
 function approvedMcpSteps(plan:Plan):Array<{with:Record<string,unknown>}>{
-  return plan.steps.flatMap(s=>{
+  const steps=plan.steps.flatMap(s=>{
     if(s.uses==='mcp.call')return [s];
     if(s.uses!=='flow.foreach'&&s.uses!=='flow.loop')return [];
     const templates=(Array.isArray(s.with.templates)?s.with.templates:[s.with.template]) as
@@ -150,6 +154,9 @@ function approvedMcpSteps(plan:Plan):Array<{with:Record<string,unknown>}>{
     return templates.filter(t=>t?.uses==='mcp.call'&&!!t.with)
       .map(t=>({with:t!.with!}));
   });
+  const polls=(plan.triggers??[]).filter((t):t is import('./plan.ts').PollTrigger=>t.type==='poll'&&t.source.type==='mcp')
+    .map(t=>({with:{...t.source,scope:'read'}}));
+  return [...steps,...polls];
 }
 
 /** Include validated dynamic Task templates in the existing exact-source
@@ -214,11 +221,22 @@ export class WorkflowService {
       try{plan=JSON.parse(version.plan) as Plan;}catch{throw new StateError('published_plan_invalid');}
       response={...workflowView(row),
         published_run_interface:publishedRunInterface(plan,row.active_version_id)};
+      const polls=(plan.triggers??[]).filter((trigger):trigger is import('./plan.ts').PollTrigger=>trigger.type==='poll');
+      if(polls.length){
+        const states=await this.db.prepare('SELECT trigger_id,last_checked_at,last_status,last_error FROM source_poll_state WHERE workflow_id=?')
+          .bind(workflow_id).all<{trigger_id:string;last_checked_at:number|null;last_status:string;last_error:string|null}>();
+        const byId=new Map((states.results??[]).map(state=>[state.trigger_id,state]));
+        response.source_checks=polls.map(trigger=>{const state=byId.get(trigger.id);return {
+          trigger_id:trigger.id,source_type:trigger.source.type==='http'?'http':trigger.source.type==='mcp'?'mcp':'feed',
+          interval_minutes:trigger.interval_minutes,last_checked_at:state?.last_checked_at??null,
+          status:state?.last_status??'never_checked',error_code:state?.last_error??null,
+        };});
+      }
     }
     if(recent_runs_limit===undefined)return response;
     const recentRuns=await this.db.prepare(`SELECT r.id,r.version_id,r.created_at,r.updated_at,
       r.start_state,r.outcome,r.error_code,r.admission_key,
-      CASE WHEN json_valid(v.plan) THEN json_extract(v.plan,'$.triggers[0].type') ELSE NULL END AS trigger_type
+      CASE WHEN json_valid(v.plan) THEN (SELECT json_extract(t.value,'$.type') FROM json_each(v.plan,'$.triggers') t LIMIT 1) ELSE NULL END AS trigger_type
       FROM runs r LEFT JOIN workflow_versions v ON v.id=r.version_id AND v.workflow_id=r.workflow_id
       WHERE r.workflow_id=? ORDER BY r.created_at DESC,r.id DESC LIMIT ?`)
       .bind(workflow_id,recent_runs_limit)
@@ -1138,7 +1156,7 @@ if(required.length){
     if(parent)throw new StateError('workflow_referenced_by_parent');
     throw new StateError('workflow_delete_conflict');
   }
-  async start(workflow_id:string,inputs:Record<string,unknown>={},idempotency_key?:string,expected_version_id?:string,allowTransientFile:false|'cloudflare_selected_file'=false,expected_published_version_id?:string){
+  async start(workflow_id:string,inputs:Record<string,unknown>={},idempotency_key?:string,expected_version_id?:string,allowTransientFile:false|'cloudflare_selected_file'=false,expected_published_version_id?:string,triggerContext?:TriggerContext){
     assertId(workflow_id);
     // Caller assertion is not an internal trigger identity. Check it before
     // replay, ephemeral secret generation or any Run reservation.
@@ -1150,11 +1168,16 @@ assertId(expected_published_version_id);
     }
     if(idempotency_key!==undefined&&(idempotency_key.length>128||!safeId(idempotency_key)))throw new StateError('invalid_idempotency_key');
     // The platform's minute identity cannot be impersonated by manual callers.
-    if((idempotency_key?.startsWith('cron-')||idempotency_key?.startsWith('webhook-')||idempotency_key?.startsWith('github-event-')||idempotency_key?.startsWith('email-'))&&!expected_version_id)
+    if((idempotency_key?.startsWith('cron-')||idempotency_key?.startsWith('webhook-')||idempotency_key?.startsWith('github-event-')||idempotency_key?.startsWith('email-')||idempotency_key?.startsWith('source-event-'))&&!expected_version_id)
 throw new StateError('reserved_idempotency_key');
+    if(triggerContext&&(!expected_version_id||!idempotency_key||!SAFE_TRIGGER_ID.test(triggerContext.source_id)||
+       !['cron','webhook','email','github_event','http_poll','mcp_poll','feed_poll'].includes(triggerContext.source_type)))
+      throw new StateError('invalid_trigger_context');
     const trustedEmail=!!expected_version_id&&/^email-[a-f0-9]{64}$/.test(idempotency_key??'');
     let inputJson=json(inputs);
-    let request_digest=await digest(canonicalJsonString(inputs));
+    let triggerContextJson=triggerContext===undefined?null:json(triggerContext);
+    if(triggerContextJson!==null)limitResult({trigger_context:triggerContext});
+    let request_digest=await digest(canonicalJsonString(triggerContext===undefined?inputs:{inputs,trigger_context:triggerContext}));
     // An accepted admission keeps its pinned version across republish/pause.
     if(idempotency_key){
       const original=await this.db.prepare('SELECT * FROM runs WHERE workflow_id=? AND admission_key=?').bind(workflow_id,idempotency_key).first<RunRow>();
@@ -1209,9 +1232,9 @@ throw new StateError('reserved_idempotency_key');
     try{activePlan=JSON.parse(published.plan) as Plan;}
     catch{throw new StateError('published_plan_invalid');}
     if(!Array.isArray(activePlan.steps))throw new StateError('published_plan_invalid');
-    if(activePlan.triggers?.[0]?.type==='email'&&Object.hasOwn(inputs,'email')&&!trustedEmail)
+    if(activePlan.triggers?.some(trigger=>trigger.type==='email')&&Object.hasOwn(inputs,'email')&&!trustedEmail)
       throw new StateError('reserved_email_input');
-    if(trustedEmail&&activePlan.triggers?.[0]?.type!=='email')throw new StateError('invalid_email_admission');
+    if(trustedEmail&&!activePlan.triggers?.some(trigger=>trigger.type==='email'))throw new StateError('invalid_email_admission');
     if(Object.hasOwn(activePlan,'http_approvals'))throw new StateError('http_plan_requires_republish');
     if(hasRetiredWeixinAction(activePlan))throw new StateError('weixin_action_retired');
     if(hasHistoricalTaggedGitHubAction(activePlan))throw new StateError('tagged_plan_admission_retired');
@@ -1264,7 +1287,7 @@ throw new StateError('reserved_idempotency_key');
       throw new StateError('child_approval_required');
     if(activePlan.parameters!==undefined){
       const trustedGithub=expected_version_id&&idempotency_key?.startsWith('github-event-')&&
-        activePlan.triggers?.[0]?.type==='github_event';
+        activePlan.triggers?.some(trigger=>trigger.type==='github_event');
       const {github,...business}=inputs;
       const {email,...emailBusiness}=inputs;
       const effective=resolveWorkflowParameters(activePlan,trustedGithub?business:trustedEmail?emailBusiness:inputs);
@@ -1302,10 +1325,10 @@ throw new StateError('reserved_idempotency_key');
       }
     }
     const id=crypto.randomUUID(),t=now();
-    const emailRouteGuard=` AND (SELECT COUNT(*) FROM workflows ew JOIN workflow_versions ev ON ev.id=ew.active_version_id WHERE ew.state='active' AND ew.deleted_at IS NULL AND json_extract(ev.plan,'$.triggers[0].type')='email' AND json_extract(ev.plan,'$.triggers[0].address')=?)=1`;
+    const emailRouteGuard=` AND (SELECT COUNT(*) FROM workflows ew JOIN workflow_versions ev ON ev.id=ew.active_version_id WHERE ew.state='active' AND ew.deleted_at IS NULL AND EXISTS (SELECT 1 FROM json_each(ev.plan,'$.triggers') et WHERE json_extract(et.value,'$.type')='email' AND json_extract(et.value,'$.address')=?))=1`;
     const insert=await this.db.prepare(
-      `INSERT OR IGNORE INTO runs(id,workflow_id,version_id,instance_id,admission_key,request_digest,inputs,start_state,outcome,created_at,updated_at,capacity_weight) SELECT ?,?,?,?,?,?,?, 'reserved','queued',?,?,? WHERE EXISTS (SELECT 1 FROM workflows WHERE id=? AND state='active' AND deleted_at IS NULL AND active_version_id=?) AND ${capacityAdmissionPredicate(weight as 1|2)}${trustedEmail?emailRouteGuard:''}`
-    ).bind(id,workflow_id,version,id,idempotency_key??null,request_digest,inputJson,t,t,weight,workflow_id,version,...(trustedEmail?[(activePlan.triggers![0] as {address:string}).address]:[])).run();
+      `INSERT OR IGNORE INTO runs(id,workflow_id,version_id,instance_id,admission_key,request_digest,inputs,trigger_context,start_state,outcome,created_at,updated_at,capacity_weight) SELECT ?,?,?,?,?,?,?,?, 'reserved','queued',?,?,? WHERE EXISTS (SELECT 1 FROM workflows WHERE id=? AND state='active' AND deleted_at IS NULL AND active_version_id=?) AND ${capacityAdmissionPredicate(weight as 1|2)}${trustedEmail?emailRouteGuard:''}`
+    ).bind(id,workflow_id,version,id,idempotency_key??null,request_digest,inputJson,triggerContextJson,t,t,weight,workflow_id,version,...(trustedEmail?[(activePlan.triggers!.find(trigger=>trigger.type==='email') as {address:string}).address]:[])).run();
     if(!insert.meta.changes){
       if(idempotency_key){const prior=await this.db.prepare('SELECT * FROM runs WHERE workflow_id=? AND admission_key=?').bind(workflow_id,idempotency_key).first<RunRow>();
         if(prior){

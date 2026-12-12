@@ -46,7 +46,7 @@ test('Portal-authenticated MCP -> validate -> approve -> Publish -> Run -> Resul
   const sqlite=new DatabaseSync(':memory:');
   t.after(()=>sqlite.close());
   for(const name of ['0001_s1.sql','0014_workflow_deletion.sql','0016_portal_connection_revocation.sql','0017_http_connection_auth.sql','0002_native_complete_seen.sql','0011_awaited_child_capacity.sql',
-     '0013_cloudflare_action_invocations.sql','0018_cloudflare_action_migration_fence.sql'])
+     '0013_cloudflare_action_invocations.sql','0018_cloudflare_action_migration_fence.sql','0025_trigger_context.sql'])
     sqlite.exec(readFileSync(new URL('../migrations/'+name,import.meta.url),'utf8'));
   for(const name of ['0003_s3_attempt_claim.sql','0004_s3_callback_receipts.sql',
     '0006_action_attempt_capabilities.sql','0007_session_executions.sql',
@@ -111,7 +111,7 @@ test('Portal-authenticated MCP -> validate -> approve -> Publish -> Run -> Resul
       required:['repo','workflow','ref'],additionalProperties:false},
       annotations:{readOnlyHint:false,idempotentHint:false,destructiveHint:false}};
     const untrusted={name:'admin_delete_everything',inputSchema:{type:'object',
-      properties:{}},annotations:{readOnlyHint:true,destructiveHint:false}};
+      properties:{}},annotations:{readOnlyHint:false,destructiveHint:false}};
     if(body.result?.tools){
       body.result.tools.push(...(portalListing==='write_only'?[]:[read]),
         ...(portalListing==='read_duplicate'?[structuredClone(read)]:[]),
@@ -311,9 +311,9 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
     }
     const portal=await call('workflow_action_list',{source:'portal'});
     assert.equal(portal.source,'portal_mcp');
-    assert.equal(portal.read.availability,'not_authorized');
+    assert.equal(portal.read.availability,'verified_contract');
     assert.equal(portal.write.availability,'verified_contract');
-    assert.deepEqual(portal.read.tools,[]);
+    assert.deepEqual(portal.read.tools.map((x:any)=>x.tool),['echo','removed_read_tool']);
     assert.deepEqual(portal.write.tools.map((x:any)=>x.tool),['github-actions_workflow_dispatch']);
     assert.equal(portal.write.tools[0].tool,'github-actions_workflow_dispatch');
     for(const scoped of portal.write.tools){
@@ -324,19 +324,19 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
     assert.equal(JSON.stringify(portal).includes(PORTAL_SECRET),false);
     assert.equal(JSON.stringify(portal).includes('admin_delete_everything'),false);
     const readSearch=await call('workflow_action_list',{source:'portal',query:'removed_read_tool'});
-    assert.deepEqual(readSearch,{...portal,write:{...portal.write,tools:[]}});
+    assert.deepEqual(readSearch,{...portal,read:{...portal.read,tools:portal.read.tools.filter((x:any)=>x.tool==='removed_read_tool')},write:{...portal.write,tools:[]}});
     const noPortalMatch=await call('workflow_action_list',{source:'portal',query:'admin_delete_everything'});
     assert.deepEqual(noPortalMatch,{...portal,read:{...portal.read,tools:[]},write:{...portal.write,tools:[]}});
     portalListing='write_only';
     const onlyWrite=await call('workflow_action_list',{source:'portal'});
-    assert.equal(onlyWrite.read.availability,'not_authorized');
+    assert.equal(onlyWrite.read.availability,'verified_contract');
     assert.equal(onlyWrite.write.availability,'verified_contract');
     portalListing='write_duplicate';
     const duplicate=await call('workflow_action_list',{source:'portal'});
     assert.equal(duplicate.write.availability,'not_authorized');
     portalListing='write_drift';
     const drifted=await call('workflow_action_list',{source:'portal'});
-    assert.equal(drifted.read.availability,'not_authorized');
+    assert.equal(drifted.read.availability,'verified_contract');
     assert.equal(drifted.write.availability,'not_authorized');
     portalListing='reviewed';
     assert.equal(toolCalls,0,'discovery must not execute Portal tools');

@@ -20,7 +20,7 @@ const definition=(token=TOKEN)=>({
 function setup(t:test.TestContext){
   const db=new DatabaseSync(':memory:');
   t.after(()=>db.close());
-  for(const name of ['0001_s1.sql','0014_workflow_deletion.sql','0002_native_complete_seen.sql','0011_awaited_child_capacity.sql'])
+  for(const name of ['0001_s1.sql','0014_workflow_deletion.sql','0002_native_complete_seen.sql','0011_awaited_child_capacity.sql','0025_trigger_context.sql'])
     db.exec(readFileSync(new URL('../migrations/'+name,import.meta.url),'utf8'));
   let dispatches=0;
   const env={DB:{
@@ -161,4 +161,24 @@ test('declared webhook parameters reject invalid values and persist defaults',as
  const admitted=await good.json() as {run_id:string};
  assert.deepEqual(JSON.parse(s.db.prepare('SELECT inputs FROM runs WHERE id=?').get(admitted.run_id)!.inputs as string),{payload:'ok',count:0});
  assert.equal(s.dispatches,1);
+});
+
+test('stable trigger IDs route same-type Webhooks independently and namespace equal event IDs',async t=>{
+ const s=setup(t),first=Buffer.alloc(32,0x51).toString('base64url'),second=Buffer.alloc(32,0x52).toString('base64url');
+ const make=(reverse=false)=>({version:1,name:'multi-webhook',inputs:{payload:null},triggers:(reverse?[
+  {type:'webhook',id:'second',token_sha256:digest(second)},{type:'webhook',id:'first',token_sha256:digest(first)}]:
+  [{type:'webhook',id:'first',token_sha256:digest(first)},{type:'webhook',id:'second',token_sha256:digest(second)}]),
+  steps:[{id:'emit',uses:'result.emit',with:{data:{ref:'inputs.payload'}}}]});
+ const created=await s.service.create(JSON.stringify(make()));await s.service.publish(created.workflow_id,1);
+ const invoke=(source:string,token:string,eventId:string)=>handleWorkflowWebhook(new Request(host+'/triggers/webhook/'+created.workflow_id+'/'+source,{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json','X-Workflow-Event-Id':eventId},body:JSON.stringify({payload:'same'})}),s.env);
+ assert.equal((await invoke('first',first,'identical')).status,202);
+ assert.equal((await invoke('first',first,'identical')).status,200);
+ assert.equal((await invoke('second',second,'identical')).status,202);
+ assert.equal(s.dispatches,2);
+ const contexts=s.db.prepare('SELECT trigger_context FROM runs ORDER BY created_at').all() as Array<{trigger_context:string}>;
+ assert.deepEqual(contexts.map(x=>JSON.parse(x.trigger_context).source_id),['first','second']);
+ await s.service.update(created.workflow_id,1,JSON.stringify(make(true)));await s.service.publish(created.workflow_id,2);
+ assert.equal((await invoke('second',second,'after-reorder')).status,202);
+ assert.equal((await invoke('first',first,'after-reorder')).status,202);
+ assert.equal(s.dispatches,4,'route identity follows stable IDs rather than trigger array order');
 });
