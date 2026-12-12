@@ -67,8 +67,12 @@ deduplicated, but a changed ID or forwarding wrapper may be a different
 delivery. Receive time is derived from the existing durable Run timestamp,
 not from a varying request digest. Temporary admission errors throw so
 Cloudflare can return SMTP 4xx; permanent route/identity rejections use
-`setReject`. Once admission is durably recoverable, normal Run recovery
-owns execution; no second mailbox, queue or scheduler is introduced.
+`setReject`. Only a confirmed native start acknowledges the delivery. A reserved or
+start-unknown Run is retried with the original identity within the existing
+10-minute start recovery window; outside that window an unconfirmed start
+remains a temporary SMTP failure, not a successful delivery or a replacement
+Run. Sender retry policy determines eventual non-delivery. Normal Run
+recovery owns execution; no second mailbox, queue or scheduler is introduced.
 
 ### HTTP request
 
