@@ -130,10 +130,14 @@ Request fields support ordinary expressions and previous dependency outputs:
 Use literal `{secret: NAME}` only in HTTP fields to resolve a Worker
 Secret named `WORKFLOW_HTTP_SECRET_NAME` at execution. Names are uppercase
 letters, digits and underscores, starting with a letter. Use the existing
-Worker Secret management with explicit configuration authorization.
+Worker Secret management with explicit configuration authorization. Code releases
+and configuration sync retain these business Secrets from the exact active
+Worker Version, not the latest uploaded candidate. Platform credentials
+continue to be staged from GitHub.
 Platform tokens and caller-supplied secret-shaped data are not resolved.
 General text expressions work in conditions and ordinary expression values,
-including HTTP requests and result projections:
+including HTTP requests and result projections. A single-key object named
+`matches`, `extract` or `concat` is an expression, not a literal JSON object:
 
 - `{matches: [text, pattern, flags?]}`: boolean regular-expression match.
 - `{extract: [text, pattern, flags?]}`: first capture group (or the entire
