@@ -1697,9 +1697,9 @@ test('bounded integer inputs use generic empty placeholders without changing Pub
  const input=page.elements.get('input-duration_minutes')!;
  assert.equal(input.type,'number');assert.equal(input.min,'5');assert.equal(input.max,'90');assert.equal(input.value,'17');assert.equal(input.required,true);
  assert.equal(input.placeholder,'5–90');
- assert.equal(page.elements.get('run-inputs')?.children[0]?.textContent,'duration_minutes');
- assert.equal(page.elements.get('run-inputs')?.children[0]?.children.at(-1)?.textContent,'Session lifetime (minutes) · 5–90');
- assert.equal(page.elements.get('run-inputs')?.children[1]?.children.at(-1)?.textContent,'1–12');
+ assert.equal(page.elements.get('run-inputs')?.children[0]?.textContent,'Session lifetime (minutes)');
+ assert.equal(page.elements.get('run-inputs')?.children[1]?.textContent,'batch_size');
+ assert.equal(page.all.some(e=>e.className==='field-hint'),false);
  const generic=page.elements.get('input-batch_size')!;
  assert.equal(generic.type,'number');assert.equal(generic.min,'1');assert.equal(generic.max,'12');
  assert.equal(generic.placeholder,'1–12');assert.equal(generic.value,'');
@@ -1714,7 +1714,7 @@ test('bounded integer inputs use generic empty placeholders without changing Pub
 
 test('typed Run controls use native values and recover a confirmed parameter rejection',async()=>{
  const typed={...workflow,published_run_interface:{kind:'generic',undeclared_input_policy:'reject',inputs:{
-  urls:{type:'array',items:{type:'string'},minItems:1,required:true},
+  urls:{type:'array',description:'Download links',items:{type:'string'},minItems:1,required:true},
   path:{type:'string',required:true,minLength:1},
   tool:{type:'string',enum:['aria2','PikPak'],default:'aria2'},
   minutes:{type:'integer',minimum:1,maximum:300,default:60},
@@ -1744,6 +1744,10 @@ test('typed Run controls use native values and recover a confirmed parameter rej
  assert.equal(field('minutes').min,'1');
  assert.equal(field('minutes').max,'300');
  assert.equal(field('date').type,'date');
+ assert.equal(field('urls').placeholder,'One value per line');
+ assert.equal(page.elements.get('run-inputs')?.children[0]?.textContent,'Download links');
+ assert.equal(page.elements.get('run-inputs')?.children[1]?.textContent,'path');
+ assert.equal(page.all.some(e=>e.className==='field-hint'),false);
  field('urls').value='https://example.test/a\nhttps://example.test/b';
  field('path').value='/download';
  field('tool').value='2';

@@ -505,7 +505,7 @@ function makeInputForm(w){
   const shape=inputs[key];
   if(!shape||typeof shape!=='object'||!['string','integer','number','boolean','array'].includes(shape.type))continue;
   if(shape.type==='array'&&(shape.items?.type!=='string'||(Array.isArray(shape.default)&&shape.default.some(v=>typeof v!=='string'||v.includes('\\n')||v.includes('\\r')))))continue;
-  const wrap=node('label',key);
+  const wrap=node('label',typeof shape.description==='string'&&shape.description.trim()?shape.description:key);
   wrap.htmlFor='input-'+key;
   if(shape.required===true)wrap.appendChild(node('span',' *'));
   let input;
@@ -534,6 +534,8 @@ function makeInputForm(w){
     if(Number.isFinite(shape.maximum))input.max=String(shape.maximum);
     if(Number.isFinite(shape.minimum)&&Number.isFinite(shape.maximum))
      input.placeholder=shape.minimum+'–'+shape.maximum;
+    else if(Number.isFinite(shape.minimum))input.placeholder='Min '+shape.minimum;
+    else if(Number.isFinite(shape.maximum))input.placeholder='Max '+shape.maximum;
     input.required=shape.required===true;
    }else{
     input.type=shape.format==='date'?'date':'text';
@@ -546,17 +548,6 @@ function makeInputForm(w){
   writeRunField(input,shape,shape.default,Object.hasOwn(shape,'default'));
   input.addEventListener('input',()=>{input.dataset.supplied='true';input.removeAttribute('aria-invalid');if($('dialog-feedback').textContent.startsWith(key+': '))show('');});
   wrap.appendChild(input);
-  const hints=[];
-  if(shape.description)hints.push(shape.description);
-  if(shape.type==='array'){
-   hints.push('One value per line');
-   if(Number.isInteger(shape.minItems))hints.push('Minimum '+shape.minItems+' items');
-   if(Number.isInteger(shape.maxItems))hints.push('Maximum '+shape.maxItems+' items');
-  }
-  if(Number.isFinite(shape.minimum)&&Number.isFinite(shape.maximum))hints.push(shape.minimum+'–'+shape.maximum);
-   else if(Number.isFinite(shape.minimum))hints.push('Min '+shape.minimum);
-  else if(Number.isFinite(shape.maximum))hints.push('Max '+shape.maximum);
-  if(hints.length)wrap.appendChild(node('small',hints.join(' · '),'field-hint'));
   known.push({key,shape});host.appendChild(wrap);
  }
  const unsupported=keys.filter(key=>!known.some(x=>x.key===key));
@@ -1003,7 +994,7 @@ dialog:not([open]){display:none}
 #search-toggle{flex:none}
 #run-inputs{display:grid;gap:12px;margin:8px 0 14px}#run-inputs label{display:block;font-size:14px}
 #run-form input,#run-form textarea,#run-form select{display:block;max-width:100%;width:100%;margin:6px 0;padding:12px;border:1px solid var(--control-border);border-radius:16px;background:var(--bg);color:var(--fg);min-height:44px}
-#run-form [aria-invalid=true]{border-color:var(--danger,#b42318)}\n#run-inputs .field-hint{display:block;font-size:12px;color:var(--muted);line-height:1.4;margin-top:4px}\n#run-form .primary{border-radius:999px;width:100%;min-height:44px}
+#run-form [aria-invalid=true]{border-color:var(--danger,#b42318)}\n#run-form .primary{border-radius:999px;width:100%;min-height:44px}
 .session-card{background:var(--surface);border-radius:16px;padding:14px;margin:8px 0}
 .session-card h3{margin:0 0 6px}.session-card p{margin:6px 0}
 .session-card .button{margin:8px 0 0;border-radius:999px}.session-card details{margin:4px 0}

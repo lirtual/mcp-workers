@@ -16,13 +16,13 @@ const task = (id, name, extra = {}) => ({
 const workflows = [
   task('long', 'Extremely-long-workflow-name-'.repeat(5)),
   task('ubuntu', 'Ubuntu', { is_singleton_session: true, published_run_interface: {
-    kind: 'generic', inputs: { duration_minutes: { type: 'integer', default: 60, minimum: 1, maximum: 300 } },
+    kind: 'generic', inputs: { duration_minutes: { type: 'integer', description: 'Session lifetime (minutes)', default: 300, minimum: 1, maximum: 300 } },
   }}),
   task('paused', 'Paused task', { state: 'paused' }),
   task('pending', 'Pending task'), task('unknown', 'Unknown task'),
   task('held', 'Held session'),
   task('download', 'Cloud download', {published_run_interface:{kind:'generic',undeclared_input_policy:'reject',inputs:{
-    urls:{type:'array',items:{type:'string',minLength:1},minItems:1,required:true},
+    urls:{type:'array',description:'Download links',items:{type:'string',minLength:1},minItems:1,required:true},
     path:{type:'string',required:true,minLength:1},
     tool:{type:'string',enum:['aria2','PikPak'],default:'aria2'},
     enabled:{type:'boolean',default:false},
@@ -155,8 +155,18 @@ try {
       await cdp('Input.dispatchTouchEvent', {type:'touchStart',touchPoints:[point]});
       await cdp('Input.dispatchTouchEvent', {type:'touchEnd',touchPoints:[]});
     } else await click('[data-control-workflow=ubuntu]');
-    await eventually(()=>js('return document.querySelector("#workflow-detail").open && document.querySelector("#input-duration_minutes")?.value==="60"'),'parameter dialog');
+    await eventually(()=>js('return document.querySelector("#workflow-detail").open && document.querySelector("#input-duration_minutes")?.value==="300"'),'parameter dialog');
     assert.equal(await js('return document.activeElement.id'),'workflow-title');
+    const form=await js(`const input=document.querySelector('#input-duration_minutes'),label=input.labels[0];
+      return {label:label.textContent.trim(),value:input.value,placeholder:input.placeholder,
+        min:input.min,max:input.max,hints:document.querySelectorAll('#run-inputs .field-hint').length,
+        controls:label.querySelectorAll('input').length};`);
+    assert.deepEqual(form,{label:'Session lifetime (minutes)',value:'300',placeholder:'1–300',min:'1',max:'300',hints:0,controls:1});
+    assert.deepEqual(await js(`const field=document.querySelector('#input-duration_minutes');
+      field.value='';const empty=field.matches(':placeholder-shown');
+      field.value='301';const overflow=field.validity.rangeOverflow;field.value='300';
+      return {empty,overflow,valid:field.validity.valid};`),{empty:true,overflow:true,valid:true});
+
     const screenshot=await cdp('Page.captureScreenshot',{format:'png',fromSurface:true});
     await writeFile(join(output,width+'-'+theme+'-parameters.png'),Buffer.from(screenshot.data,'base64'));
     if (theme === 'dark') await call('/actions','POST',{actions:[{type:'key',id:'keyboard',actions:[{type:'keyDown',value:'\uE00C'},{type:'keyUp',value:'\uE00C'}]}]});
@@ -167,6 +177,12 @@ try {
     await eventually(()=>js('return document.querySelector("#workflow-detail").open && document.querySelector("#input-urls")?.tagName==="TEXTAREA"'),'typed parameters');
     const native=await js('const q=s=>document.querySelector(s);return {json:!!q("#json-inputs"),tool:q("#input-tool").selectedOptions[0].textContent,count:q("#input-count").value,min:q("#input-count").min,max:q("#input-count").max,date:q("#input-date").type,scroll:document.documentElement.scrollWidth};');
     assert.deepEqual(native,{json:false,tool:'aria2',count:'60',min:'1',max:'300',date:'date',scroll:width});
+    const labels=await js(`const field=document.querySelector('#input-urls');
+      return {label:field.labels[0].firstChild.textContent,placeholder:field.placeholder,
+      fallback:document.querySelector('#input-count').labels[0].firstChild.textContent,
+      hints:document.querySelectorAll('#run-inputs .field-hint').length};`);
+    assert.deepEqual(labels,{label:'Download links',placeholder:'One value per line',fallback:'count',hints:0});
+
     await js("document.querySelector('#input-urls').value='https://example.test/a\\nhttps://example.test/b';document.querySelector('#input-path').value='/download';document.querySelector('#input-tool').value='2';");
     await click('#run-submit');
     await eventually(()=>js('return document.querySelector("#input-urls")?.getAttribute("aria-invalid")==="true"&&!document.querySelector("#input-urls").disabled'),'parameter rejection restores editable fields');
