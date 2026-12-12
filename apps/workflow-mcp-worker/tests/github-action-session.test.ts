@@ -1733,3 +1733,59 @@ test('typed Session expiry watcher uses the same frozen duration, including alia
   }finally{globalThis.fetch=originalFetch;f.db.close();}
  }
 });
+
+test('repository watcher uses signed Ready duration, never the ignored placeholder',async()=>{
+ const contract:DiscoveredAction={name:'Session fixture',type:'session',inputs:{
+  duration_mode:{type:'choice',required:false,options:['explicit','repository'],default:'explicit'},
+  duration_minutes:{type:'number',required:false,default:300},
+ }};
+ const approved=await reviewedGitHubAction({...action,contract});
+ const originalFetch=globalThis.fetch;
+ for(const typed of [false,true])for(const frozen of [60,null,0,301]){
+  const key='minutes',minutes=1;
+  const f=fixture();
+  try{
+   const current={...plan,parameters:{[key]:{type:'integer',minimum:1,maximum:300,required:false,default:300}},
+    github_action_approvals:[approved],github_dynamic_input_contracts:{launch:contract},
+    steps:[{id:'launch',uses:'github.run',needs:[],with:{capability:'github.action',
+     action:{...approved,ref:'refs/tags/release-v1',inputs:{duration_mode:'repository',duration_minutes:minutes}}}}]};
+   if(!typed)delete (current as Partial<typeof current>).parameters;
+   f.db.prepare("UPDATE workflow_versions SET plan=? WHERE id='v'").run(JSON.stringify(current));
+   f.db.prepare('UPDATE runs SET inputs=? WHERE id=?').run(JSON.stringify({[key]:minutes}),run(1));
+   assert.equal(await reservePublishedSessionSlot(f.adapter,run(1),'launch'),'reserved');
+   f.claim(1,'claimed',true);
+   const ready=f.db.prepare("UPDATE session_executions SET state='ready',updated_at=1000,rca_duration_minutes=?");
+   if(frozen===0||frozen===301){
+    assert.throws(()=>ready.run(frozen),/CHECK constraint failed/);
+    continue;
+   }
+   ready.run(frozen);
+   f.db.prepare("UPDATE runs SET outcome='succeeded' WHERE id=?").run(run(1));
+   let posts=0;
+   globalThis.fetch=async(input:RequestInfo|URL)=>{
+    const req=input instanceof Request?input:new Request(input);
+    if(req.method==='POST'){
+     assert.ok(new URL(req.url).pathname.endsWith('/actions/runs/42/cancel'));
+     posts++;return new Response(null,{status:202});
+    }
+    return Response.json({id:42,workflow_id:456,run_attempt:1,repository:{id:123,full_name:action.repository},
+     path:action.workflowPath,head_branch:'release-v1',head_sha:action.commitSha,
+     event:'workflow_dispatch',status:'in_progress',conclusion:null});
+   };
+   const workflow={do:async(_name:string,_opts:unknown,cb:()=>Promise<unknown>)=>cb()} as unknown as WorkflowStep;
+   const env={DB:f.adapter,WORKFLOW_GITHUB_DISPATCH_TOKEN:'token'} as Env;
+   const premature=1000+minutes*60_000+SESSION_READY_GRACE_MS;
+   const expiry=1000+60*60_000+SESSION_READY_GRACE_MS;
+   assert.equal(await watchPersistedSessions(env,run(1),workflow,1,()=>premature),'unverified');
+   assert.equal(posts,0,'ignored repository input must never authorize early cancellation');
+   assert.equal(await watchPersistedSessions(env,run(1),workflow,1,()=>expiry-1),'unverified');
+   assert.equal(posts,0);
+   assert.equal(await watchPersistedSessions(env,run(1),workflow,1,()=>expiry),'unverified');
+   assert.equal(posts,frozen===60?1:0,'only valid signed duration authorizes expiry cancellation');
+   assert.equal(f.db.prepare('SELECT state FROM session_executions').get()?.state,frozen===60?'stopping':'ready');
+   assert.equal(f.db.prepare('SELECT state FROM step_attempts').get()?.state,'claimed');
+   assert.equal(await watchPersistedSessions(env,run(1),workflow,1,()=>expiry+1),'unverified');
+   assert.equal(posts,frozen===60?1:0,'no repeated cancellation or false release');
+  }finally{globalThis.fetch=originalFetch;f.db.close();}
+ }
+});

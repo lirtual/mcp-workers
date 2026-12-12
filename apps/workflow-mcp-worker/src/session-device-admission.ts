@@ -17,6 +17,15 @@ const WORKFLOWS=new Map([
 const validMinute=(value:unknown):value is number=>
   typeof value==='number'&&Number.isSafeInteger(value)&&value>=1&&value<=MAX_DURATION;
 
+// Ready duration is shared by connection authorization and expiry cancellation.
+export function effectiveSessionMinutes(timing:SessionTiming,frozenDurationMinutes:unknown=null):number|null{
+ if(timing.mode!==undefined&&timing.mode!=='explicit'&&timing.mode!=='repository')return null;
+ const minutes=timing.mode==='repository'?frozenDurationMinutes:timing.minutes;
+ if(!validMinute(minutes))return null;
+ if(timing.mode!=='repository'&&frozenDurationMinutes!=null&&frozenDurationMinutes!==minutes)return null;
+ return minutes;
+}
+
 /** Repository-mode grant duration requires the existing signed Ready
  * attestation. For an explicit duration, Ready cannot extend or contradict
  * the immutable requested duration. The clock is the physical job start. */
@@ -24,10 +33,8 @@ export function resolveSessionDeadline(
  timing:SessionTiming,jobStartedAt:number,frozenDurationMinutes:unknown=null,
 ):number|null{
  if(!Number.isSafeInteger(jobStartedAt)||jobStartedAt<=0)return null;
- if(timing.mode!==undefined&&timing.mode!=='explicit'&&timing.mode!=='repository')return null;
- const minutes=timing.mode==='repository'?frozenDurationMinutes:timing.minutes;
- if(!validMinute(minutes))return null;
- if(timing.mode!=='repository'&&frozenDurationMinutes!=null&&frozenDurationMinutes!==minutes)return null;
+ const minutes=effectiveSessionMinutes(timing,frozenDurationMinutes);
+ if(minutes===null)return null;
  const expiresAt=jobStartedAt+minutes*60_000;
  return Number.isSafeInteger(expiresAt)?expiresAt:null;
 }

@@ -1,3 +1,4 @@
+import {effectiveSessionMinutes} from './session-device-admission.ts';
 import {resolvePublishedSessionTiming} from './github-action-public-inputs.ts';
 import {publishedGitHubActionStep,type Plan} from './plan.ts';
 import type {WorkflowStep} from 'cloudflare:workers';
@@ -53,13 +54,13 @@ export async function watchPersistedSessions(
   },async()=>{
    try{
    const sessions=(await db.prepare(`SELECT s.step_id,s.state,s.created_at,s.updated_at,
-     a.attempt_id,v.plan,r.inputs AS run_inputs
+     a.attempt_id,v.plan,r.inputs AS run_inputs,s.rca_duration_minutes
      FROM session_executions s
      JOIN runs r ON r.id=s.run_id
      JOIN workflow_versions v ON v.id=r.version_id
      LEFT JOIN step_attempts a ON a.run_id=s.run_id AND a.step_id=s.step_id
      WHERE s.run_id=? AND s.state!='terminated'
-     ORDER BY s.step_id LIMIT 4`).bind(runId).all<SessionRow & {plan:string;run_inputs:string}>()).results;
+     ORDER BY s.step_id LIMIT 4`).bind(runId).all<SessionRow & {plan:string;run_inputs:string;rca_duration_minutes:number|null}>()).results;
    if(!sessions.length)return 0;
    for(const entry of sessions){
     if(!entry.attempt_id){
@@ -81,7 +82,7 @@ export async function watchPersistedSessions(
      if(await releaseVerifiedSessionSlot(db,runId,entry.step_id)==='released')
       continue;
      // Never derive expiry authority from arbitrary HTTP input. Use the
-     // immutable Published Plan's Step native duration.
+     // published explicit duration or signed repository-mode Ready duration.
      let duration:unknown;
      try{
       const plan=JSON.parse(entry.plan) as Plan;
@@ -89,7 +90,9 @@ export async function watchPersistedSessions(
       const supplied=JSON.parse(entry.run_inputs) as Record<string,unknown>;
       if(!published||!supplied||typeof supplied!=='object'||Array.isArray(supplied))
        throw Error('invalid_duration');
-      duration=(await resolvePublishedSessionTiming(plan,published,supplied)).minutes;
+      const timing=await resolvePublishedSessionTiming(plan,published,supplied);
+      // Before Ready, keep the existing independent setup-grace rule.
+      duration=entry.state==='ready'?effectiveSessionMinutes(timing,entry.rca_duration_minutes):timing.minutes;
      }catch{duration=undefined;}
      if(sessionCancellationDue({...entry,duration_minutes:duration},now()))
       await requestGitHubActionCancellation(db,runId,entry.step_id,token);
