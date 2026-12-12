@@ -18,34 +18,29 @@ const fixtures = {
   "workflow-mcp-worker": { MCP_ACCESS_TOKEN: "portal", WORKFLOW_MCP_PORTAL_CLIENT_SECRET: "test-secret", WORKFLOW_GITHUB_DISPATCH_TOKEN: "x".repeat(24) },
 };
 
-// Existing platform-credential cases use a valid context with no business keys.
-function collectBootstrapSecrets(worker, env) {
-  return collect(worker, worker === "workflow-mcp-worker"
-    ? {...env, WORKFLOW_REPOSITORY_SECRETS: JSON.stringify(env)} : env);
-}
+const collectBootstrapSecrets = collect;
 
-test("Workflow stages dynamic Repository business credentials only from a valid context", () => {
+test("Workflow stages only explicitly injected business credentials and omits empty bindings", () => {
   const worker = "workflow-mcp-worker";
   const required = fixtures[worker];
-  const first = {...required, WORKFLOW_SECRET_ALPHA: "new-value", WORKFLOW_SECRET_B2: "another-value",
+  const first = {...required, WORKFLOW_SECRET_FEISHU_WEBHOOK: "new-value", WORKFLOW_SECRET_B2: "another-value",
     OTHER_CREDENTIAL: "ignored", GITHUB_TOKEN: "ignored", WORKFLOW_SECRET_123: "ignored"};
-  const stage = context => collect(worker, {...required, WORKFLOW_REPOSITORY_SECRETS: context});
-  assert.deepEqual(stage(JSON.stringify(first)), {...required,
-    WORKFLOW_SECRET_ALPHA: "new-value", WORKFLOW_SECRET_B2: "another-value"});
-  assert.deepEqual(stage(JSON.stringify({...required, WORKFLOW_SECRET_ALPHA: "rotated"})),
-    {...required, WORKFLOW_SECRET_ALPHA: "rotated"});
-  assert.deepEqual(stage(JSON.stringify(required)), required);
-  for (const invalid of [undefined, "", "{", "null", "[]", "{}", JSON.stringify({...required, WORKFLOW_SECRET_ALPHA: 3}),
-    JSON.stringify({...required, WORKFLOW_SECRET_ALPHA: " "}),
-    JSON.stringify({...required, WORKFLOW_GITHUB_DISPATCH_TOKEN: "different"})]) {
-    assert.throws(() => stage(invalid), /Workflow .*Secret/);
+  assert.deepEqual(collect(worker,first), {...required,
+    WORKFLOW_SECRET_FEISHU_WEBHOOK: "new-value", WORKFLOW_SECRET_B2: "another-value"});
+  assert.deepEqual(collect(worker,{...required, WORKFLOW_SECRET_FEISHU_WEBHOOK: "rotated", WORKFLOW_SECRET_B2: ""}),
+    {...required, WORKFLOW_SECRET_FEISHU_WEBHOOK: "rotated"});
+  assert.deepEqual(collect(worker,{...required, WORKFLOW_SECRET_FEISHU_WEBHOOK: ""}),required);
+  assert.deepEqual(collect(worker,required),required);
+  for (const invalid of [" ", 3, null]) {
+    assert.throws(() => collect(worker,{...required,WORKFLOW_SECRET_FEISHU_WEBHOOK:invalid}), /Workflow business Secret/);
   }
   for (const [other,env] of Object.entries(fixtures).filter(([name]) => name !== worker)) {
-    assert.deepEqual(collect(other, {...env, WORKFLOW_REPOSITORY_SECRETS: JSON.stringify(first)}), collect(other, env));
+    assert.deepEqual(collect(other, {...env, WORKFLOW_SECRET_FEISHU_WEBHOOK:"ignored"}), collect(other, env));
   }
   const release = readFileSync(new URL("../.github/workflows/release.yml",import.meta.url),"utf8");
-  assert.equal((release.match(/toJSON\(secrets\)/g) || []).length, 1);
-  assert.match(release, /WORKFLOW_REPOSITORY_SECRETS: .*inputs\.worker == 'workflow-mcp-worker' && toJSON\(secrets\)/);
+  assert.doesNotMatch(release, /toJSON\(\s*secrets\s*\)/i);
+  assert.doesNotMatch(release, /WORKFLOW_REPOSITORY_SECRETS/);
+  assert.match(release, /WORKFLOW_SECRET_FEISHU_WEBHOOK: .*inputs\.worker == 'workflow-mcp-worker' && secrets\.WORKFLOW_SECRET_FEISHU_WEBHOOK/);
 });
 
 test("Workflow stage CLI writes only selected credentials without logging values", () => {
@@ -55,18 +50,17 @@ test("Workflow stage CLI writes only selected credentials without logging values
   const path = join(dir, "selected.json");
   const value = 'synthetic-quote-"\nsecond-line';
   const unrelated = "synthetic-unrelated-secret";
-  const source = {...required, WORKFLOW_SECRET_SAMPLE: value, OTHER_SECRET: unrelated};
-  const run = raw => spawnSync(process.execPath, [
+  const run = secret => spawnSync(process.execPath, [
     fileURLToPath(new URL("./bootstrap-worker-secrets.mjs", import.meta.url)), worker, path
-  ], {encoding: "utf8", env: {...required, RUNNER_TEMP: dir, WORKFLOW_REPOSITORY_SECRETS: raw}});
+  ], {encoding: "utf8", env: {...required, RUNNER_TEMP: dir, WORKFLOW_SECRET_FEISHU_WEBHOOK:secret, OTHER_SECRET:unrelated}});
   try {
-    const failed = run("malformed-" + unrelated);
+    const failed = run(" ");
     assert.equal(failed.status, 1);
     assert.equal(existsSync(path), false);
     assert.ok(!failed.stderr.includes(unrelated));
-    const ok = run(JSON.stringify(source));
+    const ok = run(value);
     assert.equal(ok.status, 0, ok.stderr);
-    assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), {...required, WORKFLOW_SECRET_SAMPLE: value});
+    assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), {...required, WORKFLOW_SECRET_FEISHU_WEBHOOK:value});
     assert.equal(statSync(path).mode & 0o777, 0o600);
     for (const secret of [value, unrelated, ...Object.values(required)]) {
       assert.ok(!(ok.stdout + ok.stderr).includes(secret));

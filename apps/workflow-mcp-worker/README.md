@@ -131,9 +131,11 @@ Use literal `{secret: NAME}` only in HTTP fields to resolve a Worker
 Secret named `WORKFLOW_SECRET_NAME` at execution. Names are uppercase
 letters, digits and underscores, starting with a letter. Add, rotate or retire
 the corresponding GitHub Repository Secret with explicit configuration
-authorization, then use the existing Release Worker workflow (release or sync).
-Both operations stage the current GitHub credential set for the selected
-Worker; Cloudflare stores runtime bindings only. Do not configure business
+authorization. For a new name, add an explicit same-name, Workflow-only env
+mapping in the existing Release Worker secret staging step (currently
+`WORKFLOW_SECRET_FEISHU_WEBHOOK`), then use release or sync. Both operations
+stage the mapped nonempty business credentials and required platform
+credentials for the selected Worker; Cloudflare stores runtime bindings only. Do not configure business
 credentials directly on Cloudflare. Sync preserves the active code version;
 publish compatible code before using newly supported bindings.
 Platform tokens and caller-supplied secret-shaped data are not resolved.

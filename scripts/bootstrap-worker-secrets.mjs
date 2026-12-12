@@ -21,18 +21,13 @@ export const BOOTSTRAP_SECRETS = Object.freeze({
 export const workflowBusinessSecretName = name => typeof name === "string" &&
   /^WORKFLOW_SECRET_[A-Z][A-Z0-9_]{0,79}$/.test(name);
 
-function workflowBusinessSecrets(raw, required) {
-  let context;
-  try { context = JSON.parse(raw); }
-  catch { throw new Error("Workflow Repository Secret context unavailable or invalid"); }
-  if (!context || typeof context !== "object" || Array.isArray(context) ||
-      Object.values(context).some(value => typeof value !== "string") ||
-      Object.entries(required).some(([name,value]) => context[name] !== value))
-    throw new Error("Workflow Repository Secret context invalid");
-  const entries = Object.entries(context).filter(([name]) => workflowBusinessSecretName(name));
-  if (entries.some(([,value]) => !value.trim()))
-    throw new Error("Workflow business Secret is empty");
-  return Object.fromEntries(entries);
+function workflowBusinessSecrets(env) {
+  const entries = Object.entries(env).filter(([name]) => workflowBusinessSecretName(name));
+  // GitHub evaluates an explicitly mapped missing Repository Secret to "".
+  // Omit it from the complete desired business binding set on an authorized sync.
+  if (entries.some(([,value]) => typeof value !== "string" || (value !== "" && !value.trim())))
+    throw new Error("Workflow business Secret is invalid");
+  return Object.fromEntries(entries.filter(([,value]) => value !== ""));
 }
 
 export function collectBootstrapSecrets(worker, env) {
@@ -59,7 +54,7 @@ export function collectBootstrapSecrets(worker, env) {
       /\s/.test(payload.WORKFLOW_GITHUB_DISPATCH_TOKEN)))
     throw new Error("Invalid WORKFLOW_GITHUB_DISPATCH_TOKEN");
   if (worker === "workflow-mcp-worker") {
-    Object.assign(payload, workflowBusinessSecrets(env.WORKFLOW_REPOSITORY_SECRETS, payload));
+    Object.assign(payload, workflowBusinessSecrets(env));
   }
   if (worker === "ssh-mcp-worker") {
     const key = payload.SSH_ENCRYPTION_KEY;

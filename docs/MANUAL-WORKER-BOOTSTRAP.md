@@ -43,7 +43,7 @@ Repository Secrets 对仓库内符合条件的工作流开放，不能再视为�
 - 现行七个业务 Worker 使用共享 `MCP_ACCESS_TOKEN`；`CLOUDFLARE_API_TOKEN` 仅供必要的受控发布步骤使用。
 - Workflow 必需 `WORKFLOW_MCP_PORTAL_CLIENT_ID`（Repository Variable）和 `WORKFLOW_MCP_PORTAL_CLIENT_SECRET`、`WORKFLOW_GITHUB_DISPATCH_TOKEN`（Repository Secrets），原运行时绑定名不变。业务 HTTP Secret 按 [运行时配置契约](runtime-configuration.md) 在 Repository 中配置，由现有 release/sync 完整同步，不单独维护 Cloudflare 值。
 - SSH 继续用原始 `SSH_ENCRYPTION_KEY`；GitHub Actions MCP 继续用原始可多行 `ACTIONS_GITHUB_DISPATCH_TOKENS`；Raindrop 使用 `RAINDROP_ACCESS_TOKEN`。数据库继续使用现有命名密码 Secrets。
-- 普通暂存仅注入选中 Worker 的必需项；选中 Workflow Worker 时，现有 Secret 暂存步骤还读取完整 GitHub Secret 上下文（可能含其他仓库凭据及 GITHUB_TOKEN），只将平台必需项和合法业务命名空间写入目标暂存文件，后续步骤不接收完整上下文。不改变 Repository Secrets 对仓库工作流的访问信任边界。
+- 普通暂存仅注入选中 Worker 的明确命名凭据；新增 Workflow 业务 Secret 时，在现有 Release Worker 的 Secret 暂存步骤显式添加同名、仅对 Workflow 生效的 env 映射。当前为 `WORKFLOW_SECRET_FEISHU_WEBHOOK`。不读取完整 GitHub Secret 上下文，不新增第二份名称清单。映射的空值不进入候选绑定；删除凭据或映射前核实消费者并取得授权。
 - 固定 Database SQL limits、Raindrop 只读重试次数和 RCA 设备离线期限由源码维护，不再接受 Repository Variable 覆盖；真实可变配置按选中 Worker 的明确入口暂存。
 
 每次实际发布都要独立核对 100% 活跃版本、运行时 Secret/Variable 类型、DO/D1/Service Bindings，以及已授权的只读功能；**修改 GitHub Settings 或合并代码不等于部署 Cloudflare**。不得重建历史 UU Session Secret、旧 SSH Secret、旧 Browser 手工 Audience 或旧 Weixin 来源。
