@@ -475,7 +475,8 @@ test('Spec775 pause wins against a stale Active read at the actual top-level INS
   const body=source.split(tick+'INSERT OR IGNORE INTO runs(id,workflow_id,version_id,')[1]?.split(tick)[0];
   assert.ok(body,'actual top-level admission SQL not found');
   const sql=('INSERT OR IGNORE INTO runs(id,workflow_id,version_id,'+body)
-    .replace('$'+'{capacityAdmissionPredicate(weight as 1|2)}',capacityAdmissionPredicate(1));
+    .replace('$'+'{capacityAdmissionPredicate(weight as 1|2)}',capacityAdmissionPredicate(1))
+    .replace('$'+"{trustedEmail?emailRouteGuard:''}",'');
   assert.ok(!sql.includes('$'+'{'),'unhandled SQL interpolation');
   const insert=(id:string)=>f.sqlite.prepare(sql).run(
     id,'parent','v-parent',id,id,'digest','{}',2000,2000,1,'parent','v-parent');

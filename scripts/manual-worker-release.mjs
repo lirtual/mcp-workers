@@ -637,6 +637,8 @@ export function verifyWorkflowTerminalEvidence(run,native,evidence) {
   for(const fence of evidence.mcpFences){
     const step=plannedStep(fence.step_id),result=receipt(fence.step_id);
     const plan=evidence.plan.plan;
+    // Old HTTP grant generations are historical receipt attribution only.
+    // New Owner-published HTTP calls reserve generation 0; no live HTTP Connection.
     const generation=step.uses==='mcp.call'?(plan.mcp_connection_generation??0):
       step.uses==='http.request'?(plan.http_connection_generation??0):null;
     require(Number.isSafeInteger(generation)&&generation>=0&&fence.generation===generation&&

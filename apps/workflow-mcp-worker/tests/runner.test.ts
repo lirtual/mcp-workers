@@ -2398,7 +2398,7 @@ test('reviewed MCP dispatch runs exactly once after pinned Publish approval',asy
   await assert.rejects(()=>service.publish(created.workflow_id,1,[grant],true),
     /mcp_write_approval_required/);
   assert.equal(writes,0);
-  await service.publish(created.workflow_id,1,[grant],true,false,[],[],[],false,[],false,true);
+  await service.publish(created.workflow_id,1,[grant],true,false,[],[],[],false,true);
   const started=await service.start(created.workflow_id,{});
   const timeouts:Array<{name:string;options:unknown}>=[];
   await run(started.run_id,(name,options)=>timeouts.push({name,options}));
@@ -2745,7 +2745,7 @@ test('callback dispatch binds actual Run, exposes persisted receipt during wait 
   const grant:ReadonlyOperation={endpoint:target,tool:'github-actions_workflow_dispatch',scope:'write',
     schema_digest:String(plan.steps.find(s=>s.id==='write')!.with.schema_digest)};
   const created=await service.create(JSON.stringify(definition));
-  await service.publish(created.workflow_id,1,[grant],true,false,[],[],[],false,[],false,true);
+  await service.publish(created.workflow_id,1,[grant],true,false,[],[],[],false,true);
   const version=(sqlite.prepare('SELECT active_version_id FROM workflows WHERE id=?').get(created.workflow_id) as {active_version_id:string}).active_version_id;
   const step={do:async(_name:unknown,_opts:unknown,cb:()=>Promise<unknown>)=>cb(),
     waitForEvent:async()=>{
@@ -2879,7 +2879,7 @@ for(const typed of [false,true])test((typed?'typed':'legacy')+' unified daily re
     ]};
   const grant:ReadonlyOperation={endpoint:target,tool:'github-actions_workflow_dispatch',scope:'write',schema_digest:await toolSchemaDigest(schema)};
   const created=await service.create(JSON.stringify(definition));
-  await service.publish(created.workflow_id,1,[grant],true,false,[],[],[{executor:'cloudflare',provider:'email',action:'email.send',contract_digest:pin,deployment_id:deployment}],true,[],false,true);
+  await service.publish(created.workflow_id,1,[grant],true,false,[],[],[{executor:'cloudflare',provider:'email',action:'email.send',contract_digest:pin,deployment_id:deployment}],true,true);
   const version=(sqlite.prepare('SELECT active_version_id FROM workflows WHERE id=?').get(created.workflow_id) as {active_version_id:string}).active_version_id;
   const firstDay=Math.floor(Date.now()/86400000)-1;
   const dateFor=(offset:number)=>new Date((firstDay-offset)*86400000).toISOString().slice(0,10);
@@ -3179,4 +3179,41 @@ test('signed Task result contract separates physical success from unusable outpu
   await new WorkflowOrchestrator({} as ExecutionContext,env).run(event,native);
   assert.equal(posts,initial+1,'terminal replay must not dispatch: '+cfg.name);
  }
+});
+
+test('independent HTTP branches preserve real responses and never repeat a completed effect',async t=>{
+ const {service,env,sqlite,admit,run}=setup(t);
+ const prior=globalThis.fetch;
+ const calls:Array<{url:string;method:string;body:string|null;token:string|null}>=[];
+ Object.assign(env,{WORKFLOW_HTTP_SECRET_FIXTURE:'synthetic-test-credential'});
+ globalThis.fetch=(async(input:RequestInfo|URL,init?:RequestInit)=>{
+   const target=new URL(String(input));
+   calls.push({url:target.pathname+target.search,method:init!.method!,body:init?.body as string??null,token:new Headers(init?.headers).get('x-test')});
+   if(target.pathname==='/unknown')throw Error('transport lost');
+   if(target.pathname==='/reject')return Response.json({code:42},{status:403});
+   return Response.json({code:0,echo:'synthetic-test-credential'});
+ }) as typeof fetch;
+ t.after(()=>{globalThis.fetch=prior;});
+ const started=await admit([
+   {id:'a',uses:'http.request',with:{url:'https://example.com/reject',method:'POST',body:{msg:{ref:'inputs.message'}}}},
+   {id:'b',uses:'http.request',with:{url:'https://example.com/ok',method:'PATCH',query:{q:{ref:'inputs.message'}},headers:{'x-test':{secret:'FIXTURE'}},body_format:'text',body:{ref:'inputs.message'}}},
+   {id:'c',uses:'http.request',with:{url:'https://example.com/unknown',method:'POST'}},
+   {id:'check',uses:'result.emit',needs:['a'],with:{data:null,require:{eq:[{ref:'steps.a.output.json.code'},0]}}},
+   {id:'ok',uses:'result.emit',needs:['b'],with:{data:{ref:'steps.b.output.json.code'}}},
+ ],{message:'hello'});
+ await run(started.run_id);
+ assert.equal(calls.length,3);
+ assert.deepEqual(calls.find(x=>x.url==='/ok?q=hello'),{url:'/ok?q=hello',method:'PATCH',body:'hello',token:'synthetic-test-credential'});
+ assert.equal((await service.stepResult(started.run_id,'a')).status,'succeeded');
+ assert.equal(((await service.stepResult(started.run_id,'a')).result as {status:number}).status,403);
+ const ok=await service.stepResult(started.run_id,'b');
+ assert.equal(ok.status,'succeeded');
+ assert.ok(!JSON.stringify(ok).includes('synthetic-test-credential'));
+ assert.equal((await service.stepResult(started.run_id,'c')).status,'indeterminate');
+ const stored=sqlite.prepare('SELECT step_id,status,error_code FROM run_steps WHERE run_id=?').all(started.run_id);
+ assert.ok(stored.some(x=>x.step_id==='check'&&x.status==='failed'&&x.error_code==='result_condition_failed'));
+ assert.ok(stored.some(x=>x.step_id==='ok'&&x.status==='succeeded'));
+ assert.equal((await service.result(started.run_id)).status,'indeterminate');
+ await run(started.run_id);
+ assert.equal(calls.length,3);
 });

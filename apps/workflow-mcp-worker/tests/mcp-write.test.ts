@@ -99,7 +99,7 @@ test('scheduled dispatch still requires its exact write grant and Owner risk acc
     assert.equal(validate.valid,true);
     assert.deepEqual((validate as {required_approvals?:unknown}).required_approvals,[ownGrant]);
     const publish=(grants=[ownGrant],risk=true,allow=true)=>service.publish(
-      draft.workflow_id,1,grants,risk,false,[],[],[],false,[],false,allow);
+      draft.workflow_id,1,grants,risk,false,[],[],[],false,allow);
     await assert.rejects(()=>publish([{...ownGrant,tool:'unreviewed_notes_write'}]),/external_approval_required/);
     await assert.rejects(()=>publish([ownGrant],false),/target_risk_acknowledgment_required/);
     await assert.rejects(()=>publish([ownGrant],true,false),/mcp_write_approval_required/);
