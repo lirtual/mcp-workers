@@ -227,21 +227,21 @@ test("Windows legacy native arguments preserve the chosen label", async (t) => {
   const dir=mkdtempSync(join(tmpdir(),"rca-name-"));
   try {
     const file=join(dir,"probe.cjs");
-    writeFileSync(file,"console.log(process.argv[2])");
+    writeFileSync(file,"require('node:fs').writeFileSync(process.env.RCA_ARG_PROBE_FILE+'.result',process.argv[2]); if(process.argv[3]!=='permanent')process.exit(2);");
     const probe=String.raw`
 $ErrorActionPreference = 'Stop'
 $source = [Console]::In.ReadToEnd()
 $tokens = $null; $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[ref]$errors)
 if ($errors.Count) { throw 'Installer syntax invalid' }
-$definition = $ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'ConvertTo-LegacyNativeArgument'},$true)
-if (-not $definition) { throw 'Native argument encoder missing' }
+$definition = $ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Invoke-NativeConsoleProcess'},$true)
+if (-not $definition) { throw 'Native console process launcher missing' }
 . ([scriptblock]::Create($definition.Extent.Text))
 if ($PSVersionTable.PSVersion -ge [version]'7.3') { $PSNativeCommandArgumentPassing = 'Legacy' }
 foreach ($label in @('WORK','RAY "WORK"','A B\','A\" B','a"b','a\')) {
-  $argument = ConvertTo-LegacyNativeArgument $label
-  $actual = & $env:RCA_ARG_PROBE_EXEC $env:RCA_ARG_PROBE_FILE $argument
-  if ($LASTEXITCODE -ne 0 -or $actual -cne $label) { throw "Native label changed: [$label] -> [$actual]" }
+  $code = Invoke-NativeConsoleProcess $env:RCA_ARG_PROBE_EXEC @($env:RCA_ARG_PROBE_FILE, $label, 'permanent')
+  $actual = [IO.File]::ReadAllText($env:RCA_ARG_PROBE_FILE + '.result')
+  if ($code -ne 0 -or $actual -cne $label) { throw "Native label changed: [$label] -> [$actual]" }
 }
 Write-Output 'NATIVE_NAME_OK'
 `;

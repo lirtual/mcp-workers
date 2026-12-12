@@ -58,8 +58,16 @@ with tempfile.TemporaryDirectory(prefix="rca-native-package-") as directory:
     assert state["local_permanent_service"] == "not_installed"
     assert state["cloud_authorization"] == "unconfirmed"
     assert state["signed_wss"] == "unconfirmed" and state["device_ids"] == {}
+    help_result = run(manager, "--help")
     result = run(manager)
-    assert result.returncode == 1 and "refused unsafe or unavailable local state" in result.stderr, (result.returncode, result.stdout, result.stderr)
+    assert help_result.returncode == result.returncode == 0
+    assert result.stdout == help_result.stdout and "Usage: rca" in result.stdout
+    assert not result.stderr
+    diagnosis = run(manager, "status", "--diagnose", "--json")
+    legacy_diagnosis = run(manager, "doctor", "--json")
+    assert diagnosis.returncode == legacy_diagnosis.returncode == 0
+    assert json.loads(diagnosis.stdout) == json.loads(legacy_diagnosis.stdout)
+    assert "permanent_service_not_installed" in json.loads(diagnosis.stdout)["findings"]
     assert not list(programs.parent.rglob("v2-identity.pem"))
     module.verify_existing_program(archive, root, records)
     try:
