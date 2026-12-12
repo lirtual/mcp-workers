@@ -262,17 +262,21 @@ case "$url" in
 esac
 `);
     const env={...process.env,PATH:shim+":"+process.env.PATH,HOME:root,TMPDIR:root,RCA_FIXTURE:root,RCA_SOURCE:NEW_COMMIT};
-    const denied=spawnSync("sh",["-c",command],{env,encoding:"utf8",timeout:10000});
-    assert.notEqual(denied.status,0);
-    assert.match(denied.stderr,/Ordinary interactive Terminal required/);
-    assert.throws(()=>readFileSync(path.join(root,"download.log")),/ENOENT/);
-    const run=(value:string)=>spawnSync("script",["-qec",value,"/dev/null"],{env,input:"",encoding:"utf8",timeout:10000});
-    const normal=run(command);
-    assert.equal(normal.status,0,normal.stdout+"\n"+normal.stderr);
-    assert.match(normal.stdout,/PAIR:--install-local\r?\nPAIR:https:\/\/rca\.lirtual\.dpdns\.org\/\r?\nPAIR:MAC-FIXTURE\r?\nPAIR:v0\.2\.0/);
-    const temporary=run(command+' -s -- --name "RAY WORK" --temporary');
-    assert.equal(temporary.status,0,temporary.stdout+"\n"+temporary.stderr);
-    assert.match(temporary.stdout,/PAIR:--temporary-local\r?\nPAIR:https:\/\/rca\.lirtual\.dpdns\.org\/\r?\nPAIR:RAY WORK\r?\n/);
+    for (const shell of ["sh","bash --posix"]) {
+      const pipe=command.replace(/ \| sh$/, " | "+shell);
+      const denied=spawnSync("setsid",["--wait","sh","-c",pipe],{env,encoding:"utf8",timeout:10000});
+      assert.notEqual(denied.status,0,shell);
+      assert.match(denied.stderr,/Ordinary interactive Terminal required/,shell);
+      assert.throws(()=>readFileSync(path.join(root,"download.log")),/ENOENT/);
+      const run=(value:string)=>spawnSync("script",["-qec",value,"/dev/null"],{env,input:"",encoding:"utf8",timeout:10000});
+      const normal=run(pipe);
+      assert.equal(normal.status,0,normal.stdout+"\n"+normal.stderr);
+      assert.match(normal.stdout,/PAIR:--install-local\r?\nPAIR:https:\/\/rca\.lirtual\.dpdns\.org\/\r?\nPAIR:MAC-FIXTURE\r?\nPAIR:v0\.2\.0/);
+      const temporary=run(pipe+' -s -- --name "RAY WORK" --temporary');
+      assert.equal(temporary.status,0,temporary.stdout+"\n"+temporary.stderr);
+      assert.match(temporary.stdout,/PAIR:--temporary-local\r?\nPAIR:https:\/\/rca\.lirtual\.dpdns\.org\/\r?\nPAIR:RAY WORK\r?\n/);
+      rmSync(path.join(root,"download.log"));
+    }
   } finally {rmSync(root,{recursive:true,force:true});}
 });
 
