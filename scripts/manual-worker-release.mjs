@@ -1218,13 +1218,13 @@ export function workflowModulesDigest(modules){
         Array.isArray(parsed.names)&&parsed.names.every(name=>typeof name==='string')&&
         typeof parsed.mappings==='string',
         'Workflow candidate Source Map content is invalid');
-      // Cloudflare adds file: "" to a Wrangler-produced map on Version API
-      // readback. It does not participate in stack mapping; keep all mapping
-      // and sourcesContent fields strict while ignoring that platform field.
+      // Native Version readback adds an empty file field and represents missing
+      // sourcesContent entries (null) as empty strings. Both carry no source
+      // content. Preserve every mapping, path, array position and nonempty text.
       const mapping=canonical(parsed);
-      // The Workers Version API adds only an empty `file` field on readback.
-      // Keep any non-empty Source Map filename in the integrity digest.
       if(mapping.file==='')delete mapping.file;
+      if(Array.isArray(mapping.sourcesContent))
+        mapping.sourcesContent=mapping.sourcesContent.map(content=>content===null?'':content);
       return {name:module.name,content_type:module.content_type,
         sha256:createHash('sha256').update(JSON.stringify(mapping)).digest('hex')};
     }

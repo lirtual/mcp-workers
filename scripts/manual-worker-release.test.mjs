@@ -505,6 +505,23 @@ test("Workflow release stages GitHub credentials, while config sync copies activ
    {name:'UNREVIEWED_SECRET',type:'secret_text'}]},modules,sha,{secrets,variables}),/unexpected active Secret/);
 });
 
+test("Workflow Source Map missing source content survives native Version API readback",async()=>{
+ const {workflowModulesDigest}=await import('./manual-worker-release.mjs');
+ const map={version:3,sources:['remote.ts','local.ts'],sourcesContent:[null,'const value = 1;'],
+   names:[],mappings:'AAAA;ACAA'};
+ const modules=value=>[{name:'index.js',content_type:'application/javascript+module',content_base64:'YQ=='},
+   {name:'index.js.map',content_type:'application/source-map',content_base64:Buffer.from(JSON.stringify(value)).toString('base64')}];
+ const digest=workflowModulesDigest(modules(map));
+ assert.equal(workflowModulesDigest(modules({...map,file:'',sourcesContent:['','const value = 1;']})),digest);
+ for(const changed of [
+   {...map,sourcesContent:['','const value = 2;']},
+   {...map,sourcesContent:[null,null]},
+   {...map,sourcesContent:[null]},
+   {...map,sourcesContent:[null,'const value = 1;'],mappings:'BBBB'},
+   {...map,sources:['other.ts','local.ts']},
+ ])assert.notEqual(workflowModulesDigest(modules(changed)),digest);
+});
+
 test("Workflow ordinary release refuses any unmaintained source declaration change",async()=>{
  const {verifyWorkflowUnchangedDeclaration,workflowDeployedSource}=await import('./manual-worker-release.mjs');
  const raw=readFileSync(new URL('../apps/workflow-mcp-worker/wrangler.jsonc',import.meta.url),'utf8');
