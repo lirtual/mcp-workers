@@ -1,7 +1,7 @@
 /** Spec #62: physical Session job evidence and a conservative grant deadline.
  * These are public-to-test seams, not a new HTTP authorization endpoint.
  */
-import {isSessionDurationInputRef} from './github-action-inputs.ts';
+import type {SessionTiming} from './github-action-public-inputs.ts';
 import type {ReviewedGitHubAction} from './github-action-review.ts';
 import {isWellFormedWorkflowGitHubRepository} from './workflow-github-executor.ts';
 
@@ -17,34 +17,19 @@ const WORKFLOWS=new Map([
 const validMinute=(value:unknown):value is number=>
   typeof value==='number'&&Number.isSafeInteger(value)&&value>=1&&value<=MAX_DURATION;
 
-/** Never trust the Runner's clock, a mutable repository variable, or an
- * enrollment-time duration. Only a reviewed explicit Plan or its frozen
- * runtime input binding gives an independently verifiable duration.
- * Repository-mode Sessions remain SSH/RDP-ready but rca-denied unless
- * authoritative duration attestation is implemented.
- */
+/** Repository-mode grant duration requires the existing signed Ready
+ * attestation. For an explicit duration, Ready cannot extend or contradict
+ * the immutable requested duration. The clock is the physical job start. */
 export function resolveSessionDeadline(
-  pinned:Record<string,unknown>,defaults:Record<string,unknown>,
-  supplied:Record<string,unknown>,jobStartedAt:number,
-  frozenDurationMinutes:unknown=null,
+ timing:SessionTiming,jobStartedAt:number,frozenDurationMinutes:unknown=null,
 ):number|null{
-  if(!Number.isSafeInteger(jobStartedAt)||jobStartedAt<=0)return null;
-  if(pinned.duration_mode!==undefined&&
-     pinned.duration_mode!=='explicit'&&pinned.duration_mode!=='repository')return null;
-  let minutes:unknown=pinned.duration_mode==='repository'
-    ? frozenDurationMinutes:pinned.duration_minutes;
-  if(isSessionDurationInputRef(minutes)){
-    if(defaults.duration_minutes!==300)return null;
-    minutes=Object.hasOwn(supplied,'duration_minutes')
-      ? supplied.duration_minutes:defaults.duration_minutes;
-  }
-  if(!validMinute(minutes))return null;
-  // If the signed physical Ready includes a frozen duration, an explicit
-  // reviewed Plan must agree exactly. A mutable Runner value cannot extend it.
-  if(pinned.duration_mode!=='repository'&&frozenDurationMinutes!=null&&
-     frozenDurationMinutes!==minutes)return null;
-  const expiresAt=jobStartedAt+minutes*60_000;
-  return Number.isSafeInteger(expiresAt)?expiresAt:null;
+ if(!Number.isSafeInteger(jobStartedAt)||jobStartedAt<=0)return null;
+ if(timing.mode!==undefined&&timing.mode!=='explicit'&&timing.mode!=='repository')return null;
+ const minutes=timing.mode==='repository'?frozenDurationMinutes:timing.minutes;
+ if(!validMinute(minutes))return null;
+ if(timing.mode!=='repository'&&frozenDurationMinutes!=null&&frozenDurationMinutes!==minutes)return null;
+ const expiresAt=jobStartedAt+minutes*60_000;
+ return Number.isSafeInteger(expiresAt)?expiresAt:null;
 }
 
 /** The attempt-specific GitHub jobs endpoint is the source of physical

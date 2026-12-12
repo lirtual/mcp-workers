@@ -1,9 +1,10 @@
 import {PlanError,auxiliaryBarkStepId,type Plan,type Step} from './plan.ts';
 import {validateActionInputValues} from './action-input-schema.ts';
 
-/** Known physical success with an unusable business result. */
+/** Task Step errors which preserve independently confirmed physical success. */
+export const TASK_OUTPUT_ERRORS=['task_output_missing','task_output_invalid','task_output_unconfirmed'] as const;
 export const isOutputContractError=(code:unknown):boolean=>
- code==='task_output_missing'||code==='task_output_invalid'||code==='task_output_unconfirmed'||
+ TASK_OUTPUT_ERRORS.some(value=>value===code)||
  code==='workflow_output_missing'||code==='workflow_output_invalid';
 
 /** Resolve only the explicitly selected source after the exact Action reviews.

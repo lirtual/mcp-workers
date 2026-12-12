@@ -1,3 +1,4 @@
+import {resolvePublishedSessionTiming} from './github-action-public-inputs.ts';
 /** Shared physical Session facts; device and web admissions remain separate.
  * Called only by the named private Workflow WorkerEntrypoint.
  * Never an HTTP endpoint, public bearer check or independent GitHub OIDC engine.
@@ -7,7 +8,7 @@ import {inspectPersistedGitHubActionAttempt} from './github-action-attempt-inspe
 import {actionForAttempt,isDynamicMainAction} from './github-action-main.ts';
 import {inspectGitHubActionRun} from './github-action-run-inspection.ts';
 import {isPublishedGitHubActionApproved,type ReviewedGitHubAction} from './github-action-review.ts';
-import {publishedGitHubActionStep,type Plan} from './plan.ts';
+import {publishedGitHubActionStep,type Plan,type Step} from './plan.ts';
 import {inspectSessionJobStart,resolveSessionDeadline} from './session-device-admission.ts';
 import type {Env} from './store.ts';
 import {readWorkflowGitHubExecutor,isCurrentWorkflowGitHubAction} from './workflow-github-executor.ts';
@@ -76,8 +77,7 @@ const read=async(db:D1Database,attemptId:string)=>db.prepare(
  .bind(attemptId).first<Row>();
 
 function reviewedAction(row:Row, approval:AdmissionServices['approval'],currentExecutor:unknown,paths:readonly string[]):
-  {action:ReviewedGitHubAction;pinned:Record<string,unknown>;
-   defaults:Record<string,unknown>;supplied:Record<string,unknown>}|null{
+  {action:ReviewedGitHubAction;plan:Plan;step:Step;supplied:Record<string,unknown>}|null{
  try{
   const plan=JSON.parse(row.plan) as Plan;
   const supplied=JSON.parse(row.run_inputs) as Record<string,unknown>;
@@ -102,8 +102,7 @@ function reviewedAction(row:Row, approval:AdmissionServices['approval'],currentE
     row.repository!==action.repository||row.repository_id!==String(action.repositoryId)||
     row.ref!==raw.ref||row.workflow_ref!==action.repository+'/'+action.workflowPath+'@'+row.ref||
     row.ref.includes('..')||row.ref.includes('//'))return null;
-  const defaults=(plan.inputs??{}) as Record<string,unknown>;
-  return {action:runtime,pinned:raw.inputs,defaults,supplied};
+  return {action:runtime,plan,step,supplied};
  }catch{return null;}
 }
 
@@ -137,8 +136,8 @@ async function decidePhysicalSession(
   const started=await deps.jobStart(approved.action,row.candidate_run_id,
     row.candidate_run_attempt,env.WORKFLOW_GITHUB_DISPATCH_TOKEN);
   if(started===null)return null;
-  const deadline=resolveSessionDeadline(approved.pinned,approved.defaults,
-    approved.supplied,started,row.rca_duration_minutes);
+  const timing=await resolvePublishedSessionTiming(approved.plan,approved.step,approved.supplied);
+  const deadline=resolveSessionDeadline(timing,started,row.rca_duration_minutes);
   if(deadline===null||deadline<=Date.now())return null;
   // Physical and admission reads are intentionally NOT cross-storage atomic;
   // this final D1 read is the logical cancellation admission fence.

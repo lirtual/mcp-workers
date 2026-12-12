@@ -13,11 +13,11 @@ const approved={repository:action.repository,repositoryId:action.repositoryId,
  workflowId:action.workflowId,workflowPath:action.workflowPath,commitSha:action.commitSha,
  type:action.type,contractDigest:action.contractDigest};
 function fixture(options:{grant?:boolean;attemptState?:string;runAttempt?:number;
- originalStepState?:string;differentRepo?:boolean;moving?:boolean;resolvedSha?:string|null}={}){
+ originalStepState?:string;errorCode?:string;differentRepo?:boolean;moving?:boolean;resolvedSha?:string|null}={}){
  const sqlite=new DatabaseSync(':memory:');
  sqlite.exec(`CREATE TABLE workflow_versions(id TEXT PRIMARY KEY,plan TEXT);
  CREATE TABLE runs(id TEXT PRIMARY KEY,version_id TEXT);
- CREATE TABLE run_steps(run_id TEXT,step_id TEXT,status TEXT);
+ CREATE TABLE run_steps(run_id TEXT,step_id TEXT,status TEXT,error_code TEXT);
  CREATE TABLE step_attempts(run_id TEXT,step_id TEXT,capability_id TEXT,state TEXT,
  repository TEXT,repository_id TEXT,workflow_ref TEXT,ref TEXT,owner_run_id INTEGER,
  owner_run_attempt INTEGER,candidate_run_id INTEGER,candidate_run_attempt INTEGER,
@@ -28,7 +28,7 @@ function fixture(options:{grant?:boolean;attemptState?:string;runAttempt?:number
   github_action_approvals:options.grant===false?[]:[approved]};
  sqlite.prepare(`INSERT INTO workflow_versions VALUES ('v',?)`).run(JSON.stringify(plan));
  sqlite.exec(`INSERT INTO runs VALUES ('r1','v')`);
- sqlite.prepare(`INSERT INTO run_steps VALUES ('r1','build',?)`).run(options.originalStepState??'succeeded');
+ sqlite.prepare(`INSERT INTO run_steps VALUES ('r1','build',?,?)`).run(options.originalStepState??'succeeded',options.errorCode??null);
  sqlite.prepare(`INSERT INTO step_attempts VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(run,'build',
    'github.action',options.attemptState??'succeeded',options.differentRepo?'other/repo':repo,
    String(action.repositoryId),repo+'/'+action.workflowPath+'@'+pinned.ref,
@@ -148,4 +148,36 @@ test('moving main artifacts use the exact persisted execution SHA, not the initi
  const before=requests;
  assert.deepEqual(await workflowGitHubArtifactReferences(unpinned.db,run,'test-token',http(executed,[fromExecution])),[]);
  assert.equal(requests,before);
+});
+
+
+test('physical success retains verified Artifacts only for explicit Task output-contract failures',async()=>{
+ for(const code of ['task_output_missing','task_output_invalid','task_output_unconfirmed',
+  'github_action_failed','workflow_output_invalid',undefined]){
+  const {sqlite,db}=fixture({originalStepState:'failed',errorCode:code,moving:true,resolvedSha:'d'.repeat(40)});
+  try{
+   let calls=0;
+   const out=await workflowGitHubArtifactReferences(db,run,'test-token',async req=>{
+    calls++;
+    return req.url.includes('/artifacts?')?
+     response([artifact({workflow_run:{id:42,repository_id:action.repositoryId,head_sha:'d'.repeat(40)}})]):
+     physical(1,repo,{head_sha:'d'.repeat(40),head_branch:'main'});
+   });
+   if(code?.startsWith('task_output_')){
+    assert.equal(calls,2,code);
+    assert.equal(out[0]?.status,'verified',code);
+   }else{
+    assert.deepEqual(out,[]);
+    assert.equal(calls,0);
+   }
+  }finally{sqlite.close();}
+ }
+ for(const cfg of [{attemptState:'failed'},{attemptState:'claimed'},{grant:false},{runAttempt:2},{differentRepo:true}]){
+  const {sqlite,db}=fixture({...cfg,originalStepState:'failed',errorCode:'task_output_invalid'});
+  try{
+   let calls=0;
+   assert.deepEqual(await workflowGitHubArtifactReferences(db,run,'test-token',async()=>{calls++;return response([artifact()]);}),[]);
+   assert.equal(calls,0);
+  }finally{sqlite.close();}
+ }
 });

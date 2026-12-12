@@ -1,3 +1,4 @@
+import {resolvePublishedSessionTiming} from '../src/github-action-public-inputs.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {inspectSessionJobStart, resolveSessionDeadline} from '../src/session-device-admission.ts';
@@ -49,20 +50,26 @@ test('unknown GitHub response and missing token fail closed',async()=>{
   assert.equal(await inspectSessionJobStart(action,123,2,'server-token',async()=>{throw Error('timeout')}),null);
   assert.equal(await inspectSessionJobStart(action,123,2,'server-token',async()=>new Response('bad',{status:503})),null);
 });
-test('only explicit immutable or bound duration creates a deadline',()=>{
+test('only explicit immutable or bound duration creates a deadline',async()=>{
   const started=Date.parse('2026-10-30T00:00:00Z');
-  assert.equal(resolveSessionDeadline({duration_mode:'explicit',duration_minutes:1},{}, {},started),started+60_000);
-  assert.equal(resolveSessionDeadline({duration_mode:'explicit',duration_minutes:300},{}, {},started),started+300*60_000);
-  assert.equal(resolveSessionDeadline({duration_mode:'explicit',duration_minutes:{ref:'inputs.duration_minutes'}},
+  const deadline=async(pinned:Record<string,unknown>,inputs:Record<string,unknown>,supplied:Record<string,unknown>,start:number,frozen:unknown=null)=>{
+    const step={id:'launch',uses:'github.run' as const,needs:[],with:{action:{type:'session',inputs:pinned}}};
+    try{
+      return resolveSessionDeadline(await resolvePublishedSessionTiming({version:1,name:'fixture',inputs,steps:[step]},step,supplied),start,frozen);
+    }catch{return null;}
+  };
+  assert.equal(await deadline({duration_mode:'explicit',duration_minutes:1},{}, {},started),started+60_000);
+  assert.equal(await deadline({duration_mode:'explicit',duration_minutes:300},{}, {},started),started+300*60_000);
+  assert.equal(await deadline({duration_mode:'explicit',duration_minutes:{ref:'inputs.duration_minutes'}},
     {duration_minutes:300},{duration_minutes:9},started),started+9*60_000);
-  assert.equal(resolveSessionDeadline({duration_mode:'repository',duration_minutes:1},{}, {},started),null);
-  assert.equal(resolveSessionDeadline({duration_mode:'repository',duration_minutes:300},{},{},started,4),started+4*60_000);
-  assert.equal(resolveSessionDeadline({duration_mode:'repository',duration_minutes:300},{},{},started,301),null);
-  assert.equal(resolveSessionDeadline({duration_mode:'explicit',duration_minutes:15},{},{},started,30),null);
-  assert.equal(resolveSessionDeadline({duration_mode:'explicit',duration_minutes:{ref:'inputs.duration_minutes'}},
+  assert.equal(await deadline({duration_mode:'repository',duration_minutes:1},{}, {},started),null);
+  assert.equal(await deadline({duration_mode:'repository',duration_minutes:300},{},{},started,4),started+4*60_000);
+  assert.equal(await deadline({duration_mode:'repository',duration_minutes:300},{},{},started,301),null);
+  assert.equal(await deadline({duration_mode:'explicit',duration_minutes:15},{},{},started,30),null);
+  assert.equal(await deadline({duration_mode:'explicit',duration_minutes:{ref:'inputs.duration_minutes'}},
     {duration_minutes:300},{duration_minutes:301},started),null);
-  assert.equal(resolveSessionDeadline({duration_minutes:0},{}, {},started),null);
-  assert.equal(resolveSessionDeadline({duration_minutes:30},{}, {},NaN),null);
+  assert.equal(await deadline({duration_minutes:0},{}, {},started),null);
+  assert.equal(await deadline({duration_minutes:30},{}, {},NaN),null);
 });
 
 import {decideSessionAdmission} from '../src/session-device-authority.ts';

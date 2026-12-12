@@ -1,3 +1,4 @@
+import {TASK_OUTPUT_ERRORS} from './workflow-output.ts';
 import {resolvePersistedGitHubAction,type PersistedGitHubAttemptIdentity} from './github-action-attempt-inspection.ts';
 import type {Plan} from './plan.ts';
 import {githubPhysicalRunUrl,inspectGitHubActionRun} from './github-action-run-inspection.ts';
@@ -14,8 +15,8 @@ const isInteger=(n:unknown)=>Number.isSafeInteger(n)&&(n as number)>0;
 const object=(x:unknown):x is Record<string,unknown>=>!!x&&typeof x==='object'&&!Array.isArray(x);
 
 /** On-demand, bounded, credential-free metadata in workflow_result only.
- * The published Action, signed Claim, exact physical terminal and D1 Step
- * must all agree. This never saves artifact bytes or provider download URLs.
+ * The published Action, signed Claim and exact physical terminal must agree.
+ * A failed business output contract does not invalidate an actual Artifact. This never saves artifact bytes or provider download URLs.
  */
 export async function workflowGitHubArtifactReferences(
  db:Db,runId:string,token:string|undefined,http:Http=fetch,
@@ -33,8 +34,9 @@ export async function workflowGitHubArtifactReferences(
    a.candidate_run_id,a.candidate_run_attempt
    FROM step_attempts a JOIN run_steps s ON s.run_id=a.run_id AND s.step_id=a.step_id
    WHERE a.run_id=? AND a.capability_id='github.action' AND a.state='succeeded'
-     AND s.status='succeeded' ORDER BY a.step_id LIMIT ?`)
-   .bind(runId,MAX_TASKS+1).all<PersistedGitHubAttemptIdentity>()).results;
+     AND (s.status='succeeded' OR (s.status='failed' AND s.error_code IN (?,?,?)))
+     ORDER BY a.step_id LIMIT ?`)
+   .bind(runId,...TASK_OUTPUT_ERRORS,MAX_TASKS+1).all<PersistedGitHubAttemptIdentity>()).results;
  if(rows.length>MAX_TASKS)return [{step_id:'*',status:'unavailable',references:[]}];
  const results:GitHubArtifactObservation[]=[];
  for(const row of rows){
