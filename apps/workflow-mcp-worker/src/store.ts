@@ -43,8 +43,6 @@ function draftName(definition:string):string {
   return 'Untitled Draft';
 }
 import type { Plan, Step, ReadonlyOperation } from './plan.ts';
-import {httpOperation,type HttpOperation} from './http-action.ts';
-import {httpAuthorization,changeHttpAuthorization} from './http-authorization.ts';
 
 export type Env = {
   DB: D1Database;
@@ -584,20 +582,17 @@ export class WorkflowService {
           scope:s.with.scope as 'read'|'write',schema_digest:s.with.schema_digest as string};
         return [JSON.stringify(grant),grant] as const;
       })).values()];
-      const required_http_operations=[...new Map(plan.steps.filter(s=>s.uses==='http.request').map(s=>{
-        const operation=httpOperation(s.with);return [JSON.stringify(operation),operation] as const;
-      })).values()];
+      const hasHttp=plan.steps.some(s=>s.uses==='http.request');
       return {valid:true,digest,steps:plan.steps.length,issues:[],...workflowOutputInterface(plan),
         ...(required_children.length?{required_children}:{}),
         ...(plan.steps.some(s=>s.approval?.required)?{approval_gates:plan.steps.filter(s=>s.approval?.required).map(s=>({step_id:s.id,when:'before_dispatch',binding:['run_id','step_id','published_version_id'],timeout_seconds:600}))}:{}),
-        contract_validation:required_http_operations.length?'http_target_pinned_unverified':reviewedCloudflare.length?
+        contract_validation:hasHttp?'http_runtime_request_unverified':reviewedCloudflare.length?
           'cloudflare_contract_pinned_provider_unverified':required_approvals.length?
           'mcp_schema_pinned_live_call_unverified':'compiler_and_github_revision_verified',
         ...(reviewed_actions.length?{reviewed_actions}:{}),
         ...(required_action_approvals.length?{required_action_approvals}:{}),
         ...(required_approvals.length?{required_approvals,
           ...(required_approvals.some(x=>x.scope==='write')?{requires_mcp_write_execution_approval:true}:{})}:{}),
-        ...(required_http_operations.length?{required_http_operations,requires_http_execution_approval:true}:{}),
         ...(plan.saga?{saga:{on:plan.saga.on,compensations:plan.steps.filter(s=>s.compensate).map(s=>({step_id:s.id,kind:s.compensate!.kind,source:'approved_github_session'})),acid_rollback:false},requires_saga_compensation_approval:true}:{})};
     }catch(error){
       if(!(error instanceof PlanError))throw error;
@@ -652,15 +647,10 @@ export class WorkflowService {
   async portalConnectionStatus(){return portalAuthorization(this.db);}
   async portalConnectionRevoke(){return changePortalAuthorization(this.db,'revoke');}
   async portalConnectionEnable(){return changePortalAuthorization(this.db,'enable');}
-  async httpConnectionStatus(){return httpAuthorization(this.db);}
-  async httpConnectionRevoke(){return changeHttpAuthorization(this.db,'revoke');}
-  async httpConnectionEnable(){return changeHttpAuthorization(this.db,'enable');}
-  /** Public Publish resolves live reviewed Action grants internally.
-   * External MCP/HTTP and Saga side effects keep independent target approvals.
-   * A changed Provider/Action between review and CAS still fails closed. */
+  /** Owner Publish authorizes HTTP. MCP and other reviewed Actions retain
+   * their existing independent grants and contract checks. */
   async publishReviewed(workflow_id:string,expected_revision:number,options:{
     approved_operations?:ReadonlyOperation[];accept_target_risks?:boolean;
-    approved_http_operations?:HttpOperation[];approve_http_execution?:boolean;
     approved_actions?:ActionApproval[];
     approve_mcp_write_execution?:boolean;approve_saga_compensation?:boolean;
   }={}){
@@ -679,13 +669,12 @@ export class WorkflowService {
         contract_digest:x.contract_digest,deployment_id:x.deployment_id??''}));
     return this.publish(workflow_id,expected_revision,
       options.approved_operations??[],options.accept_target_risks===true,
-      false,approvedGithub,[],approvedCloudflare,false,options.approved_http_operations??[],
-      options.approve_http_execution===true,options.approve_mcp_write_execution===true,
+      false,approvedGithub,[],approvedCloudflare,false,options.approve_mcp_write_execution===true,
       options.approve_saga_compensation===true,true);
   }
   async publish(workflow_id:string,expected_revision:number,approved_operations:ReadonlyOperation[]=[],accept_target_risks=false,approve_heavy_execution=false,approved_actions:ReviewedGitHubAction[]=[],approved_children:Array<{workflow_id:string;version_id:string;digest:string}>=[],
     approved_cloudflare_actions:Array<{executor:'cloudflare';provider:string;action:string;contract_digest:string;deployment_id:string}>=[],
-    approve_cloudflare_execution=false,approved_http_operations:HttpOperation[]=[],approve_http_execution=false,
+    approve_cloudflare_execution=false,
     approve_mcp_write_execution=false,approve_saga_compensation=false,selfApproved=false){
     assertId(workflow_id);const row=await this.row(workflow_id);
     if(row.draft_revision!==expected_revision)throw new StateError('revision_conflict');
@@ -767,17 +756,6 @@ if(required.length){
         throw new StateError('cloudflare_action_approval_required');
     }else if(approved_cloudflare_actions.length || approve_cloudflare_execution)
       throw new StateError('unexpected_cloudflare_approval');
-    const httpRequired=[...new Map(plan.steps.filter(s=>s.uses==='http.request').map(s=>{
-      const operation=httpOperation(s.with);return [JSON.stringify(operation),operation] as const;
-    })).values()].sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
-    const httpProvided=approved_http_operations.slice().sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
-    if(JSON.stringify(httpRequired)!==JSON.stringify(httpProvided)||
-       (httpRequired.length>0&&(!approve_http_execution||!accept_target_risks))||
-       (httpRequired.length===0&&approve_http_execution))
-      throw new StateError('http_action_approval_required');
-    const httpConnection=httpRequired.length?await httpAuthorization(this.db):null;
-    if(httpConnection&&httpConnection.state!=='enabled')
-      throw new StateError('http_connection_revoked');
     if(Boolean(plan.saga)!==approve_saga_compensation)
       throw new StateError('saga_compensation_approval_required');
     const hasGithub=reviewedGitHubSteps(plan).length>0;
@@ -785,9 +763,7 @@ if(required.length){
     const scopedPlan:Plan=required.length?{...plan,mcp_approvals:required,mcp_target_risks_accepted:true,
       ...(hasMcpWrite?{mcp_write_execution_approved:true as const}:{}),
       mcp_connection_generation:portalConnection!.generation}:plan;
-    const httpPlan:Plan=httpRequired.length?{...scopedPlan,http_approvals:httpRequired,
-      http_execution_approved:true,http_connection_generation:httpConnection!.generation}:scopedPlan;
-    const grantedPlan:Plan=reviewedActions.length?{...httpPlan,github_action_approvals:reviewedActions}:httpPlan;
+    const grantedPlan:Plan=reviewedActions.length?{...scopedPlan,github_action_approvals:reviewedActions}:scopedPlan;
     const actionPlan:Plan=hasGithub?{...grantedPlan,github_execution_approved:true}:grantedPlan;
     const withCloudflare:Plan=hasCloudflare?{
       ...actionPlan,cloudflare_execution_approved:true,
@@ -1098,6 +1074,7 @@ if(required.length){
     let plan:unknown;
     try{plan=JSON.parse(version?.plan??'');}catch{throw new StateError('published_plan_invalid');}
     if(hasRetiredWeixinAction(plan))throw new StateError('weixin_action_retired');
+    if(plan&&typeof plan==='object'&&Object.hasOwn(plan,'http_approvals'))throw new StateError('http_plan_requires_republish');
     if(hasHistoricalTaggedGitHubAction(plan))throw new StateError('tagged_plan_admission_retired');
     const x=await this.db.prepare("UPDATE workflows SET state='active',updated_at=? WHERE id=? AND state='paused' AND active_version_id=? AND deleted_at IS NULL")
       .bind(now(),workflow_id,current.active_version_id).run();
@@ -1235,6 +1212,7 @@ throw new StateError('reserved_idempotency_key');
     if(activePlan.triggers?.[0]?.type==='email'&&Object.hasOwn(inputs,'email')&&!trustedEmail)
       throw new StateError('reserved_email_input');
     if(trustedEmail&&activePlan.triggers?.[0]?.type!=='email')throw new StateError('invalid_email_admission');
+    if(Object.hasOwn(activePlan,'http_approvals'))throw new StateError('http_plan_requires_republish');
     if(hasRetiredWeixinAction(activePlan))throw new StateError('weixin_action_retired');
     if(hasHistoricalTaggedGitHubAction(activePlan))throw new StateError('tagged_plan_admission_retired');
     if(activePlan.steps.some(s=>s.approval?.required))
@@ -1640,7 +1618,7 @@ throw new StateError('reserved_idempotency_key');
     return {run_id,workflow_id:row.workflow_id,published_version_id:row.version_id,start_state:row.start_state,status:['succeeded','failed','indeterminate','cancelled'].includes(row.outcome)?row.outcome:row.start_state!=='started'?'start_unknown':applyStatus(native,row.outcome),steps,...(hasSessions?{sessions}:{}),...(saga?{saga}:{}),...(ownerUi?{has_business_result:hasBusinessResult}:{})};
   }
   /** Read a durable, reviewed dispatch receipt without waiting for or
-   * reconciling the enclosing Run. No internal Step output is public here. */
+   * reconciling the enclosing Run. New HTTP results are also public; other internal Step outputs remain private. */
   async stepResult(run_id:string,step_id:string){
     assertId(run_id);
     if(!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(step_id))throw new StateError('invalid_step_id');
@@ -1651,17 +1629,20 @@ throw new StateError('reserved_idempotency_key');
     const plan=JSON.parse(row.plan) as Plan;
     const step=plan.steps.find(s=>s.id===step_id);
     if(!step)throw new StateError('step_not_found');
-    if(step.uses!=='mcp.call'||step.with.scope!=='write'||step.with.tool!==REVIEWED_DISPATCH_TOOL||
+    const publicHttp=step.uses==='http.request'&&!Object.hasOwn(plan,'http_approvals');
+    if(!publicHttp&&(step.uses!=='mcp.call'||step.with.scope!=='write'||step.with.tool!==REVIEWED_DISPATCH_TOOL||
        step.with.endpoint!==PRODUCTION_PORTAL_ENDPOINT||plan.mcp_write_execution_approved!==true||
        plan.mcp_target_risks_accepted!==true||
        !reviewedWriteArguments(step.with.arguments,REVIEWED_DISPATCH_TOOL)||
        !plan.mcp_approvals?.some(g=>g.endpoint===step.with.endpoint&&g.tool===step.with.tool&&
-         g.scope==='write'&&g.schema_digest===step.with.schema_digest))
+         g.scope==='write'&&g.schema_digest===step.with.schema_digest)))
       throw new StateError('step_result_not_public');
     const receipt=await this.db.prepare('SELECT status,output,error_code FROM run_steps WHERE run_id=? AND step_id=?')
       .bind(run_id,step_id).first<{status:string;output:string|null;error_code:string|null}>();
     let result:unknown=null;
-    if(receipt?.status==='succeeded'&&receipt.output){
+    if(publicHttp&&receipt?.output){
+      result=JSON.parse(receipt.output);
+    }else if(receipt?.status==='succeeded'&&receipt.output){
       try{
         const safe=reviewedDispatchReceipt(JSON.parse(receipt.output),(step.with.arguments as {repo:string}).repo);
         if(safe)result={content:[{type:'text',text:JSON.stringify(safe)}]};
@@ -1669,7 +1650,7 @@ throw new StateError('reserved_idempotency_key');
     }
     return limitResult({run_id,workflow_id:row.workflow_id,published_version_id:row.version_id,
       run_status:row.outcome,start_state:row.start_state,step_id,status:receipt?.status??'not_recorded',
-      error_code:receipt?.error_code??null,result});
+      error_code:receipt?.error_code??null,result},64*1024);
   }
   async result(run_id:string,ownerUi=false){
     const meta=await this.status(run_id,ownerUi);

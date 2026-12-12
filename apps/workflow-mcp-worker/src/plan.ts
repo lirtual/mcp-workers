@@ -3,7 +3,7 @@ import {normalizeParameterContract,normalizePublicOutputSchema,publicInputRefere
 import {validateJsonActionInput} from './action-input-schema.ts';
 import YAML from 'yaml';
 import {DOWNLOAD_COMPLETED_TEXT} from './download-notification-executor.ts';
-import {httpOperation,type HttpOperation} from './http-action.ts';
+import {HTTP_FIELDS,isHttpSecretRef,prepareHttp} from './http-action.ts';
 import {cloudflareActionManifest,TRUSTED_BARK_SESSION_WORKFLOW_PATHS,TRUSTED_WEIXIN_SESSION_WORKFLOW_PATHS,isRetiredWeixinAction} from './cloudflare-action-contract.ts';
 import {parseUtcCron, type CronTrigger} from './cron.ts';
 import { publicMcpEndpoint } from './mcp-public-fetch.ts';
@@ -128,7 +128,7 @@ export type EmailTrigger = {type:'email';address:string};
 export const emailAddressPattern=/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
 export type WorkflowTrigger = CronTrigger | WebhookTrigger | GithubEventTrigger | EmailTrigger;
 export type PublicWorkflowOutput={step:string;schema?:Record<string,unknown>}|null;
-export type Plan = { version: 1; output?:PublicWorkflowOutput; name: string; steps: Step[]; saga?:{on:('failure'|'cancel')[]}; saga_compensation_approved?:true; inputs?: Record<string, unknown>; parameters?:ParameterContract; triggers?: WorkflowTrigger[]; mcp_approvals?: ReadonlyOperation[]; mcp_target_risks_accepted?: true; mcp_write_execution_approved?:true; mcp_connection_generation?: number; http_approvals?:HttpOperation[]; http_execution_approved?:true; http_connection_generation?:number; github_execution_approved?: true; cloudflare_execution_approved?: true; cloudflare_action_approvals?:Array<{executor:'cloudflare';provider:string;action:string;contract_digest:string;deployment_id:string}>;  github_action_approvals?: Array<{repository:string;repositoryId:number;workflowId:number;workflowPath:string;commitSha:string;type:'task'|'session';contractDigest:string}>; github_dynamic_input_contracts?:Record<string,DiscoveredAction>; child_approvals?:Array<{workflow_id:string;version_id:string;digest:string}>; cloudflare_action_contracts?:Record<string,Record<string,unknown>> };
+export type Plan = { version: 1; output?:PublicWorkflowOutput; name: string; steps: Step[]; saga?:{on:('failure'|'cancel')[]}; saga_compensation_approved?:true; inputs?: Record<string, unknown>; parameters?:ParameterContract; triggers?: WorkflowTrigger[]; mcp_approvals?: ReadonlyOperation[]; mcp_target_risks_accepted?: true; mcp_write_execution_approved?:true; mcp_connection_generation?: number; github_execution_approved?: true; cloudflare_execution_approved?: true; cloudflare_action_approvals?:Array<{executor:'cloudflare';provider:string;action:string;contract_digest:string;deployment_id:string}>;  github_action_approvals?: Array<{repository:string;repositoryId:number;workflowId:number;workflowPath:string;commitSha:string;type:'task'|'session';contractDigest:string}>; github_dynamic_input_contracts?:Record<string,DiscoveredAction>; child_approvals?:Array<{workflow_id:string;version_id:string;digest:string}>; cloudflare_action_contracts?:Record<string,Record<string,unknown>> };
 const SAFE_ID = /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const OBJECT_PROTOTYPE_KEYS = new Set(['constructor','toString','toLocaleString','valueOf','hasOwnProperty','isPrototypeOf','propertyIsEnumerable']);
@@ -275,7 +275,7 @@ export async function validateStaticOutputReferences(steps:Step[],trustedManifes
     else if(s.uses==='mcp.call')visit(s.with.arguments,path+'/with/arguments');
     else if(s.uses==='github.run')visit((s.with.action as Record<string,unknown>).inputs,path+'/with/action/inputs');
     else if(s.uses==='flow.child')visit(s.with.inputs,path+'/with/inputs');
-    else if(s.uses==='http.request'&&Object.hasOwn(s.with,'body'))visit(s.with.body,path+'/with/body');
+    else if(s.uses==='http.request')visit(s.with,path+'/with');
     else if(s.uses==='action.run'){
       if(s.with.provider==='bark')visit((s.with.input as Record<string,unknown>).notification,path+'/with/input/notification');
       else if(trustedManifests[s.id])visit(s.with.input,path+'/with/input');
@@ -431,17 +431,35 @@ function checkGitHubActionWith(withData:Record<string,unknown>,path:string,param
   }
 }
 
-// The first HTTP slice intentionally fixes POST bodies at Publish time.
-// Runtime-evaluated body references would need a reviewed typed operation
-// schema to prove parameters cannot widen the owner-approved effect scope.
-function assertLiteralHttpBody(value:unknown,path:string,depth=0):void{
-  if(depth>15)throw new PlanError('http_body_too_deep',path);
-  if(Array.isArray(value)){for(const part of value)assertLiteralHttpBody(part,path,depth+1);return;}
-  if(!value||typeof value!=='object')return;
-  const entries=Object.entries(value as Record<string,unknown>);
-  if(entries.length===1&&['ref','eq','ne','gt','lt','and','or','not'].includes(entries[0]![0]))
-    throw new PlanError('http_dynamic_body_unsupported',path);
-  for(const [,part] of entries)assertLiteralHttpBody(part,path,depth+1);
+// HTTP uses the regular expression grammar plus literal business-secret
+// references and string concatenation for URL/header composition.
+function httpExpression(value:unknown,step:Step,path:string):void{
+  let dynamic=false;
+  const walk=(v:unknown,depth=0,inOperator=false):unknown=>{
+    if(depth>15)throw new PlanError('expression_too_deep',path);
+    if(Array.isArray(v))return v.map(x=>walk(x,depth+1,inOperator));
+    if(!v||typeof v!=='object')return v;
+    const o=v as Record<string,unknown>;
+    const names=Object.keys(o);
+    if(names.length===1&&names[0]==='secret'){
+      if(inOperator||!isHttpSecretRef(o))throw new PlanError('invalid_http_secret_reference',path);
+      dynamic=true;return null;
+    }
+    if(names.length===1&&names[0]==='concat'){
+      if(inOperator||!Array.isArray(o.concat)||!o.concat.length||o.concat.length>100)throw new PlanError('invalid_http_concat',path);
+      dynamic=true;
+      for(const part of o.concat)expression(walk(part,depth+1),step,depth+1,true,false,path);
+      return null;
+    }
+    const operator=names.length===1&&expressionOperators.has(names[0]!);
+    if(operator)dynamic=true;
+    return Object.fromEntries(Object.entries(o).map(([k,x])=>[k,walk(x,depth+1,inOperator||operator)]));
+  };
+  expression(walk(value),step,0,true,false,path);
+  if(!dynamic){
+    try{prepareHttp(value as Record<string,unknown>);}
+    catch(error){throw new PlanError(error instanceof Error?error.message:'invalid_http_operation',path);}
+  }
 }
 
 export async function compilePlan(source: string|unknown, publicDefinition=false, trustedManifests:Record<string,Record<string,unknown>>={}): Promise<{plan:Plan; digest:string}>{
@@ -992,10 +1010,8 @@ if(withData.executor!==manifest.executor||withData.provider!==manifest.provider|
             stepPath+'/with/action/inputs/duration_minutes');
       }
     }else if(s.uses==='http.request'){
-      keys(withData,['url','method','body'],stepPath+'/with');
-      try{httpOperation(withData);}catch{throw new PlanError('invalid_http_operation',stepPath+'/with');}
-      if(withData.method!=='POST'&&Object.hasOwn(withData,'body'))
-        throw new PlanError('invalid_http_body',stepPath+'/with/body');
+      keys(withData,[...HTTP_FIELDS],stepPath+'/with');
+      if(!Object.hasOwn(withData,'url'))throw new PlanError('http_invalid_url',stepPath+'/with/url');
     }else if(s.uses==='mcp.call'){
       keys(withData,['endpoint','tool','scope','arguments','input_schema','output_schema'],stepPath+'/with');
       if(typeof withData.endpoint!=='string')throw new PlanError('invalid_endpoint',stepPath+'/with/endpoint');
@@ -1145,13 +1161,7 @@ if(s.uses==='action.run'&&s.with.provider==='bark'&&
         }
       }
     }else if(s.uses==='http.request'){
-      if(Object.hasOwn(s.with,'body')){
-        const path='/steps/'+steps.indexOf(s)+'/with/body';
-        expression(s.with.body,s,0,true,false,path);
-        assertLiteralHttpBody(s.with.body,path);
-        if(new TextEncoder().encode(JSON.stringify(s.with.body)).byteLength>4096)
-          throw new PlanError('http_body_too_large',path);
-      }
+      httpExpression(s.with,s,'/steps/'+steps.indexOf(s)+'/with');
     }else if(s.uses==='mcp.call') expression(s.with.arguments,s,0,true,false,'/steps/'+steps.indexOf(s)+'/with/arguments');
     else if(s.uses==='github.run' && s.with.capability==='github.action') {
       // Action identity is an immutable literal, never a runtime expression.

@@ -12,7 +12,7 @@ For dynamic main dispatch, resolve current main and read only the approved, acti
 - Reviewed Portal `github-actions_workflow_dispatch` can dispatch an explicitly approved literal repository, workflow, ref and bounded string inputs, including from Cron. It reuses the existing exact schema grant, write approval, connection generation and one-shot call fence. A successful Workflow MCP step records dispatch acceptance, not the GitHub job outcome; reconcile the returned Run ID with GitHub before claiming execution or retrying an unknown effect. No new PAT or executor repository is required.
 - Reviewed dispatch Steps may set `callback_step` to the single native `wait_event` Step in the same Plan. The wait must follow dispatch or join it in a common downstream Step; it cannot precede dispatch. The runner adds the reserved string input `workflow_event_path=/events/{run_id}/{step_id}` from its own Run identity, never from caller inputs. The target workflow must declare this input; the path is not authentication. The existing bearer hash, event identity, byte limit and cancellation fence apply. An acknowledged event is not a confirmed dispatch or email.
 - Top-level Step conditions may reference `trigger.type` (`cron`, `email`, `manual`, or `other`) and `trigger.utc_date` (the UTC calendar date of the verified scheduled minute, Cron only), derived from the pinned Plan and server admission record. Caller inputs cannot create Cron provenance. No arbitrary Run context or dynamic write input is exposed. A callback-enabled dispatch exposes `steps.<id>.output.workflow_run_id` as a decimal string from the reviewed receipt; an unrecognized receipt is indeterminate, never a confirmed dispatch. Use top-level `result.emit` with optional `with.require` (same condition grammar) to explicitly fail a required result check: a false, invalid or unresolved condition fails the Step and blocks successors. Ordinary `if` and result emission without `require` keep their prior semantics.
-- For an approved Portal GitHub dispatch Step, `workflow_result({run_id,step_id})` reads its persisted status and safe GitHub Run identity without waiting for or reconciling the enclosing Run. A missing/unrecognized receipt is null, not a fabricated GitHub Run ID; other internal Step outputs are not exposed. Omitting `step_id` retains the historical whole-Run contract.
+- For an approved Portal GitHub dispatch Step, `workflow_result({run_id,step_id})` reads its persisted status and safe GitHub Run identity without waiting for or reconciling the enclosing Run. A missing/unrecognized receipt is null, not a fabricated GitHub Run ID; New HTTP Steps also expose their sanitized response through this same interface; other internal Step outputs are not exposed. Omitting `step_id` retains the historical whole-Run contract.
 - Ordinary known Published runs use `workflow_run` and `workflow_result`; inspect `workflow_get` when the Published input contract is unknown. For natural Cron verification, opt into `recent_runs_limit` and match `cron_scheduled_at` (UTC epoch milliseconds) to the exact scheduled minute, then verify the pinned Published Version and terminal Run result. A null value does not establish Cron origin; matching a Run creation-time window alone is insufficient. No caller-supplied admission keys are exposed.
 - Find unknown IDs with `workflow_list({query:"name or ID"})` and reviewed Actions with `workflow_action_list({query:"keyword"})`; explicitly use `source:"portal"` for approved MCP tools. Omit query for inventory. Search returns complete matches, retains global Session holders, and rejects oversized results without silent truncation; unfiltered Workflow List covers only the latest 100 non-deleted entries.
 - Durable Run/Step and physical GitHub Session outcomes are distinct. A queued result, cancellation acknowledgment or CI success is not confirmed effect completion. The v23 terminal proof records expiring native and, only where still missing, exact physical Task observations separately from business results; compatible releases reuse those facts, while schema migration and gate recovery still require strict execution drain. The existing health response identifies v23 proof support, not database readiness.
@@ -69,6 +69,94 @@ not from a varying request digest. Temporary admission errors throw so
 Cloudflare can return SMTP 4xx; permanent route/identity rejections use
 `setReject`. Once admission is durably recoverable, normal Run recovery
 owns execution; no second mailbox, queue or scheduler is introduced.
+
+### HTTP request
+
+Owner publication of the immutable definition authorizes HTTP calls. No
+independent HTTP Connection or per-URL/Method grant remains. Validation
+checks syntax without sending anything; runtime validates resolved values
+before taking the durable one-shot dispatch fence.
+
+```yaml
+version: 1
+name: mail-notification
+triggers:
+  - type: email
+    address: alerts@example.com
+steps:
+  - id: notify
+    uses: http.request
+    with:
+      url: {secret: NOTIFICATION_URL}
+      method: POST
+      headers:
+        Authorization: {concat: ["Bearer ", {secret: NOTIFICATION_TOKEN}]}
+      query: {source: email}
+      body:
+        text: {ref: inputs.email.text}
+  - id: check
+    uses: result.emit
+    needs: [notify]
+    with:
+      data: {ref: steps.notify.output}
+      require:
+        and:
+          - {eq: [{ref: steps.notify.output.status}, 200]}
+          - {eq: [{ref: steps.notify.output.json.code}, 0]}
+```
+
+The example's business response condition is illustrative, not an HTTP
+capability rule. Use independent HTTP Steps without dependencies between
+them for independent destinations. Existing conditions and result
+requirements decide business success.
+
+Request fields support ordinary expressions and previous dependency outputs:
+
+| Field | Contract |
+| --- | --- |
+| url | Required HTTP(S) URL; query strings allowed |
+| method | GET (default), HEAD, POST, PUT, PATCH, DELETE, OPTIONS |
+| headers | Name/value map; scalar values |
+| query | Map of scalar values or arrays of scalars; appended to URL query |
+| body | Optional; no body for GET/HEAD |
+| body_format | json (default), text (string), form (URL-encoded scalar/array map) |
+| timeout_ms | 1–25000, default 12000; inside the existing 30-second Step deadline |
+| redirect | manual (default; returns redirect status and headers), follow |
+
+Use literal `{secret: NAME}` only in HTTP fields to resolve a Worker
+Secret named `WORKFLOW_HTTP_SECRET_NAME` at execution. Names are uppercase
+letters, digits and underscores, starting with a letter. Use the existing
+Worker Secret management with explicit configuration authorization.
+Platform tokens and caller-supplied secret-shaped data are not resolved.
+HTTP-specific `{concat: [part, ...]}` joins scalar values for URL/header
+composition; use complete secret URLs or Query fields for URL encoding.
+Never place credential values in a Draft, inputs or literal header.
+Explicit `redirect: follow` uses native Fetch behavior: [Cloudflare can
+forward sensitive custom headers across origins](https://developers.cloudflare.com/workers/runtime-apis/request/).
+Keep manual unless following is intended.
+
+The request and serialized response use the existing 48 KiB Run/Step
+budget, not the retired 4/8 KiB limits. Response fields: `status`,
+`ok` (HTTP 2xx only), `headers`, `headers_state`,
+`body`, `body_state`, `json_state`, and `json` when
+parsed within budget. A received HTTP response, including 4xx/5xx, is a
+succeeded communication Step, not a business success assertion. Check
+body_state (complete, redacted, truncated, read_failed), headers_state
+(complete, truncated) and json_state (parsed, invalid, not_json, unavailable)
+when requiring complete evidence. Body read failure retains received status;
+partial JSON is not parsed. Declared request Secret echoes in headers/body/JSON
+are redacted; incomplete bodies may be withheld. Arbitrary unrelated or
+transformed sensitive content is not guaranteed to be identified.
+Use a deliberate result projection for the intended business output.
+`workflow_result({run_id,step_id})` reads the persisted sanitized HTTP
+response without reconciling other Steps. Invalid requests fail before
+dispatch; network errors/timeouts before a response remain indeterminate.
+Recovery does not repeat a fenced effect.
+
+Old HTTP grants and Connection rows are retained only as migration/history
+facts. An old pinned HTTP Plan cannot be newly admitted or resumed; if a
+consumer needs it, republish its reviewed Draft under the current contract.
+No second HTTP executor is maintained.
 
 ### Published Workflow parameters
 

@@ -13,7 +13,7 @@ import {eventTypeForStep,payloadDigest,EVENT_WAIT_UUID} from './event-wait.ts';
 import {waitForRuntimeApproval} from './runtime-approval.ts';
 import {reservePortalCall} from './portal-authorization.ts';
 import {reviewedWriteTool,reviewedWriteArguments,reviewedDispatchCallback,reviewedDispatchReceipt} from './mcp-write-contract.ts';
-import {callApprovedHttp,HttpDispatchError} from './http-action.ts';
+import {resolveHttpFields,executeHttp,HttpDispatchError} from './http-action.ts';
 import { runPublishedGitHubActionTask } from './github-action-task.ts';
 import {usesFrozenForeachTaskInputs,reviewedForeachTaskContract,checkedFrozenTaskInputs,frozenTaskInputDigest} from './github-action-foreach-inputs.ts';
 import { runPublishedGitHubActionSession } from './github-action-session.ts';
@@ -883,6 +883,7 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
     // Native wake/restore must never run an immutable Weixin Plan. Do not
     // rewrite its previous step/terminal facts or attempt a replacement send.
     if(hasRetiredWeixinAction(plan))throw Error('weixin_action_retired');
+    if(Object.hasOwn(plan,'http_approvals'))throw Error('http_plan_requires_republish');
     const triggerType=admittedTriggerType(plan.triggers,row.admission_key,row.created_at,row.parent_run_id);
     const scheduledAt=triggerType==='cron'?cronScheduledAt(row.admission_key,row.created_at):null;
     const inputs=JSON.parse(row.inputs) as Record<string,unknown>;
@@ -1043,12 +1044,10 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
               }
               if(s.uses==='http.request'){
                 try{
-                  const body=Object.hasOwn(s.with,'body')?evaluateArguments(s.with.body,ctx):undefined;
-                  const response=await callApprovedHttp(db,plan,s,id,body);
-                  const unknown=!response.ok&&s.with.method==='POST';
-                  return {status:response.ok?'succeeded':unknown?'indeterminate':'failed',
-                    output:limitResult(response),
-                    ...(response.ok?{}:{error_code:unknown?'http_outcome_unknown':'http_response_error'})};
+                  let request;
+                  try{request=resolveHttpFields(s.with,this.env,v=>evaluateArguments(v,ctx,true));}
+                  catch(error){return {status:'failed',error_code:error instanceof HttpDispatchError?error.code:'http_invalid_request'};}
+                  return await executeHttp(db,s,id,request);
                 }catch(error){
                   if(error instanceof HttpDispatchError)
                     return {status:error.uncertain?'indeterminate':'failed',

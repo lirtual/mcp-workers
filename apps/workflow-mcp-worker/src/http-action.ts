@@ -1,124 +1,180 @@
-import type {Plan,Step} from './plan.ts';
+import type {Step} from './plan.ts';
 import type {Env} from './store.ts';
 
-// One source-reviewed transport. Targets are immutable literals in the Draft
-// and separately approved verbatim by the owner at Publish time.
-export type HttpOperation={url:string;method:'GET'|'HEAD'|'POST'};
-const forbiddenHost=/(?:^|\.)(?:localhost|localdomain|local|internal|lan|corp|home|test|invalid|onion)$/i;
-const hostname=/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}$/i;
-const size=(v:string)=>new TextEncoder().encode(v).byteLength;
-export function approvedHttpTarget(raw:unknown):URL{
-  if(typeof raw!=='string'||raw.length>1024||/[^\x21-\x7e]/.test(raw))throw Error('http_invalid_target');
-  let u:URL;
-  try{u=new URL(raw);}catch{throw Error('http_invalid_target');}
-  if(u.protocol!=='https:'||u.username||u.password||u.port||u.search||u.hash||
-     !hostname.test(u.hostname)||forbiddenHost.test(u.hostname)||
-     /^\d+(?:\.\d+)*$/.test(u.hostname)||u.hostname.endsWith('.')||
-     u.hostname.includes('..')||u.hostname.includes('%')||u.pathname.includes('%')||
-     u.href!==raw)throw Error('http_unsafe_target');
-  return u;
+export const HTTP_FIELDS=['url','method','headers','query','body','body_format','timeout_ms','redirect'] as const;
+const METHODS=new Set(['GET','HEAD','POST','PUT','PATCH','DELETE','OPTIONS']);
+const FORMATS=new Set(['json','text','form']);
+const SECRET_NAME=/^[A-Z][A-Z0-9_]{0,79}$/;
+const BUDGET=48*1024; // Existing serialized Run/Step result budget.
+const bytes=(s:string)=>new TextEncoder().encode(s).byteLength;
+const record=(v:unknown):v is Record<string,unknown>=>v!==null&&typeof v==='object'&&!Array.isArray(v);
+export function isHttpSecretRef(value:unknown):value is {secret:string}{
+ return record(value)&&Object.keys(value).length===1&&typeof value.secret==='string'&&SECRET_NAME.test(value.secret);
 }
-export function httpOperation(withData:Record<string,unknown>):HttpOperation{
-  const url=approvedHttpTarget(withData.url).href;
-  if(withData.method!=='GET'&&withData.method!=='HEAD'&&withData.method!=='POST')
-    throw Error('http_invalid_method');
-  return {url,method:withData.method};
-}
-const HTTP_TIMEOUT_MS=12000;
-const HTTP_MAX_RESPONSE=8192;
 export class HttpDispatchError extends Error{
-  readonly code:string;readonly uncertain:boolean;
-  constructor(code:string,uncertain:boolean){super(code);this.code=code;this.uncertain=uncertain;}
+ readonly code:string; readonly uncertain:boolean;
+ constructor(code:string,uncertain=false){super(code);this.code=code;this.uncertain=uncertain;}
 }
-type Db=Env['DB'];
-export async function callApprovedHttp(
-  db:Db,plan:Plan,step:Step,runId:string,
-  evaluatedBody:unknown,outbound:typeof fetch=fetch,
-):Promise<{status:number;ok:boolean;body:string;truncated:boolean}>{
-  let operation:HttpOperation;
-  try{operation=httpOperation(step.with);}catch{throw new HttpDispatchError('http_invalid_target',false);}
-  if(!plan.http_approvals?.some(x=>x.url===operation.url&&x.method===operation.method)||
-     plan.http_execution_approved!==true)
-    throw new HttpDispatchError('http_approval_missing',false);
-  const hasBody=Object.hasOwn(step.with,'body');
-  if((operation.method==='GET'||operation.method==='HEAD')&&hasBody)
-    throw new HttpDispatchError('http_invalid_body',false);
-  let body:string|undefined;
-  if(hasBody){
-    try{body=JSON.stringify(evaluatedBody);}catch{throw new HttpDispatchError('http_invalid_body',false);}
-    if(!body||size(body)>4096)throw new HttpDispatchError('http_invalid_body',false);
+const invalid=(code='http_invalid_request'):never=>{throw new HttpDispatchError(code);};
+function target(raw:unknown):URL{
+ if(typeof raw!=='string')return invalid('http_invalid_url');
+ let url:URL;
+ try{url=new URL(raw);}catch{return invalid('http_invalid_url');}
+ if(!['https:','http:'].includes(url.protocol)||url.username||url.password||url.hash)return invalid('http_invalid_url');
+ return url;
+}
+function scalar(value:unknown):string{
+ if(typeof value==='string'||typeof value==='boolean'||(typeof value==='number'&&Number.isFinite(value)))return String(value);
+ return invalid();
+}
+function form(value:unknown):URLSearchParams{
+ if(!record(value))return invalid('http_invalid_body');
+ const params=new URLSearchParams();
+ for(const [key,val] of Object.entries(value))
+  for(const item of Array.isArray(val)?val:[val])params.append(key,scalar(item));
+ return params;
+}
+type Prepared={url:URL;method:string;headers:Headers;body?:string;timeout:number;redirect:'manual'|'follow';secrets:string[]};
+export function prepareHttp(fields:Record<string,unknown>,secrets:string[]=[]):Prepared{
+ const url=target(fields.url);
+ const method=fields.method===undefined?'GET':typeof fields.method==='string'?fields.method.toUpperCase():'';
+ if(!METHODS.has(method))return invalid('http_invalid_method');
+ if(fields.query!==undefined)for(const [key,value] of form(fields.query))url.searchParams.append(key,value);
+ const headers=new Headers();
+ if(fields.headers!==undefined){
+  if(!record(fields.headers))return invalid('http_invalid_headers');
+  try{for(const [name,value] of Object.entries(fields.headers))headers.set(name,scalar(value));}
+  catch{return invalid('http_invalid_headers');}
+ }
+ const format=fields.body_format??'json';
+ if(typeof format!=='string'||!FORMATS.has(format))return invalid('http_invalid_body_format');
+ let body:string|undefined;
+ if(Object.hasOwn(fields,'body')){
+  if(method==='GET'||method==='HEAD')return invalid('http_invalid_body');
+  if(format==='json'){try{body=JSON.stringify(fields.body);}catch{return invalid('http_invalid_body');}}
+  else if(format==='text'){if(typeof fields.body!=='string')return invalid('http_invalid_body');body=fields.body;}
+  else body=form(fields.body).toString();
+  if(body===undefined)return invalid('http_invalid_body');
+  if(!headers.has('content-type'))headers.set('content-type',format==='json'?'application/json':format==='text'?'text/plain; charset=utf-8':'application/x-www-form-urlencoded');
+ }
+ const timeout=fields.timeout_ms??12000;
+ if(typeof timeout!=='number'||!Number.isInteger(timeout)||timeout<1||timeout>25000)return invalid('http_invalid_timeout');
+ const redirect=fields.redirect??'manual';
+ if(redirect!=='manual'&&redirect!=='follow')return invalid('http_invalid_redirect');
+ if(bytes(JSON.stringify({url:url.href,headers:[...headers],body}))>BUDGET)return invalid('http_request_too_large');
+ return {url,method,headers,body,timeout,redirect,secrets};
+}
+
+/** Only syntax in the immutable definition may request a business Secret.
+ * Caller data resembling a secret reference is just data. */
+export function resolveHttpFields(source:Record<string,unknown>,env:Env,evaluate:(v:unknown)=>unknown){
+ const secrets:string[]=[];
+ function walk(v:unknown):unknown{
+  if(isHttpSecretRef(v)){
+   const binding='WORKFLOW_HTTP_SECRET_'+v.secret;
+   const value=(env as unknown as Record<string,unknown>)[binding];
+   if(!Object.hasOwn(env,binding)||typeof value!=='string'||!value)return invalid('http_secret_unavailable');
+   secrets.push(value);return value;
   }
-  if(!Number.isSafeInteger(plan.http_connection_generation)||
-     Number(plan.http_connection_generation)<0)
-    throw new HttpDispatchError('http_authorization_unavailable',false);
-  // Reuse the existing unique Run/Step external-effect reservation, while
-  // independently checking the HTTP Connection generation in one D1 INSERT.
-  // Revoke and dispatch serialize; a losing revoke cannot undo a sent request.
-  const fence=await db.prepare(`INSERT INTO mcp_dispatch_fences
-    (run_id,step_id,generation,created_at)
-    SELECT ?,?,?,? WHERE EXISTS (
-      SELECT 1 FROM http_connection_auth WHERE id='http'
-        AND state='enabled' AND generation=?
-    ) AND EXISTS (
-      SELECT 1 FROM runs r WHERE r.id=? AND r.outcome='running'
-    ) ON CONFLICT(run_id,step_id) DO NOTHING`)
-    .bind(runId,step.id,plan.http_connection_generation,Date.now(),
-      plan.http_connection_generation,runId).run();
-  if(fence.meta.changes!==1){
-    const prior=await db.prepare('SELECT 1 AS reserved FROM mcp_dispatch_fences WHERE run_id=? AND step_id=?')
-      .bind(runId,step.id).first<{reserved:number}>();
-    throw new HttpDispatchError(prior?'http_dispatch_unconfirmed':'http_dispatch_not_authorized',!!prior);
+  if(Array.isArray(v))return v.map(walk);
+  if(record(v)){
+   if(Object.keys(v).length===1&&Array.isArray(v.concat))return v.concat.map(x=>scalar(walk(x))).join('');
+   if(Object.keys(v).length===1&&['ref','eq','ne','gt','lt','and','or','not'].includes(Object.keys(v)[0]!)){
+    const result=evaluate(v);if(result===undefined)return invalid('http_unresolved_reference');return result;
+   }
+   return Object.fromEntries(Object.entries(v).map(([k,x])=>[k,walk(x)]));
   }
-  // At this point a replay MUST NOT reissue the external request.
-  const controller=new AbortController();
-  const timer=setTimeout(()=>controller.abort(),HTTP_TIMEOUT_MS);
-  try{
-    const response=await outbound(operation.url,{method:operation.method,redirect:'manual',
-      headers:body===undefined?undefined:{'content-type':'application/json'},
-      body,signal:controller.signal});
-    // Workers manual redirects return a response; NEVER follow or leak body
-    // or credentials to a redirect target, even if same-origin.
-    if(response.status>=300&&response.status<400){
-      void response.body?.cancel().catch(()=>{});
-      throw new HttpDispatchError('http_redirect_rejected',operation.method==='POST');
+  return v;
+ }
+ return prepareHttp(walk(source) as Record<string,unknown>,secrets);
+}
+
+export type HttpResult={status:number;ok:boolean;headers:Record<string,string>;body:string;json?:unknown;
+ headers_state:'complete'|'truncated';body_state:'complete'|'truncated'|'read_failed'|'redacted';json_state:'parsed'|'invalid'|'not_json'|'unavailable'};
+type HttpOutcome={status:'succeeded'|'failed'|'indeterminate';output?:HttpResult;error_code?:string};
+function redact(value:string,secrets:string[]):string{
+ for(const secret of secrets){
+  for(const variant of new Set([secret,encodeURIComponent(new TextDecoder().decode(new TextEncoder().encode(secret))),new URLSearchParams({v:secret}).toString().slice(2),JSON.stringify(secret).slice(1,-1)]))
+   if(variant)value=value.split(variant).join('[redacted]');
+ }
+ return value;
+}
+export async function executeHttp(db:Env['DB'],step:Step,runId:string,request:Prepared,outbound:typeof fetch=fetch):Promise<HttpOutcome>{
+ const fence=await db.prepare(
+  "INSERT INTO mcp_dispatch_fences(run_id,step_id,generation,created_at) SELECT ?,?,0,? WHERE EXISTS (SELECT 1 FROM runs WHERE id=? AND outcome='running') ON CONFLICT(run_id,step_id) DO NOTHING"
+ ).bind(runId,step.id,Date.now(),runId).run();
+ if(fence.meta.changes!==1){
+  const prior=await db.prepare('SELECT 1 AS reserved FROM mcp_dispatch_fences WHERE run_id=? AND step_id=?').bind(runId,step.id).first();
+  return {status:prior?'indeterminate':'failed',error_code:prior?'http_dispatch_unconfirmed':'http_dispatch_not_authorized'};
+ }
+ const controller=new AbortController();
+ const timer=setTimeout(()=>controller.abort(),request.timeout);
+ let response:Response;
+ try{
+  response=await outbound(request.url.href,{method:request.method,headers:request.headers,body:request.body,
+   redirect:request.redirect,signal:controller.signal});
+ }catch{
+  clearTimeout(timer);
+  return {status:'indeterminate',error_code:controller.signal.aborted?'http_timeout_unknown':'http_outcome_unknown'};
+ }
+ const result:HttpResult={status:response.status,ok:response.ok,headers:{},headers_state:'complete',body:'',body_state:'complete',json_state:'not_json'};
+ try{
+  for(const [name,value] of response.headers){
+   const safeName=redact(name,request.secrets),safeValue=redact(value,request.secrets);
+   const candidate={...result.headers,[safeName]:safeValue};
+   if(bytes(JSON.stringify({...result,headers:candidate}))>BUDGET-256){result.headers_state='truncated';break;}
+   result.headers=candidate;
+  }
+  if(response.body&&result.body_state==='complete'){
+   const reader=response.body.getReader(),decoder=new TextDecoder();
+   let raw='',read=0;
+   try{
+    for(;;){
+     if(controller.signal.aborted)throw Error('aborted');
+     const next=await new Promise<ReadableStreamReadResult<Uint8Array>>((resolve,reject)=>{
+      const abort=()=>reject(Error('aborted'));
+      controller.signal.addEventListener('abort',abort,{once:true});
+      reader.read().then(resolve,reject).finally(()=>controller.signal.removeEventListener('abort',abort));
+     });
+     if(next.done){raw+=decoder.decode();break;}
+     const remaining=BUDGET-read;
+     raw+=decoder.decode(next.value.subarray(0,remaining),{stream:true});
+     read+=next.value.byteLength;
+     if(read>BUDGET){result.body_state='truncated';break;}
     }
-    if(!response.body)
-      return {status:response.status,ok:response.ok,body:'',truncated:false};
-    const reader=response.body.getReader();
-    let total=0,truncated=false;
-    const chunks:Uint8Array[]=[];
+   }catch{result.body_state='read_failed';}
+   finally{
+    if(result.body_state!=='complete')void reader.cancel().catch(()=>{});
+    else reader.releaseLock();
+   }
+   const safe=redact(raw,request.secrets);
+   result.body=result.body_state!=='complete'&&request.secrets.length?'':safe;
+   if(result.body_state==='complete'&&safe!==raw)result.body_state='redacted';
+  }else if(response.body)void response.body.cancel().catch(()=>{});
+  if(result.body_state==='complete'||result.body_state==='redacted'){
+   const jsonType=/[+/]json(?:\s*;|\s*$)/i.test(response.headers.get('content-type')??'');
+   if(jsonType||/^\s*[\[{]/.test(result.body)){
     try{
-      while(true){
-        const next=await (async()=>{
-          if(controller.signal.aborted)throw Error('aborted');
-          let abort!:()=>void;
-          const cancelled=new Promise<never>((_,reject)=>{
-            abort=()=>reject(Error('aborted'));
-            controller.signal.addEventListener('abort',abort,{once:true});
-          });
-          try{return await Promise.race([reader.read(),cancelled]);}
-          finally{controller.signal.removeEventListener('abort',abort);}
-        })();
-        if(next.done)break;
-        if(total+next.value.byteLength>HTTP_MAX_RESPONSE){
-          const remaining=HTTP_MAX_RESPONSE-total;
-          if(remaining>0)chunks.push(next.value.subarray(0,remaining));
-          total=HTTP_MAX_RESPONSE;truncated=true;break;
-        }
-        total+=next.value.byteLength;chunks.push(next.value);
-      }
-    }finally{
-      if(truncated||controller.signal.aborted)void reader.cancel().catch(()=>{});
-      else reader.releaseLock();
-    }
-    const bytes=new Uint8Array(total);let pos=0;
-    for(const chunk of chunks){bytes.set(chunk,pos);pos+=chunk.byteLength;}
-    return {status:response.status,ok:response.ok,
-      body:operation.method==='HEAD'?'':new TextDecoder().decode(bytes),truncated};
-  }catch(error){
-    if(error instanceof HttpDispatchError)throw error;
-    // Aborted, lost response and transport failures cannot prove whether an
-    // upstream POST was committed. Preserve uncertainty for every method.
-    throw new HttpDispatchError('http_outcome_unknown',true);
-  }finally{clearTimeout(timer);}
+     const parsed=JSON.parse(result.body);
+     // Decode JSON escapes before inspecting individual strings and keys.
+     const scrub=(value:unknown):unknown=>typeof value==='string'?redact(value,request.secrets):
+      Array.isArray(value)?value.map(scrub):record(value)?Object.fromEntries(Object.entries(value).map(([k,v])=>[redact(k,request.secrets),scrub(v)])):value;
+     result.json=scrub(parsed);result.json_state='parsed';
+     if(JSON.stringify(parsed)!==JSON.stringify(result.json)){
+      result.body=JSON.stringify(result.json);result.body_state='redacted';
+     }
+    }catch{result.json_state='invalid';}
+   }
+  }else result.json_state='unavailable';
+  if(bytes(JSON.stringify(result))>BUDGET){
+   delete result.json;
+   if(result.json_state==='parsed')result.json_state='unavailable';
+   if(bytes(JSON.stringify(result))>BUDGET){
+    result.body_state='truncated';
+    result.body=request.secrets.length?'':result.body;
+    while(bytes(JSON.stringify(result))>BUDGET&&result.body.length)result.body=result.body.slice(0,Math.floor(result.body.length/2));
+   }
+  }
+  return {status:'succeeded',output:result};
+ }finally{clearTimeout(timer);}
 }
