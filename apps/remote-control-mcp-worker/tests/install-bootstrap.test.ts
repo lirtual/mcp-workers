@@ -355,7 +355,7 @@ test('mobile install card uses compact proportional sizes and wraps complete com
   assert.match(mobile,/code\{width:auto;max-width:100%;font-size:13px;line-height:1\.6;white-space:normal;overflow-wrap:anywhere;word-break:normal\}/);
   assert.match(mobile,/ol\{grid-template-columns:1fr;gap:13px/);
   assert.match(html,/@media\(prefers-color-scheme:dark\)/);
-  assert.match(html,/--surface:#23242a/);
+  assert.match(html,/--surface:#2a2c33/);
   assert.match(html,/--surface:#f4f4f5/);
   assert.match(html,/Command copied/);
   assert.match(html,/Copy failed\. Select the command manually\./);
@@ -521,7 +521,7 @@ test('icon copy card adapts to system light/dark color scheme and remains access
   const {renderInstallHome}=await import('../src/install-home.ts');
   const html=renderInstallHome({windows:true,linux:true});
   assert.ok(html.includes('--surface:#f4f4f5'));
-  assert.ok(html.includes('--surface:#23242a'));
+  assert.ok(html.includes('--surface:#2a2c33'));
   assert.ok(html.includes('class="copy icon-button"'));
   assert.ok(html.includes('.icon-button{display:inline-flex'));
   assert.ok(html.includes('.icon-button:hover:not(:disabled){background:var(--surface)}'));

@@ -61,7 +61,7 @@ textarea.field{min-height:76px;resize:vertical}
 .status:empty{display:none}
 :where(button,a,input,textarea,select,summary):focus-visible{outline:2px solid var(--fg);outline-offset:3px}
 @media(prefers-color-scheme:dark){
-  :root{color-scheme:dark;--bg:#121316;--fg:#f4f4f5;--muted:#b9b9c0;--surface:#23242a;--border:#404047;--control-border:#86868e;--warning:#ffc38f}
+  :root{color-scheme:dark;--bg:#121316;--fg:#f4f4f5;--muted:#b9b9c0;--surface:#2a2c33;--border:#404047;--control-border:#86868e;--warning:#ffc38f}
 }
 @media(max-width:520px){
   body{padding:24px var(--space) 32px;padding-top:max(24px,env(safe-area-inset-top));min-height:100svh}
