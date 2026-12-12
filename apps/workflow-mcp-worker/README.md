@@ -66,8 +66,11 @@ typed parameters, freezes defaults in the existing Run inputs and retains
 the original request digest for idempotency. Cron/GitHub push triggers
 cannot require business inputs without defaults. Signed trigger identity
 remains separate. Direct GitHub dispatch rechecks the frozen Run values;
-Provider JSON values retain native types. Portal uses typed controls, with
-one string-array item per line. Complex, file or unproven inputs use MCP
+Provider JSON values retain native types. Portal uses typed controls,
+with the declared description as the label (parameter name if absent),
+initial defaults, numeric bounds as empty-field placeholders, and one
+string-array item per line. Constraints remain enforced; no duplicate
+persistent field hints are displayed. Complex, file or unproven inputs use MCP
 until their Plan declares a supported public contract; the Portal has no
 generic JSON editor. Legacy `inputs` and Session resolution remain for
 existing Published Plans and recovery; a new typed Plan cannot combine both

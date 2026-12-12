@@ -16,13 +16,13 @@ const task = (id, name, extra = {}) => ({
 const workflows = [
   task('long', 'Extremely-long-workflow-name-'.repeat(5)),
   task('ubuntu', 'Ubuntu', { is_singleton_session: true, published_run_interface: {
-    kind: 'generic', inputs: { duration_minutes: { type: 'integer', default: 60, minimum: 1, maximum: 300 } },
+    kind: 'generic', inputs: { duration_minutes: { type: 'integer', description: 'Session lifetime (minutes)', default: 300, minimum: 1, maximum: 300 } },
   }}),
   task('paused', 'Paused task', { state: 'paused' }),
   task('pending', 'Pending task'), task('unknown', 'Unknown task'),
   task('held', 'Held session'),
   task('download', 'Cloud download', {published_run_interface:{kind:'generic',undeclared_input_policy:'reject',inputs:{
-    urls:{type:'array',items:{type:'string',minLength:1},minItems:1,required:true},
+    urls:{type:'array',description:'Download links',items:{type:'string',minLength:1},minItems:1,required:true},
     path:{type:'string',required:true,minLength:1},
     tool:{type:'string',enum:['aria2','PikPak'],default:'aria2'},
     enabled:{type:'boolean',default:false},
@@ -130,12 +130,17 @@ try {
       const rows=[...document.querySelectorAll('.workflow-row')], b=q('[data-control-workflow=long]'), r=rect(b), i=rect(b.firstElementChild);
       const canvas=document.createElement('canvas');canvas.width=canvas.height=1;const ctx=canvas.getContext('2d');
       function lum(color){ctx.clearRect(0,0,1,1);ctx.fillStyle=color;ctx.fillRect(0,0,1,1);return [...ctx.getImageData(0,0,1,1).data].slice(0,3).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4).reduce((s,v,k)=>s+v*[.2126,.7152,.0722][k],0);}
-      const a=lum(getComputedStyle(b,'::before').backgroundColor), c=lum(getComputedStyle(b.parentElement).backgroundColor);
+      const off=q('[data-control-workflow=ubuntu]');
+      const contrast=(a,c)=>(Math.max(a,c)+.05)/(Math.min(a,c)+.05);
+      const track=lum(getComputedStyle(b,'::before').backgroundColor);
+      const icon=lum(getComputedStyle(b.querySelector('path')).fill);
+      const offTrack=lum(getComputedStyle(off,'::before').backgroundColor);
+      const thumb=lum(getComputedStyle(off,'::after').backgroundColor);
       return { viewport:innerWidth, scroll:document.documentElement.scrollWidth,
         rows:rows.map(row=>({left:rect(row).left,right:rect(row).right,height:rect(row).height,button:rect(row.lastElementChild).width,touch:rect(row.lastElementChild).height})),
         center:[i.x+i.width/2-r.x-r.width/2,i.y+i.height/2-r.y-r.height/2],
         target:document.elementFromPoint(i.x+i.width/2,i.y+i.height/2)===b,
-        contrast:(Math.max(a,c)+.05)/(Math.min(a,c)+.05),
+        runContrast:contrast(icon,track), thumbContrast:contrast(thumb,offTrack),
         slots:[...q('#session-slots').children].map(e=>e.dataset.tone),
         markers:[...document.querySelectorAll('.workflow-slot-marker')].map(e=>e.dataset.tone),
         pending:q('[data-control-workflow=pending]').dataset.pending,
@@ -144,7 +149,10 @@ try {
     assert.equal(layout.viewport, width); assert.ok(layout.scroll <= width, 'viewport overflow');
     assert.ok(layout.rows.every(row=>row.left>=0&&row.right<=width&&row.touch>=44&&row.button===layout.rows[0].button&&row.height===layout.rows[0].height), 'row/control geometry');
     assert.ok(layout.center.every(n=>Math.abs(n)<1)&&layout.target, 'icon alignment and hit target');
-    if (theme === 'light') assert.ok(layout.contrast >= 3, 'light capsule contrast');
+    if (theme === 'light') {
+      assert.ok(layout.runContrast >= 3, 'light Run icon/track contrast');
+      assert.ok(layout.thumbContrast >= 3, 'light off-switch thumb/track contrast');
+    }
     assert.deepEqual(layout.slots,['green','yellow','red','unknown']); assert.deepEqual(layout.markers,layout.slots);
     assert.equal(layout.pending,'true'); assert.equal(layout.unknown,'true'); assert.ok(layout.paused);
     const before = reads;
@@ -155,8 +163,18 @@ try {
       await cdp('Input.dispatchTouchEvent', {type:'touchStart',touchPoints:[point]});
       await cdp('Input.dispatchTouchEvent', {type:'touchEnd',touchPoints:[]});
     } else await click('[data-control-workflow=ubuntu]');
-    await eventually(()=>js('return document.querySelector("#workflow-detail").open && document.querySelector("#input-duration_minutes")?.value==="60"'),'parameter dialog');
+    await eventually(()=>js('return document.querySelector("#workflow-detail").open && document.querySelector("#input-duration_minutes")?.value==="300"'),'parameter dialog');
     assert.equal(await js('return document.activeElement.id'),'workflow-title');
+    const form=await js(`const input=document.querySelector('#input-duration_minutes'),label=input.labels[0];
+      return {label:label.textContent.trim(),value:input.value,placeholder:input.placeholder,
+        min:input.min,max:input.max,hints:document.querySelectorAll('#run-inputs .field-hint').length,
+        controls:label.querySelectorAll('input').length};`);
+    assert.deepEqual(form,{label:'Session lifetime (minutes)',value:'300',placeholder:'1–300',min:'1',max:'300',hints:0,controls:1});
+    assert.deepEqual(await js(`const field=document.querySelector('#input-duration_minutes');
+      field.value='';const empty=field.matches(':placeholder-shown');
+      field.value='301';const overflow=field.validity.rangeOverflow;field.value='300';
+      return {empty,overflow,valid:field.validity.valid};`),{empty:true,overflow:true,valid:true});
+
     const screenshot=await cdp('Page.captureScreenshot',{format:'png',fromSurface:true});
     await writeFile(join(output,width+'-'+theme+'-parameters.png'),Buffer.from(screenshot.data,'base64'));
     if (theme === 'dark') await call('/actions','POST',{actions:[{type:'key',id:'keyboard',actions:[{type:'keyDown',value:'\uE00C'},{type:'keyUp',value:'\uE00C'}]}]});
@@ -167,6 +185,12 @@ try {
     await eventually(()=>js('return document.querySelector("#workflow-detail").open && document.querySelector("#input-urls")?.tagName==="TEXTAREA"'),'typed parameters');
     const native=await js('const q=s=>document.querySelector(s);return {json:!!q("#json-inputs"),tool:q("#input-tool").selectedOptions[0].textContent,count:q("#input-count").value,min:q("#input-count").min,max:q("#input-count").max,date:q("#input-date").type,scroll:document.documentElement.scrollWidth};');
     assert.deepEqual(native,{json:false,tool:'aria2',count:'60',min:'1',max:'300',date:'date',scroll:width});
+    const labels=await js(`const field=document.querySelector('#input-urls');
+      return {label:field.labels[0].firstChild.textContent,placeholder:field.placeholder,
+      fallback:document.querySelector('#input-count').labels[0].firstChild.textContent,
+      hints:document.querySelectorAll('#run-inputs .field-hint').length};`);
+    assert.deepEqual(labels,{label:'Download links',placeholder:'One value per line',fallback:'count',hints:0});
+
     await js("document.querySelector('#input-urls').value='https://example.test/a\\nhttps://example.test/b';document.querySelector('#input-path').value='/download';document.querySelector('#input-tool').value='2';");
     await click('#run-submit');
     await eventually(()=>js('return document.querySelector("#input-urls")?.getAttribute("aria-invalid")==="true"&&!document.querySelector("#input-urls").disabled'),'parameter rejection restores editable fields');
