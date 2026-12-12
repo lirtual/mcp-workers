@@ -1574,11 +1574,13 @@ fn managed_browser_command(
 ) -> Result<String> {
     #[cfg(target_os = "linux")]
     if fixed_session && !probe {
-        let args = args
+        let mut args = args
             .iter()
             .filter(|arg| *arg != "--headless")
             .cloned()
             .collect::<Vec<_>>();
+        // A restored Profile can have a zero-sized content viewport.
+        args.push("--chromeArg=--window-size=1200,900".into());
         return command(node, &args, home, work, ChildHome::FixedUbuntuBrowser);
     }
     #[cfg(not(target_os = "linux"))]
@@ -2645,6 +2647,7 @@ mod tests {
             assert_eq!(cmd.contains("/usr/bin/xvfb-run -a -e /dev/stderr "), headed);
             assert!(!cmd.contains(" DISPLAY="));
             assert_eq!(cmd.contains("--headless"), !headed);
+            assert_eq!(cmd.contains("--chromeArg=--window-size=1200,900"), headed);
             if !probe {
                 for required in [
                     "--categoryPwa",
@@ -3132,6 +3135,18 @@ mod tests {
             "test MCP stop",
         )
         .unwrap();
+        // Reproduce the restored window geometry observed in production.
+        let profile = selection.session_profile().unwrap();
+        fs::create_dir_all(profile.join("Default")).unwrap();
+        fs::write(
+            profile.join("Default/Preferences"),
+            json!({"browser":{"window_placement":{
+                "left":0,"top":0,"right":500,"bottom":87,"maximized":false,
+                "work_area_left":0,"work_area_top":0,"work_area_right":1280,"work_area_bottom":1024
+            }}})
+            .to_string(),
+        )
+        .unwrap();
         let (started, io) = sessions
             .start_protocol(&prepared.command, Instant::now() + PROBE_LIMIT)
             .unwrap();
@@ -3183,6 +3198,14 @@ mod tests {
                 })
                 .unwrap_or_else(|| panic!("page ID missing: {result}"))
         };
+        let viewport = client.call_tool(
+            "evaluate_script",
+            json!({"pageId":page_id(&page,"RCA1119-official-MCP"),"function":"() => innerWidth > 0 && innerHeight > 0 ? 'viewport-usable' : 'viewport-empty'"}),
+        ).unwrap();
+        assert!(
+            viewport.to_string().contains("viewport-usable"),
+            "restored profile must have a usable viewport: {viewport}"
+        );
         let screenshot = client
             .call_tool(
                 "take_screenshot",
