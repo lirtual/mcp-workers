@@ -2,7 +2,7 @@ import { renderPage } from "@mcp-workers/ui";
 /** Public onboarding page: it has no credential, live device list or remote operation. */
 // Download must complete successfully before executing the HTTPS-origin script.
 // Unlike `curl | sh`, this command cannot return success for an empty download.
-const macosCommand = () => `sh -c 'set -eu; f=$(mktemp /tmp/rca-macos.XXXXXXXX); trap "rm -f $f" EXIT; code=$(curl -fSs --proto "=https" --tlsv1.2 --max-redirs 0 --max-time 30 -w "%{http_code}" https://rca.lirtual.dpdns.org/install-macos.sh -o "$f"); [ "$code" = 200 ] && [ -s "$f" ] || exit 1; sh "$f" < /dev/tty'`;
+const macosCommand = () => `sh -c 'set -eu; f=$(mktemp /tmp/rca-macos.XXXXXXXX); trap "rm -f $f" EXIT; code=$(curl -fSs --proto "=https" --tlsv1.2 --max-redirs 0 --max-time 30 -w "%{http_code}" https://rca.lirtual.dpdns.org/install-macos.sh -o "$f"); [ "$code" = 200 ] && [ -s "$f" ] || exit 1; sh "$f" "$@" < /dev/tty' rca-install`;
 export function renderInstallHome(readiness: {windows: boolean; linux: boolean; macos?: boolean} = {windows:false,linux:false}): string {
   return renderPage({title:"Remote Control Agent · Install", label:"Remote Control Agent", heading:"Install your device", width:"wide",
     styles:`
@@ -48,10 +48,10 @@ li strong{color:var(--fg);display:block;font-size:14px;margin-bottom:3px}
 <p>To update an existing Mac Agent, run <code>rca update</code> on that device; its identity and receipts stay in place.</p>
 <div role="tablist" aria-label="Operating system"><button type="button" id="windows" role="tab" aria-controls="installer" aria-selected="false">Windows</button><button type="button" id="linux" role="tab" aria-controls="installer" aria-selected="false">Linux</button><button type="button" id="macos" role="tab" aria-controls="installer" aria-selected="false">macOS</button></div>
 <section id="installer" role="tabpanel" aria-label="Install command"><div class="command surface"><div class="command-head"><span id="shell-label" class="command-label">PowerShell</span><button type="button" class="copy icon-button" id="copy" aria-label="Copy install command" title="Copy install command"><svg class="icon-copy" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="8" y="3" width="13" height="13" rx="2"></rect><rect x="3" y="8" width="13" height="13" rx="2"></rect></svg><svg class="icon-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 12l5 5L20 6"></path></svg></button></div><div class="command-scroll"><code id="command"></code></div></div><div id="message" role="status" aria-live="polite"></div></section>
-<ol role="list"><li><strong>1 · Install</strong>Choose permanent or temporary mode on macOS</li><li><strong>2 · Approve if new</strong>For first pairing, open the Agent authorization link and review the fingerprint and grant</li><li><strong>3 · Verify</strong>Confirm online status with a safe read</li></ol>
+<ol role="list"><li><strong>1 · Install</strong>Permanent by default; temporary mode is available explicitly</li><li><strong>2 · Approve if new</strong>For first pairing, open the Agent authorization link and review the fingerprint and grant</li><li><strong>3 · Verify</strong>Confirm online status with a safe read</li></ol>
 `,
     script:`
-(()=>{'use strict';const cmds={windows:'& ([scriptblock]::Create((irm https://rca.lirtual.dpdns.org/install.ps1)))',linux:'curl -fsSL https://rca.lirtual.dpdns.org/install.sh | sh',macos:${JSON.stringify(macosCommand())}};
+(()=>{'use strict';const cmds={windows:'irm https://rca.lirtual.dpdns.org/install.ps1 | iex',linux:'curl -fsSL https://rca.lirtual.dpdns.org/install.sh | sh',macos:${JSON.stringify(macosCommand())}};
 const ready={windows:${readiness.windows},linux:${readiness.linux},macos:${readiness.macos===true}};
 const tabs={windows:document.getElementById('windows'),linux:document.getElementById('linux'),macos:document.getElementById('macos')};
 const field=document.getElementById('command'),shellLabel=document.getElementById('shell-label'),message=document.getElementById('message'),copy=document.getElementById('copy');

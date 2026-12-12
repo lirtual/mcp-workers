@@ -144,7 +144,7 @@ test('public installation home is isolated from authentication and shows the two
   assert.match(html,/Not available/);
   assert.match(html,/navigator\.userAgentData/);
   assert.match(html,/clipboard\.writeText/);
-  assert.match(html,/& \(\[scriptblock\]::Create\(\(irm https:\/\/rca\.lirtual\.dpdns\.org\/install\.ps1\)\)\)/);
+  assert.match(html,/irm https:\/\/rca\.lirtual\.dpdns\.org\/install\.ps1 \| iex/);
   assert.match(html,/curl -fsSL https:\/\/rca\.lirtual\.dpdns\.org\/install\.sh \| sh/);
   assert.doesNotMatch(html,/api\/devices|Bearer |secret|Remote Desktop/);
   assert.equal(requestInstall(new Request(custom+'/',{method:'POST'}),custom).status,405);
@@ -183,7 +183,7 @@ test('served Windows installer isolates parameter validation and repeated invoca
 if (-not $MyInvocation.MyCommand.ScriptBlock.ToString().StartsWith('# Native Windows x64 bootstrap.')) {
   throw 'Installer source identity changed'
 }
-Write-Output ("PROBE:{0}:{1}" -f $Version, $StageOnly)
+Write-Output ("PROBE:{0}:{1}:{2}:{3}" -f $Version, $StageOnly, $DeviceName, $Temporary)
 $Version = 'v0.1.61'
 return
 `);
@@ -202,6 +202,7 @@ try {
 } catch {
   if ($_.FullyQualifiedErrorId -notmatch 'ParameterArgumentValidationError') { throw }
 }
+& ([scriptblock]::Create($fixture)) -Name 'RAY WORKSPACE' -Temporary
 Write-Output 'ISOLATION_OK'
 `;
   const result = spawnSync(process.platform === 'win32' ? 'powershell.exe' : 'pwsh',
@@ -214,7 +215,7 @@ Write-Output 'ISOLATION_OK'
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(result.stdout.trim().split(/\r?\n/), [
-    'PROBE::False', 'PROBE::False', 'PROBE:v0.1.60:True', 'ISOLATION_OK',
+    'PROBE::False::False', 'PROBE::False::False', 'PROBE:v0.1.60:True::False', 'PROBE::False:RAY WORKSPACE:True', 'ISOLATION_OK',
   ]);
 });
 
@@ -334,7 +335,7 @@ test('mobile home stays compact, uses semantic numbered steps and follows OS the
   assert.match(html, /copy\.disabled=!ready\[value\]/);
   assert.match(html, /aria-selected/);
   assert.match(html, /clipboard\.writeText\(cmds\[requestedPlatform\]\)/);
-  assert.match(html, /& \(\[scriptblock\]::Create\(\(irm https:\/\/rca\.lirtual\.dpdns\.org\/install\.ps1\)\)\)/);
+  assert.match(html, /irm https:\/\/rca\.lirtual\.dpdns\.org\/install\.ps1 \| iex/);
   assert.match(html, /curl -fsSL https:\/\/rca\.lirtual\.dpdns\.org\/install\.sh \| sh/);
   assert.doesNotMatch(html, /localStorage|sessionStorage|document\.cookie|api\/devices/);
 });
@@ -360,7 +361,7 @@ test('mobile install card uses compact proportional sizes and wraps complete com
   assert.match(html,/Command copied/);
   assert.match(html,/Copy failed\. Select the command manually\./);
   assert.match(html,/clipboard\.writeText\(cmds\[requestedPlatform\]\)/);
-  assert.match(html,/& \(\[scriptblock\]::Create\(\(irm https:\/\/rca\.lirtual\.dpdns\.org\/install\.ps1\)\)\)/);
+  assert.match(html,/irm https:\/\/rca\.lirtual\.dpdns\.org\/install\.ps1 \| iex/);
   assert.match(html,/curl -fsSL https:\/\/rca\.lirtual\.dpdns\.org\/install\.sh \| sh/);
 });
 
@@ -418,10 +419,10 @@ test('narrow install commands break only at URL path while copied text stays exa
     setTimeout:()=>1,clearTimeout:()=>{},
   });
   assert.deepEqual(codeNodes.map(n=>n.tagName??n.data),[
-    '& ([scriptblock]::Create((irm https://rca.lirtual.dpdns.org/','WBR','install.ps1)))',
+    'irm https://rca.lirtual.dpdns.org/','WBR','install.ps1 | iex',
   ]);
   await (copy.handlers.click as ()=>Promise<void>)();
-  assert.equal(copied[0],'& ([scriptblock]::Create((irm https://rca.lirtual.dpdns.org/install.ps1)))');
+  assert.equal(copied[0],'irm https://rca.lirtual.dpdns.org/install.ps1 | iex');
   linux.handlers.click!();
   assert.deepEqual(codeNodes.map(n=>n.tagName??n.data),[
     'curl -fsSL https://rca.lirtual.dpdns.org/','WBR','install.sh | sh',
@@ -492,7 +493,7 @@ test('icon-copy feedback resets correctly and retains SVG children', async () =>
   assert.equal(els.windows.attributes['aria-selected'],'true','unknown/mobile defaults to first Windows tab');
   assert.equal(els.copy.attributes['aria-label'],'Copy install command');
   await els.copy.handlers.click!();
-  assert.equal(clipboard[0],'& ([scriptblock]::Create((irm https://rca.lirtual.dpdns.org/install.ps1)))');
+  assert.equal(clipboard[0],'irm https://rca.lirtual.dpdns.org/install.ps1 | iex');
   assert.equal(els.copy.attributes['data-copied'],'true');
   assert.equal(els.copy.textContent,'','state must preserve the inline SVGs');
   assert.equal(els.copy.attributes['aria-label'],'Command copied');

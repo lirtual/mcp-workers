@@ -37,6 +37,37 @@ test("#74 version-pinned bootstrap validates inputs and prevents unsafe redirect
   assert.match(result.stdout,/PYTHON_BOOTSTRAP_FAIL_CLOSED_OK/);
 });
 
+test("native pairing uses hostname by default and forwards explicit label without a prompt", () => {
+  const body = String.raw`import importlib.util, pathlib, sys, tempfile, builtins, socket
+spec=importlib.util.spec_from_file_location("bootstrap",sys.argv[1])
+m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
+calls=[]
+class Result:
+    returncode=0
+def fake_run(args, **kwargs):
+    calls.append(args)
+    return Result()
+m.subprocess.run=fake_run
+socket.gethostname=lambda:"ubuntu-runner"
+builtins.input=lambda *args: (_ for _ in ()).throw(AssertionError("unexpected input"))
+with tempfile.TemporaryDirectory() as d:
+    root=pathlib.Path(d)
+    endpoint="https://rc.example.test/"
+    m.native_pair_local(root,endpoint,None)
+    m.native_pair_local(root,endpoint,"RAY WORKSPACE",temporary=True)
+assert calls[1][-3:]==["--pair-local",endpoint,"ubuntu-runner"],calls
+assert calls[3][-3:]==["--temporary-local",endpoint,"RAY WORKSPACE"],calls
+dispatch=[]
+m.install=lambda *args,**kwargs:dispatch.append((args,kwargs))
+sys.argv=["bootstrap","--latest-archive","fixture","--tag","v0.1.0","--endpoint",endpoint,"--asset-sha256","a"*64,"--name","RAY WORKSPACE","--temporary"]
+assert m.main()==0
+assert dispatch[0][0]==("v0.1.0",None,endpoint,"RAY WORKSPACE"),dispatch
+assert dispatch[0][1]["native_install"] and dispatch[0][1]["temporary"],dispatch
+`;
+  const r=python(["-c",body,script]);
+  assert.equal(r.status,0,r.stderr);
+});
+
 test("#914 native recovery requires a real owner TTY",()=>{
   const r=python([script,"--recover-native"],{input:""});
   assert.equal(r.status,1);

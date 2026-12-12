@@ -200,7 +200,16 @@ test("Rust-only macOS install shell selects the stable asset and invokes only th
   assert.match(script, /--verify-bundle/);
   assert.match(script, /--install-local/);
   assert.match(script, /--temporary-local/);
-  assert.ok(script.includes("The Rust-only macOS installer accepts no legacy action arguments."));
+  assert.match(script, /--temporary/);
+  assert.match(script, /--name/);
+  assert.match(script, /name=\$\(hostname\)/);
+  assert.doesNotMatch(script, /Install mode:|Device name:|read -r choice|read -r device_name/);
+  const missing = spawnSync("sh", ["-c", script, "rca", "--name"], {encoding:"utf8"});
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /--name requires a value/);
+  const empty = spawnSync("sh", ["-c", script, "rca", "--name", ""], {encoding:"utf8"});
+  assert.notEqual(empty.status, 0);
+  assert.match(empty.stderr, /Device name must not be empty/);
   assert.doesNotMatch(script, /bin\/node|macos-local\.mjs|macos-remote-upgrade\.mjs/);
 });
 
