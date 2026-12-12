@@ -1171,7 +1171,10 @@ test('single-list controls use matching capsule geometry, with no second page or
  assert.match(html,/<dialog id="workflow-detail"/);
  assert.doesNotMatch(html,/data-action="(?:refresh|refresh-inventory|back-inventory)"|id="run-default-options"/);
  assert.match(html,/\.capsule::before\{[^}]*width:46px;height:28px;box-sizing:border-box;border-radius:99px;background:var\(--border\);border:0/);
- assert.match(html,/@media\(prefers-color-scheme:light\)\{\.capsule::before\{background:var\(--control-border\)\}\}/);
+ assert.doesNotMatch(html,/\.capsule::before\{background:var\(--control-border\)/);
+ assert.match(html,/@media\(prefers-color-scheme:light\)\{\s*\.slot-segment\[data-tone=empty\]\{background:var\(--border\)\}/);
+ assert.match(html,/\.switch-capsule\[aria-checked=false\]:not\(\[data-pending=true\]\):not\(\[data-unknown=true\]\)::before\{border:1px solid var\(--control-border\)\}/);
+ assert.match(html,/\.switch-capsule\[aria-checked=false\]:not\(\[data-pending=true\]\):not\(\[data-unknown=true\]\)::after\{box-shadow:inset 0 0 0 1px var\(--control-border\),0 1px 3px #0003\}/);
  assert.match(html,/\.capsule::after\{[^}]*width:22px;height:22px;border-radius:50%;background:#fff/);
  assert.match(html,/\.switch-capsule\[aria-checked=true\]:not\(\[data-pending=true\]\):not\(\[data-unknown=true\]\)::before\{background:#269a60/);
  assert.doesNotMatch(html,/clip-path:polygon/);
