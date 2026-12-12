@@ -7,22 +7,22 @@ const files = readdirSync(new URL("../apps/workflow-mcp-worker/migrations/", imp
   .filter(name => name.endsWith(".sql")).sort();
 const response = names => [{success:true,results:names.map(name=>({name}))}];
 
-test("new source migration cannot bypass the production D1 migration fence", () => {
-  assert.equal(files.length,24);
-  assert.equal(files.at(-2),"0023_execution_terminal_proof.sql");
-  assert.equal(files.at(-1),"0024_session_deadline.sql");
+test("source migrations cannot bypass the production D1 migration fence", () => {
+  assert.equal(files.length,26);
+  assert.equal(files.at(-2),"0025_trigger_context.sql");
+  assert.equal(files.at(-1),"0026_source_poll_state.sql");
   assert.deepEqual(selectWorkflowSchemaRelease(response(files.slice(0,-1)),files),
-    {apply_required:true,applied:23,source:24});
+    {apply_required:true,applied:25,source:26});
   assert.deepEqual(selectWorkflowSchemaRelease(response(files),files),
-    {apply_required:false,applied:24,source:24});
+    {apply_required:false,applied:26,source:26});
 });
 test("pending migration keeps original strict schema migration gate", () => {
   assert.deepEqual(selectWorkflowSchemaRelease(response(files.slice(0,20)),files),
-    {apply_required:true,applied:20,source:24});
+    {apply_required:true,applied:20,source:26});
   assert.deepEqual(selectWorkflowSchemaRelease(response([]),files),
-    {apply_required:true,applied:0,source:24});
-  assert.deepEqual(selectWorkflowSchemaRelease(response(files),[...files,"0025_new.sql"]),
-    {apply_required:true,applied:24,source:25});
+    {apply_required:true,applied:0,source:26});
+  assert.deepEqual(selectWorkflowSchemaRelease(response(files),[...files,"0027_new.sql"]),
+    {apply_required:true,applied:26,source:27});
 });
 test("unknown, out of order, duplicate and malformed inventories fail closed", () => {
   for (const data of [
