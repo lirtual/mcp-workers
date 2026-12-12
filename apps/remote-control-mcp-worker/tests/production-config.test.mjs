@@ -94,7 +94,9 @@ test("production public installers avoid Worker GitHub lookup for Linux/macOS", 
   assert.match(macShell, /--verify-bundle/);
   assert.match(macShell, /--install-local/);
   assert.match(macShell, /--temporary-local/);
-  assert.match(macShell, /Rust-only macOS installer accepts no legacy action arguments/);
+  assert.match(macShell, /--temporary/);
+  assert.match(macShell, /--name/);
+  assert.doesNotMatch(macShell, /Install mode:|Device name:/);
   assert.doesNotMatch(macShell, /--remote-upgrade|macos-local\.mjs|macos-remote-upgrade\.mjs|bin\/node/);
   const rejected = await worker.fetch(new Request("https://unauthorized.test/install.sh"), env);
   assert.equal(rejected.status, 403);

@@ -35,6 +35,19 @@ test("first-install Linux script is static, no Worker GitHub API or old reposito
   assert.match(script, /linux-x64-glibc/);
   assert.match(script, /linux-arm64-glibc/);
   assert.match(script, /--upgrade/);
+  assert.doesNotMatch(script, /Install mode|read -r mode/);
+  assert.match(script, /--name "\$name"/);
+  for (const [args, error] of [
+    [["--name"], /--name requires a value/],
+    [["--name", "--temporary"], /--name requires a value/],
+    [["--name", ""], /Device name must not be empty/],
+    [["--name", "A", "--name", "B"], /Duplicate installer option/],
+    [["--upgrade", "--name", "A"], /cannot be combined/],
+  ] as const) {
+    const result = spawnSync("sh", ["-s", "--", ...args], {input:script, encoding:"utf8", timeout:3000});
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, error);
+  }
   assert.match(script, /sha256sum -c -/);
   assert.match(script, /Verified asset size mismatch/);
   assert.match(script, /--endpoint "https:\/\/rca\.lirtual\.dpdns\.org\/"/);
