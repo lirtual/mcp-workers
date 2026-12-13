@@ -1733,8 +1733,11 @@ test('bounded integer inputs use generic empty placeholders without changing Pub
 test('typed Run controls use native values and recover a confirmed parameter rejection',async()=>{
  const typed={...workflow,published_run_interface:{kind:'generic',undeclared_input_policy:'reject',inputs:{
   urls:{type:'array',description:'Download links',items:{type:'string'},minItems:1,required:true},
-  path:{type:'string',required:true,minLength:1},
-  tool:{type:'string',enum:['aria2','PikPak'],default:'aria2'},
+  path:{type:'string',required:true,minLength:1,examples:['/Storage/Folder']},
+  tool:{type:'string',enum:['aria2','PikPak','115 Open'],default:'aria2'},
+  operation:{type:'string',enum:['copy','move'],default:'copy'},
+  requiredChoice:{type:'string',enum:['yes','no'],required:true},
+  optionalChoice:{type:'string',enum:['TCP','UDP']},
   minutes:{type:'integer',minimum:1,maximum:300,default:60},
   ratio:{type:'number',default:0},
   date:{type:'string',format:'date'},
@@ -1759,6 +1762,18 @@ test('typed Run controls use native values and recover a confirmed parameter rej
  assert.equal(page.elements.get('json-inputs'),undefined);
  assert.equal(field('urls').tagName,'TEXTAREA');
  assert.equal(field('tool').tagName,'SELECT');
+ assert.deepEqual(field('tool').children.map(x=>x.textContent),['aria2','PikPak','115 Open']);
+ assert.deepEqual(field('operation').children.map(x=>x.textContent),['Copy','Move']);
+ assert.deepEqual(field('operation').children.map(x=>x.value),['1','2']);
+ assert.equal(field('operation').value,'1');
+ assert.deepEqual(field('enabled').children.map(x=>x.textContent),['True','False']);
+ assert.deepEqual(field('requiredChoice').children.map(x=>x.textContent),['Select…','Yes','No']);
+ assert.equal(field('requiredChoice').value,'');
+ assert.equal(field('requiredChoice').required,true);
+ assert.deepEqual(field('optionalChoice').children.map(x=>x.textContent),['Not supplied','TCP','UDP']);
+ assert.equal(field('optionalChoice').value,'');
+ assert.equal(field('path').placeholder,'/Storage/Folder');
+ assert.equal(field('path').value,'');
  assert.equal(field('minutes').min,'1');
  assert.equal(field('minutes').max,'300');
  assert.equal(field('date').type,'date');
@@ -1769,11 +1784,13 @@ test('typed Run controls use native values and recover a confirmed parameter rej
  field('urls').value='https://example.test/a\nhttps://example.test/b';
  field('path').value='/download';
  field('tool').value='2';
+ field('operation').value='2';
+ field('requiredChoice').value='1';
  field('date').value='2028-02-29';
  await page.input(field('note')); // explicitly supplied empty string
  await page.submit(page.elements.get('run-form')!);
  assert.deepEqual(sent[0].inputs,{urls:['https://example.test/a','https://example.test/b'],
-  path:'/download',tool:'PikPak',minutes:60,ratio:0,date:'2028-02-29',enabled:false,note:''});
+  path:'/download',tool:'PikPak',operation:'move',requiredChoice:'yes',minutes:60,ratio:0,date:'2028-02-29',enabled:false,note:''});
  assert.equal(field('urls').value,'https://example.test/a\nhttps://example.test/b');
  assert.equal(field('urls').disabled,false);
  assert.equal(field('urls').getAttribute('aria-invalid'),'true');

@@ -88,7 +88,7 @@ function inputRules(value:unknown,field:ActionInput):Record<string,unknown>{
    (array&&field.type==='string')))fail('invalid_input_rules');
  if(field.type==='choice'||field.type==='boolean')fail('invalid_input_rules');
  const allowed=type==='integer'||type==='number'?['type','minimum','maximum']:
-   array?['type','items','minItems','maxItems']:['minLength','maxLength','pattern','format'];
+   array?['type','items','minItems','maxItems']:['minLength','maxLength','pattern','format','examples'];
  if(Object.keys(value).some(key=>!allowed.includes(key)))fail('invalid_input_rules');
  const bounds=(min:string,max:string,count:boolean)=>{
    for(const key of [min,max]){
@@ -106,10 +106,14 @@ function inputRules(value:unknown,field:ActionInput):Record<string,unknown>{
    bounds('minItems','maxItems',true);
    if(!record(value.items)||value.items.type!=='string')fail('invalid_input_rules');
    const {type:_,...itemRules}=value.items;
+   if(Object.hasOwn(itemRules,'examples'))fail('invalid_input_rules');
    if(Object.keys(itemRules).length)inputRules(itemRules,{type:'string',required:false});
  }else if(type==='string'){
    bounds('minLength','maxLength',true);
    if(value.format!==undefined&&value.format!=='date')fail('invalid_input_rules');
+   if(value.examples!==undefined&&(!Array.isArray(value.examples)||!value.examples.length||
+     value.examples.some(example=>!literal(example)||!example.trim()||validateActionFieldValue({type:'string',...value},example))))
+     fail('invalid_input_rules');
    if(value.pattern!==undefined){
      if(!literal(value.pattern))fail('invalid_input_rules');
      try{new RegExp(value.pattern);}catch{fail('invalid_input_rules');}

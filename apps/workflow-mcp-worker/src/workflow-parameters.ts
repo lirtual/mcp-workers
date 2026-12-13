@@ -18,7 +18,7 @@ function fieldRules(raw:Record<string,unknown>,name:string,item=false):Parameter
  const type=raw.type;
  if(!['string','number','integer','boolean','array'].includes(String(type))||(item&&type!=='string'))fail(name);
  const keys=['type','description',...(!item?['required','default']:[]),
-  ...(type==='string'?['enum','minLength','maxLength','pattern','format']:
+  ...(type==='string'?['enum','minLength','maxLength','pattern','format',...(!item?['examples']:[])]:
     type==='array'?['items','minItems','maxItems']:
     type==='boolean'?[]:['minimum','maximum'])];
  if(Object.keys(raw).some(k=>!keys.includes(k)))fail(name);
@@ -43,7 +43,16 @@ function fieldRules(raw:Record<string,unknown>,name:string,item=false):Parameter
   if(!record(raw.items))fail(name);
   fieldRules(raw.items,name,true);
  }
+ if(raw.examples!==undefined&&(!Array.isArray(raw.examples)||!raw.examples.length||
+  raw.examples.some(v=>typeof v!=='string'||!v.trim())))fail(name);
  const normalized={...raw,required:raw.required===true&&!Object.hasOwn(raw,'default')} as ParameterRule;
+ // An inherited example may cease to fit a narrowed parameter. It is a hint,
+ // not a runtime constraint or a value to supply on behalf of the caller.
+ if(Array.isArray(raw.examples)){
+  const examples=raw.examples.filter(v=>!validateActionFieldValue(normalized,v));
+  if(examples.length)normalized.examples=examples;
+  else delete normalized.examples;
+ }
  if(Object.hasOwn(raw,'default')&&validateActionFieldValue(normalized,raw.default))fail(name,'invalid_parameter_default');
  if(Array.isArray(raw.enum)){
   const choices=raw.enum.filter(v=>!validateActionFieldValue(normalized,v));
@@ -133,7 +142,7 @@ export function normalizePublicOutputSchema(raw:unknown):Record<string,unknown>{
     new Set(raw.required).size!==raw.required.length)throw new PlanError('invalid_output_declaration','/output/schema');
  const required=raw.required;
  const fields=Object.fromEntries(Object.entries(raw.properties).map(([key,rule])=>{
-   if(!record(rule)||Object.hasOwn(rule,'default')||Object.hasOwn(rule,'required'))throw new PlanError('invalid_output_declaration','/output/schema');
+   if(!record(rule)||Object.hasOwn(rule,'default')||Object.hasOwn(rule,'required')||Object.hasOwn(rule,'examples'))throw new PlanError('invalid_output_declaration','/output/schema');
    return [key,{...rule,required:required.includes(key)}];
  }));
  try{

@@ -23,8 +23,9 @@ const workflows = [
   task('held', 'Held session'),
   task('download', 'Cloud download', {published_run_interface:{kind:'generic',undeclared_input_policy:'reject',inputs:{
     urls:{type:'array',description:'Download links',items:{type:'string',minLength:1},minItems:1,required:true},
-    path:{type:'string',required:true,minLength:1},
+    path:{type:'string',description:'Destination',required:true,minLength:1,examples:['/Storage/Folder']},
     tool:{type:'string',enum:['aria2','PikPak'],default:'aria2'},
+    operation:{type:'string',enum:['copy','move'],default:'copy'},
     enabled:{type:'boolean',default:false},
     count:{type:'integer',minimum:1,maximum:300,default:60},
     date:{type:'string',format:'date'},
@@ -185,6 +186,10 @@ try {
     await eventually(()=>js('return document.querySelector("#workflow-detail").open && document.querySelector("#input-urls")?.tagName==="TEXTAREA"'),'typed parameters');
     const native=await js('const q=s=>document.querySelector(s);return {json:!!q("#json-inputs"),tool:q("#input-tool").selectedOptions[0].textContent,count:q("#input-count").value,min:q("#input-count").min,max:q("#input-count").max,date:q("#input-date").type,scroll:document.documentElement.scrollWidth};');
     assert.deepEqual(native,{json:false,tool:'aria2',count:'60',min:'1',max:'300',date:'date',scroll:width});
+    const choices=await js(`const q=s=>document.querySelector(s),op=q('#input-operation'),dest=q('#input-path');
+      return {operation:[...op.options].map(x=>x.textContent),selected:op.selectedOptions[0].textContent,
+        tool:[...q('#input-tool').options].map(x=>x.textContent),example:dest.placeholder,empty:dest.matches(':placeholder-shown'),value:dest.value};`);
+    assert.deepEqual(choices,{operation:['Copy','Move'],selected:'Copy',tool:['aria2','PikPak'],example:'/Storage/Folder',empty:true,value:''});
     const labels=await js(`const field=document.querySelector('#input-urls');
       return {label:field.labels[0].firstChild.textContent,placeholder:field.placeholder,
       fallback:document.querySelector('#input-count').labels[0].firstChild.textContent,
@@ -195,14 +200,14 @@ try {
     await click('#run-submit');
     await eventually(()=>js('return document.querySelector("#input-urls")?.getAttribute("aria-invalid")==="true"&&!document.querySelector("#input-urls").disabled'),'parameter rejection restores editable fields');
     assert.equal(await js('return document.activeElement.id'),'input-urls');
-    assert.deepEqual(submitted.at(-1).inputs,{urls:['https://example.test/a','https://example.test/b'],path:'/download',tool:'PikPak',enabled:false,count:60});
+    assert.deepEqual(submitted.at(-1).inputs,{urls:['https://example.test/a','https://example.test/b'],path:'/download',tool:'PikPak',operation:'copy',enabled:false,count:60});
     const typedShot=await cdp('Page.captureScreenshot',{format:'png',fromSurface:true});
     await writeFile(join(output,width+'-'+theme+'-typed.png'),Buffer.from(typedShot.data,'base64'));
     await js("const field=document.querySelector('#input-urls');field.value='https://example.test/c';field.dispatchEvent(new Event('input',{bubbles:true}));");
     await click('#run-submit');
     await eventually(()=>js('return !document.querySelector("#workflow-detail").open'),'typed submitted');
     assert.notEqual(submitted.at(-1).idempotency_key,submitted.at(-2).idempotency_key);
-    assert.deepEqual(submitted.at(-1).inputs,{urls:['https://example.test/c'],path:'/download',tool:'PikPak',enabled:false,count:60});
+    assert.deepEqual(submitted.at(-1).inputs,{urls:['https://example.test/c'],path:'/download',tool:'PikPak',operation:'copy',enabled:false,count:60});
     await eventually(()=>js('return !document.querySelector("#search-toggle").disabled'),'run refresh complete');
     await click('#search-toggle');
     assert.equal(await js('return document.activeElement.id'),'search');

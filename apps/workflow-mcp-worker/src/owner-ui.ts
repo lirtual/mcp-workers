@@ -481,7 +481,10 @@ async function readSelected(current=()=>true,resolveSuperseded=false){
 }
 function writeRunField(input,shape,value,present){
  input.dataset.supplied=present?'true':'false';
- if(!present){input.value='';return;}
+ if(!present){
+  if(input.tagName==='SELECT'&&Object.hasOwn(shape,'default'))value=shape.default;
+  else{input.value='';return;}
+ }
  if(shape.type==='array')input.value=value.join('\\n');
  else if(Array.isArray(shape.enum))input.value=String(shape.enum.indexOf(value)+1);
  else input.value=String(value);
@@ -515,8 +518,10 @@ function makeInputForm(w){
   }
   if(Array.isArray(shape.enum)||shape.type==='boolean'){
    input=node('select');
-   const choices=shape.type==='boolean'?[['true','True'],['false','False']]:shape.enum.map((v,i)=>[String(i+1),v===''?'Empty string':v]);
-   for(const [value,label] of [['','Not supplied'],...choices]){
+   const choices=shape.type==='boolean'?[['true','True'],['false','False']]:shape.enum.map((v,i)=>[
+    String(i+1),v===''?'Empty string':/^[a-z]+(?:[ -][a-z]+)*$/.test(v)?v[0].toUpperCase()+v.slice(1):v]);
+   if(!Object.hasOwn(shape,'default'))choices.unshift(['',shape.required===true?'Select…':'Not supplied']);
+   for(const [value,label] of choices){
     const option=node('option',label);option.value=value;input.appendChild(option);
    }
    input.required=shape.required===true;
@@ -542,6 +547,7 @@ function makeInputForm(w){
     input.required=shape.required===true&&(shape.format==='date'||Number(shape.minLength)>0);
     if(Number.isInteger(shape.minLength))input.minLength=shape.minLength;
     if(Number.isInteger(shape.maxLength))input.maxLength=shape.maxLength;
+    if(input.type==='text'&&Array.isArray(shape.examples)&&typeof shape.examples[0]==='string')input.placeholder=shape.examples[0];
    }
   }
   input.className='field';input.id='input-'+key;

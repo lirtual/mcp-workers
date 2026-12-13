@@ -255,8 +255,10 @@ cannot require business inputs without defaults. Signed trigger identity
 remains separate. Direct GitHub dispatch rechecks the frozen Run values;
 Provider JSON values retain native types. Portal uses typed controls,
 with the declared description as the label (parameter name if absent),
-initial defaults, numeric bounds as empty-field placeholders, and one
-string-array item per line. Constraints remain enforced; no duplicate
+initial defaults, numeric bounds or declared string examples as empty-field
+placeholders, and one string-array item per line. Choice/boolean controls with
+defaults omit the redundant unsupplied option; required choices without defaults
+show a selection prompt. Display capitalization preserves the submitted values. Constraints remain enforced; no duplicate
 persistent field hints are displayed. Complex, file or unproven inputs use MCP
 until their Plan declares a supported public contract; the Portal has no
 generic JSON editor. Legacy `inputs` and Session resolution remain for
@@ -272,7 +274,10 @@ only semantics GitHub cannot express. For example, a native numeric input
 `count` can declare `{"count":{"type":"integer","minimum":1,"maximum":300}}`;
 a native string input `urls` can declare
 `{"urls":{"type":"array","items":{"type":"string","minLength":1},"minItems":1}}`.
-String constraints support length, pattern and date format. A native array
+String constraints support length, pattern and date format. Plain string inputs
+may also declare JSON Schema `examples` (an array of non-empty example strings),
+for example `{"path":{"minLength":2,"pattern":"^/","examples":["/Storage/Folder"]}}`.
+These are presentation annotations, not defaults or runtime constraints. A native array
 default, if present, is a JSON string; the public default is the decoded array.
 The GitHub adapter validates typed values and encodes arrays as JSON before
 applying the existing dispatch byte budget. Foreach checks reference syntax,
