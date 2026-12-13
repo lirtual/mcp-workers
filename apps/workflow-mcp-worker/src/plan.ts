@@ -476,11 +476,11 @@ function checkGitHubActionWith(withData:Record<string,unknown>,path:string,param
 
 // HTTP uses the regular expression grammar plus literal business-secret
 // references and string concatenation for URL/header composition.
-function httpExpression(value:unknown,step:Step,path:string):void{
+function httpExpression(value:unknown,step:Step,path:string,staticBody=false):void{
   let dynamic=false;
-  const walk=(v:unknown,depth=0,inOperator=false):unknown=>{
+  const walk=(v:unknown,depth=0,inOperator=false,literal=false):unknown=>{
     if(depth>15)throw new PlanError('expression_too_deep',path);
-    if(Array.isArray(v))return v.map(x=>walk(x,depth+1,inOperator));
+    if(Array.isArray(v))return v.map(x=>walk(x,depth+1,inOperator,literal));
     if(!v||typeof v!=='object')return v;
     const o=v as Record<string,unknown>;
     const names=Object.keys(o);
@@ -491,13 +491,16 @@ function httpExpression(value:unknown,step:Step,path:string):void{
     if(names.length===1&&names[0]==='concat'){
       if(!Array.isArray(o.concat)||!o.concat.length||o.concat.length>100)throw new PlanError('invalid_http_concat',path);
       dynamic=true;
-      return {concat:o.concat.map(part=>walk(part,depth+1,inOperator))};
+      return {concat:o.concat.map(part=>walk(part,depth+1,inOperator,literal))};
     }
-    const operator=names.length===1&&expressionOperators.has(names[0]!);
+    const operator=!literal&&names.length===1&&expressionOperators.has(names[0]!);
     if(operator)dynamic=true;
-    return Object.fromEntries(Object.entries(o).map(([k,x])=>[k,walk(x,depth+1,inOperator||operator)]));
+    return Object.fromEntries(Object.entries(o).map(([k,x])=>[k,walk(x,depth+1,inOperator||operator,literal||(staticBody&&depth===0&&k==='body'))]));
   };
-  expression(walk(value),step,0,true,false,path);
+  const walked=walk(value);
+  // A Poll has no Run expression context. Its JSON body is literal data;
+  // still validate its depth and reserved Secret/concat syntax above.
+  expression(staticBody&&walked&&typeof walked==='object'?{...walked,body:null}:walked,step,0,true,false,path);
   if(!dynamic){
     try{prepareHttp(value as Record<string,unknown>);}
     catch(error){throw new PlanError(error instanceof Error?error.message:'invalid_http_operation',path);}
@@ -612,12 +615,13 @@ if(!Array.isArray(spec.on)||spec.on.length<1||spec.on.length>2||
           const request=object(source.request,'invalid_poll_request');
           keys(request,['url','method','headers','query','body','body_format','timeout_ms','redirect'],path+'/source/request');
           const hasDynamicRef=(value:unknown):boolean=>Array.isArray(value)?value.some(hasDynamicRef):!!value&&typeof value==='object'&&!Array.isArray(value)?(Object.keys(value as Record<string,unknown>).length===1&&['ref','eq','ne','gt','lt','and','or','not','matches','extract'].includes(Object.keys(value as Record<string,unknown>)[0]!)||Object.values(value as Record<string,unknown>).some(hasDynamicRef)):false;
-          if(hasDynamicRef(request))throw new PlanError('poll_request_requires_static_fields',path+'/source/request');
+          const requestFields=Object.fromEntries(Object.entries(request).filter(([key])=>key!=='body'));
+          if(hasDynamicRef(requestFields))throw new PlanError('poll_request_requires_static_fields',path+'/source/request');
           if(typeof request.url!=='string')throw new PlanError('invalid_http_url',path+'/source/request/url');
           const method=String(request.method??'GET').toUpperCase();
           if(!['GET','POST'].includes(method))
             throw new PlanError('invalid_poll_method',path+'/source/request/method');
-          try{httpExpression(request,{id:'poll',uses:'http.request',needs:[],with:{}},path+'/source/request');}
+          try{httpExpression(request,{id:'poll',uses:'http.request',needs:[],with:{}},path+'/source/request',true);}
           catch(error){throw error instanceof PlanError?error:new PlanError('invalid_poll_request',path+'/source/request');}
           compiledSource={type:'http',request};
         }else if(source.type==='feed'){

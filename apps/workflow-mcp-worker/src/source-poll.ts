@@ -35,9 +35,9 @@ async function body(r:Response):Promise<string>{
  finally{reader.releaseLock();}
 }
 async function readHttp(env:Env,t:PollTrigger,cursor:string|null,progressCursor:string|null):Promise<unknown>{
- const req=structuredClone((t.source as {request:Record<string,unknown>}).request);
+ const req={...(t.source as {request:Record<string,unknown>}).request};
  if(t.pagination&&(cursor||progressCursor)){if(String(req.method??'GET').toUpperCase()==='GET'){const u=new URL(String(req.url));if(cursor)u.searchParams.set(t.pagination.request_field,cursor);if(progressCursor&&t.pagination.progress_request_field)u.searchParams.set(t.pagination.progress_request_field,progressCursor);req.url=u.href;}else{req.body={...(obj(req.body)?req.body:{}),...(cursor?{[t.pagination.request_field]:cursor}:{}),...(progressCursor&&t.pagination.progress_request_field?{[t.pagination.progress_request_field]:progressCursor}:{})};}}
- const p=resolveHttpFields(req,env,()=>undefined);const c=new AbortController();const timer=setTimeout(()=>c.abort(),Number(req.timeout_ms??12000));
+ const p=resolveHttpFields(req,env,()=>undefined,true);const c=new AbortController();const timer=setTimeout(()=>c.abort(),Number(req.timeout_ms??12000));
  try{const r=await fetch(p.url.href,{method:p.method,headers:p.headers,...(p.body===undefined?{}:{body:p.body}),redirect:p.redirect,signal:c.signal});try{const result=parseRedactedHttpJson(await body(r),p.secrets);
   if(p.method==='POST'&&obj(req.body)&&typeof req.body.query==='string'&&obj(result)&&Object.hasOwn(result,'errors')&&
     (!Array.isArray(result.errors)||result.errors.length>0))throw Error('poll_graphql_errors');
@@ -86,10 +86,19 @@ type Stored={identity_value:string;identity_hash:string;watch_json:string;revisi
 type Entry={identity:string;identity_hash:string;watch:Record<string,unknown>;revision:number};
 function sourceType(t:PollTrigger){return t.source.type==='http'?'http_poll':t.source.type==='mcp'?'mcp_poll':'feed_poll';}
 function diff(a:Record<string,unknown>,b:Record<string,unknown>,fields:string[]){return fields.filter(f=>json(a[f]??null)!==json(b[f]??null));}
-async function snapshot(values:unknown[],t:PollTrigger,old:Map<string,{identity:string;watch:Record<string,unknown>;revision:number}>):Promise<Item[]>{
+async function identify(values:unknown[],t:PollTrigger){
+ const identities=new Set<string>();
+ return Promise.all(values.map(async value=>{
+  const id=at(value,t.id_field);
+  if(typeof id!=='string'&&typeof id!=='number'||String(id).length<1||String(id).length>512)throw Error('poll_item_identity_missing');
+  const identity=String(id);if(identities.has(identity))throw Error('poll_item_identity_conflict');identities.add(identity);
+  return {identity,identity_hash:await hash(identity),value};
+ }));
+}
+function snapshot(values:Awaited<ReturnType<typeof identify>>,t:PollTrigger,old:Map<string,{identity:string;watch:Record<string,unknown>;revision:number}>):Item[]{
  const result:Item[]=[];const identities=new Set<string>();
- for(const value of values){const id=at(value,t.id_field);if(typeof id!=='string'&&typeof id!=='number'||String(id).length<1||String(id).length>512)throw Error('poll_item_identity_missing');
-  const identity=String(id),identity_hash=await hash(identity);if(identities.has(identity_hash))throw Error('poll_item_identity_conflict');identities.add(identity_hash);
+ for(const {identity,identity_hash,value} of values){
+  if(identities.has(identity_hash))throw Error('poll_item_identity_conflict');identities.add(identity_hash);
   const watch=Object.fromEntries(t.watch_fields.map(f=>[f,at(value,f)??null]));const prior=old.get(identity_hash);const changed_fields=prior?diff(prior.watch,watch,t.watch_fields):[];
   result.push({identity,identity_hash,value,watch,...(prior?{previous:prior.watch}:{}),changed_fields,revision:(prior?.revision??0)+(!prior||changed_fields.length?1:0)});
  }return result;
@@ -162,13 +171,13 @@ async function poll(env:Env,w:string,v:string,p:Plan,t:PollTrigger,scheduledTime
   if(pending.count>0&&budget.remaining===0){const released=await releaseBlocked(env,w,v,t,leaseToken,digest,scheduledTime,'events_admitted',clock);return {checked:Boolean(released.meta.changes),count:pending.count,status:'events_admitted'};}
   const effectiveCursor=reset?null:current.cursor,effectiveProgress=reset?null:current.progress_cursor,effectivePendingProgress=reset?null:current.pending_progress_cursor;
   const result=await pages(env,p,t,effectiveCursor,effectiveProgress,effectivePendingProgress,mcpSession,pageLimit),old=new Map<string,{identity:string;watch:Record<string,unknown>;revision:number}>();
-  const baseline=reset||current.baseline_complete!==1;
-  if(result.items.length&&!(baseline&&t.initial==='baseline')){
-   const ids=await Promise.all(result.items.map(async value=>hash(String(at(value,t.id_field)))));
+  const baseline=reset||current.baseline_complete!==1,identified=await identify(result.items,t);
+  if(identified.length&&!(baseline&&t.initial==='baseline')){
+   const ids=identified.map(value=>value.identity_hash);
    const rows=await env.DB.prepare('SELECT identity_hash,identity_value,watch_json,revision FROM source_poll_items WHERE workflow_id=? AND trigger_id=? AND identity_hash IN (SELECT value FROM json_each(?))').bind(w,t.id,JSON.stringify(ids)).all<Stored>();
    for(const row of rows.results??[])old.set(row.identity_hash,{identity:row.identity_value,watch:JSON.parse(row.watch_json) as Record<string,unknown>,revision:row.revision});
   }
-  const items=await snapshot(result.items,t,old);
+  const items=snapshot(identified,t,old);
   const changes=items.filter(x=>baseline?t.initial==='process'&&!old.has(x.identity_hash):!old.has(x.identity_hash)||x.changed_fields.length>0);
   let baselineWrites:D1PreparedStatement[]|null=null,queued=0,rejected:string|null=null;
   if(baseline&&t.initial==='baseline'){
@@ -193,7 +202,8 @@ export async function runScheduledSourcePolls(env:Env,time:number,clock:()=>numb
  catch(error){if(error instanceof ScheduledD1BudgetExceeded){out.deferred++;out.budget_deferred++;return out;}throw error;}
  out.deferred=Math.max(0,Number(rows.results?.[0]?.total_count??0)-(rows.results?.length??0));
  const candidates:(NonNullable<typeof rows.results>[number]&{planValue:Plan;trigger:PollTrigger})[]=[];
- for(const row of rows.results??[]){let p:Plan;try{p=JSON.parse(row.plan) as Plan;}catch{continue;}const t=p.triggers?.find((x):x is PollTrigger=>x.type==='poll'&&x.id===row.trigger_id);if(t)candidates.push({...row,planValue:p,trigger:t});}
+ const plans=new Map<string,Plan>();
+ for(const row of rows.results??[]){let p=plans.get(row.version_id);if(!p){try{p=JSON.parse(row.plan) as Plan;plans.set(row.version_id,p);}catch{continue;}}const t=p.triggers?.find((x):x is PollTrigger=>x.type==='poll'&&x.id===row.trigger_id);if(t)candidates.push({...row,planValue:p,trigger:t});}
  // Allocate one page per due source first, then distribute remaining pages round-robin.
  // 32 page requests leave room under Free's 50 external-subrequest cap for the
  // shared Portal MCP handshake and other work in this existing Cron invocation.

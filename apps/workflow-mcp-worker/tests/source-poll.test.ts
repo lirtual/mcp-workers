@@ -424,3 +424,36 @@ test('an oversized event does not commit a new page token or progress watermark'
  assert.deepEqual({...state},{cursor:null,progress_cursor:'before',pending_progress_cursor:null,last_error:'poll_event_too_large'});
  assert.equal(s.db.prepare('SELECT COUNT(*) n FROM source_poll_pending').get()!.n,0);
 });
+
+test('Poll HTTP sends static GraphQL variables and JSON keys without evaluating expressions',async t=>{
+ const s=setup(t),original=globalThis.fetch;
+ const body={query:'query ($filter: CountryFilterInput) { countries(filter: $filter) { code } }',
+  variables:{filter:{code:{eq:'US'}},literal:{ref:'inputs.not_a_reference'},concat:['a','b']}};
+ const definition={...base,triggers:[{...base.triggers[0],source:{type:'http',request:{url:'https://poll.example/graphql',method:'POST',body}},items_path:'data.countries',id_field:'code'}]};
+ await assert.rejects(()=>compilePlan({...definition,triggers:[{...definition.triggers[0],source:{type:'http',request:{url:'https://poll.example/graphql',method:'POST',headers:{authorization:{ref:'inputs.token'}},body}}}]}),/poll_request_requires_static_fields/);
+ let sent:unknown;
+ globalThis.fetch=async(_input,init)=>{sent=JSON.parse(String(init?.body));return new Response(JSON.stringify({data:{countries:[{code:'US'}]}}));};
+ t.after(()=>{globalThis.fetch=original;});
+ const wf=await s.service.create(JSON.stringify(definition));await s.service.publish(wf.workflow_id,1);
+ const result=await runScheduledSourcePolls(s.env,300000);
+ assert.equal(result.failed,0);assert.deepEqual(sent,body);
+ assert.equal(s.db.prepare('SELECT COUNT(*) AS n FROM source_poll_items').get()!.n,1);
+});
+
+test('stable Poll computes each item identity only once per check',async t=>{
+ const s=setup(t),original=globalThis.fetch;
+ const values=Array.from({length:28},(_,i)=>({id:'stable-'+i,status:'unchanged'}));
+ globalThis.fetch=async()=>respond(values);t.after(()=>{globalThis.fetch=original;});
+ const wf=await s.service.create(JSON.stringify(base));await s.service.publish(wf.workflow_id,1);
+ await runScheduledSourcePolls(s.env,300000);
+ const seen:string[]=[];const digest=crypto.subtle.digest.bind(crypto.subtle);
+ Object.defineProperty(crypto.subtle,'digest',{configurable:true,value:async(...args:Parameters<SubtleCrypto['digest']>)=>{
+  const value=args[1];if(ArrayBuffer.isView(value))seen.push(new TextDecoder().decode(value));
+  return digest(...args);
+ }});
+ t.after(()=>{delete (crypto.subtle as any).digest;});
+ const result=await runScheduledSourcePolls(s.env,600000);
+ assert.equal(result.checked,1);assert.equal(result.admitted,0);
+ for(const value of values)assert.equal(seen.filter(x=>x===JSON.stringify(value.id)).length,1,value.id);
+ assert.equal(s.db.prepare('SELECT COUNT(*) n FROM source_poll_items').get()!.n,28);
+});
