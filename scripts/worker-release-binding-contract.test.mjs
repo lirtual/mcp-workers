@@ -146,6 +146,9 @@ test('Workflow-only Portal probe reads exclusively workflow_list after authentic
   const job=acceptance.split('  workflow-mcp-portal-probe:\n')[1]?.split('\n  workflow-github-action-result-cloud:')[0];
   assert.ok(job);
   assert.match(job, /Workflow-only Portal MCP authentication, tools\/list, and workflow_list/);
+  assert.match(job, /if: \$\{\{ inputs\.test_type == 'portal-readonly' \}\}\s+run: node --experimental-strip-types apps\/workflow-mcp-worker\/tests\/mcp-portal-acceptance\.mjs/);
+  assert.match(job, /if: \$\{\{ inputs\.test_type == 'portal-context-probe' \}\}\s+run: node --experimental-strip-types apps\/workflow-mcp-worker\/tests\/portal-context-probe\.mjs/);
+
   const source=readFileSync('apps/workflow-mcp-worker/tests/mcp-portal-acceptance.mjs','utf8');
   assert.match(source, /await client\.connect\(transport\)/);
   assert.match(source, /await client\.listTools\(\)/);
