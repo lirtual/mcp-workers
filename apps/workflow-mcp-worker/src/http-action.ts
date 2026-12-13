@@ -67,26 +67,26 @@ export function prepareHttp(fields:Record<string,unknown>,secrets:string[]=[]):P
 
 /** Only syntax in the immutable definition may request a business Secret.
  * Caller data resembling a secret reference is just data. */
-export function resolveHttpFields(source:Record<string,unknown>,env:Env,evaluate:(v:unknown)=>unknown){
+export function resolveHttpFields(source:Record<string,unknown>,env:Env,evaluate:(v:unknown)=>unknown,staticBody=false){
  const secrets:string[]=[];
- function walk(v:unknown):unknown{
+ function walk(v:unknown,literal=false,root=false):unknown{
   if(isHttpSecretRef(v)){
    const binding='WORKFLOW_SECRET_'+v.secret;
    const value=(env as unknown as Record<string,unknown>)[binding];
    if(!Object.hasOwn(env,binding)||typeof value!=='string'||!value)return invalid('http_secret_unavailable');
    secrets.push(value);return value;
   }
-  if(Array.isArray(v))return v.map(walk);
+  if(Array.isArray(v))return v.map(x=>walk(x,literal));
   if(record(v)){
-   if(Object.keys(v).length===1&&Array.isArray(v.concat))return v.concat.map(x=>scalar(walk(x))).join('');
-   if(Object.keys(v).length===1&&['ref','eq','ne','gt','lt','and','or','not','matches','extract'].includes(Object.keys(v)[0]!)){
+   if(Object.keys(v).length===1&&Array.isArray(v.concat))return v.concat.map(x=>scalar(walk(x,literal))).join('');
+   if(!literal&&Object.keys(v).length===1&&['ref','eq','ne','gt','lt','and','or','not','matches','extract'].includes(Object.keys(v)[0]!)){
     const result=evaluate(v);if(result===undefined)return invalid('http_unresolved_reference');return result;
    }
-   return Object.fromEntries(Object.entries(v).map(([k,x])=>[k,walk(x)]));
+   return Object.fromEntries(Object.entries(v).map(([k,x])=>[k,walk(x,literal||(root&&staticBody&&k==='body'))]));
   }
   return v;
  }
- return prepareHttp(walk(source) as Record<string,unknown>,secrets);
+ return prepareHttp(walk(source,false,true) as Record<string,unknown>,secrets);
 }
 
 export type HttpResult={status:number;ok:boolean;headers:Record<string,string>;body:string;json?:unknown;
@@ -107,7 +107,8 @@ function scrubHttpJson(value:unknown,secrets:string[]):unknown{
 /** Parse an HTTP JSON body only after decoding escapes, then redact resolved
  * request Secrets from every key and string value before callers persist it. */
 export function parseRedactedHttpJson(text:string,secrets:string[]):unknown{
- return scrubHttpJson(JSON.parse(text),secrets);
+ const parsed=JSON.parse(text);
+ return secrets.length?scrubHttpJson(parsed,secrets):parsed;
 }
 export async function executeHttp(db:Env['DB'],step:Step,runId:string,request:Prepared,outbound:typeof fetch=fetch):Promise<HttpOutcome>{
  const fence=await db.prepare(
