@@ -17,7 +17,6 @@ on:
           - production-webhook
           - production-retired-tools
           - portal-readonly
-          - portal-context-probe
           - github-action-result-cloud
           - portal-register
           - transcript-portal-register
@@ -98,7 +97,7 @@ jobs:
     if: >-
       ${{ github.event_name == 'workflow_dispatch' &&
           github.ref == 'refs/heads/main' &&
-          (inputs.test_type == 'portal-readonly' || inputs.test_type == 'portal-context-probe') }}
+          inputs.test_type == 'portal-readonly' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -117,11 +116,7 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Workflow-only Portal MCP authentication, tools/list, and workflow_list
-        if: ${{ inputs.test_type == 'portal-readonly' }}
         run: node --experimental-strip-types apps/workflow-mcp-worker/tests/mcp-portal-acceptance.mjs
-      - name: Compare Portal context optimization (temporary #1340 read-only probe)
-        if: ${{ inputs.test_type == 'portal-context-probe' }}
-        run: node --experimental-strip-types apps/workflow-mcp-worker/tests/portal-context-probe.mjs
 
   workflow-github-action-result-cloud:
     name: Real GitHub OIDC + isolated D1 Task result (no production)

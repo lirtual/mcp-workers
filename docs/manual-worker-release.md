@@ -18,7 +18,7 @@
 
 - `CI`：Push / PR 自动检查，不接受手动发布参数；`Release Worker`：选择 Worker、填写审核过的完整 `expected_release_sha` 并明确勾选 `deploy_to_production`，在 main 上，operation=release 通过代码 CI 后发布，operation=sync 仅同步配置而不受新代码 CI 阻断。当前仅 Workflow 支持独立同步实际活跃代码，其他 Worker 明确拒绝 sync。
 - Workflow 的普通发布预检只读核验 GitHub 执行器身份与仓库访问；真实派发权限探针仅通过 `deploy_to_production=false` 的独立验证入口执行。探针要求 Claim 步骤唯一且失败、三个业务步骤唯一且全部跳过；允许 GitHub Runner 的 `Set up job` / `Complete job` 系统步骤，未知或重复业务步骤会拒绝。
-- `Workflow Acceptance`：手动选择唯一的 `test_type`。`portal-readonly` 仅执行正式 Portal MCP 认证、`tools/list` 和只读 `workflow_list`，不读取其他业务数据；使用规范 Variable `WORKFLOW_MCP_PORTAL_CLIENT_ID` 和规范 GitHub Secret `WORKFLOW_MCP_PORTAL_CLIENT_SECRET` 作为客户端输入（不修改 Settings、不可当作解密 E2E）；临时 `portal-context-probe`（#1340）仅使用相同凭据比较完整/精简目录、已批准只读 Raindrop 工具定义及一次读取，不修改 Portal 或业务数据，诊断结束即退役；`production-*` 会创建并清理随机测试记录，其中 GitHub 类型还会触发真实 GitHub Job；`github-action-result-cloud` 使用隔离 D1；`portal-register` **会修改正式 Portal 配置**，与 Worker 部署相互独立，必须额外勾选 `confirm_portal_write`；普通验收保持此选项关闭。
+- `Workflow Acceptance`：手动选择唯一的 `test_type`。`portal-readonly` 仅执行正式 Portal MCP 认证、`tools/list` 和只读 `workflow_list`，不读取其他业务数据；使用规范 Variable `WORKFLOW_MCP_PORTAL_CLIENT_ID` 和规范 GitHub Secret `WORKFLOW_MCP_PORTAL_CLIENT_SECRET` 作为客户端输入（不修改 Settings、不可当作解密 E2E）；`production-*` 会创建并清理随机测试记录，其中 GitHub 类型还会触发真实 GitHub Job；`github-action-result-cloud` 使用隔离 D1；`portal-register` **会修改正式 Portal 配置**，与 Worker 部署相互独立，必须额外勾选 `confirm_portal_write`；普通验收保持此选项关闭。
 
 ## Workflow 当前生产资源
 
