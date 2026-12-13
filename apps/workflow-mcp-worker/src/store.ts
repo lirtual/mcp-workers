@@ -75,6 +75,9 @@ export type Env = {
   // Separate GitHub-issued OIDC audience for immutable Action claims.
   // This is an identity binding, not an execution feature switch.
   WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE?: string;
+  TUNNEL_API_TOKEN?: string;
+  SESSION_DOMAIN?: string;
+  CLOUDFLARE_ACCOUNT_ID?: string;
   // Optional and inactive until independently authorized configuration.
   // Dedicated reverse-direction key: only the Owner MCP result can decrypt
   // a Runner-sealed Cloudflare claim. Never reuse a generic access token.

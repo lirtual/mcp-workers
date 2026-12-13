@@ -13,12 +13,13 @@ import {resolveSessionActionInputs,CHROME_ACTION_PATH} from './github-action-inp
 import {isDynamicMainAction} from './github-action-main.ts';
 import {readWorkflowGitHubExecutor,isCurrentWorkflowGitHubAction,isWellFormedWorkflowGitHubRepository} from './workflow-github-executor.ts';
 
+import {WEB_SESSION_PATHS as WEB_PATHS} from './session-entry.ts';
+
 type Db=Pick<D1Database,'prepare'>;
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const STEP=/^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 const TUNNEL_URL=/^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.trycloudflare\.com\/?$/;
-const WEB_PATHS=new Set(['.github/workflows/chrome.yml',
-  '.github/workflows/code-server.yml','.github/workflows/openlist.yml']);
+
 // One in-flight physical Session per supported action type. The existing
 // partial UNIQUE index and atomic slot INSERT enforce physical admission.
 // Keep this separate from the Runner's Tailnet hostname choice.

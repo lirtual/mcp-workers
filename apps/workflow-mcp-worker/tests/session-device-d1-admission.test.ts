@@ -328,3 +328,144 @@ test('typed Session bindings retain physical authorization across all four conne
   }
  }
 });
+
+import {generateKeyPair,SignJWT} from 'jose';
+import {readSessionTunnelCredentials} from '../src/session-tunnel.ts';
+import {handleGithubActionClaimRequest} from '../src/github-action-ingress.ts';
+
+const tunnelId='f70ff985-a4ef-4643-bbbc-4a0ed4fc8415', testAccount='a'.repeat(32), tunnelDomain='sessions.example.invalid', tunnelAudience='workflow-github-action', tunnelToken='fixture-connector-token', tunnelApiToken='fixture-account-management-secret';
+async function tunnelFixture(service='chrome',options:{mode?:string;state?:string;outcome?:string;type?:'session'|'task'}={}){
+ const f=fixture();
+ const a={...action,workflowPath:'.github/workflows/'+service+'.yml',type:options.type??'session'};
+ const p={...plan,github_action_approvals:[a],steps:[{id:'launch',uses:'github.run',with:{capability:'github.action',action:{...a,ref,inputs:{duration_mode:'explicit',duration_minutes:20,session_mode:options.mode??'fixed'}}}}]};
+ f.db.prepare("UPDATE workflow_versions SET plan=? WHERE id='v'").run(JSON.stringify(p));
+ f.db.prepare("UPDATE step_attempts SET workflow_ref=? WHERE attempt_id=?").run(a.repository+'/'+a.workflowPath+'@'+ref,attemptId);
+ f.db.prepare("UPDATE session_executions SET state=?,fixed_key=? WHERE run_id=?").run(options.state??'starting',String(a.repositoryId)+':'+a.workflowPath,runId);
+ f.db.prepare("UPDATE runs SET outcome=? WHERE id=?").run(options.outcome??'running',runId);
+ const env={...f.env,WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:tunnelAudience,SESSION_DOMAIN:tunnelDomain,TUNNEL_API_TOKEN:tunnelApiToken,CLOUDFLARE_ACCOUNT_ID:testAccount};
+ const {privateKey,publicKey}=await generateKeyPair('RS256');
+ const sign=(extra:Record<string,unknown>={})=>new SignJWT({repository:a.repository,repository_id:String(a.repositoryId),workflow_ref:a.repository+'/'+a.workflowPath+'@'+ref,ref,sha:a.commitSha,run_id:'123',run_attempt:'2',event_name:'workflow_dispatch',...extra}).setProtectedHeader({alg:'RS256'}).setIssuer('https://token.actions.githubusercontent.com').setAudience(tunnelAudience).setIssuedAt().setExpirationTime('5m').sign(privateKey);
+ const calls:Request[]=[];
+ const entry={id:tunnelId,name:'session-'+service,config_src:'cloudflare',deleted_at:null};
+ const list=()=>Response.json({success:true,result:[entry],result_info:{total_count:1}});
+ const token=()=>Response.json({success:true,result:tunnelToken});
+ const upstream=async(request:Request)=>request.url.endsWith('/token')?token():list();
+ const get=async(http=upstream,extra:Record<string,unknown>={},state='running')=>readSessionTunnelCredentials(env,attemptId,await sign(extra),publicKey,async()=>({state:state as 'running'}),async request=>{calls.push(request);return http(request);});
+ return {...f,env,publicKey,sign,get,calls,entry,list,token};
+}
+
+test('reviewed Web Sessions get only their own native connector credential',async()=>{
+ for(const service of ['chrome','code-server','openlist','ubuntu']){
+  const f=await tunnelFixture(service);
+  try{
+   const result=await f.get();
+   assert.deepEqual(result,{status:200,origin:'https://'+service+'.'+tunnelDomain,token:tunnelToken});
+   assert.equal(f.calls.length,2);
+   const list=new URL(f.calls[0].url);
+   assert.equal(list.pathname,'/client/v4/accounts/'+testAccount+'/cfd_tunnel');
+   assert.equal(list.searchParams.get('name'),'session-'+service);
+   assert.equal(list.searchParams.get('is_deleted'),'false');
+   assert.equal(new URL(f.calls[1].url).pathname,list.pathname+'/'+tunnelId+'/token');
+   for(const call of f.calls){
+    assert.equal(call.method,'GET');
+    assert.equal(call.redirect,'manual');
+    assert.equal(call.headers.get('authorization'),'Bearer '+tunnelApiToken);
+   }
+   assert.ok(!JSON.stringify(result).includes(tunnelApiToken));
+  }finally{f.db.close();}
+ }
+});
+
+test('fixed Ubuntu can obtain GUI credential after its parent succeeds and SSH is Ready',async()=>{
+ const f=await tunnelFixture('ubuntu',{state:'ready',outcome:'succeeded'});
+ try{assert.equal((await f.get()).status,200);}finally{f.db.close();}
+});
+
+test('Task, Windows, temporary Ubuntu, stopped or settled non-Ubuntu sessions never contact Tunnel API',async()=>{
+ for(const [service,options] of [
+  ['chrome',{type:'task'}],['windows',{}],['ubuntu',{mode:'temporary'}],
+  ['chrome',{state:'ready',outcome:'succeeded'}],['ubuntu',{state:'stopping'}],
+  ['chrome',{state:'terminated'}],['chrome',{state:'uncertain'}],
+ ] as const){
+  const f=await tunnelFixture(service,options);
+  try{assert.equal((await f.get()).status,403);assert.equal(f.calls.length,0);}
+  finally{f.db.close();}
+ }
+});
+
+test('wrong OIDC Run, unclaimed Attempt, wrong Slot holder, physical unknown and cancellation deny credential',async()=>{
+ const f=await tunnelFixture();
+ try{
+  assert.equal((await f.get(undefined,{run_id:'124'})).status,403);
+  assert.equal((await f.get(undefined,{},'unknown')).status,503);
+  f.db.prepare("UPDATE step_attempts SET state='confirmed',owner_run_id=NULL,owner_run_attempt=NULL").run();
+  assert.equal((await f.get()).status,403);
+  f.db.prepare("UPDATE step_attempts SET state='claimed',owner_run_id=123,owner_run_attempt=2").run();
+  f.db.prepare("UPDATE session_executions SET fixed_key='wrong'").run();
+  assert.equal((await f.get()).status,403);
+  f.db.prepare("UPDATE session_executions SET fixed_key=?").run(String(action.repositoryId)+':.github/workflows/chrome.yml');
+  f.cancel();
+  assert.equal((await f.get()).status,403);
+  assert.equal(f.calls.length,0);
+ }finally{f.db.close();}
+});
+
+test('Tunnel response cannot cross a durable cancellation committed during native API call',async()=>{
+ const f=await tunnelFixture();
+ try{
+  const result=await f.get(async request=>{
+   if(request.url.endsWith('/token')){f.cancel();return f.token();}
+   return f.list();
+  });
+  assert.equal(result.status,403);
+  assert.equal(f.calls.length,2);
+ }finally{f.db.close();}
+});
+
+test('missing ambiguous deleted local or incomplete named tunnel discovery never obtains token',async()=>{
+ const f=await tunnelFixture();
+ try{
+  for(const result of [
+   [],[f.entry,f.entry],[{...f.entry,name:'session-other'}],[{...f.entry,deleted_at:'2026-01-01'}],[{...f.entry,config_src:'local'}]
+  ]){
+   f.calls.length=0;
+   const response=await f.get(async()=>Response.json({success:true,result,result_info:{total_count:result.length}}));
+   assert.equal(response.status,503);
+   assert.equal(f.calls.length,1);
+  }
+  f.calls.length=0;
+  assert.equal((await f.get(async()=>Response.json({success:true,result:[f.entry],result_info:{total_count:2}}))).status,503);
+  assert.equal(f.calls.length,1);
+ }finally{f.db.close();}
+});
+
+test('native credential API failures are bounded and do not expose upstream response',async()=>{
+ const f=await tunnelFixture();
+ try{
+  for(const status of [403,429]){
+   f.calls.length=0;
+   const result=await f.get(async()=>new Response(tunnelApiToken,{status,headers:{'retry-after':'3600'}}));
+   assert.equal(result.status,503);
+   assert.equal(f.calls.length,1);
+   assert.ok(!JSON.stringify(result).includes(tunnelApiToken));
+  }
+ }finally{f.db.close();}
+});
+
+test('Tunnel ingress accepts only the claimed Attempt and never a caller-selected Tunnel',async()=>{
+ const f=await tunnelFixture();
+ try{
+  const jwt=await f.sign();
+  const request=(body:object)=>new Request('https://workflow.example.invalid/github/action/tunnel',{
+   method:'POST',headers:{authorization:'Bearer '+jwt,'content-type':'application/json'},body:JSON.stringify(body)
+  });
+  const inspect=async()=>({state:'running' as const});
+  const invalid=await handleGithubActionClaimRequest(request({attemptId,tunnelId}),f.env,f.publicKey,inspect);
+  assert.equal(invalid.status,400);
+  const wrong=await handleGithubActionClaimRequest(request({attemptId:'33333333-3333-4333-8333-333333333333'}),f.env,f.publicKey,inspect);
+  assert.equal(wrong.status,403);
+  const unconfigured=await handleGithubActionClaimRequest(request({attemptId}),{...f.env,TUNNEL_API_TOKEN:undefined},f.publicKey,inspect);
+  assert.equal(unconfigured.status,503);
+  assert.ok(!JSON.stringify(await unconfigured.json()).includes(tunnelApiToken));
+ }finally{f.db.close();}
+});

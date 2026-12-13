@@ -3,6 +3,7 @@ import {verifyAndClaimPinnedGitHubAction,verifySignedPendingGitHubActionClaim,ve
 import {recordSignedSessionReady} from './github-action-session.ts';
 import {recordSignedGitHubActionTaskResult} from './github-action-task.ts';
 import {inspectPersistedGitHubActionAttempt} from './github-action-attempt-inspection.ts';
+import {readSessionTunnelCredentials} from './session-tunnel.ts';
 import type {jwtVerify} from 'jose';
 
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -23,7 +24,7 @@ export async function handleGithubActionClaimRequest(
 ):Promise<Response>{
  const route=new URL(request.url).pathname;
  if(route!=='/github/action/claim'&&route!=='/github/action/ready'&&
-    route!=='/github/action/result')return result(404,'not_found');
+    route!=='/github/action/result'&&route!=='/github/action/tunnel')return result(404,'not_found');
  if(request.method!=='POST')return result(405,'method_not_allowed');
  if(!env.DB||!env.WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE||
     !/^workflow-github-[a-z0-9:-]{4,120}$/.test(env.WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE))
@@ -101,6 +102,12 @@ export async function handleGithubActionClaimRequest(
     (raw as {result:Record<string,unknown>}).result:undefined;
  }catch{return result(400,'invalid_request');}
  try{
+  if(route==='/github/action/tunnel'){
+   const credentials=await readSessionTunnelCredentials(env,attemptId,credential,keys,inspect);
+   return credentials.status===200?Response.json({result:'tunnel_credentials',
+    origin:credentials.origin,token:credentials.token},{headers:{'cache-control':'no-store'}}):
+    result(credentials.status,credentials.code);
+  }
   if(route==='/github/action/result'){
    const recorded=await recordSignedGitHubActionTaskResult(env.DB,attemptId,credential,
      env.WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE,taskResult!,keys);
