@@ -1634,7 +1634,7 @@ test('#1175 compatible inventory selects execution risk, not ended business Unkn
   const query=async(sql,params=[])=>{seen.push({sql,params});return db.prepare(sql).all(...params);};
   const result=await verifyWorkflowReleaseInventory(query,{mode:'compatible',sourceFiles:files,
    observe:async()=>{throw Error('unexpected external observation');}});
-  assert.equal(result.schema,26);assert.equal(result.run_count,402);assert.equal(result.ready_sessions,1);
+  assert.equal(result.schema,27);assert.equal(result.run_count,402);assert.equal(result.ready_sessions,1);
   assert.deepEqual(Object.keys(result.proofs),[]);
   assert.equal(seen.filter(q=>q.params.includes(fact.instance_id)).length,0,
     'historical business Unknown alone does not trigger a physical proof read');
@@ -1681,9 +1681,9 @@ test('#1175 compatible inventory selects execution risk, not ended business Unkn
   db.exec("UPDATE runs SET outcome='running' WHERE id='litterbox-shape'; INSERT INTO cloudflare_action_cancellations(run_id,step_id,created_at) VALUES('litterbox-shape','session',20)");
   await assert.rejects(()=>workflowReleaseProof('workflow-check',io,{}),/terminal|unresolved|active/i);
   db.exec("UPDATE runs SET outcome='indeterminate' WHERE id='litterbox-shape'; DELETE FROM cloudflare_action_cancellations");
-  db.exec("DELETE FROM d1_migrations WHERE name='0026_source_poll_state.sql'");
+  db.exec("DELETE FROM d1_migrations WHERE name='0027_source_poll_lease_token.sql'");
   for(const mode of ['strict','compatible'])
-   await assert.rejects(()=>verifyWorkflowReleaseInventory(query,{mode,sourceFiles:files}),/exact v26/);
+   await assert.rejects(()=>verifyWorkflowReleaseInventory(query,{mode,sourceFiles:files}),/exact v27/);
   db.prepare('INSERT INTO d1_migrations VALUES(?)').run(files.at(-1));
   db.exec("DELETE FROM d1_migrations WHERE name='0022_drop_claim_receipts.sql'");
   await assert.rejects(()=>verifyWorkflowReleaseInventory(query,{mode:'compatible',sourceFiles:files}),/inventory|prefix/);

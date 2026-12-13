@@ -83,7 +83,7 @@ test('additional GitHub event types bind OIDC identity to bounded payload and st
   const body=event==='issues'?{action:'opened',repository:{id:repoId,full_name:id},issue:{id:88,number:8,title:'bug',state:'open',updated_at:'2026-01-01T00:00:00Z',user:{login:'author'}}}:
    event==='pull_request'?{action:'opened',repository:{id:repoId,full_name:id},pull_request:{id:99,number:9,title:'change',state:'open',updated_at:'2026-01-01T00:00:00Z',user:{login:'author'},base:{ref:'main'},head:{ref:'feature',sha:'b'.repeat(40)}}}:
    event==='release'?{action:'published',repository:{id:repoId,full_name:id},release:{id:77,tag_name:'v1',published_at:'2026-01-01T00:00:00Z'}}:
-   event==='workflow_run'?{action:'completed',repository:{id:repoId,full_name:id},workflow_run:{id:66,name:'CI',event:'push',status:'completed',conclusion:'success'}}:
+   event==='workflow_run'?{action:'completed',repository:{id:repoId,full_name:id},workflow_run:{id:66,run_attempt:1,name:'CI',event:'push',status:'completed',conclusion:'success'}}:
    {action:'deploy',repository:{id:repoId,full_name:id},client_payload:{environment:'preview'}};
   const token=await sign(pair.privateKey,{event_name:event,ref:eventRef,workflow_ref:id+'/'+relay+'@'+ref});
   const signed=await verifyGithubEventPayload(token,aud,trigger,body,pair.publicKey);assert.ok(signed);assert.ok(signed.payload);assert.equal(signed.ref,eventRef);
@@ -91,6 +91,15 @@ test('additional GitHub event types bind OIDC identity to bounded payload and st
   assert.equal(await verifyGithubEventPayload(await sign(pair.privateKey,{event_name:event,ref:'refs/heads/attacker',workflow_ref:id+'/'+relay+'@'+ref}),aud,trigger,body,pair.publicKey),null);
   const forged=structuredClone(body) as any;forged.repository.full_name='someone/else';assert.equal(await verifyGithubEventPayload(token,aud,trigger,forged,pair.publicKey),null);
  }
+ const workflowRunSource={...wf({event:'workflow_run'}),triggers:[{type:'github_event',repository:id,repository_id:repoId,event:'workflow_run',ref,workflow_path:relay}]};
+ const workflowRunTrigger=(await compilePlan(workflowRunSource)).plan.triggers![0];
+ if(workflowRunTrigger.type!=='github_event')throw Error('invalid_test_trigger');
+ const workflowRunBody={action:'completed',repository:{id:repoId,full_name:id},workflow_run:{id:66,run_attempt:1,name:'CI',event:'push',status:'completed',conclusion:'success'}};
+ const workflowRunToken=await sign(pair.privateKey,{event_name:'workflow_run'});
+ const attemptOne=await verifyGithubEventPayload(workflowRunToken,aud,workflowRunTrigger,workflowRunBody,pair.publicKey);
+ const attemptTwo=await verifyGithubEventPayload(workflowRunToken,aud,workflowRunTrigger,{...workflowRunBody,workflow_run:{...workflowRunBody.workflow_run,run_attempt:2}},pair.publicKey);
+ assert.ok(attemptOne&&attemptTwo);assert.notEqual(attemptOne.event_id,attemptTwo.event_id);
+ assert.equal(await verifyGithubEventPayload(workflowRunToken,aud,workflowRunTrigger,{...workflowRunBody,workflow_run:{...workflowRunBody.workflow_run,run_attempt:0}},pair.publicKey),null);
  const s=setup(t),source={...wf({event:'issues'}),triggers:[{type:'github_event',repository:id,repository_id:repoId,event:'issues',ref,workflow_path:relay}]};
  const created=await s.service.create(JSON.stringify(source));await s.service.publish(created.workflow_id,1);
  const payload={action:'opened',repository:{id:repoId,full_name:id},issue:{id:88,number:8,title:'bug',state:'open',updated_at:'2026-01-01T00:00:00Z',user:{login:'author'}}};
