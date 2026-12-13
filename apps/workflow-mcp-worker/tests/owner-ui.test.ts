@@ -1744,7 +1744,7 @@ test('typed Run controls use native values and recover a confirmed parameter rej
  assert.equal(field('minutes').min,'1');
  assert.equal(field('minutes').max,'300');
  assert.equal(field('date').type,'date');
- assert.equal(field('urls').placeholder,'One value per line');
+ assert.equal(field('urls').placeholder,'One item per line');
  assert.equal(page.elements.get('run-inputs')?.children[0]?.textContent,'Download links');
  assert.equal(page.elements.get('run-inputs')?.children[1]?.textContent,'path');
  assert.equal(page.all.some(e=>e.className==='field-hint'),false);
