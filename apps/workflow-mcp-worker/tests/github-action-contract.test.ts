@@ -236,6 +236,10 @@ test('input rule declarations reject duplicate native semantics, impossible rang
   {links:{type:'array',items:{type:'string'},minItems:-1}},
   {day:{format:'unimplemented'}},
   {day:{pattern:'['}},
+  {day:{examples:[]}},
+  {day:{examples:[false]}},
+  {day:{pattern:'^/',examples:['wrong']}},
+  {links:{type:'array',items:{type:'string',examples:['x']}}},
   {attempt_id:{minLength:1}},
   {unknown:{minLength:1}},
  ])assert.throws(()=>parseGitHubAction(withRules(bad)),/invalid_input_rules|invalid_default/);

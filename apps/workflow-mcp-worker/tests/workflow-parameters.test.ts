@@ -68,7 +68,7 @@ const yaml=[
  '      path: {type: string, required: true}',
  '      tool: {type: choice, options: [aria2, PikPak], default: aria2}',
  'env:','  WORKFLOW_ACTION_PUBLIC: "true"','  WORKFLOW_ACTION_TYPE: task',
- '  WORKFLOW_ACTION_INPUT_RULES: \'{"urls":{"type":"array","items":{"type":"string","minLength":1},"minItems":1},"path":{"minLength":1}}\'',
+ '  WORKFLOW_ACTION_INPUT_RULES: \'{"urls":{"type":"array","items":{"type":"string","minLength":1},"minItems":1},"path":{"minLength":1,"examples":["/Storage/Folder"]}}\'',
  'jobs:','  run:','    runs-on: ubuntu-latest','    steps: [{run: echo synthetic}]',
 ].join('\n');
 const env={WORKFLOW_GITHUB_DISPATCH_TOKEN:'synthetic',WORKFLOW_GITHUB_ACTION_IDENTITY:JSON.stringify({repository:repo,repositoryId,ciWorkflowId})};
@@ -94,6 +94,7 @@ test('reviewed native Task parameters bind once, compile to refs and inherit cho
  const compiled=await compilePublicPlan(resolved.definition,resolved.manifests);
  assert.deepEqual(compiled.plan.parameters?.links,{type:'array',items:{type:'string',minLength:1},minItems:1,maxItems:5,required:true});
  assert.deepEqual(compiled.plan.parameters?.tool,{type:'string',enum:['aria2','PikPak'],required:false,default:'aria2'});
+ assert.deepEqual(compiled.plan.parameters?.path,{type:'string',minLength:1,examples:['/Storage/Folder'],required:true});
  assert.deepEqual((compiled.plan.steps[0].with.action as any).inputs,
   {urls:{ref:'inputs.links'},path:{ref:'inputs.path'},tool:{ref:'inputs.tool'}});
  const fixture=setup(t);
@@ -107,6 +108,7 @@ test('reviewed native Task parameters bind once, compile to refs and inherit cho
  assert.deepEqual(stored.parameters,compiled.plan.parameters);
  assert.deepEqual({...((await fixture.service.get(wf.workflow_id)).published_run_interface?.inputs)},compiled.plan.parameters);
  const request={links:['https://example.com/file'],path:'/download'};
+ await assert.rejects(()=>fixture.service.start(wf.workflow_id,{links:request.links},'missing-path'),e=>e instanceof WorkflowInputError&&e.code==='required_input'&&e.field==='path');
  for(const [invalid,field] of [[{...request,links:[]},'links'],[{...request,tool:'other'},'tool'],
   [{...request,links:['x'.repeat(4096)]},'links'],[{...request,attempt_id:'fake'},undefined]] as const){
   await assert.rejects(()=>fixture.service.start(wf.workflow_id,invalid,'invalid-key'),e=>
@@ -276,4 +278,14 @@ test('published Workflow output inherits the re-reviewed Action schema and never
  assert.equal(absent.issues[0]?.code,'output_schema_not_declared');
  assert.equal(f.created(),0);
  assert.deepEqual((await view()).published_run_interface?.output_schema,schema);
+});
+
+test('examples annotate strings without supplying values or strengthening runtime constraints',()=>{
+ const base={type:'string',required:true,minLength:2,examples:['/Storage/Folder']};
+ assert.deepEqual(normalizeParameterContract({target:base}).target,base);
+ const narrowed=intersectParameterRule('target',base,{maxLength:3});
+ assert.equal(narrowed.examples,undefined);
+ assert.deepEqual(resolveWorkflowParameters({parameters:{target:narrowed}},{target:'/a'}),{target:'/a'});
+ assert.throws(()=>resolveWorkflowParameters({parameters:{target:narrowed}},{}),/required_input/);
+ assert.throws(()=>normalizeParameterContract({target:{...base,examples:'bad'}}),PlanError);
 });
