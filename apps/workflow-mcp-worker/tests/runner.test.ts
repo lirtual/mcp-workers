@@ -8,6 +8,7 @@ import {handleWaitEvent} from '../src/wait-event-ingress.ts';
 import { WorkflowService, type Env } from '../src/store.ts';
 import {awaitedChildRunId,transferAwaitedChildCapacity,startReservedAwaitedChild} from '../src/child-capacity.ts';
 import { compilePlan,toolSchemaDigest, type ReadonlyOperation } from '../src/plan.ts';
+import {runScheduledSourcePolls} from '../src/source-poll.ts';
 // Exact schema returned by the existing read-only echo MCP fixture.
 const PINNED_SCHEMA={type:'object',properties:{
   value:{type:'string',maxLength:4096},
@@ -64,7 +65,7 @@ function mockPublicPeer(t:test.TestContext,onCall?:()=>Promise<void>) {
 function setup(t:test.TestContext){
   const sqlite=new DatabaseSync(':memory:');
   t.after(()=>sqlite.close());
-  for(const file of ['0001_s1.sql','0014_workflow_deletion.sql','0016_portal_connection_revocation.sql','0002_native_complete_seen.sql','0023_execution_terminal_proof.sql','0003_s3_attempt_claim.sql','0004_s3_callback_receipts.sql','0005_github_workflow_check.sql','0011_awaited_child_capacity.sql','0012_event_wait_receipts.sql','0025_trigger_context.sql'])
+  for(const file of ['0001_s1.sql','0014_workflow_deletion.sql','0016_portal_connection_revocation.sql','0002_native_complete_seen.sql','0023_execution_terminal_proof.sql','0003_s3_attempt_claim.sql','0004_s3_callback_receipts.sql','0005_github_workflow_check.sql','0011_awaited_child_capacity.sql','0012_event_wait_receipts.sql','0025_trigger_context.sql','0026_source_poll_state.sql','0027_source_poll_lease_token.sql'])
     sqlite.exec(readFileSync(new URL('../migrations/'+file,import.meta.url),'utf8'));
   function prepare(sql:string){
     let args:any[]=[];
@@ -3216,4 +3217,21 @@ test('independent HTTP branches preserve real responses and never repeat a compl
  assert.equal((await service.result(started.run_id)).status,'indeterminate');
  await run(started.run_id);
  assert.equal(calls.length,3);
+});
+
+test('Poll admission and the native runner preserve single event, input alias, and watched-change references',async t=>{
+ const {service,run,env,sqlite}=setup(t);
+ const original=globalThis.fetch;let items:unknown[]=[{id:'article',status:'old'}];
+ globalThis.fetch=async()=>new Response(JSON.stringify({items}));t.after(()=>{globalThis.fetch=original;});
+ const wf=await service.create(JSON.stringify({version:1,name:'poll runner',inputs:{article:null},
+  triggers:[{type:'poll',id:'article',interval_minutes:5,source:{type:'http',request:{url:'https://poll.example/articles'}},items_path:'items',watch_fields:['status'],input:'article'}],
+  steps:[{id:'emit',uses:'result.emit',with:{data:{body:{ref:'trigger.event.value.body'},previous:{ref:'trigger.previous.status'},changed:{ref:'trigger.changed_fields'},alias:{ref:'inputs.article.id'}}}}]}));
+ await service.publish(wf.workflow_id,1);await runScheduledSourcePolls(env,300000);
+ const body='文'.repeat(10*1024);items=[{id:'article',status:'new',body}];
+ await runScheduledSourcePolls(env,600000);
+ const row=sqlite.prepare('SELECT id,trigger_context FROM runs').get() as {id:string;trigger_context:string};
+ assert.ok(row);assert.equal(row.trigger_context.includes('"events":'),false,'only one durable event copy');
+ await run(row.id);
+ const result=await service.result(row.id);assert.equal(result.status,'succeeded');
+ assert.deepEqual(result.result,{body,previous:'old',changed:['status'],alias:'article'});
 });
