@@ -1,3 +1,4 @@
+import {validSessionLocator} from './session-entry.ts';
 import {resolvePublishedSessionTiming} from './github-action-public-inputs.ts';
 /** Shared physical Session facts; device and web admissions remain separate.
  * Called only by the named private Workflow WorkerEntrypoint.
@@ -25,7 +26,6 @@ export type WebSessionAdmission=typeof DENY | {
 };
 const DEVICE_PATHS=['.github/workflows/windows.yml','.github/workflows/ubuntu.yml'];
 const WEB_PATHS=['.github/workflows/code-server.yml','.github/workflows/chrome.yml'];
-const WEB_ORIGIN=/^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.trycloudflare\.com$/;
 type Row={
  fixed_key:string|null;
  attempt_id:string;run_id:string;step_id:string;state:string;session_state:string;
@@ -175,9 +175,9 @@ export async function decideSessionAdmission(
 export async function decideWebSessionAdmission(
  env:Env,input:{attempt_id:unknown;session_url:unknown},overrides:Partial<AdmissionServices>={},
 ):Promise<WebSessionAdmission>{
- if(typeof input?.session_url!=='string'||!WEB_ORIGIN.test(input.session_url))return DENY;
+ if(!validSessionLocator(input?.session_url,env.SESSION_DOMAIN)||input.session_url.endsWith('/'))return DENY;
  const result=await decidePhysicalSession(env,{attempt_id:input.attempt_id},WEB_PATHS,overrides,input.session_url);
- if(!result)return DENY;
+ if(!result||!validSessionLocator(input.session_url,env.SESSION_DOMAIN,result.workflowPath))return DENY;
  const {row,deadline}=result;
  return {allowed:true,attempt_id:row.attempt_id,
    github_run_id:row.candidate_run_id!,github_run_attempt:row.candidate_run_attempt!,

@@ -1,3 +1,4 @@
+import {validSessionDomain} from '../apps/workflow-mcp-worker/src/session-entry.ts';
 import { CLERK_ISSUER, CLERK_PUBLISHABLE_KEY } from "../packages/portal-auth/src/clerk-public.ts";
 import {databaseCatalogStage} from './database-catalog-stage.mjs';
 import {parseVerifiedExecutorIdentity,validateExecutorRepository} from './workflow-github-executor.mjs';
@@ -80,6 +81,14 @@ export function collectWorkerVars(worker, env, options = {}) {
       "PORTAL_MCP_URL:https://mcp-portal.lirtual.dpdns.org/mcp",
       "CF_ACCESS_CLIENT_ID:" + clientId,
     );
+  }
+  if (worker === "workflow-mcp-worker" || worker === "remote-control-mcp-worker") {
+    if (!validSessionDomain(env.SESSION_DOMAIN)) throw Error("Missing or invalid SESSION_DOMAIN");
+    variables.push("SESSION_DOMAIN:" + env.SESSION_DOMAIN);
+  }
+  if (worker === "workflow-mcp-worker") {
+    if (!/^[a-f0-9]{32}$/.test(env.CLOUDFLARE_ACCOUNT_ID ?? "")) throw Error("Missing or invalid CLOUDFLARE_ACCOUNT_ID");
+    variables.push("CLOUDFLARE_ACCOUNT_ID:" + env.CLOUDFLARE_ACCOUNT_ID);
   }
   if (worker === "workflow-mcp-worker") {
     releaseClerkIdentity(env);

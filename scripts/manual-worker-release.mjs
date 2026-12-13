@@ -1,3 +1,4 @@
+import {validSessionDomain} from '../apps/workflow-mcp-worker/src/session-entry.ts';
 import {workflowBusinessSecretName} from './bootstrap-worker-secrets.mjs';
 import {resolvePersistedGitHubAction,observeGitHubTaskTerminalFact} from '../apps/workflow-mcp-worker/src/github-action-attempt-inspection.ts';
 import {selectWorkflowSchemaRelease} from './workflow-release-schema-selection.mjs';
@@ -51,7 +52,7 @@ export const REQUIRED_SECRETS = {
   "transcript-mcp-worker": ["MCP_ACCESS_TOKEN"],
   "remote-control-mcp-worker": ["MCP_ACCESS_TOKEN"],
   "github-actions-mcp-worker": ["MCP_ACCESS_TOKEN", "ACTIONS_GITHUB_DISPATCH_TOKENS"],
-  "workflow-mcp-worker": ["MCP_ACCESS_TOKEN", "WORKFLOW_MCP_PORTAL_CLIENT_SECRET", "WORKFLOW_GITHUB_DISPATCH_TOKEN"],
+  "workflow-mcp-worker": ["MCP_ACCESS_TOKEN", "WORKFLOW_MCP_PORTAL_CLIENT_SECRET", "WORKFLOW_GITHUB_DISPATCH_TOKEN", "TUNNEL_API_TOKEN"],
 };
 // Retired binding names remain only for preflight type checks; values are source-owned.
 const DATABASE_LIMIT_BINDINGS = Object.freeze({
@@ -184,6 +185,18 @@ export function verifyBindings(worker, settings, secrets, options = {}) {
     invariant(settings.observability?.enabled === true &&
       settings.observability?.logs?.invocation_logs === logs,
       "Unexpected Invocation Logs configuration");
+  }
+  if (options.mode === "readback" && ["workflow-mcp-worker","remote-control-mcp-worker"].includes(worker)) {
+    const domain=find("SESSION_DOMAIN","plain_text")?.text;
+    invariant(validSessionDomain(domain) &&
+      (options.expectedSessionDomain===undefined || domain===options.expectedSessionDomain),
+      "Session domain binding missing or differs from release source");
+    if(worker==="workflow-mcp-worker"){
+      const account=find("CLOUDFLARE_ACCOUNT_ID","plain_text")?.text;
+      invariant(typeof account==="string" && /^[a-f0-9]{32}$/.test(account) &&
+        (options.expectedCloudflareAccount===undefined || account===options.expectedCloudflareAccount),
+        "Cloudflare account binding missing or differs from release source");
+    }
   }
   if (worker === "workflow-mcp-worker") {
     // These two nonsecret identities must not change across a pure rename.
@@ -445,7 +458,7 @@ export function verifyWorkflowReleaseConfig(conf) {
     conf.services.some(x=>x?.binding === "REMOTE_CONTROL_OWNER" && x?.service === "remote-control-mcp-worker" &&
       x?.entrypoint === "WorkflowOwnerControl" && Object.keys(x).sort().join(",")==="binding,entrypoint,service"),
     "Workflow reviewed Cloudflare Service Bindings drift");
-  invariant(JSON.stringify(conf.secrets?.required) === JSON.stringify(["MCP_ACCESS_TOKEN", "WORKFLOW_MCP_PORTAL_CLIENT_SECRET", "WORKFLOW_GITHUB_DISPATCH_TOKEN"]),
+  invariant(JSON.stringify(conf.secrets?.required) === JSON.stringify(["MCP_ACCESS_TOKEN", "WORKFLOW_MCP_PORTAL_CLIENT_SECRET", "WORKFLOW_GITHUB_DISPATCH_TOKEN", "TUNNEL_API_TOKEN"]),
     "Workflow Portal Secret declaration drift");
   invariant(!conf.vars || Object.keys(conf.vars).length===0,
     "Workflow MCP source cannot declare runtime feature flags");
@@ -1261,11 +1274,12 @@ export function pinnedWorkflowVersionBody(version,modules,sourceSha,staged,sourc
     'Workflow GitHub Secrets missing, unexpected or empty');
   const variableNames=Object.keys(staged.variables).sort();
   const expectedNames=['CLERK_OWNER_USER_ID','WORKFLOW_MCP_PORTAL_CLIENT_ID','WORKFLOW_MCP_PORTAL_ENDPOINT',
-    'WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE','WORKFLOW_GITHUB_ACTION_IDENTITY'];
+    'WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE','WORKFLOW_GITHUB_ACTION_IDENTITY','SESSION_DOMAIN','CLOUDFLARE_ACCOUNT_ID'];
   invariant(JSON.stringify(variableNames)===JSON.stringify(expectedNames.sort())&&
     variableNames.every(k=>typeof staged.variables[k]==='string'&&
       staged.variables[k].trim().length>0),
     'Workflow GitHub Variables missing, unexpected or empty');
+  invariant(validSessionDomain(staged.variables.SESSION_DOMAIN)&&/^[a-f0-9]{32}$/.test(staged.variables.CLOUDFLARE_ACCOUNT_ID), 'Invalid Session domain or Cloudflare account');
   const previously=version.bindings.filter(b=>b.type==='secret_text').map(b=>b.name);
   invariant(previously.every(k=>required.includes(k)||workflowBusinessSecretName(k))&&
     version.bindings.every(b=>!workflowBusinessSecretName(b.name)||b.type==='secret_text'),
@@ -1709,6 +1723,8 @@ async function main() {
         ? process.env.WORKFLOW_MCP_PORTAL_CLIENT_ID : undefined,
       expectedWorkflowOwnerId: worker === "workflow-mcp-worker"
         ? releaseClerkIdentity(process.env).CLERK_OWNER_USER_ID : undefined,
+      expectedSessionDomain: process.env.SESSION_DOMAIN,
+      expectedCloudflareAccount: account,
       expectedWorkflowIdentity: workflowExecutorIdentity,
       workflowExecutorBaseline: previous?.workflowExecutorBaseline,
       expectedRcaClerkIdentity: worker==="remote-control-mcp-worker" && mode==="readback"

@@ -15,7 +15,7 @@ export const BOOTSTRAP_SECRETS = Object.freeze({
   "transcript-mcp-worker": ["MCP_ACCESS_TOKEN"],
   "remote-control-mcp-worker": ["MCP_ACCESS_TOKEN"],
   "github-actions-mcp-worker": ["MCP_ACCESS_TOKEN", "ACTIONS_GITHUB_DISPATCH_TOKENS"],
-  "workflow-mcp-worker": ["MCP_ACCESS_TOKEN", "WORKFLOW_MCP_PORTAL_CLIENT_SECRET", "WORKFLOW_GITHUB_DISPATCH_TOKEN"],
+  "workflow-mcp-worker": ["MCP_ACCESS_TOKEN", "WORKFLOW_MCP_PORTAL_CLIENT_SECRET", "WORKFLOW_GITHUB_DISPATCH_TOKEN", "TUNNEL_API_TOKEN"],
 });
 
 export const workflowBusinessSecretName = name => typeof name === "string" &&
@@ -54,6 +54,7 @@ export function collectBootstrapSecrets(worker, env) {
       /\s/.test(payload.WORKFLOW_GITHUB_DISPATCH_TOKEN)))
     throw new Error("Invalid WORKFLOW_GITHUB_DISPATCH_TOKEN");
   if (worker === "workflow-mcp-worker") {
+    if (/\s/.test(payload.TUNNEL_API_TOKEN)) throw new Error("Invalid TUNNEL_API_TOKEN");
     Object.assign(payload, workflowBusinessSecrets(env));
   }
   if (worker === "ssh-mcp-worker") {

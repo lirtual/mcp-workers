@@ -5,15 +5,15 @@ import { collectWorkerVars as originalCollectWorkerVars, remoteControlInstallOri
 
 const externalRepository = "alternate-owner/private-actions";
 const externalIdentity = {repository:externalRepository,repositoryId:8090,ciWorkflowId:9010};
-const rcaClerk={CLERK_OWNER_USER_ID:"user_fixture"};
-const rcaBase=["REMOTE_CONTROL_INSTALL_ORIGIN:https://rca.lirtual.dpdns.org",
+const rcaClerk={CLERK_OWNER_USER_ID:"user_fixture",SESSION_DOMAIN:"sessions.example.invalid"};
+const rcaBase=["SESSION_DOMAIN:sessions.example.invalid","REMOTE_CONTROL_INSTALL_ORIGIN:https://rca.lirtual.dpdns.org",
   "CLERK_PUBLISHABLE_KEY:pk_live_Y2xlcmsubGlydHVhbC5kcGRucy5vcmck",
   "CLERK_OWNER_USER_ID:"+rcaClerk.CLERK_OWNER_USER_ID];
 function collectWorkerVars(worker, env={}, options={}) {
   if(worker==="remote-control-mcp-worker") return originalCollectWorkerVars(worker,{...rcaClerk,...env},options);
   if (worker !== "workflow-mcp-worker") return originalCollectWorkerVars(worker,env,options);
   return originalCollectWorkerVars(worker,{
-    CLERK_OWNER_USER_ID:"user_fixture",WORKFLOW_GITHUB_ACTION_REPOSITORY:externalRepository,...env
+    CLERK_OWNER_USER_ID:"user_fixture",SESSION_DOMAIN:"sessions.example.invalid",CLOUDFLARE_ACCOUNT_ID:"a".repeat(32),WORKFLOW_GITHUB_ACTION_REPOSITORY:externalRepository,...env
   },{workflowExecutorIdentity:externalIdentity,...options});
 }
 
@@ -45,7 +45,7 @@ test("Remote Control installer origin comes only from its configured Custom Doma
 test("each Worker owns an explicit non-secret variable allowlist", () => {
   assert.deepEqual(WORKER_VARIABLES["ssh-mcp-worker"], []);
   assert.deepEqual(WORKER_VARIABLES["workflow-mcp-worker"], ["WORKFLOW_MCP_PORTAL_CLIENT_ID", "CLERK_OWNER_USER_ID"]);
-  assert.deepEqual(collectWorkerVars("workflow-mcp-worker",{ACTIONS_GITHUB_DISPATCH_TOKENS:"ignored", WORKFLOW_MCP_PORTAL_CLIENT_ID:"test-id"}).length,5);
+  assert.deepEqual(collectWorkerVars("workflow-mcp-worker",{ACTIONS_GITHUB_DISPATCH_TOKENS:"ignored", WORKFLOW_MCP_PORTAL_CLIENT_ID:"test-id"}).length,7);
   assert.deepEqual(WORKER_VARIABLES["remote-control-mcp-worker"], []);
   assert.deepEqual(collectWorkerVars("remote-control-mcp-worker",
     { DATABASE_MAX_ROWS: "100", REMOTE_CONTROL_V2_ONLY: "false", REMOTE_CONTROL_INSTALL_ORIGIN: "https://evil.example" }, { config: remoteConfig }),
@@ -93,6 +93,8 @@ test("Workflow has pinned MCP Portal and GitHub Action OIDC identity without rol
     MCP_CALL_ENABLED:"true",GITHUB_EXECUTION_ENABLED:"false"
   });
   assert.deepEqual(fixed,[
+    "SESSION_DOMAIN:sessions.example.invalid",
+    "CLOUDFLARE_ACCOUNT_ID:"+"a".repeat(32),
     "WORKFLOW_MCP_PORTAL_ENDPOINT:https://mcp-portal.lirtual.dpdns.org/mcp",
     "WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:workflow-github-action",
     "WORKFLOW_GITHUB_ACTION_IDENTITY:"+JSON.stringify(externalIdentity),
@@ -115,7 +117,7 @@ test("Workflow Portal Client ID is a required validated Variable, never staged a
 test("Workflow executor has one release-verified repository identity, not a JSON allowlist",()=>{
   const accepted=collectWorkerVars("workflow-mcp-worker",{WORKFLOW_MCP_PORTAL_CLIENT_ID:"test-id"});
   assert.ok(accepted.includes("WORKFLOW_GITHUB_ACTION_IDENTITY:"+JSON.stringify(externalIdentity)));
-  assert.equal(accepted.length,5);
+  assert.equal(accepted.length,7);
   for(const bad of ["x", "x/y/z", " [\"x/y\"]", "lirtual/github-actions"]){
     assert.throws(()=>collectWorkerVars("workflow-mcp-worker",{
       WORKFLOW_MCP_PORTAL_CLIENT_ID:"test-id",WORKFLOW_GITHUB_ACTION_REPOSITORY:bad
@@ -126,7 +128,7 @@ test("Workflow executor has one release-verified repository identity, not a JSON
     WORKFLOW_GITHUB_ACTION_APPROVED_REPOSITORIES:"[]",
   }),/Obsolete/);
   assert.throws(()=>originalCollectWorkerVars("workflow-mcp-worker",{
-    CLERK_OWNER_USER_ID:"user_fixture",WORKFLOW_MCP_PORTAL_CLIENT_ID:"test-id"
+    CLERK_OWNER_USER_ID:"user_fixture",SESSION_DOMAIN:"sessions.example.invalid",CLOUDFLARE_ACCOUNT_ID:"a".repeat(32),WORKFLOW_MCP_PORTAL_CLIENT_ID:"test-id"
   },{workflowExecutorIdentity:externalIdentity}),/WORKFLOW_GITHUB_ACTION_REPOSITORY/);
   assert.throws(()=>collectWorkerVars("workflow-mcp-worker",{
     WORKFLOW_MCP_PORTAL_CLIENT_ID:"test-id"
@@ -215,6 +217,6 @@ test('Gateway release derives its origin and identity from existing configuratio
 test("RCA release reuses only the existing Clerk public identity, never management secrets",()=>{
   assert.deepEqual(originalCollectWorkerVars("remote-control-mcp-worker",{...rcaClerk,CLERK_SECRET_KEY:"not-staged"},{config:remoteConfig}),rcaBase);
   for(const env of [{},{CLERK_OWNER_USER_ID:"invalid"},{CLERK_PILOT_OWNER_USER_ID:"user_legacy"}])
-    assert.throws(()=>originalCollectWorkerVars("remote-control-mcp-worker",env,{config:remoteConfig}),/Clerk Owner User ID/);
+    assert.throws(()=>originalCollectWorkerVars("remote-control-mcp-worker",{SESSION_DOMAIN:"sessions.example.invalid",...env},{config:remoteConfig}),/Clerk Owner User ID/);
   assert.deepEqual(originalCollectWorkerVars("ssh-mcp-worker",rcaClerk),[]);
 });

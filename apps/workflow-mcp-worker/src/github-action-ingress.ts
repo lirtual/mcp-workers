@@ -1,8 +1,10 @@
+import {validSessionLocator} from './session-entry.ts';
 import type {Env} from './store.ts';
 import {verifyAndClaimPinnedGitHubAction,verifySignedPendingGitHubActionClaim,verifyAlreadyClaimedPinnedGitHubAction} from './github-action-oidc-claim.ts';
 import {recordSignedSessionReady} from './github-action-session.ts';
 import {recordSignedGitHubActionTaskResult} from './github-action-task.ts';
 import {inspectPersistedGitHubActionAttempt} from './github-action-attempt-inspection.ts';
+import {readSessionTunnelCredentials} from './session-tunnel.ts';
 import type {jwtVerify} from 'jose';
 
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -23,7 +25,7 @@ export async function handleGithubActionClaimRequest(
 ):Promise<Response>{
  const route=new URL(request.url).pathname;
  if(route!=='/github/action/claim'&&route!=='/github/action/ready'&&
-    route!=='/github/action/result')return result(404,'not_found');
+    route!=='/github/action/result'&&route!=='/github/action/tunnel')return result(404,'not_found');
  if(request.method!=='POST')return result(405,'method_not_allowed');
  if(!env.DB||!env.WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE||
     !/^workflow-github-[a-z0-9:-]{4,120}$/.test(env.WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE))
@@ -68,7 +70,8 @@ export async function handleGithubActionClaimRequest(
     'attemptId,durationMinutes','attemptId,durationMinutes,sessionUrl']);
   for(const key of [...readyKeys])readyKeys.add(key.split(',').concat('deadlineAt').sort().join(','));
   const allowed=route==='/github/action/result'?'attemptId,result':
-    route==='/github/action/ready'&&readyKeys.has(keys)?keys:'attemptId';
+    route==='/github/action/ready'&&readyKeys.has(keys)?keys:
+    route==='/github/action/tunnel'&&keys==='attemptId,durationMinutes'?keys:'attemptId';
   if(keys!==allowed)return result(400,'invalid_request');
   const id=(raw as {attemptId?:unknown}).attemptId;
   if(typeof id!=='string'||!UUID.test(id))return result(400,'invalid_request');
@@ -81,12 +84,11 @@ export async function handleGithubActionClaimRequest(
   attemptId=id;
   if(route==='/github/action/ready'&&Object.hasOwn(raw,'sessionUrl')){
     const value=(raw as {sessionUrl?:unknown}).sessionUrl;
-    if(typeof value!=='string'||value.length>180||
-       !/^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.trycloudflare\.com\/?$/.test(value))
+    if(!validSessionLocator(value,env.SESSION_DOMAIN))
       return result(400,'invalid_session_url');
     sessionUrl=value;
   }
-  if(route==='/github/action/ready'&&Object.hasOwn(raw,'durationMinutes')){
+  if((route==='/github/action/ready'||route==='/github/action/tunnel')&&Object.hasOwn(raw,'durationMinutes')){
     const minutes=(raw as {durationMinutes?:unknown}).durationMinutes;
     if(typeof minutes!=='number'||!Number.isSafeInteger(minutes)||minutes<1||minutes>300)
       return result(400,'invalid_session_duration');
@@ -101,6 +103,12 @@ export async function handleGithubActionClaimRequest(
     (raw as {result:Record<string,unknown>}).result:undefined;
  }catch{return result(400,'invalid_request');}
  try{
+  if(route==='/github/action/tunnel'){
+   const credentials=await readSessionTunnelCredentials(env,attemptId,credential,keys,inspect,undefined,sessionDurationMinutes);
+   return credentials.status===200?Response.json({result:'tunnel_credentials',
+    origin:credentials.origin,token:credentials.token},{headers:{'cache-control':'no-store'}}):
+    result(credentials.status,credentials.code);
+  }
   if(route==='/github/action/result'){
    const recorded=await recordSignedGitHubActionTaskResult(env.DB,attemptId,credential,
      env.WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE,taskResult!,keys);
@@ -133,7 +141,7 @@ export async function handleGithubActionClaimRequest(
   if(!env.WORKFLOW_GITHUB_DISPATCH_TOKEN)return result(503,'ready_unavailable');
   const ready=await recordSignedSessionReady(env.DB,attemptId,credential,
     env.WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE,env.WORKFLOW_GITHUB_DISPATCH_TOKEN,keys,inspect,
-    sessionUrl,sessionDurationMinutes,sessionDeadlineAt);
+    sessionUrl,sessionDurationMinutes,sessionDeadlineAt,env.SESSION_DOMAIN);
   if(ready==='physical_unconfirmed')return result(503,'physical_unconfirmed');
   if(ready==='denied')return result(403,'ready_denied');
   if(ready==='ready'&&env.WORKFLOW){

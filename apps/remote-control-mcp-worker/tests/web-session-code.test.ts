@@ -139,3 +139,22 @@ test("Ubuntu code is bound to the RCA-authorized GUI generation even when the UR
  Object.assign(g.current,{workflow_name:"chrome",gui_generation:generation});
  assert.equal((await g.issue()).status,403);
 });
+
+test('fixed URL is not authority: exact service, Attempt, Run and GUI generation remain bound',async()=>{
+ const domain='sessions.example.invalid',url='https://ubuntu.'+domain;
+ const f=fixture(),input={...start,session_url:url};
+ Object.assign(f.current,{session_url:url,workflow_name:'ubuntu',gui_generation:'3'.repeat(32)});
+ const issue=(p:unknown=input)=>issueWebSessionCode(f.store,f.authorize,p,domain);
+ const r=await issue();assert.equal(r.status,200);
+ const req={...target,session_url:url,state:start.state,code:(r.body as {code:string}).code,verifier};
+ for(const invalid of [url+'/','https://ubuntu.'+domain+'.evil.test','https://openlist.'+domain])
+  assert.equal((await issue({...input,session_url:invalid})).status,403);
+ Object.assign(f.current,{gui_generation:'4'.repeat(32)});
+ assert.equal((await redeemWebSessionCode(f.store,f.authorize,req,domain)).status,403);
+ Object.assign(f.current,{gui_generation:'3'.repeat(32),github_run_id:124});
+ assert.equal((await redeemWebSessionCode(f.store,f.authorize,req,domain)).status,403);
+ Object.assign(f.current,{github_run_id:123});
+ assert.equal((await redeemWebSessionCode(f.store,f.authorize,req,domain)).status,200);
+ Object.assign(f.current,{workflow_name:'chrome',gui_generation:undefined});
+ assert.equal((await issue()).status,403);
+});

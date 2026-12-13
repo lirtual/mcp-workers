@@ -48,3 +48,20 @@ test("existing signed-in Owner browser exchanges exactly once, returns to exact 
  assert.ok(sdk?.onload);await sdk.onload();
  assert.equal(requests,1);assert.equal(map.size,0);assert.equal(returned,target+"/_session/callback#"+new URLSearchParams({code,state}).toString());
 });
+
+test('configured fixed browser origin is emitted and accepted; foreign domain is rejected before DO',async()=>{
+ const domain='sessions.example.invalid';
+ const cfg={...config,SESSION_DOMAIN:domain};
+ let calls=0;
+ const owner=()=>({fetch:async()=>{calls++;return Response.json({allowed:true});}}) as unknown as DurableObjectStub;
+ const h=(r:Request)=>handleWebSessionBrowser(r,cfg,owner,read);
+ const page=await h(new Request(origin+'/web-session'));
+ const script=/<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(await page.text())?.[1];
+ assert.ok(script);assert.doesNotThrow(()=>new vm.Script(script));
+ assert.ok(script.includes('https://ubuntu.'+domain));
+ const payload={attempt_id:start.attempt_id,state,code,verifier:'v'.repeat(43)};
+ const req=(session_url:string)=>new Request(origin+'/web-session/redeem',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({...payload,session_url})});
+ assert.equal((await h(req('https://chrome.'+domain))).status,200);
+ assert.equal((await h(req('https://chrome.'+domain+'.evil.test'))).status,400);
+ assert.equal(calls,1);
+});

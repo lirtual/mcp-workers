@@ -15,6 +15,7 @@ export class DeviceCoordinator extends OwnerCoordinator {}
 type WorkerEnv = Env & ClerkOwnerConfig & {
   DEVICE_COORDINATOR?: DurableObjectNamespace;
   REMOTE_CONTROL_INSTALL_ORIGIN?: string;
+  SESSION_DOMAIN?:string;
 };
 
 /** Narrow private adapter used only by the Workflow Owner page. It exposes

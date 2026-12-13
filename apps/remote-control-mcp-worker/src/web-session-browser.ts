@@ -1,15 +1,15 @@
 import { renderPage } from "@mcp-workers/ui";
 import { clerkOwnerConfigured,clerkOwnerOrigin,clerkIssuer,clerkOwnerSignInUrl,clerkBrowserSdk,clerkScriptSources,clerkConnectSources,clerkFrameSources,clerkWorkerSources,verifyClerkOwner,type ClerkOwnerConfig } from "./clerk-owner-session.ts";
-import { parseWebSessionStart,parseWebSessionRedeem } from "./web-session-code.ts";
+import { parseWebSessionStart,parseWebSessionRedeem,browserSessionOrigins } from "./web-session-code.ts";
 
 const base="/web-session",issue=base+"/issue",redeem=base+"/redeem";
 const headers={"cache-control":"no-store","referrer-policy":"no-referrer","x-content-type-options":"nosniff","x-frame-options":"DENY"};
 const json=(status:number,error:string)=>Response.json({error},{status,headers});
 export function isWebSessionPath(path:string){return path===base||path===issue||path===redeem;}
 
-function page(key:string):Response{
+function page(key:string,domain?:string):Response{
  const nonce=crypto.randomUUID().replaceAll("-","");
- const config=JSON.stringify({sdk:clerkBrowserSdk,key,issue,login:clerkOwnerSignInUrl(base)});
+ const config=JSON.stringify({sdk:clerkBrowserSdk,key,issue,origins:browserSessionOrigins(domain),login:clerkOwnerSignInUrl(base)});
  const html=renderPage({title:"Authorize web session",label:"Remote Control Agent",heading:"Authorize web session",nonce,
  content:'<p id="status" class="status" role="status" aria-live="polite">Preparing authorization…</p>',
  script:`
@@ -17,7 +17,7 @@ const config=${config},status=document.getElementById("status");
 const key="rca-web-session",pattern=/^[A-Za-z0-9_-]{43}$/;
 let pending,stopped=false,timer;
 function finish(message){stopped=true;clearTimeout(timer);status.textContent=message;try{sessionStorage.removeItem(key)}catch{}}
-function valid(p){return p&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(p.attempt_id)&&/^https:\\\/\\\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.trycloudflare\\.com$/.test(p.session_url)&&pattern.test(p.state)&&pattern.test(p.challenge)&&Number.isSafeInteger(p.expires)&&p.expires>Date.now();}
+function valid(p){return p&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(p.attempt_id)&& (config.origins.includes(p.session_url)||/^https:\\\/\\\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.trycloudflare\\.com$/.test(p.session_url))&&pattern.test(p.state)&&pattern.test(p.challenge)&&Number.isSafeInteger(p.expires)&&p.expires>Date.now();}
 try{
  const fragment=location.hash.slice(1);
  history.replaceState(null,"",location.pathname);
@@ -64,11 +64,11 @@ if(!stopped){
  "; style-src 'self' 'unsafe-inline'; img-src 'self' data: "+clerkIssuer+"; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"}});
 }
 
-export async function handleWebSessionBrowser(request:Request,config:ClerkOwnerConfig,
+export async function handleWebSessionBrowser(request:Request,config:ClerkOwnerConfig & {SESSION_DOMAIN?:string},
  getOwner:()=>DurableObjectStub|null,readBounded:(request:Request,maxBytes:number)=>Promise<string|null>):Promise<Response>{
  const url=new URL(request.url);
  if(url.origin!==clerkOwnerOrigin||url.search||!clerkOwnerConfigured(config))return json(404,"not_found");
- if(url.pathname===base)return request.method==="GET"?page(config.CLERK_PUBLISHABLE_KEY!):json(405,"method_not_allowed");
+ if(url.pathname===base)return request.method==="GET"?page(config.CLERK_PUBLISHABLE_KEY!,config.SESSION_DOMAIN):json(405,"method_not_allowed");
  if(url.pathname!==issue&&url.pathname!==redeem)return json(404,"not_found");
  if(request.method!=="POST")return json(405,"method_not_allowed");
  if(url.pathname===issue){
@@ -79,7 +79,7 @@ export async function handleWebSessionBrowser(request:Request,config:ClerkOwnerC
  let parsed;
  try{
   const raw=await readBounded(request,4096);if(raw===null)return json(400,"invalid_request");
-  parsed=(url.pathname===issue?parseWebSessionStart:parseWebSessionRedeem)(JSON.parse(raw));
+  parsed=(url.pathname===issue?parseWebSessionStart:parseWebSessionRedeem)(JSON.parse(raw),config.SESSION_DOMAIN);
  }catch{return json(400,"invalid_request");}
  if(!parsed)return json(400,"invalid_request");
  const owner=getOwner();if(!owner)return json(503,"authorization_unavailable");

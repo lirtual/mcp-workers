@@ -15,7 +15,7 @@ const fixtures = {
   "ssh-mcp-worker": { MCP_ACCESS_TOKEN: "portal", SSH_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString("base64") },
   "remote-control-mcp-worker": { MCP_ACCESS_TOKEN: "portal" },
   "github-actions-mcp-worker": { MCP_ACCESS_TOKEN: "portal", ACTIONS_GITHUB_DISPATCH_TOKENS: "github-test-token" },
-  "workflow-mcp-worker": { MCP_ACCESS_TOKEN: "portal", WORKFLOW_MCP_PORTAL_CLIENT_SECRET: "test-secret", WORKFLOW_GITHUB_DISPATCH_TOKEN: "x".repeat(24) },
+  "workflow-mcp-worker": { MCP_ACCESS_TOKEN: "portal", WORKFLOW_MCP_PORTAL_CLIENT_SECRET: "test-secret", WORKFLOW_GITHUB_DISPATCH_TOKEN: "x".repeat(24), TUNNEL_API_TOKEN: "synthetic-tunnel-token" },
 };
 
 const collectBootstrapSecrets = collect;
@@ -134,6 +134,7 @@ test("Workflow bootstrap stages only canonical runtime keys; missing mapped inpu
     MCP_PORTAL_CLIENT_SECRET: canonical.WORKFLOW_MCP_PORTAL_CLIENT_SECRET,
     SESSION_RUNTIME_DATA_KEY: "retired-github-source",
     WORKFLOW_GITHUB_DISPATCH_TOKEN: canonical.WORKFLOW_GITHUB_DISPATCH_TOKEN,
+    TUNNEL_API_TOKEN: canonical.TUNNEL_API_TOKEN,
   };
   // Legacy GitHub names are translated at the release.yml env boundary;
   // the staging helper never silently falls back to another GitHub source.
