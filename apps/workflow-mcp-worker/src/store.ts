@@ -5,7 +5,7 @@ import {resolveWorkflowParameters,WorkflowInputError} from './workflow-parameter
 import {hasPublicGitHubInputs,resolvePublicGitHubInputs} from './github-action-public-inputs.ts';
 import {REVIEWED_DISPATCH_TOOL,reviewedDispatchReceipt,reviewedWriteArguments} from './mcp-write-contract.ts';
 import {asciiLower} from './discovery-query.ts';
-import {cronScheduledAt} from './cron.ts';
+import {admittedTriggerType,cronScheduledAt} from './cron.ts';
 import {resolvePublicActionDefinition} from './public-action-definition.ts';
 import {needsExplicitCloudflareEffectGrant} from './action-catalog.ts';
 import {requestGitHubActionCancellation} from './github-action-cancel.ts';
@@ -245,20 +245,26 @@ export class WorkflowService {
     }
     if(recent_runs_limit===undefined)return response;
     const recentRuns=await this.db.prepare(`SELECT r.id,r.version_id,r.created_at,r.updated_at,
-      r.start_state,r.outcome,r.error_code,r.admission_key,
-      CASE WHEN json_valid(v.plan) THEN (SELECT json_extract(t.value,'$.type') FROM json_each(v.plan,'$.triggers') t LIMIT 1) ELSE NULL END AS trigger_type
+      r.start_state,r.outcome,r.error_code,r.admission_key,r.parent_run_id,
+      CASE WHEN json_valid(v.plan) THEN json_extract(v.plan,'$.triggers') ELSE NULL END AS triggers_json
       FROM runs r LEFT JOIN workflow_versions v ON v.id=r.version_id AND v.workflow_id=r.workflow_id
       WHERE r.workflow_id=? ORDER BY r.created_at DESC,r.id DESC LIMIT ?`)
       .bind(workflow_id,recent_runs_limit)
       .all<{id:string;version_id:string;created_at:number;updated_at:number;
-        start_state:string;outcome:string;error_code:string|null;admission_key:string|null;trigger_type:string|null}>();
-    return {...response,recent_runs:recentRuns.results.map(run=>({
+        start_state:string;outcome:string;error_code:string|null;admission_key:string|null;parent_run_id:string|null;triggers_json:string|null}>();
+    return {...response,recent_runs:recentRuns.results.map(run=>{
+      let triggerType:ReturnType<typeof admittedTriggerType>='other';
+      try{
+        const triggers=run.triggers_json?JSON.parse(run.triggers_json):undefined;
+        if(triggers===undefined||Array.isArray(triggers))triggerType=admittedTriggerType(triggers,run.admission_key,run.created_at,run.parent_run_id);
+      }catch{/* Malformed historical Plans cannot establish trigger provenance. */}
+      return {
       run_id:run.id,published_version_id:run.version_id,created_at:run.created_at,
       updated_at:run.updated_at,start_state:run.start_state,
       recorded_outcome:run.outcome,error_code:run.error_code,
-      ...(run.trigger_type==='email'&&/^email-[a-f0-9]{64}$/.test(run.admission_key??'')?{trigger_type:'email'}:{}),
-      cron_scheduled_at:run.trigger_type==='cron'?cronScheduledAt(run.admission_key,run.created_at):null,
-    }))};
+      ...(triggerType==='email'?{trigger_type:'email'}:{}),
+      cron_scheduled_at:triggerType==='cron'?cronScheduledAt(run.admission_key,run.created_at):null,
+    };})};
   }
   /** Bounded Owner UI read. Recent history and unsettled work are separate so
    * an old still-running Run or held Session cannot disappear below history. */

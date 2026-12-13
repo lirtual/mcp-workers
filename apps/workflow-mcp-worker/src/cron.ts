@@ -57,11 +57,12 @@ export function cronMatchesUtc(schedule:string,scheduledTime:number):boolean {
  * The caller must verify that the pinned Plan contains a Cron trigger.
  * Non-Cron and malformed keys do not establish scheduled provenance.
  */
+const CRON_ADMISSION_KEY=/^cron-(?:([A-Za-z][A-Za-z0-9_-]{0,63})-)?([0-9a-z]+)$/;
 export function cronScheduledAt(key:string|null,createdAt:number):number|null {
   if(typeof key!=='string')return null;
-  const match=/^cron-(?:[A-Za-z][A-Za-z0-9_-]{0,63}-)?([0-9a-z]+)$/.exec(key);
+  const match=CRON_ADMISSION_KEY.exec(key);
   if(!match)return null;
-  const encoded=match[1];
+  const encoded=match[2];
   const minute=Number.parseInt(encoded,36),scheduledAt=minute*60000;
   if(!Number.isSafeInteger(scheduledAt)||scheduledAt<0||minute.toString(36)!==encoded||
      !Number.isFinite(new Date(scheduledAt).getTime())||scheduledAt>createdAt)return null;
@@ -71,12 +72,13 @@ export function cronScheduledAt(key:string|null,createdAt:number):number|null {
 /** Only the server-owned admission key and pinned Cron establish provenance.
  * Child/webhook/event admissions must not impersonate a manual start. */
 export function admittedTriggerType(
-  triggers:readonly {type:string;schedule?:string}[]|undefined,
+  triggers:readonly {type:string;id?:string;schedule?:string}[]|undefined,
   key:string|null,createdAt:number,parentRunId:string|null,
 ):'cron'|'manual'|'other'|'email'{
   if(parentRunId!==null)return 'other';
   if(key?.startsWith('email-'))return triggers?.some(t=>t.type==='email')&&/^email-[a-f0-9]{64}$/.test(key)?'email':'other';
-  const cron=triggers?.find(t=>t.type==='cron');
+  const sourceId=typeof key==='string'?CRON_ADMISSION_KEY.exec(key)?.[1]:undefined;
+  const cron=triggers?.find(t=>t.type==='cron'&&t.id===sourceId);
   const scheduled=cronScheduledAt(key,createdAt);
   if(cron?.schedule&&scheduled!==null&&cronMatchesUtc(cron.schedule,scheduled))return 'cron';
   if(key?.startsWith('cron-')||key?.startsWith('webhook-')||key?.startsWith('github-event-'))return 'other';
