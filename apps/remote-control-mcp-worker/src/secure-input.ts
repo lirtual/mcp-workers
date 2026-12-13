@@ -20,6 +20,8 @@ const ERROR_CODES = new Set([
 ]);
 
 export type SecureInputField = { id: string; label: string; type: "text" | "password" };
+/** Non-sensitive Web presentation, separate from the Agent target and wire value. */
+export type SecureInputPresentation = { label?: string; placeholders?: Record<string, string> };
 
 export type SecureInputTarget =
   | { kind: "task_process"; session_id: string; name: string; fields?: never }
@@ -50,6 +52,7 @@ export interface SecureInputRecord {
   owner_user_id: string;
   purpose: string;
   target: SecureInputTarget;
+  presentation?: SecureInputPresentation;
   execution: SecureInputExecution;
   provider_principal?: SecureInputProviderPrincipal;
   is_production: boolean;
@@ -68,6 +71,7 @@ type SecureInputStore = Pick<DurableObjectStorage, "get" | "put" | "delete" | "l
 export type ParsedSecureInputRequest = {
   purpose: string;
   target: SecureInputTarget;
+  presentation?: SecureInputPresentation;
   execution: { device_id: string };
   is_production: boolean;
 };
@@ -81,8 +85,7 @@ const cleanText = (value: unknown, max: number): value is string =>
   value.trim() === value && !/[\x00-\x1f\x7f]/.test(value);
 
 export function parseSecureInputRequest(value: unknown): ParsedSecureInputRequest | null {
-  if (!object(value) || (!exact(value, ["purpose", "execution", "target"]) &&
-      !exact(value, ["purpose", "execution", "target", "is_production"])) ||
+  if (!object(value) || Object.keys(value).some(key => !["purpose", "execution", "target", "is_production", "presentation"].includes(key)) ||
       (value.is_production !== undefined && typeof value.is_production !== "boolean") ||
       !cleanText(value.purpose, 256) || !object(value.execution) ||
       !exact(value.execution, ["device_id"]) || typeof value.execution.device_id !== "string" ||
@@ -130,7 +133,29 @@ export function parseSecureInputRequest(value: unknown): ParsedSecureInputReques
     target = { kind: t.kind, account_id: t.account_id, worker_name: t.worker_name,
       environment: t.environment, mode: t.mode, name: t.name };
   } else return null;
+  let presentation: SecureInputPresentation | undefined;
+  if (Object.hasOwn(value, "presentation")) {
+    const raw = value.presentation;
+    if (target.kind !== "task_process" || !object(raw) ||
+        Object.keys(raw).some(key => key !== "label" && key !== "placeholders") ||
+        Object.keys(raw).length === 0) return null;
+    const valid = (text: unknown): text is string => cleanText(text, 256) &&
+      new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(new TextEncoder().encode(text as string)) === text;
+    presentation = {};
+    if (Object.hasOwn(raw, "label")) {
+      if (target.fields || !valid(raw.label)) return null;
+      presentation.label = raw.label;
+    }
+    if (Object.hasOwn(raw, "placeholders")) {
+      if (!object(raw.placeholders) || !Object.keys(raw.placeholders).length) return null;
+      const ids = target.fields ? target.fields.map(f => f.id) : [target.name];
+      const entries = Object.entries(raw.placeholders);
+      if (!entries.every(([id, text]) => ids.includes(id) && valid(text))) return null;
+      presentation.placeholders = Object.fromEntries(entries.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) as Record<string, string>;
+    }
+  }
   return { purpose: value.purpose, target, execution: { device_id: value.execution.device_id },
+    ...(presentation ? { presentation } : {}),
     is_production: value.is_production === undefined ? true : value.is_production };
 }
 
@@ -194,12 +219,13 @@ export function secureInputChallengeFits(body: ReturnType<typeof secureInputOwne
 
 export async function secureInputTargetBinding(record: Pick<SecureInputRecord,
   "request_id" | "task_id" | "owner_user_id" | "purpose" | "target" | "execution" | "is_production"> &
-  Partial<Pick<SecureInputRecord, "provider_principal">>): Promise<string> {
+  Partial<Pick<SecureInputRecord, "provider_principal" | "presentation">>): Promise<string> {
   const canonical = JSON.stringify({
     request_id: record.request_id, task_id: record.task_id, owner_user_id: record.owner_user_id,
     purpose: record.purpose, target: record.target, execution: record.execution,
     is_production: record.is_production,
     ...(record.provider_principal ? { provider_principal: record.provider_principal } : {}),
+    ...(record.presentation ? { presentation: record.presentation } : {}),
   });
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical));
   return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
@@ -224,6 +250,7 @@ export async function createSecureInputRecord(
   const base = {
     request_id: requestId, task_id: requestId, owner_user_id: ownerUserId,
     purpose: input.purpose, target: input.target, execution, is_production: input.is_production,
+    ...(input.presentation ? { presentation: input.presentation } : {}),
     ...(providerPrincipal ? { provider_principal: providerPrincipal } : {}),
   };
   const record: SecureInputRecord = {
@@ -375,6 +402,7 @@ export function publicSecureInputRecord(record: SecureInputRecord): object {
   return {
     request_id: record.request_id, task_id: record.task_id, purpose: record.purpose,
     target: record.target, is_production: record.is_production,
+    ...(record.presentation ? { presentation: record.presentation } : {}),
     execution: {
       device_id: record.execution.device_id, grant_type: record.execution.grant_type,
       ...(record.execution.session_attempt_id ? { session_attempt_id: record.execution.session_attempt_id } : {}),

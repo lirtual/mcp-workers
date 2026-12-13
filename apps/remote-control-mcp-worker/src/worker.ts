@@ -374,6 +374,10 @@ const REQUEST_SECURE_INPUT_TOOL = {
       is_production: { type: "boolean", default: true, description: "Defaults to production. Set false only when the exact target is verified to be non-production; the Owner must still confirm the target in the secure input page." },
       execution: { type: "object", properties: { device_id: { type: "string", format: "uuid" } }, required: ["device_id"], additionalProperties: false },
       target: { oneOf: SECURE_INPUT_TARGET_SCHEMAS },
+      presentation: { type: "object", description: "Optional non-sensitive task input display text. Never include actual credentials or secret examples.", properties: {
+        label: { type: "string", minLength: 1, maxLength: 256, description: "Friendly label for a scalar task input only; forms already declare each label." },
+        placeholders: { type: "object", minProperties: 1, additionalProperties: { type: "string", minLength: 1, maxLength: 256 }, description: "Empty-field hints keyed by the existing task name or field ID; hints are not validation rules." },
+      }, minProperties: 1, additionalProperties: false },
     },
     required: ["purpose", "execution", "target"],
     additionalProperties: false,
@@ -409,8 +413,8 @@ async function callSecureInputTool(
   const record = args as Record<string, unknown>;
   const requestId = record.request_id;
   if (name === "request_secure_input") {
-    const keys = Object.keys(record).sort().join(",");
-    if ((keys !== "execution,purpose,target" && keys !== "execution,is_production,purpose,target") ||
+    if (Object.keys(record).some(key => !["execution", "purpose", "target", "is_production", "presentation"].includes(key)) ||
+        !["execution", "purpose", "target"].every(key => Object.hasOwn(record, key)) ||
         (Object.hasOwn(record, "is_production") && typeof record.is_production !== "boolean")) {
       return toolError(id, "Invalid secure input request.");
     }

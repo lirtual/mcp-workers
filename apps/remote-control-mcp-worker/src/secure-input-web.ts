@@ -53,9 +53,9 @@ const hiddenInputSupported = typeof CSS !== "undefined" && typeof CSS.supports =
   CSS.supports("-webkit-text-security", "disc");
 let busy = false, inputAttempted = false, reviewed = null;
 let formFields = [], fieldDeclaration = null;
-function renderFields(target) {
+function renderFields(target, presentation) {
   const fields = target.kind === "task_process" && Array.isArray(target.fields) ? target.fields : null;
-  const declaration = fields ? JSON.stringify(fields) : null;
+  const declaration = fields ? JSON.stringify([fields, presentation?.placeholders]) : null;
   if (declaration === fieldDeclaration) return;
   clearValues();
   fieldDeclaration = declaration;
@@ -71,6 +71,7 @@ function renderFields(target) {
     label.htmlFor = input.id;
     label.textContent = entry.label;
     input.type = entry.type;
+    input.placeholder = presentation?.placeholders?.[entry.id] ?? "";
     input.required = true;
     input.disabled = true;
     input.autocomplete = "off";
@@ -102,8 +103,8 @@ function describeTarget(target) {
     return "GitHub environment " + kind + " · " + target.repository + " · " + target.environment + " · " + target.name;
   }
   if (target.kind === "cloudflare_worker_secret") {
-    const mode = target.mode === "deploy" ? "deploy now" : target.mode === "version" ? "inactive version" : "unsupported mode";
-    return "Cloudflare Secret · " + target.worker_name + " · " + target.environment + " · " + target.name + " · " + mode;
+    if (target.mode !== "deploy" && target.mode !== "version") return "Unsupported target";
+    return "Cloudflare Secret · " + target.worker_name + " · " + target.environment + " · " + target.name;
   }
   return "Unsupported target";
 }
@@ -114,20 +115,20 @@ function effectAndRecovery(target) {
   if (target.kind === "github_repository_secret" || target.kind === "github_environment_secret")
     return "Replaces the current secret, if any. Its prior value cannot be read back.";
   if (target.kind === "cloudflare_worker_secret" && target.mode === "deploy")
-    return "Deploys immediately. The prior secret cannot be read back.";
+    return "The prior secret cannot be read back.";
   if (target.kind === "cloudflare_worker_secret" && target.mode === "version")
     return "Creates an inactive version without deploying. The prior secret cannot be read back.";
   return "Unsupported target.";
 }
 function actionLabel(value) {
   const target = value.target;
-  if (target.kind === "task_process") return value.is_production ? "Submit for production" : "Submit";
-  if (target.kind === "cloudflare_worker_secret" && target.mode === "deploy") return value.is_production ? "Set secret & deploy to production" : "Set secret & deploy";
-  if (target.kind === "cloudflare_worker_secret" && target.mode === "version") return value.is_production ? "Set production secret" : "Set secret";
+  if (target.kind === "task_process") return "Submit";
+  if (target.kind === "cloudflare_worker_secret" && target.mode === "deploy") return "Set secret & deploy";
+  if (target.kind === "cloudflare_worker_secret" && target.mode === "version") return "Set secret";
   if (target.kind === "github_repository_variable" || target.kind === "github_environment_variable")
-    return value.is_production ? "Set production variable" : "Set variable";
+    return "Set variable";
   if (target.kind === "github_repository_secret" || target.kind === "github_environment_secret")
-    return value.is_production ? "Set production secret" : "Set secret";
+    return "Set secret";
   return "";
 }
 let expiryTimer, needsStatus = false, checkingDelivery = false;
@@ -148,7 +149,7 @@ function updateControls() {
   refreshButton.disabled = busy;
   refreshButton.hidden = !reviewed || busy || checkingDelivery || isTerminal() || (pending && !inputAttempted && !needsStatus);
   document.getElementById("pending-info").hidden = !pending || expired;
-  document.getElementById("target-summary").hidden = !pending || expired || (reviewed.target.kind === "task_process" && reviewed.execution.grant_type === "session" && !reviewed.is_production);
+  document.getElementById("target-summary").hidden = !pending || expired || (reviewed.target.kind === "task_process" && reviewed.execution.grant_type === "session");
   document.getElementById("purpose").hidden = !reviewed || (isTerminal() && reviewed.state !== "succeeded") || expired;
   document.getElementById("expiry-warning").hidden = !pending || expired || reviewed.expires_at - Date.now() > 120000;
   if (!pending || expired) clearValues();
@@ -230,17 +231,19 @@ async function followDelivery() {
 }
 function renderDetails(value) {
   reviewed = value;
-  renderFields(value.target);
+  renderFields(value.target, value.presentation);
   text("purpose", value.purpose);
   const process = value.target.kind === "task_process";
   text("target", process ? "" : describeTarget(value.target));
   document.getElementById("target").hidden = process;
-  text("execution", process ? (value.device_name || value.execution.device_id) : "");
-  document.getElementById("execution").hidden = !process;
-  text("single-label", process ? value.target.name : "Value");
+  const showDevice = process && value.execution.grant_type !== "session";
+  text("execution", showDevice ? (value.device_name || value.execution.device_id) : "");
+  document.getElementById("execution").hidden = !showDevice;
+  text("single-label", process ? (value.presentation?.label ?? "Value") : "Value");
+  field.placeholder = process ? (value.presentation?.placeholders?.[value.target.name] ?? "") : "";
   const principal = value.provider_principal;
   const account = value.target.kind === "cloudflare_worker_secret" ? value.target.account_id : "";
-  const identity = principal ? principal.identity + (principal.account_name ? " · " + principal.account_name : "") : account;
+  const identity = account ? (principal?.account_name?.trim() || account) : principal?.identity;
   text("principal", identity || "");
   document.getElementById("principal-row").hidden = !identity;
   const effect = effectAndRecovery(value.target);

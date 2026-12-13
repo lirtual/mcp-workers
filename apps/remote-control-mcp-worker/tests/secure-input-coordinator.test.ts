@@ -106,11 +106,13 @@ test("secure task input requires the same live Workflow physical Attempt at crea
   }));
   const request = { purpose: "Synthetic task input", execution: { device_id: id }, is_production: false,
     target: { kind: "task_process", session_id: randomUUID(), name: "SYNTHETIC_MARKER" } as Record<string, unknown> };
-  const create = async () => {
-    const pending = post("request", { request });
+  const create = async (presentation?: object) => {
+    const pending = post("request", { request: { ...request, ...(presentation ? { presentation } : {}) } });
     await new Promise(resolve => setImmediate(resolve));
     const frame = JSON.parse(sent.at(-1)!);
     assert.equal(frame.kind, "secure_input_prepare");
+    assert.deepEqual(frame.target, request.target);
+    assert.equal(Object.hasOwn(frame, "presentation"), false);
     await owner.webSocketMessage(socket, JSON.stringify({
       kind: "secure_input_prepare_result", preflight_id: frame.preflight_id, status: "ready",
     }));
@@ -120,6 +122,7 @@ test("secure task input requires the same live Workflow physical Attempt at crea
     assert.equal(record.execution.session_attempt_id, attempt);
     assert.equal(record.execution.session_run_id, 123);
     assert.equal(record.execution.session_run_attempt, 1);
+    assert.deepEqual((record as { presentation?: object }).presentation, presentation);
     return record.request_id;
   };
   const dispatchCount = () => sent.filter(frame => JSON.parse(frame).kind === "secure_input").length;
@@ -141,10 +144,12 @@ test("secure task input requires the same live Workflow physical Attempt at crea
   assert.equal((await post("request", { request })).status, 503);
   assert.equal(sent.length, priorFrames);
   currentDecision = decision;
-  const requestId = await create();
+  const requestId = await create({ label: "Input value" });
   assert.equal((await submit(requestId)).status, 200);
   assert.equal(dispatchCount(), 1);
   const dispatched = JSON.parse(sent.at(-1)!);
+  assert.deepEqual(dispatched.target, request.target);
+  assert.equal(Object.hasOwn(dispatched, "presentation"), false);
   assert.equal(dispatched.provider_principal, null, "task submit must include the explicit null principal required by the Agent");
   await owner.webSocketMessage(socket, JSON.stringify({ kind: "secure_input_ack", request_id: requestId, status: "accepted" }));
   await owner.webSocketMessage(socket, JSON.stringify({ kind: "secure_input_progress", request_id: requestId, status: "running" }));
@@ -190,11 +195,14 @@ test("secure task input requires the same live Workflow physical Attempt at crea
   report("v0.1.80", true, connectedAt);
   const formTarget = request.target;
   request.target = scalarTarget;
-  const legacyScalar = await create();
+  const display = { label: "Input value", placeholders: { SYNTHETIC_MARKER: "Enter value" } };
+  const legacyScalar = await create(display);
+  const displayed = await (await post("status", {request_id: legacyScalar})).json() as {presentation?: object};
+  assert.deepEqual(displayed.presentation, display);
   assert.equal((await post("cancel", { request_id: legacyScalar })).status, 200);
   request.target = formTarget;
   report("v0.1.81", true, connectedAt);
-  const formId = await create();
+  const formId = await create({ placeholders: { USER: "Account name" } });
   const formSubmit = (secret: string) => post("submit", { request_id: formId, secret, target_confirmed: true, production_authorized: false });
   assert.equal((await formSubmit("old-scalar")).status, 400);
   assert.equal((await formSubmit('{"USER":"x"}')).status, 400);
@@ -203,6 +211,8 @@ test("secure task input requires the same live Workflow physical Attempt at crea
   const formSecret = JSON.stringify({USER:" synthetic-user ",PASS:"synthetic-密码"});
   assert.equal((await formSubmit(formSecret)).status, 200);
   assert.equal(dispatchCount(), 2);
+  assert.deepEqual(JSON.parse(sent.at(-1)!).target, request.target);
+  assert.equal(Object.hasOwn(JSON.parse(sent.at(-1)!), "presentation"), false);
   assert.equal(JSON.parse(sent.at(-1)!).secret, JSON.stringify({PASS:"synthetic-密码",USER:" synthetic-user "}));
   assert.equal((await formSubmit(formSecret)).status, 409);
   assert.equal(dispatchCount(), 2);
