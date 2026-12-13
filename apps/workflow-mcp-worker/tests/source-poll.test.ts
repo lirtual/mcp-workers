@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync,readdirSync} from 'node:fs';
+import {registerHooks} from 'node:module';
 import {WorkflowService,type Env} from '../src/store.ts';
 import {compilePlan,PlanError} from '../src/plan.ts';
 import {runScheduledSourcePolls} from '../src/source-poll.ts';
@@ -18,7 +19,7 @@ function setup(t:test.TestContext){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
  for(const f of readdirSync(new URL('../migrations/',import.meta.url)).filter(x=>/^\d{4}_.+\.sql$/.test(x)).sort())db.exec(readFileSync(new URL('../migrations/'+f,import.meta.url),'utf8'));
  let dispatches=0;
- const env={DB:{prepare(sql:string){let args:any[]=[];return {bind(...v:any[]){args=v;return this;},async first(){return db.prepare(sql).get(...args)??null;},async all(){return {results:db.prepare(sql).all(...args)};},async run(){return {meta:{changes:Number(db.prepare(sql).run(...args).changes)}};}};},async batch(items:{run:()=>Promise<unknown>}[]){return Promise.all(items.map(x=>x.run()));}},
+ const env={DB:{prepare(sql:string){let args:any[]=[];return {sql,bind(...v:any[]){args=v;return this;},async first(){return db.prepare(sql).get(...args)??null;},async all(){return {results:db.prepare(sql).all(...args)};},async run(){return {meta:{changes:Number(db.prepare(sql).run(...args).changes)}};}};},async batch(items:{run:()=>Promise<unknown>}[]){db.exec('BEGIN');try{const result=[];for(const item of items)result.push(await item.run());db.exec('COMMIT');return result;}catch(error){db.exec('ROLLBACK');throw error;}}},
  WORKFLOW:{async create(){dispatches++;},async get(){return {async status(){return {status:'running'};}};}}} as unknown as Env;
  return {db,env,service:new WorkflowService(env),get dispatches(){return dispatches;}};
 }
@@ -55,6 +56,22 @@ test('ten due sources with no changes stay below the Free D1 per-invocation quer
  } as unknown as typeof s.env.DB;
  await runScheduledSourcePolls(s.env,600000);
  assert.ok(queries<=50,`normal no-change Cron path issued ${queries} D1 queries`);
+});
+test('complete scheduled handler keeps a mixed ten-source baseline under 50 D1 queries',async t=>{
+ const s=setup(t),original=globalThis.fetch;
+ s.env.WORKFLOW_MCP_PORTAL_ENDPOINT=PRODUCTION_PORTAL_ENDPOINT;s.env.WORKFLOW_MCP_PORTAL_CLIENT_ID='test-client';s.env.WORKFLOW_MCP_PORTAL_CLIENT_SECRET='test-secret';
+ const peer=new Client({name:'mixed-budget-discovery',version:'0.1.0'}),transport=new StreamableHTTPClientTransport(new URL('https://workflow-fixture.invalid/mcp'),{fetch:(input,init)=>readonlyWorker.fetch(new Request(input,init))});
+ await peer.connect(transport);const tool=(await peer.listTools()).tools.find(x=>x.name==='echo')!;await peer.close();const schema_digest=await toolSchemaDigest(tool.inputSchema,tool.outputSchema);
+ globalThis.fetch=async(input,init)=>{const request=new Request(input,init);if(new URL(request.url).href!==PRODUCTION_PORTAL_ENDPOINT)return respond([{id:'http-item',status:'current'}]);let body:BodyInit|null=null;if(request.method!=='GET'&&request.method!=='HEAD'){const message=await request.clone().json() as Record<string,unknown>;if(message.method==='tools/call')message.params={...(message.params as Record<string,unknown>),arguments:{value:JSON.stringify({items:[{id:'mcp-item',status:'current'}]})}};body=JSON.stringify(message);}return readonlyWorker.fetch(new Request('https://workflow-fixture.invalid/mcp',{method:request.method,headers:request.headers,body}));};
+ t.after(()=>{globalThis.fetch=original;});
+ for(let i=0;i<10;i++){const trigger=i<6?{...base.triggers[0],id:`http_${i}`,source:{type:'http',request:{url:`https://poll.example/${i}`,method:'GET'}}}:{...base.triggers[0],id:`mcp_${i}`,source:{type:'mcp',endpoint:PRODUCTION_PORTAL_ENDPOINT,tool:'echo',arguments:{value:'ignored'},input_schema:tool.inputSchema,output_schema:tool.outputSchema}};const wf=await s.service.create(JSON.stringify({...base,name:`mixed budget ${i}`,triggers:[trigger]}));await s.service.publish(wf.workflow_id,1,i<6?[]:[{endpoint:PRODUCTION_PORTAL_ENDPOINT,tool:'echo',scope:'read',schema_digest}],i>=6);}
+ const hook=registerHooks({resolve(specifier,context,next){if(specifier==='cloudflare:workers')return {url:'data:text/javascript,export class WorkflowEntrypoint {} export class WorkerEntrypoint {}',shortCircuit:true};return next(specifier,context);}});
+ let worker:typeof import('../src/index.ts').default;try{worker=(await import('../src/index.ts')).default;}finally{hook.deregister();}
+ let queries=0,inBatch=false;const native=s.env.DB;s.env.DB={prepare(sql:string){let statement=native.prepare(sql);return {bind(...args:any[]){statement=statement.bind(...args);return this;},async first<T>(){queries++;return statement.first<T>();},async all<T>(){queries++;return statement.all<T>();},async run(){if(!inBatch)queries++;return statement.run();}};},async batch(statements:any[]){queries++;inBatch=true;try{return await native.batch(statements);}finally{inBatch=false;}}} as unknown as typeof s.env.DB;
+ await worker.scheduled({scheduledTime:Date.UTC(2026,11,13,10,0)} as ScheduledController,s.env);
+ assert.ok(queries<=50,`Cron + Poll + terminal-proof handler used ${queries} D1 queries`);
+ assert.equal(s.db.prepare('SELECT COUNT(*) n FROM source_poll_state WHERE baseline_complete=1').get()!.n,10);
+ assert.equal(s.db.prepare('SELECT COUNT(*) n FROM runs').get()!.n,0,'a baseline creates no business Run');
 });
 test('one new Poll event remains within the Free D1 per-invocation query cap',async t=>{
  const s=setup(t),original=globalThis.fetch;let items:unknown[]=[{id:'old',status:'same'}];globalThis.fetch=async()=>respond(items);t.after(()=>{globalThis.fetch=original;});
@@ -148,6 +165,50 @@ test('source semantic changes create a new event admission namespace',async t=>{
  mode='b-event';await runScheduledSourcePolls(s.env,1200000);
  assert.equal(s.dispatches,2,'the same upstream item ID under a changed source starts a distinct Run');
  assert.equal(s.db.prepare('SELECT COUNT(*) n FROM runs WHERE workflow_id=?').get(wf.workflow_id)!.n,2);
+});
+test('semantic reset rolls back digest, identities and pending cleanup as one D1 batch',async t=>{
+ const s=setup(t),original=globalThis.fetch;globalThis.fetch=async()=>respond([{id:'same',status:'known'}]);t.after(()=>{globalThis.fetch=original;});
+ const plan={...base,triggers:[{...base.triggers[0],source:{type:'http',request:{url:'https://poll.example/old',method:'GET'}}}]};
+ const wf=await s.service.create(JSON.stringify(plan));await s.service.publish(wf.workflow_id,1);await runScheduledSourcePolls(s.env,300000);
+ const before=s.db.prepare('SELECT semantic_digest FROM source_poll_state WHERE workflow_id=?').get(wf.workflow_id) as {semantic_digest:string};
+ s.db.prepare("INSERT INTO source_poll_pending(workflow_id,trigger_id,version_id,event_id,identity_hash,revision,event_json,input_json,watch_json,admission_key,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)").run(wf.workflow_id,'catalog',s.db.prepare('SELECT active_version_id FROM workflows WHERE id=?').get(wf.workflow_id)!.active_version_id,'legacy-pending','legacy',0,'{}','{}','[]','legacy-key',300000);
+ const revised={...plan,name:'new source',triggers:[{...base.triggers[0],source:{type:'http',request:{url:'https://poll.example/new',method:'GET'}}}]};
+ await s.service.update(wf.workflow_id,1,JSON.stringify(revised));await s.service.publish(wf.workflow_id,2);
+ const batch=s.env.DB.batch.bind(s.env.DB);let fail=true;s.env.DB.batch=(async statements=>{if(fail&&statements.length===4){fail=false;s.db.exec('BEGIN');try{await statements[0]!.run();await statements[1]!.run();throw Error('injected_after_reset_update');}catch(error){s.db.exec('ROLLBACK');throw error;}}return batch(statements);}) as typeof s.env.DB.batch;
+ await assert.rejects(()=>runScheduledSourcePolls(s.env,600000),/injected_after_reset_update/);
+ assert.equal(s.db.prepare('SELECT semantic_digest FROM source_poll_state WHERE workflow_id=?').get(wf.workflow_id)!.semantic_digest,before.semantic_digest);
+ assert.equal(s.db.prepare('SELECT COUNT(*) n FROM source_poll_items WHERE workflow_id=?').get(wf.workflow_id)!.n,1);
+ assert.equal(s.db.prepare('SELECT COUNT(*) n FROM source_poll_pending WHERE workflow_id=?').get(wf.workflow_id)!.n,1);
+ await runScheduledSourcePolls(s.env,600000);
+ assert.notEqual(s.db.prepare('SELECT semantic_digest FROM source_poll_state WHERE workflow_id=?').get(wf.workflow_id)!.semantic_digest,before.semantic_digest);
+ assert.equal(s.db.prepare('SELECT COUNT(*) n FROM source_poll_items WHERE workflow_id=?').get(wf.workflow_id)!.n,1);
+ assert.equal(s.db.prepare('SELECT COUNT(*) n FROM source_poll_pending WHERE workflow_id=?').get(wf.workflow_id)!.n,0);
+});
+test('post-admission pause keeps pending work when the fenced identity commit is skipped',async t=>{
+ const s=setup(t),original=globalThis.fetch;let items:unknown[]=[{id:'a',status:'A'}];globalThis.fetch=async()=>respond(items);t.after(()=>{globalThis.fetch=original;});
+ const wf=await s.service.create(JSON.stringify(base));await s.service.publish(wf.workflow_id,1);await runScheduledSourcePolls(s.env,300000);
+ const nativeCreate=s.env.WORKFLOW.create.bind(s.env.WORKFLOW);let pauseAfterStart=true;s.env.WORKFLOW.create=async input=>{await nativeCreate(input);if(pauseAfterStart){pauseAfterStart=false;s.db.prepare("UPDATE workflows SET state='paused' WHERE id=?").run(wf.workflow_id);}};
+ items=[{id:'a',status:'B'}];await runScheduledSourcePolls(s.env,600000);
+ assert.equal(s.db.prepare('SELECT COUNT(*) n FROM runs WHERE workflow_id=?').get(wf.workflow_id)!.n,1);
+ assert.equal(s.db.prepare('SELECT COUNT(*) n FROM source_poll_pending WHERE workflow_id=?').get(wf.workflow_id)!.n,1);
+ assert.equal(s.db.prepare('SELECT COUNT(*) n FROM source_poll_items WHERE workflow_id=? AND revision=1').get(wf.workflow_id)!.n,0);
+ s.db.prepare("UPDATE workflows SET state='active' WHERE id=?").run(wf.workflow_id);
+ await runScheduledSourcePolls(s.env,751000);
+ assert.equal(s.db.prepare('SELECT COUNT(*) n FROM runs WHERE workflow_id=?').get(wf.workflow_id)!.n,1,'recovery reuses the original admitted Run');
+ assert.equal(s.db.prepare('SELECT COUNT(*) n FROM source_poll_pending WHERE workflow_id=?').get(wf.workflow_id)!.n,0);
+ assert.equal(s.db.prepare('SELECT COUNT(*) n FROM source_poll_items WHERE workflow_id=? AND revision=1').get(wf.workflow_id)!.n,1);
+});
+test('lease predicates use actual commit time when a check crosses its expiry',async t=>{
+ const s=setup(t),original=globalThis.fetch;let now=1000,hold=false,started!:()=>void,release!:()=>void;
+ const began=new Promise<void>(resolve=>{started=resolve;}),held=new Promise<void>(resolve=>{release=resolve;});
+ globalThis.fetch=async()=>{if(hold){hold=false;started();await held;}return respond([{id:'late',status:'current'}]);};t.after(()=>{globalThis.fetch=original;});
+ const wf=await s.service.create(JSON.stringify(base));await s.service.publish(wf.workflow_id,1);
+ hold=true;const old=runScheduledSourcePolls(s.env,300000,()=>now);await began;now=151001;release();await old;
+ assert.equal(s.db.prepare('SELECT baseline_complete FROM source_poll_state WHERE workflow_id=?').get(wf.workflow_id)!.baseline_complete,0);
+ assert.equal(s.db.prepare('SELECT COUNT(*) n FROM source_poll_items WHERE workflow_id=?').get(wf.workflow_id)!.n,0,'an expired, unclaimed lease cannot commit a late page');
+ now=151002;await runScheduledSourcePolls(s.env,600000,()=>now);
+ assert.equal(s.db.prepare('SELECT baseline_complete FROM source_poll_state WHERE workflow_id=?').get(wf.workflow_id)!.baseline_complete,1);
+ assert.equal(s.db.prepare('SELECT COUNT(*) n FROM source_poll_items WHERE workflow_id=?').get(wf.workflow_id)!.n,1);
 });
 test('expired poll ownership and publication changes prevent stale state writes',async t=>{
  const s=setup(t),original=globalThis.fetch;let hold=false,started!:()=>void,release!:()=>void;
@@ -248,7 +309,7 @@ test('capacity rejection keeps pending events and source identity recoverable',a
  const blocker=await s.service.create(JSON.stringify({version:1,name:'blocker',steps:[{id:'emit',uses:'result.emit',with:{data:'x'}}]}));await s.service.publish(blocker.workflow_id,1);
  for(let i=0;i<8;i++)await s.service.start(blocker.workflow_id,{},'capacity-block-'+i);
  items=[{id:'a',status:'A'},{id:'b',status:'new'}];const limited=await runScheduledSourcePolls(s.env,600000);
- assert.equal(limited.capacity_limited,1,JSON.stringify({limited,state:s.db.prepare('SELECT * FROM source_poll_state').all()}));assert.equal(s.db.prepare('SELECT COUNT(*) n FROM source_poll_pending').get()!.n,1);
+ assert.equal(limited.capacity_limited,1,JSON.stringify({limited,state:s.db.prepare('SELECT * FROM source_poll_state').all()}));assert.equal(s.db.prepare('SELECT last_error FROM source_poll_state').get()!.last_error,'run_capacity_exceeded');assert.equal(s.db.prepare('SELECT COUNT(*) n FROM source_poll_pending').get()!.n,1);
  assert.equal(s.db.prepare('SELECT COUNT(*) n FROM source_poll_items').get()!.n,1);
  s.db.prepare("UPDATE runs SET outcome='succeeded' WHERE workflow_id=?").run(blocker.workflow_id);
  await runScheduledSourcePolls(s.env,900000);
@@ -281,12 +342,12 @@ test('MCP Poll calls only the exact approved read-only Portal tool and honors re
  await assert.rejects(()=>compilePlan({...definition,triggers:[{...definition.triggers[0],pagination:{cursor_field:'next_cursor',request_field:'cursor',max_pages:2}}]}),/poll_mcp_cursor_field_unavailable/);
  const wf=await s.service.create(JSON.stringify(definition));
  await s.service.publish(wf.workflow_id,1,[{endpoint:PRODUCTION_PORTAL_ENDPOINT,tool:'echo',scope:'read',schema_digest}],true);
- await runScheduledSourcePolls(s.env,300000);assert.equal(s.dispatches,0);assert.equal(toolLists,1);assert.equal(toolCalls,1);
+ await runScheduledSourcePolls(s.env,300000);assert.equal(s.dispatches,0);assert.equal(toolLists,1);assert.equal(toolCalls,2,'max_pages=2 reads both MCP pages in the same scheduled check');
  page2=JSON.stringify({items:[{id:'three'}]});
- await runScheduledSourcePolls(s.env,600000);assert.equal(s.dispatches,0);assert.equal(toolLists,2);assert.equal(toolCalls,2);
- await runScheduledSourcePolls(s.env,900000);assert.equal(s.dispatches,1,JSON.stringify({state:s.db.prepare('SELECT * FROM source_poll_state').all(),toolCalls,toolLists}));assert.equal(toolLists,3);assert.equal(toolCalls,3);
+ await runScheduledSourcePolls(s.env,600000);assert.equal(s.dispatches,1);assert.equal(toolLists,2);assert.equal(toolCalls,4);
+ await runScheduledSourcePolls(s.env,900000);assert.equal(s.dispatches,2);assert.equal(toolLists,2);assert.equal(toolCalls,4,'a pending event is admitted before another page check');
  s.db.prepare("UPDATE portal_connection_auth SET state='revoked',generation=generation+1 WHERE id='portal'").run();
- await runScheduledSourcePolls(s.env,1200000);assert.equal(s.dispatches,1);
+ await runScheduledSourcePolls(s.env,1200000);assert.equal(s.dispatches,2);
  const check=await s.service.get(wf.workflow_id) as {source_checks?:Array<{status:string;error_code:string|null}>};
  assert.equal(check.source_checks?.[0]?.status,'source_failed');
  assert.equal(check.source_checks?.[0]?.error_code,'poll_mcp_authorization_changed');
