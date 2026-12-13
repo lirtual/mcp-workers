@@ -330,6 +330,20 @@ test('MCP Poll calls only the exact approved read-only Portal tool and honors re
  const peer=new Client({name:'schema-discovery',version:'0.1.0'});const transport=new StreamableHTTPClientTransport(new URL('https://workflow-fixture.invalid/mcp'),{fetch:(input,init)=>readonlyWorker.fetch(new Request(input,init))});
  await peer.connect(transport);const tool=(await peer.listTools()).tools.find(x=>x.name==='echo')!;await peer.close();
  const schema_digest=await toolSchemaDigest(tool.inputSchema,tool.outputSchema);
+ // The SDK can use the exact live Tool directly. It must not repeatedly
+ // deserialize/scan the complete Portal directory for this one approved call.
+ const originalCall=Client.prototype.callTool;
+ let pinnedCalls=0;
+ t.mock.method(Client.prototype,'callTool',function(this:Client,...args:Parameters<Client['callTool']>){
+  const [params,options]=args;
+  if(params.name==='echo'){
+   assert.equal(options?.toolDefinition?.name,'echo');
+   assert.deepEqual(options?.toolDefinition?.inputSchema,tool.inputSchema);
+   assert.equal(options?.toolDefinition?.annotations?.readOnlyHint,true);
+   pinnedCalls++;
+  }
+  return originalCall.apply(this,args);
+ });
  globalThis.fetch=async(input,init)=>{
   const request=new Request(input,init),url=new URL(request.url);
   if(url.href!==PRODUCTION_PORTAL_ENDPOINT)return original(input,init);
@@ -347,7 +361,7 @@ test('MCP Poll calls only the exact approved read-only Portal tool and honors re
  await assert.rejects(()=>compilePlan({...definition,triggers:[{...definition.triggers[0],pagination:{cursor_field:'next_cursor',request_field:'cursor',max_pages:2}}]}),/poll_mcp_cursor_field_unavailable/);
  const wf=await s.service.create(JSON.stringify(definition));
  await s.service.publish(wf.workflow_id,1,[{endpoint:PRODUCTION_PORTAL_ENDPOINT,tool:'echo',scope:'read',schema_digest}],true);
- await runScheduledSourcePolls(s.env,300000);assert.equal(s.dispatches,0);assert.equal(toolLists,1);assert.equal(toolCalls,2,'max_pages=2 reads both MCP pages in the same scheduled check');
+ await runScheduledSourcePolls(s.env,300000);assert.equal(s.dispatches,0);assert.equal(toolLists,1);assert.equal(toolCalls,2,'max_pages=2 reads both MCP pages in the same scheduled check');assert.equal(pinnedCalls,2);
  page2=JSON.stringify({items:[{id:'three'}]});
  await runScheduledSourcePolls(s.env,600000);assert.equal(s.dispatches,1);assert.equal(toolLists,2);assert.equal(toolCalls,4);
  await runScheduledSourcePolls(s.env,900000);assert.equal(s.dispatches,2);assert.equal(toolLists,2);assert.equal(toolCalls,4,'a pending event is admitted before another page check');
