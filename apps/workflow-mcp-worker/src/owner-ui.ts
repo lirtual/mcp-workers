@@ -519,7 +519,7 @@ function makeInputForm(w){
   if(Array.isArray(shape.enum)||shape.type==='boolean'){
    input=node('select');
    const choices=shape.type==='boolean'?[['true','True'],['false','False']]:shape.enum.map((v,i)=>[
-    String(i+1),v===''?'Empty string':/^[a-z]+(?:[ -][a-z]+)*$/.test(v)?v[0].toUpperCase()+v.slice(1):v]);
+    String(i+1),v===''?'Empty string':v.charAt(0).toUpperCase()+v.slice(1)]);
    if(!Object.hasOwn(shape,'default'))choices.unshift(['',shape.required===true?'Select…':'Not supplied']);
    for(const [value,label] of choices){
     const option=node('option',label);option.value=value;input.appendChild(option);
