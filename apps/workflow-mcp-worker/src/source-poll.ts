@@ -58,7 +58,8 @@ async function readMcp(env:Env,p:Plan,t:PollTrigger,cursor:string|null,progressC
  if(matches.length!==1||!tool||tool.annotations?.readOnlyHint!==true||tool.annotations?.destructiveHint===true)throw Error('poll_mcp_tool_not_readonly');
  if(await toolSchemaDigest(tool.inputSchema,tool.outputSchema)!==s.schema_digest)throw Error('poll_mcp_schema_changed');
  await authorized();
- const args=obj(s.arguments)?s.arguments:{};const result=await session.client.callTool({name:String(s.tool),arguments:t.pagination?{...args,...(cursor?{[t.pagination.request_field]:cursor}:{}),...(progressCursor&&t.pagination.progress_request_field?{[t.pagination.progress_request_field]:progressCursor}:{})}:args});
+ // Reuse the exact live Tool we just verified, not the SDK's whole-catalog cache lookup.
+ const args=obj(s.arguments)?s.arguments:{};const result=await session.client.callTool({name:String(s.tool),arguments:t.pagination?{...args,...(cursor?{[t.pagination.request_field]:cursor}:{}),...(progressCursor&&t.pagination.progress_request_field?{[t.pagination.progress_request_field]:progressCursor}:{})}:args},{toolDefinition:tool});
  await authorized();if(result.isError)throw Error('poll_mcp_tool_failed');
  if(obj(result.structuredContent)){if(new TextEncoder().encode(JSON.stringify(result.structuredContent)).byteLength>MAX_BYTES)throw Error('poll_response_too_large');return result.structuredContent;}
  const parts=result.content.filter(x=>x.type==='text').map(x=>x.text);let size=0;for(const part of parts){size+=new TextEncoder().encode(part).byteLength;if(size>MAX_BYTES)throw Error('poll_response_too_large');}
