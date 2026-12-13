@@ -85,7 +85,7 @@ test('additional GitHub event types bind OIDC identity to bounded payload and st
    event==='release'?{action:'published',repository:{id:repoId,full_name:id},release:{id:77,tag_name:'v1',published_at:'2026-01-01T00:00:00Z'}}:
    event==='workflow_run'?{action:'completed',repository:{id:repoId,full_name:id},workflow_run:{id:66,run_attempt:1,name:'CI',event:'push',status:'completed',conclusion:'success'}}:
    {action:'deploy',repository:{id:repoId,full_name:id},client_payload:{environment:'preview'}};
-  const token=await sign(pair.privateKey,{event_name:event,ref:eventRef,workflow_ref:id+'/'+relay+'@'+ref});
+  const token=await sign(pair.privateKey,{event_name:event,ref:eventRef,workflow_ref:id+'/'+relay+'@'+eventRef,job_workflow_ref:id+'/'+relay+'@'+ref});
   const signed=await verifyGithubEventPayload(token,aud,trigger,body,pair.publicKey);assert.ok(signed);assert.ok(signed.payload);assert.equal(signed.ref,eventRef);
   assert.equal(await verifyGithubEventPayload(await sign(pair.privateKey,{event_name:'push',ref:eventRef}),aud,trigger,body,pair.publicKey),null);
   assert.equal(await verifyGithubEventPayload(await sign(pair.privateKey,{event_name:event,ref:'refs/heads/attacker',workflow_ref:id+'/'+relay+'@'+ref}),aud,trigger,body,pair.publicKey),null);
@@ -110,6 +110,48 @@ test('additional GitHub event types bind OIDC identity to bounded payload and st
  payload.issue.updated_at='2026-01-02T00:00:00Z';assert.equal((await send()).status,202);assert.equal(s.dispatches,2);
  const run=s.db.prepare('SELECT inputs FROM runs ORDER BY created_at LIMIT 1').get() as {inputs:string};
  assert.equal(JSON.parse(run.inputs).github.event,'issues');assert.equal(JSON.parse(run.inputs).github.payload.issue.number,8);
+});
+
+test('dynamic GitHub event uses the fixed reusable Job identity, never the caller identity alone',async t=>{
+ const s=setup(t),pair=await generateKeyPair('RS256');
+ for(const [event,eventRef,pattern] of [
+  ['pull_request','refs/pull/27/merge','refs/pull/*/merge'],
+  ['release','refs/tags/v1.2.3','refs/tags/*'],
+ ] as const){
+  const definition={...wf({event}),triggers:[{type:'github_event',repository:id,repository_id:repoId,event,ref:pattern,workflow_ref:ref,workflow_path:relay}]};
+  const created=await s.service.create(JSON.stringify(definition));await s.service.publish(created.workflow_id,1);
+  const body=event==='pull_request'?{action:'opened',repository:{id:repoId,full_name:id},pull_request:{id:27,number:27,title:'fixture',state:'open'}}:
+   {action:'published',repository:{id:repoId,full_name:id},release:{id:28,tag_name:'v1.2.3',published_at:'2026-01-01T00:00:00Z'}};
+  const caller={event_name:event,ref:eventRef,workflow_ref:id+'/.github/workflows/caller.yml@'+eventRef};
+  const trusted=id+'/'+relay+'@'+ref;
+  const send=async(changes:Record<string,unknown>)=>handleGithubEvent(request(created.workflow_id,await sign(pair.privateKey,{...caller,...changes}),JSON.stringify(body)),s.env,pair.publicKey);
+  const before=s.dispatches;
+  for(const changes of [{},{job_workflow_ref:id+'/'+relay+'@'+eventRef},{job_workflow_ref:'other/repo/'+relay+'@'+ref},{job_workflow_ref:trusted,repository:'other/repo'},{job_workflow_ref:trusted,event_name:'push'}])assert.equal((await send(changes)).status,401);
+  assert.equal(s.dispatches,before);
+  const accepted=await send({job_workflow_ref:trusted});assert.equal(accepted.status,202);
+  const first=await accepted.json() as {run_id:string};
+  const repeated=await send({job_workflow_ref:trusted,run_attempt:'2'});assert.equal(repeated.status,200);
+  assert.equal((await repeated.json() as {run_id:string}).run_id,first.run_id);
+  assert.equal(s.dispatches,before+1);
+ }
+});
+
+test('explicit mismatched Job identity must never fall back to a matching caller',async()=>{
+ const pair=await generateKeyPair('RS256');const trigger=(await compilePlan(wf())).plan.triggers![0];
+ if(trigger.type!=='github_event')throw Error('invalid_test_trigger');
+ assert.ok(await verifyGithubPushEvent(await sign(pair.privateKey,{job_workflow_ref:claims.workflow_ref}),aud,trigger,pair.publicKey));
+ for(const job_workflow_ref of ['other/repo/'+relay+'@'+ref,'',null,123]){
+  assert.equal(await verifyGithubPushEvent(await sign(pair.privateKey,{job_workflow_ref}),aud,trigger,pair.publicKey),null);
+ }
+});
+
+test('a wildcard Push requires an explicit fixed relay reference',async()=>{
+ await assert.rejects(()=>compilePlan(wf({ref:'refs/heads/*'})),/github_event_workflow_ref_required/);
+ const compiled=await compilePlan(wf({ref:'refs/heads/*',workflow_ref:ref}));
+ assert.equal(compiled.plan.triggers?.[0]?.type,'github_event');
+ const tag=(await compilePlan(wf({event:'release',ref:'refs/tags/v1.2.3'}))).plan.triggers![0];
+ assert.equal(tag.type,'github_event');
+ if(tag.type==='github_event')assert.equal(tag.workflow_ref,'refs/tags/v1.2.3');
 });
 
 test('signed GitHub identity is verified against every immutable trigger binding',async()=>{

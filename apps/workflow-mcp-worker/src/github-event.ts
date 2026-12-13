@@ -9,7 +9,7 @@ const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]
 const SHA=/^[a-f0-9]{40}$/i, NUMBER=/^[1-9][0-9]{0,15}$/;
 const MAX_EVENT_BYTES=48*1024;
 const response=(status:number,error:string)=>Response.json({error},{status,headers:{'cache-control':'no-store'}});
-type Claims=JWTPayload&{repository?:unknown;repository_id?:unknown;event_name?:unknown;workflow_ref?:unknown;ref?:unknown;sha?:unknown;run_id?:unknown;run_attempt?:unknown};
+type Claims=JWTPayload&{repository?:unknown;repository_id?:unknown;event_name?:unknown;workflow_ref?:unknown;job_workflow_ref?:unknown;ref?:unknown;sha?:unknown;run_id?:unknown;run_attempt?:unknown};
 type SignedPush={repository:string;repository_id:number;event:'push';ref:string;sha:string;run_id:string};
 type SignedEvent=SignedPush&{event_id:string;payload?:Record<string,unknown>};
 function refMatches(pattern:string,actual:string):boolean{
@@ -21,10 +21,14 @@ function refMatches(pattern:string,actual:string):boolean{
 async function claimsFor(jwt:string,audience:string,trigger:GithubEventTrigger,keys:KeyResolver):Promise<Claims|null>{
  if(!jwt||jwt.length>8192||!/^workflow-github-[a-z0-9:-]{4,120}$/.test(audience))return null;
  let c:Claims;try{c=(await jwtVerify(jwt,keys,{issuer:'https://token.actions.githubusercontent.com',audience,algorithms:['RS256'],clockTolerance:'5s',maxTokenAge:'5m'})).payload as Claims;}catch{return null;}
+ // A reusable Job has its own signed code identity, distinct from the event caller.
+ // Only fall back for a direct/legacy token with no Job identity claim.
+ const relayRef=trigger.workflow_ref??trigger.ref;
+ const relayIdentity=Object.hasOwn(c,'job_workflow_ref')?c.job_workflow_ref:c.workflow_ref;
  if(typeof c.iat!=='number'||typeof c.exp!=='number'||c.exp-c.iat>600||
    c.repository!==trigger.repository||c.repository_id!==String(trigger.repository_id)||
    c.event_name!==trigger.event||typeof c.ref!=='string'||!refMatches(trigger.ref,c.ref)||
-   c.workflow_ref!==trigger.repository+'/'+trigger.workflow_path+'@'+(trigger.workflow_ref??trigger.ref)||
+   relayRef.includes('*')||relayIdentity!==trigger.repository+'/'+trigger.workflow_path+'@'+relayRef||
    typeof c.sha!=='string'||!SHA.test(c.sha)||typeof c.run_id!=='string'||!NUMBER.test(c.run_id)||
    !Number.isSafeInteger(Number(c.run_id))||typeof c.run_attempt!=='string'||!NUMBER.test(c.run_attempt)||
    !Number.isSafeInteger(Number(c.run_attempt)))return null;
