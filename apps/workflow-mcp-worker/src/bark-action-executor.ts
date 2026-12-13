@@ -1,9 +1,8 @@
 import {validSessionLocator} from './session-entry.ts';
-import {materializeCloudflarePublicInput} from './cloudflare-public-inputs.ts';
+import {evaluateCloudflareInput} from './cloudflare-public-inputs.ts';
 import type {Env} from './store.ts';
 import {type Plan,type Step} from './plan.ts';
 import {reviewedActionDeployment,canonical,cloudflareActionManifest,TRUSTED_BARK_SESSION_WORKFLOW_PATHS} from './cloudflare-action-contract.ts';
-import {evaluateArguments} from './plan.ts';
 import {inspectPersistedGitHubActionAttempt} from './github-action-attempt-inspection.ts';
 import {isDynamicMainAction} from './github-action-main.ts';
 import {isWellFormedWorkflowGitHubRepository,isCurrentWorkflowGitHubAction,readWorkflowGitHubExecutor} from './workflow-github-executor.ts';
@@ -43,6 +42,15 @@ function normalize(value:unknown){
  if(typeof value==='string')return value;
  if(value===null||typeof value!=='object')throw Error('invalid_bark_content');
  return JSON.stringify(canonical(value));
+}
+export function checkedBarkNotification(values:Record<string,unknown>,schema:{properties:Record<string,unknown>}){
+ if(typeof values.body!=='string')values.body=normalize(values.body);
+ if(Object.keys(values).some(k=>!Object.hasOwn(schema.properties,k)))
+  throw Error('invalid_bark_notification');
+ // Pre-dispatch cap; Provider repeats strict field and transport validation.
+ if(new TextEncoder().encode(JSON.stringify(values)).byteLength>2900)
+  throw Error('invalid_bark_notification');
+ return values;
 }
 export async function runBarkAction(env:Env,plan:Plan,action:Step,runId:string,
  ctx?:{inputs:Record<string,unknown>;steps:Record<string,{status:string;output?:unknown}>},
@@ -194,10 +202,7 @@ export async function runBarkAction(env:Env,plan:Plan,action:Step,runId:string,
   try{
    if(!ctx)throw Error('missing_context');
    const source=(action.with.input as {notification?:unknown}|undefined)?.notification;
-   const evaluated=evaluateArguments(source,ctx) as unknown;
-   if(!evaluated||typeof evaluated!=='object'||Array.isArray(evaluated))
-    throw Error('invalid_bark_notification');
-   const values=plan.parameters!==undefined&&!ready&&!download?materializeCloudflarePublicInput(source as Record<string,unknown>,ctx.inputs,evaluated as Record<string,unknown>):evaluated as Record<string,unknown>;
+   const values=evaluateCloudflareInput(source,ctx,plan.parameters!==undefined&&!ready&&!download);
    if(download&&(Object.keys(values).length!==1||values.body!==DOWNLOAD_COMPLETED_TEXT))
     throw Error('untrusted_download_notification');
    if(ready){
@@ -219,13 +224,7 @@ export async function runBarkAction(env:Env,plan:Plan,action:Step,runId:string,
       }
     }
    }
-   if(typeof values.body!=='string')values.body=normalize(values.body);
-   if(Object.keys(values).some(k=>!Object.hasOwn(manifest.input_schema.properties,k)))
-    throw Error('invalid_bark_notification');
-   // Pre-dispatch cap; Provider repeats strict field and transport validation.
-   if(new TextEncoder().encode(JSON.stringify(values)).byteLength>2900)
-    throw Error('invalid_bark_notification');
-   notification=values;
+   notification=checkedBarkNotification(values,manifest.input_schema);
   }catch{return deny('invalid_bark_notification');}
   let bound;
   try{bound=await provider.getContract(manifest.action);}catch{return deny('cloudflare_provider_identity_unconfirmed');}

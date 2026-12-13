@@ -1,3 +1,6 @@
+import {validateActionInputValues} from './action-input-schema.ts';
+import {resolvePersistedGitHubAction,type PersistedGitHubAttemptIdentity} from './github-action-attempt-inspection.ts';
+import {evaluateStepSample,type StepSample} from './step-sample.ts';
 import {selectedTaskReport} from './github-action-task-output.ts';
 import {resolveWorkflowOutput,workflowOutputInterface} from './workflow-output.ts';
 import {checkCloudflarePublicAdmission} from './cloudflare-public-inputs.ts';
@@ -572,14 +575,14 @@ export class WorkflowService {
       throw new PlanError('child_external_action_unsupported','/steps');
     return [{workflow_id:id,version_id:version,digest:row.digest}];
   }
-  async validate(workflow_id:string,revision:number){
+  async validate(workflow_id:string,revision:number,sample?:StepSample){
     assertId(workflow_id);const row=await this.row(workflow_id);
     if(row.draft_revision!==revision)throw new StateError('revision_conflict');
-    return this.validateDefinition(row.draft);
+    return this.validateDefinition(row.draft,sample);
   }
   /** Validate without creating a Draft or writing D1. Both entrypoints share
    * the exact compiler and reviewed GitHub Action contract. */
-  async validateDefinition(definition:string){
+  async validateDefinition(definition:string,sample?:StepSample){
     try {
       const resolved=await resolvePublicActionDefinition(definition,this.env);
       const {digest,plan}=await compilePublicPlan(resolved.definition,resolved.manifests);
@@ -619,6 +622,7 @@ export class WorkflowService {
       })).values()];
       const hasHttp=plan.steps.some(s=>s.uses==='http.request');
       return {valid:true,digest,steps:plan.steps.length,issues:[],...workflowOutputInterface(plan),
+        ...(sample===undefined?{}:{sample:await evaluateStepSample(plan,sample,limitResult)}),
         ...(required_children.length?{required_children}:{}),
         ...(plan.steps.some(s=>s.approval?.required)?{approval_gates:plan.steps.filter(s=>s.approval?.required).map(s=>({step_id:s.id,when:'before_dispatch',binding:['run_id','step_id','published_version_id'],timeout_seconds:600}))}:{}),
         contract_validation:hasHttp?'http_runtime_request_unverified':reviewedCloudflare.length?
@@ -1662,8 +1666,7 @@ throw new StateError('reserved_idempotency_key');
     const taskReport=terminal?await selectedTaskReport(this.db,publishedPlan,run_id):undefined;
     return {run_id,workflow_id:row.workflow_id,published_version_id:row.version_id,start_state:row.start_state,status:['succeeded','failed','indeterminate','cancelled'].includes(row.outcome)?row.outcome:row.start_state!=='started'?'start_unknown':applyStatus(native,row.outcome),steps,...(hasSessions?{sessions}:{}),...(saga?{saga}:{}),...(taskReport?{task_report:taskReport}:{}),...(ownerUi?{has_business_result:hasBusinessResult}:{})};
   }
-  /** Read a durable, reviewed dispatch receipt without waiting for or
-   * reconciling the enclosing Run. New HTTP results are also public; other internal Step outputs remain private. */
+  /** Read the pinned Step and durable evidence without reconciliation. */
   async stepResult(run_id:string,step_id:string){
     assertId(run_id);
     if(!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(step_id))throw new StateError('invalid_step_id');
@@ -1675,27 +1678,56 @@ throw new StateError('reserved_idempotency_key');
     const step=plan.steps.find(s=>s.id===step_id);
     if(!step)throw new StateError('step_not_found');
     const publicHttp=step.uses==='http.request'&&!Object.hasOwn(plan,'http_approvals');
-    if(!publicHttp&&(step.uses!=='mcp.call'||step.with.scope!=='write'||step.with.tool!==REVIEWED_DISPATCH_TOOL||
-       step.with.endpoint!==PRODUCTION_PORTAL_ENDPOINT||plan.mcp_write_execution_approved!==true||
-       plan.mcp_target_risks_accepted!==true||
-       !reviewedWriteArguments(step.with.arguments,REVIEWED_DISPATCH_TOOL)||
-       !plan.mcp_approvals?.some(g=>g.endpoint===step.with.endpoint&&g.tool===step.with.tool&&
-         g.scope==='write'&&g.schema_digest===step.with.schema_digest)))
-      throw new StateError('step_result_not_public');
+    const publicDispatch=step.uses==='mcp.call'&&step.with.scope==='write'&&step.with.tool===REVIEWED_DISPATCH_TOOL&&
+       step.with.endpoint===PRODUCTION_PORTAL_ENDPOINT&&plan.mcp_write_execution_approved===true&&
+       plan.mcp_target_risks_accepted===true&&
+       reviewedWriteArguments(step.with.arguments,REVIEWED_DISPATCH_TOOL)&&
+       Boolean(plan.mcp_approvals?.some(g=>g.endpoint===step.with.endpoint&&g.tool===step.with.tool&&
+         g.scope==='write'&&g.schema_digest===step.with.schema_digest));
     const receipt=await this.db.prepare('SELECT status,output,error_code FROM run_steps WHERE run_id=? AND step_id=?')
       .bind(run_id,step_id).first<{status:string;output:string|null;error_code:string|null}>();
+    const publicProjection=plan.output?.step===step_id&&Boolean(plan.output.schema);
+    const publicResult=publicHttp||publicDispatch||publicProjection;
     let result:unknown=null;
-    if(publicHttp&&receipt?.output){
-      result=JSON.parse(receipt.output);
-    }else if(receipt?.status==='succeeded'&&receipt.output){
+    if((publicHttp||(publicProjection&&receipt?.status==='succeeded'))&&receipt?.output){
+      try{
+        const value=JSON.parse(receipt.output);
+        if(publicHttp||!validateActionInputValues(plan.output?.schema,value))result=value;
+      }catch{/* Unreadable historical results are not confirmed public outputs. */}
+    }else if(publicDispatch&&receipt?.status==='succeeded'&&receipt.output){
       try{
         const safe=reviewedDispatchReceipt(JSON.parse(receipt.output),(step.with.arguments as {repo:string}).repo);
         if(safe)result={content:[{type:'text',text:JSON.stringify(safe)}]};
       }catch{/* Missing or unrecognized receipt is not a confirmed Run identity. */}
     }
+    const attempt=step.uses==='github.run'?await this.db.prepare(
+      "SELECT * FROM step_attempts WHERE run_id=? AND step_id=? AND capability_id='github.action'")
+      .bind(run_id,step_id).first<PersistedGitHubAttemptIdentity>():null;
+    const invocation=step.uses==='action.run'?await this.db.prepare(
+      'SELECT invocation_id FROM cloudflare_action_invocations WHERE run_id=? AND step_id=?')
+      .bind(run_id,step_id).first<{invocation_id:string}>():null;
+    const status=receipt?.status??'not_recorded';
+    const blockers=status==='skipped'&&receipt?.error_code==='dependency_blocked'&&step.needs.length?
+      (await this.db.prepare('SELECT step_id,status FROM run_steps WHERE run_id=? AND step_id IN ('+
+        step.needs.map(()=>'?').join(',')+') ORDER BY step_id')
+        .bind(run_id,...step.needs).all<{step_id:string;status:string}>()).results:undefined;
+    const child=step.uses==='flow.child'?await this.db.prepare(
+      'SELECT id,outcome FROM runs WHERE parent_run_id=? AND parent_step_id=?')
+      .bind(run_id,step_id).first<{id:string;outcome:string}>():null;
+    const githubIdentity=attempt&&resolvePersistedGitHubAction(plan,attempt);
+    const githubRun=githubIdentity&&attempt&&attempt.owner_run_id!==null&&attempt.owner_run_id===attempt.candidate_run_id&&
+      attempt.owner_run_attempt!==null&&attempt.owner_run_attempt===attempt.candidate_run_attempt?
+      {repository:attempt.repository,run_id:attempt.owner_run_id,run_attempt:attempt.owner_run_attempt}:undefined;
     return limitResult({run_id,workflow_id:row.workflow_id,published_version_id:row.version_id,
-      run_status:row.outcome,start_state:row.start_state,step_id,status:receipt?.status??'not_recorded',
-      error_code:receipt?.error_code??null,result},64*1024);
+      run_status:row.outcome,start_state:row.start_state,step_id,status,uses:step.uses,
+      error_code:receipt?.error_code??null,result,
+      result_state:!publicResult?'not_public':!receipt?'not_recorded':result!==null?'available':'unavailable',
+      ...(status==='skipped'?{skip_reason:receipt?.error_code??'unknown'}:{}),
+      ...(blockers?{dependencies:blockers}:{}),
+      ...(attempt?{github_attempt:{state:attempt.state,...githubRun}}:{}),
+      ...(invocation?{cloudflare_invocation_id:invocation.invocation_id}:{}),
+      ...(child?{child_run:{run_id:child.id,status:child.outcome}}:{}),
+    },64*1024);
   }
   async result(run_id:string,ownerUi=false){
     const meta=await this.status(run_id,ownerUi);

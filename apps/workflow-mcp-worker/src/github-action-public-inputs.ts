@@ -24,6 +24,13 @@ export async function resolvePublicGitHubInputs(plan:Plan,step:Step,supplied:Rec
  if(!isPublishedGitHubActionApproved([reviewed],identity)||
     !isPublishedGitHubActionApproved(plan.github_action_approvals,identity))
    throw Error('github_action_input_contract_changed');
+ return mapPublicGitHubInputs(plan,step,supplied);
+}
+/** Pure parameter mapping, independent of publication grants. */
+export function mapPublicGitHubInputs(plan:Plan,step:Step,supplied:Record<string,unknown>):Record<string,string>{
+ const raw=step.with.action as ReviewedGitHubAction & {inputs:Record<string,unknown>};
+ const contract=plan.github_dynamic_input_contracts?.[step.id];
+ if(!contract||contract.type!==raw.type)throw Error('github_action_input_contract_missing');
  const values:Record<string,unknown>=Object.create(null);
  for(const [key,value] of Object.entries(raw.inputs)){
    const name=publicInputReference(value);

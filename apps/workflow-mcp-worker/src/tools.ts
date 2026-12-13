@@ -1,3 +1,4 @@
+import type {StepSample} from './step-sample.ts';
 import {WorkflowInputError} from './workflow-parameters.ts';
 import {matchingCandidates} from './discovery-query.ts';
 import {listUnifiedActions} from './action-catalog.ts';
@@ -9,6 +10,13 @@ import { WorkflowService, StateError, cleanError } from './store.ts';
 import {startSelectedFile} from './cloudflare-selected-file-ingress.ts';
 import type { Env } from './store.ts';
 
+const sampleSchema=z.object({
+ step_id:z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,63}$/),
+ inputs:z.record(z.string(),z.unknown()).optional(),
+ steps:z.record(z.string(),z.object({status:z.enum(['succeeded','failed','skipped','indeterminate','cancelled']),output:z.unknown().optional()}).strict()).optional(),
+ trigger:z.object({type:z.enum(['cron','manual','other','email']),utc_date:z.string().optional(),
+  source_id:z.string().optional(),source_type:z.string().optional(),event_id:z.string().optional(),event:z.unknown().optional()}).strict().optional(),
+}).strict();
 const id=z.string().uuid();
 const revision=z.number().int().positive();
 const discoveryQuery=z.string().max(256).trim().min(1).optional();
@@ -74,7 +82,7 @@ export function buildMcpServer(env:Env){
  server.registerTool('workflow_get',{description:'Read editable Draft and active immutable Published Version; published_run_interface describes provable runtime inputs and explicitly declared public outputs, never Draft defaults or secret literal values. When recent_runs_limit is explicitly 1–20 (usually 5), include that many latest D1 Run snapshots. cron_scheduled_at is the verified scheduled UTC epoch millisecond for Cron admission, or null when Cron origin is not established. Omitted performs no Run-history query.',inputSchema:z.object({workflow_id:id,recent_runs_limit:z.number().int().min(1).max(20).optional()}).strict(),annotations:read},async({workflow_id,recent_runs_limit})=>safe(()=>service.get(workflow_id,recent_runs_limit)));
  server.registerTool('workflow_create',{description:'Create a Draft YAML/JSON Workflow without executing it.',inputSchema:z.object({definition:z.string().min(3).max(32768)}).strict(),annotations:write},async({definition})=>safe(()=>service.create(definition)));
  server.registerTool('workflow_update',{description:'Update an editable Draft using its expected revision.',inputSchema:z.object({workflow_id:id,expected_revision:revision,definition:z.string().min(3).max(32768)}).strict(),annotations:write},async({workflow_id,expected_revision,definition})=>safe(()=>service.update(workflow_id,expected_revision,definition)));
- server.registerTool('workflow_validate',{description:'Validate either an existing Draft (workflow_id plus revision) or an inline YAML/JSON definition. Returns structured issues and required Publish approvals. Inline validation never creates a Draft, publishes, dispatches or writes D1.',inputSchema:z.object({workflow_id:id.optional(),revision:revision.optional(),definition:z.string().min(3).max(32768).optional()}).strict(),annotations:externalRead},async input=>safe(()=>validateWorkflowTarget(service,input)));
+ server.registerTool('workflow_validate',{description:'Validate either an existing Draft (workflow_id plus revision) or an inline YAML/JSON definition. Returns structured issues and required Publish approvals. Optional sample checks one Step using caller inputs and dependency outcomes; no effects or Run. Inline validation never creates a Draft, publishes, dispatches or writes D1.',inputSchema:z.object({workflow_id:id.optional(),revision:revision.optional(),definition:z.string().min(3).max(32768).optional(),sample:sampleSchema.optional()}).strict(),annotations:externalRead},async input=>safe(()=>validateWorkflowTarget(service,input)));
  server.registerTool('workflow_publish',{description:'Publish a validated immutable Workflow using the current trusted Action catalog. Action identities and minimum grants are derived and rechecked internally; submit only the exact approved_actions listed by workflow_validate.required_action_approvals. Do not supply automatic grants or use discovery as approval. HTTP requests are authorized by the Owner-published definition. External MCP requires exact approved_operations, target-risk acceptance and independent write approval. Saga compensation requires separate approval. This authenticated API action never substitutes for explicit permission to affect production data, secrets or protected resources.',inputSchema:z.object({
    workflow_id:id,expected_revision:revision,
    approved_operations:z.array(readonlyOperation).max(32).optional(),
@@ -105,14 +113,14 @@ export function buildMcpServer(env:Env){
  }));
  server.registerTool('workflow_cancel',{description:'Request cancellation for a reviewed GitHub Action, a historical already-approved gate before its first durable GitHub Attempt, awaited child or native external event wait by Run/Step ID. A pending/approved gate or event wait must have no other active Steps; force requires an existing GitHub Attempt and cannot force-cancel an event wait. If a registered GitHub Attempt still has no confirmed physical Run identity, cancellation durably fences any later signed Claim without asserting physical termination. Once a physical Run is confirmed, existing GitHub cancellation and reconciliation govern. For children, check native Cloudflare termination but never infer external resource termination. An explicit force=true is accepted only after a prior normal cancellation and a verified still-running job has exceeded the guarded wait. Force may bypass cleanup. Repeated requests never re-POST an uncertain cancellation.',inputSchema:z.object({run_id:id,step_id:z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,63}$/),force:z.literal(true).optional()}).strict(),annotations:externalWrite},async({run_id,step_id,force})=>safe(()=>service.cancel(run_id,step_id,force===true)));
  server.registerTool('workflow_status',{description:'Inspect durable Run and Step states; may reconcile a previously admitted Run.',inputSchema:z.object({run_id:id}).strict(),annotations:externalReconcile},async({run_id})=>safe(()=>service.status(run_id)));
- server.registerTool('workflow_result',{description:'Inspect safe Run result and errors; may reconcile a previously admitted Run. Optional step_id reads a persisted HTTP response or reviewed GitHub dispatch receipt independently of Run completion, without reconciliation.',inputSchema:z.object({run_id:id,step_id:z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,63}$/).optional()}).strict(),annotations:externalReconcile},async({run_id,step_id})=>safe(()=>step_id===undefined?service.result(run_id):service.stepResult(run_id,step_id)));
+ server.registerTool('workflow_result',{description:'Inspect safe Run result and errors; may reconcile a previously admitted Run. Optional step_id reads the pinned Step status, safe public result and recorded external identity, without reconciliation.',inputSchema:z.object({run_id:id,step_id:z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,63}$/).optional()}).strict(),annotations:externalReconcile},async({run_id,step_id})=>safe(()=>step_id===undefined?service.result(run_id):service.stepResult(run_id,step_id)));
  return server;
 }
 
 /** Reject ambiguous validation targets without touching a Draft or D1. */
 export async function validateWorkflowTarget(
  service:Pick<WorkflowService,'validate'|'validateDefinition'>,
- input:{workflow_id?:string;revision?:number;definition?:string},
+ input:{workflow_id?:string;revision?:number;definition?:string;sample?:StepSample},
 ){
  const hasId=input.workflow_id!==undefined;
  const hasRevision=input.revision!==undefined;
@@ -125,8 +133,8 @@ export async function validateWorkflowTarget(
  });
  if(hasDefinition && (hasId||hasRevision))
    return invalid('/','Inline definition cannot be combined with a Draft ID or revision.');
- if(hasDefinition) return service.validateDefinition(input.definition!);
- if(hasId && hasRevision) return service.validate(input.workflow_id!,input.revision!);
+ if(hasDefinition) return service.validateDefinition(input.definition!,input.sample);
+ if(hasId && hasRevision) return service.validate(input.workflow_id!,input.revision!,input.sample);
  if(hasId) return invalid('/revision','revision is required with workflow_id.');
  if(hasRevision) return invalid('/workflow_id','workflow_id is required with revision.');
  return invalid('/','Provide a Draft ID and revision, or an inline definition.');

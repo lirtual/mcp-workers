@@ -108,6 +108,14 @@ test('reviewed native Task parameters bind once, compile to refs and inherit cho
  assert.deepEqual(stored.parameters,compiled.plan.parameters);
  assert.deepEqual({...((await fixture.service.get(wf.workflow_id)).published_run_interface?.inputs)},compiled.plan.parameters);
  const request={links:['https://example.com/file'],path:'/download'};
+ const sample=await fixture.service.validate(wf.workflow_id,1,{step_id:'download',inputs:request});
+ assert.equal(sample.valid,true);
+ assert.deepEqual(JSON.parse(JSON.stringify('sample' in sample?sample.sample:null)),{step_id:'download',mode:'sample',status:'checked',
+  inputs:{urls:'["https://example.com/file"]',path:'/download',tool:'aria2'}});
+ assert.equal(fixture.created(),0);
+ const missing=await fixture.service.validate(wf.workflow_id,1,{step_id:'download',inputs:{links:request.links}});
+ assert.deepEqual('sample' in missing?missing.sample:null,{step_id:'download',mode:'sample',status:'failed',reason:'required_input'});
+
  await assert.rejects(()=>fixture.service.start(wf.workflow_id,{links:request.links},'missing-path'),e=>e instanceof WorkflowInputError&&e.code==='required_input'&&e.field==='path');
  for(const [invalid,field] of [[{...request,links:[]},'links'],[{...request,tool:'other'},'tool'],
   [{...request,links:['x'.repeat(4096)]},'links'],[{...request,attempt_id:'fake'},undefined]] as const){
