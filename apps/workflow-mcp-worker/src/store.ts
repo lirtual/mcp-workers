@@ -1715,9 +1715,11 @@ throw new StateError('reserved_idempotency_key');
       'SELECT id,outcome FROM runs WHERE parent_run_id=? AND parent_step_id=?')
       .bind(run_id,step_id).first<{id:string;outcome:string}>():null;
     const githubIdentity=attempt&&resolvePersistedGitHubAction(plan,attempt);
-    const githubRun=githubIdentity&&attempt&&attempt.owner_run_id!==null&&attempt.owner_run_id===attempt.candidate_run_id&&
-      attempt.owner_run_attempt!==null&&attempt.owner_run_attempt===attempt.candidate_run_attempt?
-      {repository:attempt.repository,run_id:attempt.owner_run_id,run_attempt:attempt.owner_run_attempt}:undefined;
+    // A confirmed dispatch identifies the physical Run even before its signed
+    // Claim. Claim remains a prerequisite for successful business execution.
+    const githubRun=githubIdentity&&attempt&&['confirmed','claimed','succeeded','failed','cancelled'].includes(attempt.state)&&
+      attempt.candidate_run_id!==null&&attempt.candidate_run_attempt!==null?
+      {repository:attempt.repository,run_id:attempt.candidate_run_id,run_attempt:attempt.candidate_run_attempt}:undefined;
     return limitResult({run_id,workflow_id:row.workflow_id,published_version_id:row.version_id,
       run_status:row.outcome,start_state:row.start_state,step_id,status,uses:step.uses,
       error_code:receipt?.error_code??null,result,

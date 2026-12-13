@@ -3140,6 +3140,8 @@ test('signed Task result contract separates physical success from unusable outpu
   {name:'late invalid foreach',value:{count:-1,verified:true},status:'failed',physical:'success',shape:'foreach',kind:'structured',code:'task_output_invalid'},
   {name:'missing multi',value:null,status:'failed',physical:'success',shape:'multi',kind:'structured',code:'task_output_missing'},
   {name:'no output',value:{private:'diagnostic only'},status:'succeeded',physical:'success',shape:'direct',kind:'none'},
+  {name:'failure before Claim',value:null,status:'failed',physical:'failure',shape:'direct',kind:'structured',code:'github_action_failed',unclaimed:true},
+  {name:'cancellation before Claim',value:null,status:'failed',physical:'cancelled',shape:'direct',kind:'structured',code:'github_action_cancelled',unclaimed:true},
   {name:'physical failure',value:{count:1,verified:true},status:'failed',physical:'failure',shape:'direct',kind:'structured',code:'github_action_failed'},
   {name:'physical failure invalid report',value:{count:1,verified:true,private:'no'},status:'failed',physical:'failure',shape:'direct',kind:'structured',code:'github_action_failed'},
   {name:'physical failure missing report',value:null,status:'failed',physical:'failure',shape:'direct',kind:'structured',code:'github_action_failed'},
@@ -3148,6 +3150,7 @@ test('signed Task result contract separates physical success from unusable outpu
  ] as const;
  let selected:(typeof cases)[number]=cases[0];
  let posts=0,claimed=false;
+ const pendingDiagnostics=new Map<string,Awaited<ReturnType<WorkflowService['stepResult']>>>();
  const before=globalThis.fetch;t.after(()=>{globalThis.fetch=before;});
  globalThis.fetch=(async(input:RequestInfo|URL,init?:RequestInit)=>{
   const req=new Request(input,init),p=new URL(req.url).pathname;
@@ -3158,6 +3161,12 @@ test('signed Task result contract separates physical success from unusable outpu
   const physical=41+posts;
   assert.ok(p.endsWith('/actions/runs/'+physical),p);
   if(!claimed){
+   const row=sqlite.prepare('SELECT attempt_id,run_id FROM step_attempts WHERE candidate_run_id=?').get(physical)!;
+   if(selected.shape==='direct'){
+    pendingDiagnostics.set(selected.name,await service.stepResult(String(row.run_id),'task'));
+   }
+  }
+  if(!claimed&&!('unclaimed' in selected)){
    const row=sqlite.prepare('SELECT attempt_id FROM step_attempts WHERE candidate_run_id=?').get(physical)!;
    const aid=String(row.attempt_id);
    const jwt=await new SignJWT({
@@ -3205,12 +3214,17 @@ test('signed Task result contract separates physical success from unusable outpu
   assert.equal(result.status,cfg.status,cfg.name+JSON.stringify(result));
   assert.equal(posts,initial+1,cfg.name);
   const attempt=sqlite.prepare('SELECT state FROM step_attempts WHERE run_id=?').get(start.run_id)!;
-  assert.equal(attempt.state,cfg.physical==='success'?'succeeded':cfg.physical==='failure'?'failed':'claimed');
+  assert.equal(attempt.state,cfg.physical==='success'?'succeeded':cfg.physical==='failure'?'failed':cfg.physical==='cancelled'?'cancelled':'claimed');
   if(cfg.shape==='direct'){
    const diag=await service.stepResult(start.run_id,'task');
    assert.equal(diag.status,cfg.status);
    assert.equal(diag.github_attempt?.state,attempt.state);
-   assert.equal(diag.github_attempt?.run_id,41+posts);
+   assert.equal(diag.github_attempt?.run_id,41+posts,cfg.name);
+   assert.equal(diag.github_attempt?.run_attempt,1,cfg.name);
+   const pendingDiagnostic=pendingDiagnostics.get(cfg.name);
+   assert.deepEqual(pendingDiagnostic?.github_attempt,{state:'confirmed',repository:identity.repository,run_id:41+posts,run_attempt:1});
+   assert.equal(pendingDiagnostic?.status,'running');
+   assert.equal(pendingDiagnostic?.result,null);
    assert.equal(diag.error_code,'code' in cfg?cfg.code:null);
    if(cfg.name==='valid')assert.deepEqual(diag.result,cfg.value);
    else assert.equal(diag.result,null);
@@ -3232,6 +3246,17 @@ test('signed Task result contract separates physical success from unusable outpu
   assert.deepEqual((await service.status(start.run_id,true) as any).task_report,expectedReport,cfg.name+' status report');
   await new WorkflowOrchestrator({} as ExecutionContext,env).run(event,native);
   assert.equal(posts,initial+1,'terminal replay must not dispatch: '+cfg.name);
+  if(cfg.name==='failure before Claim'){
+   const saved=sqlite.prepare('SELECT * FROM step_attempts WHERE run_id=?').get(start.run_id)!;
+   assert.equal(saved.owner_run_id,null);
+   assert.equal(saved.owner_run_attempt,null);
+   // Unknown dispatch has no confirmed candidate and must not fabricate a link.
+   sqlite.prepare("UPDATE step_attempts SET state='dispatch_unknown',candidate_run_id=NULL,candidate_run_attempt=NULL WHERE run_id=?").run(start.run_id);
+   assert.deepEqual((await service.stepResult(start.run_id,'task')).github_attempt,{state:'dispatch_unknown'});
+   // A candidate for a mismatched immutable Action identity is not evidence.
+   sqlite.prepare("UPDATE step_attempts SET state='failed',candidate_run_id=?,candidate_run_attempt=?,repository_id='999' WHERE run_id=?").run(saved.candidate_run_id,saved.candidate_run_attempt,start.run_id);
+   assert.deepEqual((await service.stepResult(start.run_id,'task')).github_attempt,{state:'failed'});
+  }
  }
 });
 
