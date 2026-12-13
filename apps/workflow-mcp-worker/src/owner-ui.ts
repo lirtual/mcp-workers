@@ -766,6 +766,8 @@ function renderRun(result){
   }
   content.appendChild(card);
  }
+ const summary=result.task_report?.result?.summary;
+ if(typeof summary==='string'&&summary.trim())content.appendChild(node('p',summary));
  const activeSteps=[];
  for(const step of result.steps||[]){
   if(step.error_code)content.appendChild(node('p',friendlyState(step.error_code),'warning'));

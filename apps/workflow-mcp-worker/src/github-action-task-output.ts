@@ -1,6 +1,7 @@
 import {validateActionInputValues} from './action-input-schema.ts';
 import {publishedForeachTaskController,type Plan,type Step} from './plan.ts';
 import {reviewedGitHubAction,isPublishedGitHubActionApproved,type ReviewedGitHubAction} from './github-action-review.ts';
+import {resolvePersistedGitHubAction,type PersistedGitHubAttemptIdentity} from './github-action-attempt-inspection.ts';
 import type {DiscoveredAction} from './github-action-contract.ts';
 
 export async function taskOutputContract(plan:Plan,step:Step):Promise<DiscoveredAction|undefined>{
@@ -33,4 +34,30 @@ export function checkedTaskOutput(contract:DiscoveredAction|undefined,receipt:st
      return {status:'failed',error_code:'task_output_invalid'};
    return {status:'succeeded',output};
  }catch{return {status:'failed',error_code:'task_output_invalid'};}
+}
+
+
+/** A report is evidence from the selected, published Task, not a successful
+ * Workflow result. In particular a failed physical Task cannot authorize
+ * dependent effects. No report is exposed for implicit/private outputs. */
+export async function selectedTaskReport(db:Pick<D1Database,'prepare'>,plan:Plan,runId:string){
+ const selected=plan.output;
+ if(!selected?.schema)return undefined;
+ const source=plan.steps.find(s=>s.id===selected.step);
+ if(source?.uses!=='github.run'||source.with.capability!=='github.action'||
+    (source.with.action as {type?:unknown}|undefined)?.type!=='task')return undefined;
+ try{
+   const contract=await taskOutputContract(plan,source);
+   if(contract?.outputKind!=='structured')return undefined;
+   const row=await db.prepare(`SELECT a.*,c.result_json FROM step_attempts a
+     JOIN callback_receipts c ON c.attempt_id=a.attempt_id
+     WHERE a.run_id=? AND a.step_id=? AND a.capability_id='github.action'
+       AND a.state IN ('succeeded','failed') AND c.outcome='succeeded'
+       AND a.owner_run_id=a.candidate_run_id AND a.owner_run_attempt=a.candidate_run_attempt`)
+     .bind(runId,source.id).first<PersistedGitHubAttemptIdentity&{result_json:string}>();
+   if(!row||!row.owner_run_id||!row.owner_run_attempt||!resolvePersistedGitHubAction(plan,row))return undefined;
+   const report=checkedTaskOutput(contract,row.result_json);
+   if(report.status!=='succeeded'||validateActionInputValues(selected.schema,report.output))return undefined;
+   return {step_id:source.id,physical_state:row.state,result:report.output};
+ }catch{return undefined;}
 }
