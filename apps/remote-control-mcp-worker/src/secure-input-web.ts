@@ -108,36 +108,27 @@ function describeTarget(target) {
   return "Unsupported target";
 }
 function effectAndRecovery(target) {
-  if (target.kind === "task_process") return "Input cannot be recalled. Captured session output will be permanently hidden.";
+  if (target.kind === "task_process") return "";
   if (target.kind === "github_repository_variable" || target.kind === "github_environment_variable")
-    return "Set or replace the Variable. Restore its prior value or remove it to recover.";
+    return "Replaces the current value, if any.";
   if (target.kind === "github_repository_secret" || target.kind === "github_environment_secret")
-    return "Set or replace the Secret. The prior value cannot be read back; recover by replacing or removing it.";
+    return "Replaces the current secret, if any. Its prior value cannot be read back.";
   if (target.kind === "cloudflare_worker_secret" && target.mode === "deploy")
-    return "Set or replace the Secret and deploy immediately. The prior value cannot be read back; recovery requires replacing it and, if needed, separately deploying a known-good version.";
+    return "Deploys immediately. The prior secret cannot be read back.";
   if (target.kind === "cloudflare_worker_secret" && target.mode === "version")
-    return "Set or replace the Secret in an inactive version. The prior value cannot be read back; replace it to recover. Deployment requires a separate action.";
+    return "Creates an inactive version without deploying. The prior secret cannot be read back.";
   return "Unsupported target.";
 }
-function exactTarget(value) {
-  const target = value.target, execution = value.execution;
-  return [
-    ...(value.device_name ? ["Device: " + value.device_name] : []),
-    "Device ID: " + execution.device_id,
-    "Grant: " + execution.grant_type,
-    ...(execution.session_workflow_name ? ["Workflow: " + execution.session_workflow_name] : []),
-    ...(execution.session_run_id != null ? ["Run: " + execution.session_run_id] : []),
-    ...(execution.session_run_attempt != null ? ["Run attempt: " + execution.session_run_attempt] : []),
-    ...(execution.session_attempt_id ? ["Workflow attempt ID: " + execution.session_attempt_id] : []),
-    ...(target.session_id ? ["Process session: " + target.session_id] : []),
-    ...(target.repository ? ["Repository: " + target.repository] : []),
-    ...(target.kind === "github_environment_secret" || target.kind === "github_environment_variable" ? ["Environment: " + target.environment] : []),
-    ...(target.account_id ? ["Cloudflare account ID: " + target.account_id] : []),
-    ...(target.worker_name ? ["Worker: " + target.worker_name] : []),
-    ...(target.kind === "cloudflare_worker_secret" ? ["Worker environment: " + target.environment, "Cloudflare mode: " + target.mode] : []),
-    ...(target.name ? [(target.kind === "task_process" ? "Input name: " : "Name: ") + target.name] : []),
-    ...(target.fields || []).map(f => "Field: " + f.id + " · " + f.label + " · " + f.type),
-  ].join("\\n");
+function actionLabel(value) {
+  const target = value.target;
+  if (target.kind === "task_process") return value.is_production ? "Submit for production" : "Submit";
+  if (target.kind === "cloudflare_worker_secret" && target.mode === "deploy") return value.is_production ? "Set secret & deploy to production" : "Set secret & deploy";
+  if (target.kind === "cloudflare_worker_secret" && target.mode === "version") return value.is_production ? "Set production secret" : "Set secret";
+  if (target.kind === "github_repository_variable" || target.kind === "github_environment_variable")
+    return value.is_production ? "Set production variable" : "Set variable";
+  if (target.kind === "github_repository_secret" || target.kind === "github_environment_secret")
+    return value.is_production ? "Set production secret" : "Set secret";
+  return "";
 }
 let expiryTimer, needsStatus = false, checkingDelivery = false;
 const isTerminal = () => ["succeeded", "failed", "cancelled", "expired"].includes(reviewed?.state);
@@ -148,22 +139,21 @@ function isExpired() {
 function updateControls() {
   const pending = reviewed?.state === "pending";
   const expired = isExpired();
-  const canSubmit = pending && !expired && !busy && !inputAttempted && !needsStatus && canHideInput();
+  const canSubmit = pending && !expired && !busy && !inputAttempted && !needsStatus && canHideInput() && !!actionLabel(reviewed);
   form.hidden = !pending || expired;
   field.disabled = !canSubmit || fieldDeclaration !== null;
   for (const { input } of formFields) input.disabled = !canSubmit;
   submit.disabled = !canSubmit;
   cancel.disabled = !pending || expired || busy || needsStatus;
   refreshButton.disabled = busy;
-  refreshButton.hidden = !reviewed || checkingDelivery || isTerminal() || (pending && !expired && !inputAttempted && !needsStatus);
+  refreshButton.hidden = !reviewed || busy || checkingDelivery || isTerminal() || (pending && !inputAttempted && !needsStatus);
   document.getElementById("pending-info").hidden = !pending || expired;
-  document.getElementById("target-summary").hidden = !pending || expired;
+  document.getElementById("target-summary").hidden = !pending || expired || (reviewed.target.kind === "task_process" && reviewed.execution.grant_type === "session" && !reviewed.is_production);
   document.getElementById("purpose").hidden = !reviewed || (isTerminal() && reviewed.state !== "succeeded") || expired;
   document.getElementById("expiry-warning").hidden = !pending || expired || reviewed.expires_at - Date.now() > 120000;
-  document.getElementById("exact-target-details").hidden = !pending || expired;
   if (!pending || expired) clearValues();
   if (expired) {
-    if (!inputAttempted && !busy) status.textContent = "Input deadline reached. Check status or request a new input.";
+    if (!inputAttempted && !busy) status.textContent = "Request expired. Ask for a new request if needed.";
   }
 }
 function scheduleExpiry() {
@@ -176,8 +166,6 @@ function scheduleExpiry() {
 function showState(value) {
   if (reviewed) { reviewed.state = value.state; reviewed.error_code = value.error_code; }
   needsStatus = false;
-  text("error-code", value.error_code || "");
-  document.getElementById("error-code").hidden = !value.error_code;
   if (value.state === "pending" && !canHideInput()) {
     status.textContent = "This browser cannot hide secure input. Use the Owner CLI or a supported browser; no input was sent.";
   } else if (value.state === "pending" && inputAttempted) {
@@ -190,9 +178,7 @@ function showState(value) {
   if (value.state === "succeeded") {
     const process = reviewed.target.kind === "task_process";
     text("purpose", process ? "Input received" : "Operation completed");
-    status.textContent = process
-      ? "Close this page and return to the original request for the task result."
-      : "You can close this page.";
+    status.textContent = "You can close this page.";
   }
   if (value.state === "failed") status.textContent = value.error_code === "target_changed"
     ? "The target connection changed. No input was delivered to the target. Ask ChatGPT for a new request."
@@ -249,16 +235,19 @@ function renderDetails(value) {
   const process = value.target.kind === "task_process";
   text("target", process ? "" : describeTarget(value.target));
   document.getElementById("target").hidden = process;
-  text("execution", value.device_name || value.execution.device_id);
+  text("execution", process ? (value.device_name || value.execution.device_id) : "");
+  document.getElementById("execution").hidden = !process;
   text("single-label", process ? value.target.name : "Value");
   const principal = value.provider_principal;
-  document.getElementById("principal-row").hidden = !principal;
-  text("principal", principal ? principal.identity + (principal.account_name ? " · " + principal.account_name : "") : "");
-  text("effect", effectAndRecovery(value.target));
-  text("scope", value.is_production ? "" : "Marked non-production by requester; verify the resource");
-  document.getElementById("scope").hidden = value.is_production;
-  document.getElementById("production-authorization").hidden = !value.is_production;
-  text("exact-target", exactTarget(value));
+  const account = value.target.kind === "cloudflare_worker_secret" ? value.target.account_id : "";
+  const identity = principal ? principal.identity + (principal.account_name ? " · " + principal.account_name : "") : account;
+  text("principal", identity || "");
+  document.getElementById("principal-row").hidden = !identity;
+  const effect = effectAndRecovery(value.target);
+  text("effect", effect);
+  document.getElementById("effect").hidden = !effect;
+  text("submit", actionLabel(value) || "Submit");
+  submit.type = value.is_production ? "button" : "submit";
   text("expires", new Date(value.expires_at).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"}));
   showState(value);
 }
@@ -302,8 +291,7 @@ async function checkOwner() {
 }
 void checkOwner();
 document.addEventListener("visibilitychange", () => { updateControls(); scheduleExpiry(); });
-form.addEventListener("submit", async event => {
-  event.preventDefault();
+async function submitInput(explicitAction) {
   updateControls();
   if (submit.disabled) return;
   const value = formValue();
@@ -311,10 +299,10 @@ form.addEventListener("submit", async event => {
   if (fieldDeclaration !== null && new TextEncoder().encode(value).byteLength > ${MAX_SECURE_INPUT_BYTES}) {
     status.textContent = "Combined input exceeds the delivery limit."; return;
   }
-  const productionAuthorized = reviewed.is_production && document.getElementById("production-authorized").checked;
-  if (reviewed.is_production && !productionAuthorized) {
-    status.textContent = "Authorize the production operation before submitting."; return;
-  }
+  // Only activating the displayed operation button authorizes production.
+  // Implicit form submission never grants production authorization.
+  if (reviewed.is_production && !explicitAction) return;
+  const productionAuthorized = reviewed.is_production === true && explicitAction;
   clearValues(); busy = true; inputAttempted = true; needsStatus = true;
   updateControls();
   status.textContent = "Submitting…";
@@ -346,6 +334,13 @@ form.addEventListener("submit", async event => {
     if (!dispatched || isTerminal()) { busy = false; updateControls(); }
     else void followDelivery();
   }
+}
+form.addEventListener("submit", event => {
+  event.preventDefault();
+  if (!reviewed?.is_production) return submitInput(false);
+});
+submit.addEventListener("click", () => {
+  if (reviewed?.is_production) return submitInput(true);
 });
 cancel.addEventListener("click", async () => {
   updateControls();
@@ -385,8 +380,6 @@ document.getElementById("refresh").addEventListener("click", async () => {
     styles:`main>header{display:none} #target-summary p{margin:6px 0} #secret{-webkit-text-security:disc} #effect{font-size:.875rem} #refresh{margin-top:10px}
 #purpose{font-size:clamp(19px,4vw,26px);line-height:1.4;letter-spacing:normal;font-weight:600;margin:0 0 12px}
 #status{font-size:1rem;color:var(--fg)}
-#exact-target-details{margin:4px 0 12px}
-#exact-target-details summary{font-size:.875rem}
 #expiry-warning{margin-bottom:10px}
 #details{margin-top:12px}
 #form-fields:not(:empty){margin-top:12px}
@@ -404,18 +397,15 @@ document.getElementById("refresh").addEventListener("click", async () => {
 <div id="target-summary"><p id="target"></p>
 <p id="execution"></p>
 <p id="principal-row" hidden><small>Account: </small><span id="principal"></span></p></div>
-<details id="exact-target-details"><summary>Target details</summary><pre id="exact-target"></pre><small id="scope"></small></details>
 <div id="pending-info" hidden><p id="effect"></p>
 <p id="expiry-warning" class="warning" hidden>Request expires soon (at <span id="expires"></span>).</p></div>
 <form id="secure-form" hidden>
 <div id="single-value"><label id="single-label" for="secret">Value</label>
 <textarea class="field" id="secret" disabled autocomplete="off" autocapitalize="off" spellcheck="false" required></textarea></div>
 <div id="form-fields"></div>
-<div id="production-authorization" hidden><label class="check warning"><input id="production-authorized" type="checkbox"> I authorize this production operation.</label></div>
 <div class="actions"><button class="button primary" id="submit" type="submit" disabled>Submit</button>
 <button class="button" id="cancel" type="button" disabled>Cancel</button></div>
 </form>
-<p id="error-code" hidden></p>
 <button class="button" id="refresh" type="button" hidden>Check status</button>
 </section>
 <script id="clerk-sdk" async src="${clerkBrowserSdk}" crossorigin="anonymous" data-clerk-publishable-key="${escapeHtml(config.CLERK_PUBLISHABLE_KEY!)}"></script>

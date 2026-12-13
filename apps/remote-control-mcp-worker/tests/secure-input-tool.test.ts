@@ -228,10 +228,6 @@ test("secure input page obtains a current Owner token per action and never re-en
   assert.equal(element("status").textContent, "");
   assert.equal(element("expiry-warning").hidden, true);
   assert.equal(element("refresh").hidden, true);
-  assert.match(element("exact-target").textContent, /Device ID: aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/);
-  assert.match(element("exact-target").textContent, /Process session: bbbbbbbb-cccc-dddd-eeee-ffffffffffff/);
-  assert.match(element("exact-target").textContent, /Input name: API_TOKEN/);
-  assert.equal(element("production-authorization").hidden, true);
   assert.equal(element("target").hidden, true);
   assert.equal(element("single-label").textContent, "API_TOKEN");
   await invoke("refresh", "click");
@@ -291,40 +287,39 @@ test("secure input page reconciles a cancelled request and an expiry during canc
   assert.equal(expired.element("secure-form").hidden, true);
 });
 
-test("secure input page keeps production authorization independent of target confirmation", async () => {
+test("production input requires the explicit operation button", async () => {
   const marker = "synthetic-production-marker";
-  const { element, invoke, bodies, counts } = await secureInputPageFixture(undefined, "signed-in", { production: true });
-  assert.equal(element("scope").hidden, true);
-  assert.equal(element("production-authorization").hidden, false);
+  const { html, element, invoke, bodies, counts } = await secureInputPageFixture(undefined, "signed-in", { production: true, deviceName: "WORK" });
+  assert.doesNotMatch(html, /production-authorized|production-authorization|type="checkbox"/);
+  assert.equal(element("submit").textContent, "Submit for production");
+  assert.equal(element("submit").type, "button");
+  assert.equal(element("execution").textContent, "WORK");
+  assert.equal(counts().submissions, 0);
   element("secret").value = marker;
   await invoke("secure-form", "submit");
   assert.equal(counts().submissions, 0);
-  assert.match(element("status").textContent, /Authorize the production operation/);
   assert.equal(element("secret").value, marker);
-  element("production-authorized").checked = true;
-  await invoke("secure-form", "submit");
+  await invoke("submit", "click");
   assert.equal(counts().submissions, 1);
   assert.equal(element("secret").value, "");
-  assert.doesNotMatch(element("status").textContent, new RegExp(marker));
-  assert.deepEqual(bodies.at(-1), { secret: marker, target_confirmed: true, production_authorized: true });
+  assert.deepEqual(bodies.find(b => typeof b === "object" && b !== null && "secret" in b), { secret: marker, target_confirmed: true, production_authorized: true });
+  await invoke("submit", "click");
+  assert.equal(counts().submissions, 1);
 });
 
 test("secure input page shows the safe status classification and clears it after recovery", async () => {
   const { element, invoke, setResult } = await secureInputPageFixture(undefined, "signed-in", { initialState: "unknown" });
   setResult({ state: "unknown", error_code: "timed_out" });
   await invoke("refresh", "click");
-  assert.equal(element("error-code").textContent, "timed_out");
-  assert.equal(element("error-code").hidden, false);
   assert.equal(element("submit").disabled, true);
   assert.equal(element("secure-form").hidden, true);
   assert.match(element("status").textContent, /Do not submit again/);
+  assert.doesNotMatch(element("status").textContent, /timed_out/);
   setResult({ state: "succeeded" });
   await invoke("refresh", "click");
-  assert.equal(element("error-code").textContent, "");
-  assert.equal(element("error-code").hidden, true);
   assert.equal(element("submit").disabled, true);
   assert.equal(element("purpose").textContent, "Input received");
-  assert.match(element("status").textContent, /original request for the task result/);
+  assert.equal(element("status").textContent, "You can close this page.");
 });
 
 test("secure input page distinguishes GitHub Variable and Secret recovery", async () => {
@@ -335,15 +330,16 @@ test("secure input page distinguishes GitHub Variable and Secret recovery", asyn
     const variable = await secureInputPageFixture({ kind: "github_" + scope + "_variable", ...target });
     assert.match(variable.element("target").textContent, new RegExp("GitHub " + scope + " Variable · lirtual/mcp-workers"));
     assert.match(variable.element("target").textContent, /DEPLOY_TOKEN/);
-    assert.match(variable.element("effect").textContent, /Restore its prior value or remove it/);
+    assert.equal(variable.element("submit").textContent, "Set variable");
+    if (scope === "environment") assert.match(variable.element("target").textContent, /preview/);
+    else assert.doesNotMatch(variable.element("target").textContent, /preview/);
+    assert.match(variable.element("effect").textContent, /Replaces the current value/);
     assert.doesNotMatch(variable.element("effect").textContent, /cannot be read back/);
-    assert.match(variable.element("exact-target").textContent, /Repository: lirtual\/mcp-workers/);
-    if (scope === "environment") assert.match(variable.element("exact-target").textContent, /Environment: preview/);
-    else assert.doesNotMatch(variable.element("exact-target").textContent, /Environment:/);
     const secret = await secureInputPageFixture({ kind: "github_" + scope + "_secret", ...target });
     assert.match(secret.element("target").textContent, new RegExp("GitHub " + scope + " Secret · lirtual/mcp-workers"));
     assert.match(secret.element("effect").textContent, /cannot be read back/);
-    assert.match(secret.element("exact-target").textContent, /Name: DEPLOY_TOKEN/);
+    assert.match(secret.element("target").textContent, /DEPLOY_TOKEN/);
+    assert.equal(secret.element("submit").textContent, "Set secret");
   }
 });
 
@@ -355,25 +351,26 @@ test("secure input page distinguishes Cloudflare deploy and inactive version", a
     { principal: { provider: "cloudflare", identity: "ray@example.com", account_id: account, account_name: "lirtual" } },
   );
   assert.equal(deploy.element("target").textContent, "Cloudflare Secret · remote-control-mcp-worker · production · API_TOKEN · deploy now");
-  assert.match(deploy.element("effect").textContent, /deploy immediately/);
-  assert.match(deploy.element("exact-target").textContent, new RegExp("Cloudflare account ID: " + account));
-  assert.match(deploy.element("exact-target").textContent, /Cloudflare mode: deploy/);
+  assert.match(deploy.element("effect").textContent, /Deploys immediately/);
+  assert.equal(deploy.element("submit").textContent, "Set secret & deploy");
   assert.equal(deploy.element("principal").textContent, "ray@example.com · lirtual");
   assert.equal(deploy.element("principal-row").hidden, false);
   const version = await secureInputPageFixture({ ...base, mode: "version" });
   assert.match(version.element("target").textContent, /inactive version/);
   assert.doesNotMatch(version.element("target").textContent, /deploy now/);
-  assert.match(version.element("effect").textContent, /Deployment requires a separate action/);
-  assert.doesNotMatch(version.element("effect").textContent, /deploy immediately/);
-  assert.match(version.element("exact-target").textContent, /Cloudflare mode: version/);
+  assert.match(version.element("effect").textContent, /without deploying/);
+  assert.doesNotMatch(version.element("effect").textContent, /Deploys immediately/);
+  assert.equal(version.element("submit").textContent, "Set secret");
+  assert.equal(version.element("principal").textContent, account);
   const unsupported = await secureInputPageFixture({ ...base, mode: "surprise" });
   assert.match(unsupported.element("target").textContent, /unsupported mode/);
   assert.equal(unsupported.element("effect").textContent, "Unsupported target.");
+  assert.equal(unsupported.element("submit").disabled, true);
 });
 
-test("secure input page shows the hosted session identity separately from the device name", async () => {
+test("ordinary hosted task input omits execution diagnostics and redundant target details", async () => {
   const attempt = "cccccccc-dddd-eeee-ffff-000000000001";
-  const { element } = await secureInputPageFixture(undefined, "signed-in", {
+  const { html, element } = await secureInputPageFixture(undefined, "signed-in", {
     deviceName: "session-ubuntu",
     execution: {
       device_id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", grant_type: "session",
@@ -381,14 +378,10 @@ test("secure input page shows the hosted session identity separately from the de
       session_attempt_id: attempt,
     },
   });
-  assert.equal(element("execution").textContent, "session-ubuntu");
-  assert.match(element("exact-target").textContent, /Device: session-ubuntu/);
-  assert.match(element("exact-target").textContent, /Workflow: ubuntu/);
-  assert.match(element("exact-target").textContent, /Run: 123/);
-  assert.match(element("exact-target").textContent, /Run attempt: 2/);
-  assert.match(element("exact-target").textContent, new RegExp("Workflow attempt ID: " + attempt));
-  assert.match(element("exact-target").textContent, /Grant: session/);
-  assert.match(element("scope").textContent, /Marked non-production by requester/);
+  assert.equal(element("target-summary").hidden, true);
+  assert.equal(element("effect").hidden, true);
+  assert.equal(element("refresh").hidden, true);
+  assert.doesNotMatch(html, /exact-target|Target details|Workflow attempt ID|Marked non-production|permanently hidden|production-authorized/);
 });
 
 test("secure input clears and disables an expired pending value without sending it", async () => {
@@ -400,7 +393,7 @@ test("secure input clears and disables an expired pending value without sending 
     assert.equal(f.element("secret").value, "");
     assert.equal(f.element("submit").disabled, true);
     assert.equal(f.element("secure-form").hidden, true);
-    assert.match(f.element("status").textContent, /deadline reached/);
+    assert.match(f.element("status").textContent, /Request expired/);
     await f.invoke("secure-form", "submit");
     await f.invoke("refresh", "click");
     assert.equal(f.element("submit").disabled, true);
@@ -424,13 +417,12 @@ test("secure input terminal states hide input and pending-only details, preservi
     assert.equal(f.element("pending-info").hidden, true, state);
     assert.equal(f.element("target-summary").hidden, true, state);
     assert.equal(f.element("refresh").hidden, !["unknown", "running"].includes(state), state);
-    assert.match(f.element("exact-target").textContent, /API_TOKEN/);
   }
   const f = await secureInputPageFixture(undefined, "signed-in", { submitState: "succeeded" });
   f.element("secret").value = "synthetic-success-marker";
   await f.invoke("secure-form", "submit");
   assert.equal(f.element("purpose").textContent, "Input received");
-  assert.match(f.element("status").textContent, /original request for the task result/);
+  assert.equal(f.element("status").textContent, "You can close this page.");
   assert.equal(f.element("secure-form").hidden, true);
   assert.equal(f.counts().submissions, 1);
 });
@@ -460,7 +452,7 @@ test("submission automatically resolves the original status without resending in
   f.advance(1000);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(f.element("purpose").textContent, "Input received");
-  assert.match(f.element("status").textContent, /original request for the task result/);
+  assert.equal(f.element("status").textContent, "You can close this page.");
   assert.equal(f.element("secure-form").hidden, true);
   assert.equal(f.element("refresh").hidden, true);
   f.advance(60_000);
@@ -486,7 +478,6 @@ test("an interrupted submission is checked once per bounded interval, never rese
     assert.match(f.element("status").textContent, /uncertain|unknown/i);
     assert.equal(f.element("refresh").hidden, false);
     assert.equal(f.element("submit").disabled, true);
-    assert.equal(f.element("error-code").textContent, "execution_interrupted");
     assert.equal(f.counts().submissions, 1);
     const calls = f.actions.length;
     assert.equal(calls, 7);
@@ -496,7 +487,7 @@ test("an interrupted submission is checked once per bounded interval, never rese
     f.setResult({ state: "succeeded" });
     await f.invoke("refresh", "click");
     assert.equal(f.element("purpose").textContent, "Input received");
-    assert.match(f.element("status").textContent, /original request for the task result/);
+    assert.equal(f.element("status").textContent, "You can close this page.");
     assert.equal(f.counts().submissions, 1);
   }
 });
@@ -545,7 +536,7 @@ test("a stalled submit response is reconciled by status without another submissi
   await submission;
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(f.element("purpose").textContent, "Input received");
-  assert.match(f.element("status").textContent, /original request for the task result/);
+  assert.equal(f.element("status").textContent, "You can close this page.");
   assert.deepEqual(f.actions, ["details", "submit", "details"]);
   assert.equal(f.counts().submissions, 1);
 });
@@ -666,8 +657,8 @@ test("secure input shows deadline only when actionable and preserves the exact e
   f.advance(120000);
   assert.equal(f.element("expiry-warning").hidden, true);
   assert.equal(f.element("submit").disabled, true);
-  assert.equal(f.element("refresh").hidden, false);
-  assert.match(f.element("status").textContent, /deadline reached/);
+  assert.equal(f.element("refresh").hidden, true);
+  assert.match(f.element("status").textContent, /Request expired/);
 });
 
 test("secure input success replaces the task purpose and hides all pending controls", async () => {
@@ -678,8 +669,32 @@ test("secure input success replaces the task purpose and hides all pending contr
   assert.equal(f.element("purpose").hidden, false);
   assert.equal(f.element("secure-form").hidden, true);
   assert.equal(f.element("target-summary").hidden, true);
-  assert.equal(f.element("exact-target-details").hidden, true);
   assert.equal(f.element("pending-info").hidden, true);
   assert.equal(f.element("refresh").hidden, true);
   assert.equal(f.element("secret").value, "");
+});
+
+test("production provider actions require deliberate activation with the actual effect visible", async () => {
+  const cases = [
+    [{kind:"github_repository_secret",repository:"owner/repo",name:"TOKEN"}, "Set production secret"],
+    [{kind:"github_environment_variable",repository:"owner/repo",environment:"production",name:"NAME"}, "Set production variable"],
+    [{kind:"cloudflare_worker_secret",account_id:"a".repeat(32),worker_name:"worker",environment:"production",name:"TOKEN",mode:"deploy"}, "Set secret & deploy to production"],
+    [{kind:"cloudflare_worker_secret",account_id:"a".repeat(32),worker_name:"worker",environment:"production",name:"TOKEN",mode:"version"}, "Set production secret"],
+  ] as const;
+  for (const [target, label] of cases) {
+    const f = await secureInputPageFixture({...target}, "signed-in", {production:true,submitState:"succeeded"});
+    assert.equal(f.element("submit").textContent,label);
+    assert.equal(f.element("submit").type,"button");
+    assert.equal(f.element("target-summary").hidden,false);
+    assert.equal(f.element("execution").hidden,true);
+    assert.equal(f.counts().submissions,0);
+    f.element("secret").value="synthetic";
+    await f.invoke("secure-form","submit");
+    assert.equal(f.counts().submissions,0);
+    await f.invoke("submit","click");
+    assert.equal(f.counts().submissions,1);
+    assert.deepEqual(f.bodies.find(b => typeof b === "object" && b !== null && "secret" in b), {secret:"synthetic",target_confirmed:true,production_authorized:true});
+    assert.equal(f.element("purpose").textContent,"Operation completed");
+    assert.equal(f.element("refresh").hidden,true);
+  }
 });
