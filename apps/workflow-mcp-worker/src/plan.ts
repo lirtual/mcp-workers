@@ -595,10 +595,10 @@ if(!Array.isArray(spec.on)||spec.on.length<1||spec.on.length>2||
         if(item.event==='push'&&!String(item.ref).startsWith('refs/heads/'))throw new PlanError('invalid_github_event_ref',path+'/ref');
         const ref=typeof item.ref==='string'&&GITHUB_EVENT_PATTERNS.ref.test(item.ref);
         if(!ref)throw new PlanError('invalid_github_event_ref',path+'/ref');
-        const workflowRef=item.workflow_ref===undefined?(String(item.ref).startsWith('refs/heads/')&&!String(item.ref).includes('*')?item.ref:undefined):item.workflow_ref;
+        const workflowRef=item.workflow_ref===undefined?(GITHUB_EVENT_PATTERNS.workflow_ref.test(String(item.ref))?item.ref:undefined):item.workflow_ref;
         if(workflowRef!==undefined&&(typeof workflowRef!=='string'||!GITHUB_EVENT_PATTERNS.workflow_ref.test(workflowRef)))
           throw new PlanError('invalid_github_event_workflow_ref',path+'/workflow_ref');
-        if(item.event!=='push'&&workflowRef===undefined)
+        if(workflowRef===undefined)
           throw new PlanError('github_event_workflow_ref_required',path+'/workflow_ref');
         const workflow=typeof item.workflow_path==='string'&&GITHUB_EVENT_PATTERNS.workflow_path.test(item.workflow_path);
         if(!workflow)throw new PlanError('invalid_github_event_workflow',path+'/workflow_path');
