@@ -5,7 +5,6 @@ import { authenticatePortalRequest } from '@mcp-workers/portal-auth';
 import { buildMcpServer } from './tools.ts';
 import { WorkflowOrchestrator } from './runner.ts';
 import {admitScheduledCron} from './scheduled.ts';
-import {runScheduledSourcePolls} from './source-poll.ts';
 import {ScheduledD1QueryBudget} from './scheduled-d1-budget.ts';
 import {collectNativeTerminalProofs} from './instance-observation.ts';
 import {handleWorkflowWebhook} from './webhook.ts';
@@ -29,15 +28,8 @@ export default {
   const result=await admitScheduledCron(scheduledEnv,controller.scheduledTime);
   if(result.capacity_skipped||result.failed)
     console.warn('workflow_cron_tick',JSON.stringify(result));
-  d1Budget.beginPoll();
-  try{
-    const before=d1Budget.used,polls=await runScheduledSourcePolls(scheduledEnv,controller.scheduledTime,()=>Date.now());
-    if(polls.failed||polls.capacity_limited||polls.deferred||polls.budget_deferred)
-      console.warn('workflow_source_poll_tick',JSON.stringify({...polls,d1_queries_used:d1Budget.used-before,d1_queries_remaining:d1Budget.remaining}));
-  }catch{console.warn('workflow_source_poll_tick_unavailable');}
   // Admission is authoritative and runs first. A failed evidence read or
   // persistence must never suppress the normal minute-tick behavior.
-  d1Budget.beginProof();
   try{
     const proof=await collectNativeTerminalProofs(scheduledEnv,controller.scheduledTime);
     if(proof.unavailable||proof.conflicts)

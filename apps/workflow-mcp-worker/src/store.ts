@@ -22,7 +22,7 @@ import {requiresFrozenForeachTaskInputs,validateForeachTaskInputTemplate,isSessi
 import { reviewedGitHubAction, assertReviewedGitHubAction, assertReviewedGitHubActionIdentity, type ReviewedGitHubAction } from './github-action-review.ts';
 import { currentExecutorRepository } from './github-action-catalog.ts';
 import {hasHistoricalTaggedGitHubAction,isDynamicMainAction} from './github-action-main.ts';
-import { compilePublicPlan, assertPublicActionSyntax, PlanError, canonicalJsonString, validateStaticOutputReferences } from './plan.ts';
+import { hasRetiredPollTrigger, compilePublicPlan, assertPublicActionSyntax, PlanError, canonicalJsonString, validateStaticOutputReferences } from './plan.ts';
 import {settleVerifiedAuxiliaryBusiness} from './auxiliary-bark-recovery.ts';
 import {observeInstance, recordNativeTerminalObservation, type InstanceObservation, shouldExpireUnconfirmedOutcome, unresolvedNativeTerminalError, OUTCOME_SETTLE_WINDOW_MS} from './instance-observation.ts';
 import YAML from 'yaml';
@@ -89,7 +89,7 @@ export type Env = {
   // Legacy personal direct-target mode requires a separate explicit opt-in.
   // Without it, MCP must have a pinned Portal endpoint at Publish and Run.
 };
-export type TriggerContext={type:string;source_id:string;source_type:string;event_id?:string;event?:unknown;events?:unknown[];previous?:unknown;changed_fields?:string[]};
+export type TriggerContext={type:string;source_id:string;source_type:string;event_id?:string;event?:unknown};
 
 export class StateError extends Error {
   code:string;
@@ -122,24 +122,12 @@ export function cleanError(e:unknown):string {
   return 'internal_error';
 }
 export function limitResult<T>(value:T,maxBytes=MAX_RESULT):T {if(new TextEncoder().encode(JSON.stringify(value)).byteLength>maxBytes)throw new StateError('result_too_large');return value;}
-// Poll preflight and Run admission share the serialized payload limits.
+// Run admission enforces the serialized payload limits.
 export function serializeRunPayload(inputs:Record<string,unknown>,triggerContext?:TriggerContext){
   const inputJson=json(inputs);
   const triggerContextJson=triggerContext===undefined?null:json(triggerContext);
   if(triggerContextJson!==null)limitResult({trigger_context:triggerContext});
   return {inputJson,triggerContextJson};
-}
-
-// Store each poll event once; derive the documented aliases when a Run executes.
-// Historical contexts already containing events retain their original shape.
-export function expandPollTriggerContext(ctx:Record<string,unknown>):Record<string,unknown>{
-  if(!['http_poll','mcp_poll','feed_poll'].includes(String(ctx.source_type))||Array.isArray(ctx.events)||
-    !ctx.event||typeof ctx.event!=='object'||Array.isArray(ctx.event))return ctx;
-  const event=ctx.event as Record<string,unknown>;
-  const {source_id,source_type,event_id,events,...entry}=event;
-  return {...ctx,events:Array.isArray(events)?events:[entry],
-    ...(Object.hasOwn(entry,'previous')?{previous:entry.previous}:{}),
-    ...(Array.isArray(entry.changed_fields)?{changed_fields:entry.changed_fields}:{})};
 }
 
 export function applyStatus(native:string, outcome:string):string {
@@ -167,7 +155,7 @@ type WorkflowGetResponse=ReturnType<typeof workflowView>&{
 // A bounded dynamic MCP child requires the same explicit Publish grant as an
 // ordinary Step; the compiler has already pinned its exact tool schema.
 function approvedMcpSteps(plan:Plan):Array<{with:Record<string,unknown>}>{
-  const steps=plan.steps.flatMap(s=>{
+  return plan.steps.flatMap(s=>{
     if(s.uses==='mcp.call')return [s];
     if(s.uses!=='flow.foreach'&&s.uses!=='flow.loop')return [];
     const templates=(Array.isArray(s.with.templates)?s.with.templates:[s.with.template]) as
@@ -175,9 +163,6 @@ function approvedMcpSteps(plan:Plan):Array<{with:Record<string,unknown>}>{
     return templates.filter(t=>t?.uses==='mcp.call'&&!!t.with)
       .map(t=>({with:t!.with!}));
   });
-  const polls=(plan.triggers??[]).filter((t):t is import('./plan.ts').PollTrigger=>t.type==='poll'&&t.source.type==='mcp')
-    .map(t=>({with:{...t.source,scope:'read'}}));
-  return [...steps,...polls];
 }
 
 /** Include validated dynamic Task templates in the existing exact-source
@@ -242,7 +227,8 @@ export class WorkflowService {
       try{plan=JSON.parse(version.plan) as Plan;}catch{throw new StateError('published_plan_invalid');}
       response={...workflowView(row),
         published_run_interface:publishedRunInterface(plan,row.active_version_id)};
-      const polls=(plan.triggers??[]).filter((trigger):trigger is import('./plan.ts').PollTrigger=>trigger.type==='poll');
+      // Historical snapshots only; no source checks are scheduled or admitted.
+      const polls=hasRetiredPollTrigger(plan)?(plan.triggers as unknown as Array<{type:string;id:string;source:{type:string};interval_minutes:number}>).filter(trigger=>trigger.type==='poll'):[];
       if(polls.length){
         const states=await this.db.prepare('SELECT trigger_id,last_checked_at,last_status,last_error FROM source_poll_state WHERE workflow_id=?')
           .bind(workflow_id).all<{trigger_id:string;last_checked_at:number|null;last_status:string;last_error:string|null}>();
@@ -563,6 +549,7 @@ export class WorkflowService {
     try{childPlan=JSON.parse(row.plan) as Plan;}catch{throw new PlanError('invalid_child_publication','/steps');}
     if(!Array.isArray(childPlan.steps)||childPlan.steps.some(s=>s.uses==='flow.child'))
       throw new PlanError('child_nesting_unsupported','/steps');
+    if(hasRetiredPollTrigger(childPlan))throw new PlanError('poll_trigger_retired','/steps');
     if(hasRetiredWeixinAction(childPlan))
       throw new PlanError('weixin_action_retired','/steps');
     // Until child cancellation/physical terminal propagation has independent
@@ -1112,6 +1099,7 @@ if(required.length){
       .bind(current.active_version_id,workflow_id).first<{plan:string}>();
     let plan:unknown;
     try{plan=JSON.parse(version?.plan??'');}catch{throw new StateError('published_plan_invalid');}
+    if(hasRetiredPollTrigger(plan))throw new StateError('poll_trigger_retired');
     if(hasRetiredWeixinAction(plan))throw new StateError('weixin_action_retired');
     if(plan&&typeof plan==='object'&&Object.hasOwn(plan,'http_approvals'))throw new StateError('http_plan_requires_republish');
     if(hasHistoricalTaggedGitHubAction(plan))throw new StateError('tagged_plan_admission_retired');
@@ -1192,7 +1180,7 @@ assertId(expected_published_version_id);
     if((idempotency_key?.startsWith('cron-')||idempotency_key?.startsWith('webhook-')||idempotency_key?.startsWith('github-event-')||idempotency_key?.startsWith('email-')||idempotency_key?.startsWith('source-event-'))&&!expected_version_id)
 throw new StateError('reserved_idempotency_key');
     if(triggerContext&&(!expected_version_id||!idempotency_key||!SAFE_TRIGGER_ID.test(triggerContext.source_id)||
-       !['cron','webhook','email','github_event','http_poll','mcp_poll','feed_poll'].includes(triggerContext.source_type)))
+       !['cron','webhook','email','github_event'].includes(triggerContext.source_type)))
       throw new StateError('invalid_trigger_context');
     const emailInput=inputs.email&&typeof inputs.email==='object'&&!Array.isArray(inputs.email)?inputs.email as Record<string,unknown>:null;
     const emailAddress=typeof emailInput?.to==='string'?emailInput.to.toLowerCase():null;
@@ -1214,10 +1202,11 @@ throw new StateError('reserved_idempotency_key');
         if(!oldPlan)throw new StateError('published_version_missing');
         let parsed:Plan;
         try{parsed=JSON.parse(oldPlan.plan) as Plan;}catch{throw new StateError('published_plan_invalid');}
-        if(hasRetiredWeixinAction(parsed)){
+        const retired=hasRetiredPollTrigger(parsed)?'poll_trigger_retired':hasRetiredWeixinAction(parsed)?'weixin_action_retired':null;
+        if(retired){
           if(!['succeeded','failed','indeterminate','cancelled'].includes(original.outcome))
-            throw new StateError('weixin_action_retired');
-          // Terminal Weixin history is read-only, including its original ACK
+            throw new StateError(retired);
+          // Terminal retired history is read-only, including its original ACK
           // ambiguity. Neither native status reads nor receipt reads can amend it.
           if(original.request_digest!==request_digest)throw new StateError('idempotency_conflict');
           if(expected_version_id&&original.version_id!==expected_version_id&&!trustedEmail)throw new StateError('published_version_changed');
@@ -1258,6 +1247,7 @@ throw new StateError('reserved_idempotency_key');
       throw new StateError('reserved_email_input');
     if(trustedEmail&&!activePlan.triggers?.some(trigger=>trigger.type==='email'&&trigger.address===emailAddress&&(!triggerContext?.source_id||trigger.id===triggerContext.source_id)))throw new StateError('invalid_email_admission');
     if(Object.hasOwn(activePlan,'http_approvals'))throw new StateError('http_plan_requires_republish');
+    if(hasRetiredPollTrigger(activePlan))throw new StateError('poll_trigger_retired');
     if(hasRetiredWeixinAction(activePlan))throw new StateError('weixin_action_retired');
     if(hasHistoricalTaggedGitHubAction(activePlan))throw new StateError('tagged_plan_admission_retired');
     if(activePlan.steps.some(s=>s.approval?.required))
@@ -1336,9 +1326,9 @@ throw new StateError('reserved_idempotency_key');
           .bind(run.version_id).first<{plan:string}>();
         let plan:unknown;
         try{plan=JSON.parse(version?.plan??'');}catch{throw new StateError('published_plan_invalid');}
-        // Old unresolved Weixin instances keep their original uncertain slot;
+        // Old unresolved retired instances keep their original uncertain slot;
         // never reconcile them into a new physical execution or rewrite facts.
-        if(hasRetiredWeixinAction(plan))continue;
+        if(hasRetiredWeixinAction(plan)||hasRetiredPollTrigger(plan))continue;
         const observed=await observeInstance(this.env.WORKFLOW,run.instance_id);
         if(observed.kind==='found'){
           await this.rememberNativeTerminal(run,observed);
@@ -1379,14 +1369,14 @@ throw new StateError('reserved_idempotency_key');
   private async reconcileStart(row:RunRow){
     if(row.parent_run_id)throw new StateError('child_start_requires_parent');
     let recoveryPlan:Plan|undefined;
-    // A stale start-unknown Weixin Run must not be re-created, even with its
+    // A stale start-unknown retired Run must not be re-created, even with its
     // original instance ID. Leave the original unknown reservation untouched.
     if(!['succeeded','failed','indeterminate','cancelled'].includes(row.outcome)){
       const v=await this.db.prepare('SELECT plan FROM workflow_versions WHERE id=?')
         .bind(row.version_id).first<{plan:string}>();
       let plan:unknown;
       try{plan=JSON.parse(v?.plan??'');}catch{throw new StateError('published_plan_invalid');}
-      if(hasRetiredWeixinAction(plan))return {run_id:row.id,
+      if(hasRetiredWeixinAction(plan)||hasRetiredPollTrigger(plan))return {run_id:row.id,
         published_version_id:row.version_id,
         status:row.start_state==='started'?row.outcome:'start_unknown',
         start_state:row.start_state,idempotent_replay:true};
@@ -1500,7 +1490,7 @@ throw new StateError('reserved_idempotency_key');
     if(!version)throw new StateError('version_missing');
     let publishedPlan:Plan;
     try{publishedPlan=JSON.parse(version.plan) as Plan;}catch{throw new StateError('published_plan_invalid');}
-    const legacy=hasRetiredWeixinAction(publishedPlan);
+    const legacy=hasRetiredWeixinAction(publishedPlan)||hasRetiredPollTrigger(publishedPlan);
     // Historical snapshots are readable without re-creating unknown native
     // instances or rewriting original Run/Step outcome facts.
     if(!legacy&&(row.start_state==='reserved'||row.start_state==='start_unknown')){

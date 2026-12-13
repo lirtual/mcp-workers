@@ -1,22 +1,16 @@
 const FREE_INVOCATION_QUERY_LIMIT=50;
-const POLL_QUERY_RESERVE=11;
 
 export class ScheduledD1BudgetExceeded extends Error {
  constructor(){super('scheduled_d1_query_budget_exceeded');this.name='ScheduledD1BudgetExceeded';}
 }
 
 /** Count D1 operations for one scheduled invocation. D1 batch() is charged as
- * one query, matching the Free-plan accounting contract. Polling stops at 39
- * calls so the existing terminal-evidence path retains up to 11 calls. */
+ * one query, matching the Free-plan accounting contract. */
 export class ScheduledD1QueryBudget {
- private phase:'cron'|'poll'|'proof'='cron';
  used=0;
  get remaining(){return Math.max(0,FREE_INVOCATION_QUERY_LIMIT-this.used);}
- beginPoll(){this.phase='poll';}
- beginProof(){this.phase='proof';}
  private charge(){
-  const limit=this.phase==='poll'?FREE_INVOCATION_QUERY_LIMIT-POLL_QUERY_RESERVE:FREE_INVOCATION_QUERY_LIMIT;
-  if(this.used>=limit)throw new ScheduledD1BudgetExceeded();
+  if(this.used>=FREE_INVOCATION_QUERY_LIMIT)throw new ScheduledD1BudgetExceeded();
   this.used++;
  }
  wrap(db:D1Database):D1Database{
