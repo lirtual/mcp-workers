@@ -3,9 +3,11 @@ import {verifyPinnedGitHubActionIdentity,type GithubActionKeys,type PinnedAction
 import {inspectPersistedGitHubActionAttempt} from './github-action-attempt-inspection.ts';
 import {isCurrentWorkflowGitHubAction,readWorkflowGitHubExecutor} from './workflow-github-executor.ts';
 import {publishedGitHubActionStep,type Plan} from './plan.ts';
-import {hasPublicGitHubInputs,resolvePublicGitHubInputs} from './github-action-public-inputs.ts';
+import {hasPublicGitHubInputs,resolvePublicGitHubInputs,resolvePublishedSessionTiming} from './github-action-public-inputs.ts';
 import {resolveSessionActionInputs} from './github-action-inputs.ts';
 import {sessionEntryOrigin,sessionService,UBUNTU_SESSION_PATH} from './session-entry.ts';
+
+import {inspectSessionJobStart,resolveSessionDeadline} from './session-device-admission.ts';
 
 type Http=(request:Request)=>Promise<Response>;
 type Config={account:string;apiToken:string};
@@ -17,8 +19,9 @@ const fail=(code:string):never=>{throw new TunnelError(code);};
 
 /** Read-only native Cloudflare calls. Never forward upstream bodies, headers or
  * exceptions to logs or receipts, and never follow redirects with credentials. */
-async function readCloudflare(url:string,stage:Stage,config:Config,http:Http):Promise<Record<string,unknown>>{
+async function readCloudflare(url:string,stage:Stage,config:Config,http:Http,deadline:number):Promise<Record<string,unknown>>{
  for(let attempt=0;attempt<2;attempt++){
+  if(deadline<=Date.now())return fail('tunnel_access_denied');
   let response:Response|undefined;
   try{
    response=await http(new Request(url,{redirect:'manual',signal:AbortSignal.timeout(5000),
@@ -45,10 +48,10 @@ async function readCloudflare(url:string,stage:Stage,config:Config,http:Http):Pr
  return fail('tunnel_'+stage+'_unavailable');
 }
 
-async function cloudflareToken(service:string,config:Config,http:Http):Promise<string>{
+async function cloudflareToken(service:string,config:Config,http:Http,deadline:number):Promise<string>{
  const root='https://api.cloudflare.com/client/v4/accounts/'+config.account+'/cfd_tunnel';
  const query=new URLSearchParams({name:'session-'+service,is_deleted:'false'});
- const list=await readCloudflare(root+'?'+query,'list',config,http);
+ const list=await readCloudflare(root+'?'+query,'list',config,http,deadline);
  const rows=list.result;
  if(!Array.isArray(rows))return fail('tunnel_list_invalid');
  const info=list.result_info as {total_count?:unknown}|undefined;
@@ -60,15 +63,15 @@ async function cloudflareToken(service:string,config:Config,http:Http):Promise<s
  if(!tunnel||tunnel.name!=='session-'+service||tunnel.config_src!=='cloudflare'||
     (tunnel.deleted_at!=null)||typeof tunnel.id!=='string'||!TUNNEL_ID.test(tunnel.id))
    return fail('tunnel_configuration_mismatch');
- const result=await readCloudflare(root+'/'+tunnel.id+'/token','token',config,http);
+ const result=await readCloudflare(root+'/'+tunnel.id+'/token','token',config,http,deadline);
  if(typeof result.result!=='string'||!result.result||result.result.length>8192||
     /\s/.test(result.result))return fail('tunnel_token_invalid');
  return result.result;
 }
 
-type Holder={state:string;outcome:string;inputs:string;plan:string};
+type Holder={state:string;outcome:string;inputs:string;plan:string;rca_duration_minutes:number|null};
 async function readHolder(db:D1Database,attemptId:string,row:PinnedActionRow,fixedKey:string,ubuntu:boolean):Promise<Holder|null>{
- const current=await db.prepare(`SELECT s.state,r.outcome,r.inputs,v.plan
+ const current=await db.prepare(`SELECT s.state,r.outcome,r.inputs,v.plan,s.rca_duration_minutes
    FROM session_executions s JOIN step_attempts a ON a.run_id=s.run_id AND a.step_id=s.step_id
    JOIN runs r ON r.id=s.run_id JOIN workflow_versions v ON v.id=r.version_id
    WHERE a.attempt_id=? AND a.run_id=? AND a.step_id=? AND a.capability_id='github.action'
@@ -87,7 +90,8 @@ async function readHolder(db:D1Database,attemptId:string,row:PinnedActionRow,fix
  * own connector credential. The final D1 read fences cancellation/termination
  * while the native read-only API calls are in flight. No credential persistence. */
 export async function readSessionTunnelCredentials(env:Env,attemptId:string,jwt:string,
- keys?:GithubActionKeys,inspect=inspectPersistedGitHubActionAttempt,http:Http=fetch):Promise<CredentialResult>{
+ keys?:GithubActionKeys,inspect=inspectPersistedGitHubActionAttempt,http:Http=fetch,
+ durationMinutes?:number,jobStart=inspectSessionJobStart):Promise<CredentialResult>{
  const denied={status:403,code:'tunnel_access_denied'} as const;
  if(!env.WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE)return denied;
  const verified=await verifyPinnedGitHubActionIdentity(env.DB,attemptId,jwt,
@@ -102,11 +106,12 @@ export async function readSessionTunnelCredentials(env:Env,attemptId:string,jwt:
  const fixedKey=String(action.repositoryId)+':'+action.workflowPath;
  const holder=await readHolder(env.DB,attemptId,row,fixedKey,ubuntu);
  if(!holder)return denied;
+ const plan=JSON.parse(row.plan) as Plan;
+ const step=publishedGitHubActionStep(plan,row.step_id);
+ if(!step)return denied;
+ const supplied=JSON.parse(holder.inputs);
+ if(!supplied||typeof supplied!=='object'||Array.isArray(supplied))return denied;
  if(ubuntu){
-  const plan=JSON.parse(row.plan) as Plan;
-  const step=publishedGitHubActionStep(plan,row.step_id);
-  if(!step)return denied;
-  const supplied=JSON.parse(holder.inputs);
   const raw=step.with.action as {inputs:Record<string,unknown>};
   const inputs=hasPublicGitHubInputs(plan,step)?await resolvePublicGitHubInputs(plan,step,supplied):
    resolveSessionActionInputs(raw.inputs,plan.inputs,supplied);
@@ -120,9 +125,23 @@ export async function readSessionTunnelCredentials(env:Env,attemptId:string,jwt:
  if(physical.state!=='running')return physical.state==='unknown'||physical.state==='queued'?
    {status:503,code:'tunnel_physical_unconfirmed'}:denied;
  try{
-  const token=await cloudflareToken(service,{account,apiToken},http);
+  // Startup precedes Ready. Repository-mode startup uses the existing
+  // reviewed Runner duration attestation, carried by this OIDC-authenticated
+  // request. After Ready only the already frozen duration is authoritative.
+  if(durationMinutes!==undefined&&(!Number.isSafeInteger(durationMinutes)||durationMinutes<1||durationMinutes>300))return denied;
+  const timing=await resolvePublishedSessionTiming(plan,step,supplied);
+  const frozen=holder.rca_duration_minutes;
+  if(holder.state==='ready'&&(frozen===null||(durationMinutes!==undefined&&durationMinutes!==frozen)))return denied;
+  const started=await jobStart(action,row.owner_run_id,row.owner_run_attempt,env.WORKFLOW_GITHUB_DISPATCH_TOKEN);
+  if(started===null)return {status:503,code:'tunnel_physical_unconfirmed'};
+  const deadline=resolveSessionDeadline(timing,started,frozen??durationMinutes);
+  if(deadline===null||deadline<=Date.now())return denied;
+  const token=await cloudflareToken(service,{account,apiToken},http,deadline);
   const current=await readHolder(env.DB,attemptId,row,fixedKey,ubuntu);
-  if(!current||current.inputs!==holder.inputs)return denied;
+  if(!current||current.inputs!==holder.inputs||current.rca_duration_minutes!==holder.rca_duration_minutes||deadline<=Date.now())return denied;
   return {status:200,origin,token};
- }catch(error){return {status:503,code:error instanceof TunnelError?error.message:'tunnel_unavailable'};}
+ }catch(error){
+  if(error instanceof TunnelError&&error.message==='tunnel_access_denied')return denied;
+  return {status:503,code:error instanceof TunnelError?error.message:'tunnel_unavailable'};
+ }
 }

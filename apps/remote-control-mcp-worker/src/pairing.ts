@@ -292,7 +292,7 @@ async function limitedJson(request: Request, maxBytes = MAX_BOOTSTRAP_BODY): Pro
 
 export class OwnerCoordinator {
   private readonly state: DurableObjectState;
-  private readonly env?: { WORKFLOW_SESSION_AUTHORIZATION?: WorkflowSessionAuthorization };
+  private readonly env?: { WORKFLOW_SESSION_AUTHORIZATION?: WorkflowSessionAuthorization; SESSION_DOMAIN?:string };
   private readonly sessionCheck: SessionCheck;
   private readonly idleMs: number;
   // In-flight reads only: bounded by request timeout; never durable/queued.
@@ -725,7 +725,7 @@ export class OwnerCoordinator {
     try { socket.close(1011, "connection unavailable"); } catch { /* Already disconnected. */ }
   }
 
-  constructor(state: DurableObjectState, env?: { WORKFLOW_SESSION_AUTHORIZATION?: WorkflowSessionAuthorization }) {
+  constructor(state: DurableObjectState, env?: { WORKFLOW_SESSION_AUTHORIZATION?: WorkflowSessionAuthorization; SESSION_DOMAIN?:string }) {
     this.idleMs = PERMANENT_IDLE_MS;
     this.state = state;
     this.env = env;
@@ -766,7 +766,7 @@ export class OwnerCoordinator {
       try {
         const input=await limitedJson(request,MAX_BOOTSTRAP_BODY);
         const authorize=(target:{attempt_id:string;session_url:string})=>this.authorizeWebTarget(target,binding);
-        const result=await (path.endsWith("/issue")?issueWebSessionCode:redeemWebSessionCode)(this.state.storage,authorize,input);
+        const result=await (path.endsWith("/issue")?issueWebSessionCode:redeemWebSessionCode)(this.state.storage,authorize,input,this.env?.SESSION_DOMAIN);
         return Response.json(result.body,{status:result.status,headers:{"cache-control":"no-store"}});
       } catch { return Response.json({error:"authorization_denied"},{status:403}); }
     }

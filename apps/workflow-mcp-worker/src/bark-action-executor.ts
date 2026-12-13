@@ -1,3 +1,4 @@
+import {validSessionLocator} from './session-entry.ts';
 import {materializeCloudflarePublicInput} from './cloudflare-public-inputs.ts';
 import type {Env} from './store.ts';
 import {type Plan,type Step} from './plan.ts';
@@ -175,8 +176,7 @@ export async function runBarkAction(env:Env,plan:Plan,action:Step,runId:string,
     const fixed=pinned.workflowPath==='.github/workflows/ubuntu.yml'?'session-ubuntu':'session-windows';
     tailnet={hostname:inputs.session_mode==='fixed'?fixed:'sa-'+run+'-a'+attempt,githubRunId:run!};
    }else{
-    if(typeof raw!=='string'||raw.length>180||
-       !/^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.trycloudflare\.com\/?$/.test(raw))
+    if(!validSessionLocator(raw,env.SESSION_DOMAIN,pinned.workflowPath))
       return deny('session_ready_not_trusted');
     const canonical=new URL(raw).href;
     if(canonical!==raw&&canonical!==raw+'/')

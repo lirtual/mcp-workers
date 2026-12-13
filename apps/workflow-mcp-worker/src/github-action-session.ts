@@ -13,12 +13,11 @@ import {resolveSessionActionInputs,CHROME_ACTION_PATH} from './github-action-inp
 import {isDynamicMainAction} from './github-action-main.ts';
 import {readWorkflowGitHubExecutor,isCurrentWorkflowGitHubAction,isWellFormedWorkflowGitHubRepository} from './workflow-github-executor.ts';
 
-import {WEB_SESSION_PATHS as WEB_PATHS} from './session-entry.ts';
+import {WEB_SESSION_PATHS as WEB_PATHS,validSessionLocator} from './session-entry.ts';
 
 type Db=Pick<D1Database,'prepare'>;
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const STEP=/^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
-const TUNNEL_URL=/^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.trycloudflare\.com\/?$/;
 
 // One in-flight physical Session per supported action type. The existing
 // partial UNIQUE index and atomic slot INSERT enforce physical admission.
@@ -230,7 +229,7 @@ export async function recordSignedSessionReady(
  db:Db,attemptId:string,jwt:string,audience:string,token:string,
  keys?:GithubActionKeys,
  inspect:typeof inspectPersistedGitHubActionAttempt=inspectPersistedGitHubActionAttempt,
- sessionUrl?:string,sessionDurationMinutes?:number,sessionDeadlineAt?:number,
+ sessionUrl?:string,sessionDurationMinutes?:number,sessionDeadlineAt?:number,sessionDomain?:string,
 ):Promise<SessionReadyResult>{
  const verified=await verifyPinnedGitHubActionIdentity(
    db,attemptId,jwt,audience,keys,true);
@@ -243,7 +242,7 @@ export async function recordSignedSessionReady(
  if(sessionUrl!==undefined &&
     (!isWellFormedWorkflowGitHubRepository(verified.action.repository)||
      !WEB_PATHS.has(verified.action.workflowPath)||
-     sessionUrl.length>180||!TUNNEL_URL.test(sessionUrl)))return 'denied';
+     !validSessionLocator(sessionUrl,sessionDomain,verified.action.workflowPath)))return 'denied';
  const {row}=verified;
  if(row.state!=='claimed'||row.owner_run_id!==row.candidate_run_id||
     row.owner_run_attempt!==row.candidate_run_attempt)return 'denied';
@@ -390,7 +389,7 @@ export async function runPublishedGitHubActionSession(
    const kind=plan.github_dynamic_input_contracts?.[stepPlan.id]?.outputKind;
    const session={recorded_state:'ready'} as Record<string,unknown>;
    if(kind==='web'){
-    if(typeof snapshot.session_url!=='string'||!TUNNEL_URL.test(snapshot.session_url))
+    if(!validSessionLocator(snapshot.session_url,env.SESSION_DOMAIN,identity.workflowPath))
       return {status:'indeterminate',error_code:'github_session_output_unverified'};
     session.session_url=new URL(snapshot.session_url).href;
    }else if(kind==='tailnet'){

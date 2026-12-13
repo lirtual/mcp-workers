@@ -10,7 +10,7 @@ The seven maintained business MCP Workers use runtime Secret **name** `MCP_ACCES
 | `ssh-mcp-worker` | `MCP_ACCESS_TOKEN` | `SSH_ENCRYPTION_KEY` |
 | `remote-control-mcp-worker` | `MCP_ACCESS_TOKEN` | 无 |
 | `github-actions-mcp-worker` | `MCP_ACCESS_TOKEN` | `ACTIONS_GITHUB_DISPATCH_TOKENS` |
-| `workflow-mcp-worker` | `MCP_ACCESS_TOKEN` | `WORKFLOW_MCP_PORTAL_CLIENT_SECRET`、`WORKFLOW_GITHUB_DISPATCH_TOKEN`（UU Session Secret 已按 #774 退役） |
+| `workflow-mcp-worker` | `MCP_ACCESS_TOKEN` | `WORKFLOW_MCP_PORTAL_CLIENT_SECRET`、`WORKFLOW_GITHUB_DISPATCH_TOKEN`、`TUNNEL_API_TOKEN`（UU Session Secret 已按 #774 退役） |
 
 Required **non-secret** Variables include Database's `DATABASE_CONNECTIONS` and Workflow's `WORKFLOW_MCP_PORTAL_CLIENT_ID`. Database `DB_HOST` is optional and currently unset and unreferenced by `DATABASE_CONNECTIONS`. See [runtime configuration](./runtime-configuration.md) and [bootstrap guide](./MANUAL-WORKER-BOOTSTRAP.md).
 

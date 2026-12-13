@@ -23,9 +23,9 @@ Spec #392 生产 Workflow 发布的单记录历史例外：仅对 2026-10-26 的
 | `raindrop-mcp-worker` | `RAINDROP_ACCESS_TOKEN` | 无 |
 | `transcript-mcp-worker` | 无（共享 `MCP_ACCESS_TOKEN`） | 无 |
 | `ssh-mcp-worker` | `SSH_ENCRYPTION_KEY`（GitHub/运行时同名） | 无 |
-| `remote-control-mcp-worker` | 无 | 复用 `CLERK_OWNER_USER_ID` |
+| `remote-control-mcp-worker` | 无 | 复用 `CLERK_OWNER_USER_ID`、`SESSION_DOMAIN` |
 | `github-actions-mcp-worker` | `ACTIONS_GITHUB_DISPATCH_TOKENS` | 无 |
-| `workflow-mcp-worker` | `WORKFLOW_MCP_PORTAL_CLIENT_SECRET`、`WORKFLOW_GITHUB_DISPATCH_TOKEN`、按需配置的 `WORKFLOW_SECRET_<NAME>`；`SESSION_RUNTIME_DATA_KEY` 已按 #774 清理，不再是现行发布来源 | `WORKFLOW_MCP_PORTAL_CLIENT_ID`、`CLERK_OWNER_USER_ID`、`WORKFLOW_GITHUB_ACTION_REPOSITORY`（均为 Repository） |
+| `workflow-mcp-worker` | `WORKFLOW_MCP_PORTAL_CLIENT_SECRET`、`WORKFLOW_GITHUB_DISPATCH_TOKEN`、`TUNNEL_API_TOKEN`、按需配置的 `WORKFLOW_SECRET_<NAME>`；`SESSION_RUNTIME_DATA_KEY` 已按 #774 清理，不再是现行发布来源 | `WORKFLOW_MCP_PORTAL_CLIENT_ID`、`CLERK_OWNER_USER_ID`、`WORKFLOW_GITHUB_ACTION_REPOSITORY`（均为 Repository）、`SESSION_DOMAIN` |
 | `mcp-gateway-worker` | `CLERK_SECRET_KEY`、`MCP_GATEWAY_PORTAL_CLIENT_SECRET`（运行时 `CF_ACCESS_CLIENT_SECRET`） | `MCP_GATEWAY_PORTAL_CLIENT_ID`、`CLERK_OWNER_USER_ID`（Gateway 与 RCA 发布复用） |
 
 Workflow HTTP 业务凭据使用独立的 GitHub Repository Secret `WORKFLOW_SECRET_<NAME>`（后缀为首字母大写、其余大写字母/数字/下划线，最长 80 字符）。新增名称时在现有 Release Worker 的 Secret 暂存步骤增加同名 env 映射（仅选中 Workflow Worker 时注入），当前为 `WORKFLOW_SECRET_FEISHU_WEBHOOK`。release/sync 完整同步已明确映射的非空业务值，空值省略；不读取整个 Secret 上下文；Cloudflare 仅作运行时绑定存储，禁止直接维护第二份配置。新增、轮换和删除需现有配置授权，删除前核实消费者；先发布支持此命名空间的代码。

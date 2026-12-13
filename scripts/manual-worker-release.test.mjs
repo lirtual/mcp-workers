@@ -184,6 +184,7 @@ test("Remote production requires its local DeviceCoordinator and rejects legacy 
     sessionRpc,
     { name: "MCP_ACCESS_TOKEN", type: "secret_text" },
     { name: "REMOTE_CONTROL_INSTALL_ORIGIN", type: "plain_text", text: "https://rca.lirtual.dpdns.org" },
+    {name:"SESSION_DOMAIN",type:"plain_text",text:"sessions.example.invalid"},
     { name: "DEVICE_COORDINATOR", class_name: "DeviceCoordinator",
       type: "durable_object_namespace", namespace_id: productionNs },
   ], observability: { enabled: true, logs: { invocation_logs: false } } };
@@ -401,15 +402,15 @@ test("Workflow release stages GitHub credentials, while config sync copies activ
   {name:'index.js.map',content_type:'application/source-map',content_base64:Buffer.from(
     '{"version":3,"sources":["index.ts"],"names":[],"mappings":"AAAA"}').toString('base64')}];
  const secrets={MCP_ACCESS_TOKEN:'new-portal',WORKFLOW_MCP_PORTAL_CLIENT_SECRET:'new-client',
-   WORKFLOW_GITHUB_DISPATCH_TOKEN:'new-verified-credential'};
- const variables={WORKFLOW_MCP_PORTAL_CLIENT_ID:'client-id',
+   WORKFLOW_GITHUB_DISPATCH_TOKEN:'new-verified-credential',TUNNEL_API_TOKEN:'fixture-tunnel-token'};
+ const variables={SESSION_DOMAIN:'sessions.example.invalid',CLOUDFLARE_ACCOUNT_ID:'a'.repeat(32),WORKFLOW_MCP_PORTAL_CLIENT_ID:'client-id',
    CLERK_OWNER_USER_ID:'user_fixture',
    WORKFLOW_MCP_PORTAL_ENDPOINT:'https://mcp-portal.lirtual.dpdns.org/mcp',
    WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:'workflow-github-action',
    WORKFLOW_GITHUB_ACTION_IDENTITY:'{"repository":"autoactions/github-actions","repositoryId":3,"ciWorkflowId":5}'};
  const version={id:activeId,annotations:{'workers/tag':sha},bindings:[
    {name:'MCP_ACCESS_TOKEN',type:'secret_text'},
-   {name:'WORKFLOW_GITHUB_DISPATCH_TOKEN',type:'secret_text'},
+   {name:'WORKFLOW_GITHUB_DISPATCH_TOKEN',type:'secret_text'},{name:"TUNNEL_API_TOKEN",type:"secret_text"},
    {name:'WORKFLOW_MCP_PORTAL_CLIENT_SECRET',type:'secret_text'},
    {name:'WORKFLOW_MCP_PORTAL_CLIENT_ID',type:'plain_text',text:'old-client'},
    {name:'DB',type:'d1',database_id:'db'},
@@ -788,18 +789,18 @@ function workflowReadbackFixture(){
     {name:"MCP_ACCESS_TOKEN",type:"secret_text"},
     {name:"WORKFLOW_MCP_PORTAL_CLIENT_ID",type:"plain_text",text:"test-id"},
     {name:"WORKFLOW_MCP_PORTAL_CLIENT_SECRET",type:"secret_text"},
-    {name:"WORKFLOW_GITHUB_DISPATCH_TOKEN",type:"secret_text"},
+    {name:"WORKFLOW_GITHUB_DISPATCH_TOKEN",type:"secret_text"},{name:"TUNNEL_API_TOKEN",type:"secret_text"},
     {name:"DB",type:"d1",id:"a4a477cd-6339-478c-ab7c-f7d87bb0d772"},
     {name:"WORKFLOW",type:"workflow",workflow_name:"workflow-mcp-orchestrator",class_name:"WorkflowOrchestrator"},
     {name:"ACTIONS",type:"service",service:"cloudflare-actions",entrypoint:"ActionsEntrypoint"},
     {name:"REMOTE_CONTROL_OWNER",type:"service",service:"remote-control-mcp-worker",entrypoint:"WorkflowOwnerControl"},
     {name:"CLERK_OWNER_USER_ID",type:"plain_text",text:"user_fixture"},
     {name:"WORKFLOW_MCP_PORTAL_ENDPOINT",type:"plain_text",text:"https://mcp-portal.lirtual.dpdns.org/mcp"},
-    {name:"WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE",type:"plain_text",text:"workflow-github-action"},
+    {name:"WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE",type:"plain_text",text:"workflow-github-action"},{name:"SESSION_DOMAIN",type:"plain_text",text:"sessions.example.invalid"},{name:"CLOUDFLARE_ACCOUNT_ID",type:"plain_text",text:"a".repeat(32)},
   ];
   const settings={bindings,observability:{enabled:true,logs:{invocation_logs:true}}};
   const secrets=["MCP_ACCESS_TOKEN","WORKFLOW_MCP_PORTAL_CLIENT_SECRET",
-    "WORKFLOW_GITHUB_DISPATCH_TOKEN"].map(name=>({name}));
+    "WORKFLOW_GITHUB_DISPATCH_TOKEN","TUNNEL_API_TOKEN"].map(name=>({name}));
   return {bindings,settings,secrets};
 }
 
@@ -940,18 +941,18 @@ test("Workflow canonical GitHub Secrets/Variables are staged, not inherited",()=
 test("Workflow release pins the exact Portal and rejects target drift",()=>{
   const bindings=[executorBinding,
     {name:"MCP_ACCESS_TOKEN",type:"secret_text"},{name:"WORKFLOW_MCP_PORTAL_CLIENT_ID",type:"plain_text",text:"test-id"},
-    {name:"WORKFLOW_MCP_PORTAL_CLIENT_SECRET",type:"secret_text"},{name:"WORKFLOW_GITHUB_DISPATCH_TOKEN",type:"secret_text"},
+    {name:"WORKFLOW_MCP_PORTAL_CLIENT_SECRET",type:"secret_text"},{name:"WORKFLOW_GITHUB_DISPATCH_TOKEN",type:"secret_text"},{name:"TUNNEL_API_TOKEN",type:"secret_text"},
     {name:"DB",type:"d1",id:"a4a477cd-6339-478c-ab7c-f7d87bb0d772"},
     {name:"WORKFLOW",type:"workflow",workflow_name:"workflow-mcp-orchestrator",class_name:"WorkflowOrchestrator"},
     {name:"ACTIONS",type:"service",service:"cloudflare-actions",entrypoint:"ActionsEntrypoint"},
     {name:"REMOTE_CONTROL_OWNER",type:"service",service:"remote-control-mcp-worker",entrypoint:"WorkflowOwnerControl"},
     {name:"CLERK_OWNER_USER_ID",type:"plain_text",text:"user_fixture"},
     {name:"WORKFLOW_MCP_PORTAL_ENDPOINT",type:"plain_text",text:"https://mcp-portal.lirtual.dpdns.org/mcp"},
-    {name:"WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE",type:"plain_text",text:"workflow-github-action"},
+    {name:"WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE",type:"plain_text",text:"workflow-github-action"},{name:"SESSION_DOMAIN",type:"plain_text",text:"sessions.example.invalid"},{name:"CLOUDFLARE_ACCOUNT_ID",type:"plain_text",text:"a".repeat(32)},
   ];
   const settings={observability:{enabled:true,logs:{invocation_logs:true}}};
   const secrets=["MCP_ACCESS_TOKEN","WORKFLOW_MCP_PORTAL_CLIENT_SECRET",
-    "WORKFLOW_GITHUB_DISPATCH_TOKEN"].map(name=>({name}));
+    "WORKFLOW_GITHUB_DISPATCH_TOKEN","TUNNEL_API_TOKEN"].map(name=>({name}));
   const check=(updated)=>verifyBindings("workflow-mcp-worker",{...settings,bindings:updated},secrets,{mode:"readback",expectedWorkflowIdentity:executorIdentity});
   assert.equal(check(bindings),true);
   assert.throws(()=>check(bindings.map(x=>x.name==="WORKFLOW_MCP_PORTAL_ENDPOINT"
@@ -968,16 +969,16 @@ test("Workflow production readback rejects retired fixed executor pins",()=>{
     {name:"MCP_ACCESS_TOKEN",type:"secret_text"},
     {name:"WORKFLOW_MCP_PORTAL_CLIENT_ID",type:"plain_text",text:"test-id"},
     {name:"WORKFLOW_MCP_PORTAL_CLIENT_SECRET",type:"secret_text"},
-    {name:"WORKFLOW_GITHUB_DISPATCH_TOKEN",type:"secret_text"},
+    {name:"WORKFLOW_GITHUB_DISPATCH_TOKEN",type:"secret_text"},{name:"TUNNEL_API_TOKEN",type:"secret_text"},
     {name:"DB",type:"d1",id:"a4a477cd-6339-478c-ab7c-f7d87bb0d772"},
     {name:"WORKFLOW",type:"workflow",workflow_name:"workflow-mcp-orchestrator",class_name:"WorkflowOrchestrator"},
     {name:"ACTIONS",type:"service",service:"cloudflare-actions",entrypoint:"ActionsEntrypoint"},
     {name:"REMOTE_CONTROL_OWNER",type:"service",service:"remote-control-mcp-worker",entrypoint:"WorkflowOwnerControl"},
     {name:"CLERK_OWNER_USER_ID",type:"plain_text",text:"user_fixture"},
     {name:"WORKFLOW_MCP_PORTAL_ENDPOINT",type:"plain_text",text:"https://mcp-portal.lirtual.dpdns.org/mcp"},
-    {name:"WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE",type:"plain_text",text:"workflow-github-action"},
+    {name:"WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE",type:"plain_text",text:"workflow-github-action"},{name:"SESSION_DOMAIN",type:"plain_text",text:"sessions.example.invalid"},{name:"CLOUDFLARE_ACCOUNT_ID",type:"plain_text",text:"a".repeat(32)},
   ];
-  const secrets=["MCP_ACCESS_TOKEN","WORKFLOW_MCP_PORTAL_CLIENT_SECRET","WORKFLOW_GITHUB_DISPATCH_TOKEN"].map(name=>({name}));
+  const secrets=["MCP_ACCESS_TOKEN","WORKFLOW_MCP_PORTAL_CLIENT_SECRET","WORKFLOW_GITHUB_DISPATCH_TOKEN","TUNNEL_API_TOKEN"].map(name=>({name}));
   const settings={observability:{enabled:true,logs:{invocation_logs:true}}};
   const verify=list=>verifyBindings("workflow-mcp-worker",{...settings,bindings:list},secrets,{mode:"readback",expectedWorkflowIdentity:executorIdentity});
   assert.equal(verify(bindings),true);
@@ -987,14 +988,15 @@ test("Workflow production readback rejects retired fixed executor pins",()=>{
 
 test("Workflow preflight tolerates removed service bindings, readback rejects them",()=>{
   const secrets=["MCP_ACCESS_TOKEN","WORKFLOW_MCP_PORTAL_CLIENT_SECRET",
-    "WORKFLOW_GITHUB_DISPATCH_TOKEN"].map(name=>({name}));
+    "WORKFLOW_GITHUB_DISPATCH_TOKEN","TUNNEL_API_TOKEN"].map(name=>({name}));
   const bindings=[executorBinding,
     {name:"MCP_ACCESS_TOKEN",type:"secret_text"},
     {name:"WORKFLOW_MCP_PORTAL_CLIENT_SECRET",type:"secret_text"},
-    {name:"WORKFLOW_GITHUB_DISPATCH_TOKEN",type:"secret_text"},
+    {name:"WORKFLOW_GITHUB_DISPATCH_TOKEN",type:"secret_text"},{name:"TUNNEL_API_TOKEN",type:"secret_text"},
     {name:"WORKFLOW_MCP_PORTAL_CLIENT_ID",type:"plain_text",text:"test-id"},
     {name:"DB",type:"d1",id:"a4a477cd-6339-478c-ab7c-f7d87bb0d772"},
     {name:"WORKFLOW",type:"workflow",workflow_name:"workflow-mcp-s1",class_name:"WorkflowOrchestrator"},
+    {name:"SESSION_DOMAIN",type:"plain_text",text:"sessions.example.invalid"},{name:"CLOUDFLARE_ACCOUNT_ID",type:"plain_text",text:"a".repeat(32)},
     {name:"OLD_TEST_SERVICE",type:"service",service:"unused-test-worker"},
     {name:"MCP_CALL_ENABLED",type:"plain_text",text:"true"}
   ];
@@ -1098,7 +1100,7 @@ test('production release external actions use immutable commit SHAs', () => {
 
 test('Workflow ordinary readback rejects retired Secret bindings', () => {
   const required=['MCP_ACCESS_TOKEN','WORKFLOW_MCP_PORTAL_CLIENT_SECRET',
-    'WORKFLOW_GITHUB_DISPATCH_TOKEN'];
+    'WORKFLOW_GITHUB_DISPATCH_TOKEN',"TUNNEL_API_TOKEN"];
   const secrets=required.map(name=>({name}));
   const old=['MCP_PORTAL_CLIENT_SECRET','SESSION_RUNTIME_DATA_KEY'];
   const bindings=[executorBinding,...required.map(name=>({name,type:'secret_text'})),
@@ -1109,7 +1111,7 @@ test('Workflow ordinary readback rejects retired Secret bindings', () => {
     {name:'REMOTE_CONTROL_OWNER',type:'service',service:'remote-control-mcp-worker',entrypoint:'WorkflowOwnerControl'},
     {name:'CLERK_OWNER_USER_ID',type:'plain_text',text:'user_fixture'},
     {name:'WORKFLOW_MCP_PORTAL_ENDPOINT',type:'plain_text',text:'https://mcp-portal.lirtual.dpdns.org/mcp'},
-    {name:'WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE',type:'plain_text',text:'workflow-github-action'}];
+    {name:'WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE',type:'plain_text',text:'workflow-github-action'},{name:"SESSION_DOMAIN",type:"plain_text",text:"sessions.example.invalid"},{name:"CLOUDFLARE_ACCOUNT_ID",type:"plain_text",text:"a".repeat(32)}];
   const wrap=x=>({bindings:x,observability:{enabled:true,logs:{invocation_logs:true}}});
   const inventory=[...bindings,...old.map(name=>({name,type:'secret_text'}))];
   const listed=[...secrets,...old.map(name=>({name}))];
@@ -1154,7 +1156,7 @@ test('Database ordinary readback accepts only current Secret contracts', () => {
 });
 
 test('Workflow intentional executor migration preserves old baseline but requires exactly the new identity at readback', () => {
-  const req=['MCP_ACCESS_TOKEN','WORKFLOW_MCP_PORTAL_CLIENT_SECRET','WORKFLOW_GITHUB_DISPATCH_TOKEN'];
+  const req=['MCP_ACCESS_TOKEN','WORKFLOW_MCP_PORTAL_CLIENT_SECRET','WORKFLOW_GITHUB_DISPATCH_TOKEN',"TUNNEL_API_TOKEN"];
   const secrets=req.map(name=>({name}));
   const grants=JSON.stringify([{repository:'lirtual/github-actions',repositoryId:1430925009,
     commitSha:'d0774dde3a87c7722a939403dbda45507f44b8e0'}]);
@@ -1165,7 +1167,7 @@ test('Workflow intentional executor migration preserves old baseline but require
     {name:'REMOTE_CONTROL_OWNER',type:'service',service:'remote-control-mcp-worker',entrypoint:'WorkflowOwnerControl'},
     {name:'CLERK_OWNER_USER_ID',type:'plain_text',text:'user_fixture'},
     {name:'WORKFLOW_MCP_PORTAL_ENDPOINT',type:'plain_text',text:'https://mcp-portal.lirtual.dpdns.org/mcp'},
-    {name:'WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE',type:'plain_text',text:'workflow-github-action'}];
+    {name:'WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE',type:'plain_text',text:'workflow-github-action'},{name:"SESSION_DOMAIN",type:"plain_text",text:"sessions.example.invalid"},{name:"CLOUDFLARE_ACCOUNT_ID",type:"plain_text",text:"a".repeat(32)}];
   const legacy={name:'WORKFLOW_GITHUB_ACTION_APPROVED_REPOSITORIES',type:'plain_text',text:grants};
   const previous=[...common,{name:'WORKFLOW_MCP_PORTAL_CLIENT_ID',type:'plain_text',text:'approved-client'},legacy];
   const next=[...common,{name:'WORKFLOW_MCP_PORTAL_CLIENT_ID',type:'plain_text',text:'approved-client'},executorBinding];

@@ -334,14 +334,15 @@ import {readSessionTunnelCredentials} from '../src/session-tunnel.ts';
 import {handleGithubActionClaimRequest} from '../src/github-action-ingress.ts';
 
 const tunnelId='f70ff985-a4ef-4643-bbbc-4a0ed4fc8415', testAccount='a'.repeat(32), tunnelDomain='sessions.example.invalid', tunnelAudience='workflow-github-action', tunnelToken='fixture-connector-token', tunnelApiToken='fixture-account-management-secret';
-async function tunnelFixture(service='chrome',options:{mode?:string;state?:string;outcome?:string;type?:'session'|'task'}={}){
+async function tunnelFixture(service='chrome',options:{mode?:string;state?:string;outcome?:string;type?:'session'|'task';durationMode?:'explicit'|'repository';started?:number;duration?:number}={}){
  const f=fixture();
  const a={...action,workflowPath:'.github/workflows/'+service+'.yml',type:options.type??'session'};
- const p={...plan,github_action_approvals:[a],steps:[{id:'launch',uses:'github.run',with:{capability:'github.action',action:{...a,ref,inputs:{duration_mode:'explicit',duration_minutes:20,session_mode:options.mode??'fixed'}}}}]};
+ const p={...plan,github_action_approvals:[a],steps:[{id:'launch',uses:'github.run',with:{capability:'github.action',action:{...a,ref,inputs:{duration_mode:options.durationMode??'explicit',duration_minutes:20,session_mode:options.mode??'fixed'}}}}]};
  f.db.prepare("UPDATE workflow_versions SET plan=? WHERE id='v'").run(JSON.stringify(p));
  f.db.prepare("UPDATE step_attempts SET workflow_ref=? WHERE attempt_id=?").run(a.repository+'/'+a.workflowPath+'@'+ref,attemptId);
  f.db.prepare("UPDATE session_executions SET state=?,fixed_key=? WHERE run_id=?").run(options.state??'starting',String(a.repositoryId)+':'+a.workflowPath,runId);
  f.db.prepare("UPDATE runs SET outcome=? WHERE id=?").run(options.outcome??'running',runId);
+ if(options.state==='ready')f.db.prepare('UPDATE session_executions SET rca_duration_minutes=20').run();
  const env={...f.env,WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:tunnelAudience,SESSION_DOMAIN:tunnelDomain,TUNNEL_API_TOKEN:tunnelApiToken,CLOUDFLARE_ACCOUNT_ID:testAccount};
  const {privateKey,publicKey}=await generateKeyPair('RS256');
  const sign=(extra:Record<string,unknown>={})=>new SignJWT({repository:a.repository,repository_id:String(a.repositoryId),workflow_ref:a.repository+'/'+a.workflowPath+'@'+ref,ref,sha:a.commitSha,run_id:'123',run_attempt:'2',event_name:'workflow_dispatch',...extra}).setProtectedHeader({alg:'RS256'}).setIssuer('https://token.actions.githubusercontent.com').setAudience(tunnelAudience).setIssuedAt().setExpirationTime('5m').sign(privateKey);
@@ -350,7 +351,8 @@ async function tunnelFixture(service='chrome',options:{mode?:string;state?:strin
  const list=()=>Response.json({success:true,result:[entry],result_info:{total_count:1}});
  const token=()=>Response.json({success:true,result:tunnelToken});
  const upstream=async(request:Request)=>request.url.endsWith('/token')?token():list();
- const get=async(http=upstream,extra:Record<string,unknown>={},state='running')=>readSessionTunnelCredentials(env,attemptId,await sign(extra),publicKey,async()=>({state:state as 'running'}),async request=>{calls.push(request);return http(request);});
+ const started=options.started??Date.now()-60_000;
+ const get=async(http=upstream,extra:Record<string,unknown>={},state='running',duration=options.duration,jobStart:()=>Promise<number|null>=async()=>started)=>readSessionTunnelCredentials(env,attemptId,await sign(extra),publicKey,async()=>({state:state as 'running'}),async request=>{calls.push(request);return http(request);},duration,jobStart);
  return {...f,env,publicKey,sign,get,calls,entry,list,token};
 }
 
@@ -467,5 +469,116 @@ test('Tunnel ingress accepts only the claimed Attempt and never a caller-selecte
   const unconfigured=await handleGithubActionClaimRequest(request({attemptId}),{...f.env,TUNNEL_API_TOKEN:undefined},f.publicKey,inspect);
   assert.equal(unconfigured.status,503);
   assert.ok(!JSON.stringify(await unconfigured.json()).includes(tunnelApiToken));
+ }finally{f.db.close();}
+});
+
+test('configured fixed origin still requires the exact physical Web Session and its signed locator',async()=>{
+ const f=webFixture('chrome');
+ try{
+  const env={...f.env,SESSION_DOMAIN:'sessions.example.invalid'};
+  const origin='https://chrome.sessions.example.invalid';
+  f.db.prepare('UPDATE session_executions SET session_url=?').run(origin+'/');
+  const admit=(url:string)=>decideWebSessionAdmission(env,{attempt_id:attemptId,session_url:url},f.services);
+  assert.equal((await admit(origin)).allowed,true);
+  for(const url of ['https://code-server.sessions.example.invalid','https://chrome.sessions.example.invalid.evil.test',origin+'/',origin+'?x=1'])
+   assert.equal((await admit(url)).allowed,false);
+  f.db.prepare('UPDATE session_executions SET session_url=?').run('https://code-server.sessions.example.invalid');
+  assert.equal((await admit('https://code-server.sessions.example.invalid')).allowed,false);
+ }finally{f.db.close();}
+});
+
+test('expired physical Session never reads a connector credential, even during cleanup',async t=>{
+ let now=Date.now();t.mock.method(Date,'now',()=>now);
+ for(const service of ['ubuntu','chrome','code-server','openlist']){
+  const f=await tunnelFixture(service,{state:service==='ubuntu'?'ready':'starting',outcome:service==='ubuntu'?'succeeded':'running',started:now-20*60_000});
+  try{
+   assert.equal((await f.get()).status,403,service);
+   assert.equal(f.calls.length,0,service);
+  }finally{f.db.close();}
+ }
+});
+
+test('Tunnel credential cannot cross the existing physical Session deadline',async t=>{
+ let now=Date.now();t.mock.method(Date,'now',()=>now);
+ const f=await tunnelFixture('ubuntu',{state:'ready',outcome:'succeeded',started:now-20*60_000+1000});
+ try{
+  assert.equal((await f.get()).status,200);
+  f.calls.length=0;
+  const result=await f.get(async request=>{
+   if(request.url.endsWith('/token')){now+=1000;return f.token();}
+   return f.list();
+  });
+  assert.equal(result.status,403);
+  assert.equal(f.calls.length,2);
+ }finally{f.db.close();}
+});
+
+test('repository duration before Ready requires the signed reviewed Runner duration, after Ready uses frozen duration',async()=>{
+ for(const service of ['chrome','code-server','openlist']){
+  const f=await tunnelFixture(service,{durationMode:'repository'});
+  try{
+   assert.equal((await f.get()).status,403);
+   assert.equal(f.calls.length,0);
+   assert.equal((await f.get(undefined,{},'running',20)).status,200);
+  }finally{f.db.close();}
+ }
+ const f=await tunnelFixture('ubuntu',{durationMode:'repository',state:'ready',outcome:'succeeded'});
+ try{
+  assert.equal((await f.get()).status,200);
+  f.calls.length=0;
+  assert.equal((await f.get(undefined,{},'running',21)).status,403);
+  assert.equal(f.calls.length,0);
+ }finally{f.db.close();}
+});
+
+test('unknown physical job start and inconsistent frozen duration never query Cloudflare',async()=>{
+ const f=await tunnelFixture('ubuntu',{state:'ready',outcome:'succeeded'});
+ try{
+  assert.equal((await f.get(undefined,{},'running',undefined,async()=>null)).status,503);
+  assert.equal(f.calls.length,0);
+  f.db.prepare('UPDATE session_executions SET rca_duration_minutes=21').run();
+  assert.equal((await f.get()).status,403);
+  assert.equal(f.calls.length,0);
+ }finally{f.db.close();}
+});
+
+test('expiry during tunnel discovery stops before token read',async t=>{
+ let now=Date.now();t.mock.method(Date,'now',()=>now);
+ const f=await tunnelFixture('chrome',{started:now-20*60_000+1000});
+ try{
+  const result=await f.get(async()=>{now+=1000;return f.list();});
+  assert.equal(result.status,403);
+  assert.equal(f.calls.length,1);
+ }finally{f.db.close();}
+});
+
+test('HTTP tunnel route verifies exact physical job, uses reviewed duration and returns no-store',async t=>{
+ const f=await tunnelFixture('openlist',{durationMode:'repository'});
+ try{
+  const jwt=await f.sign();
+  const requests:string[]=[];
+  t.mock.method(globalThis,'fetch',async(request:Request)=>{
+   const url=new URL(request.url);
+   requests.push(url.hostname+url.pathname);
+   if(url.hostname==='api.github.com'){
+    assert.equal(url.pathname,'/repos/lirtual/github-actions/actions/runs/123/attempts/2/jobs');
+    return Response.json({total_count:1,jobs:[{id:7,run_id:123,head_sha:action.commitSha,name:'session',
+      workflow_name:'openlist',status:'in_progress',started_at:new Date(Date.now()-60_000).toISOString()}]});
+   }
+   assert.equal(url.hostname,'api.cloudflare.com');
+   return url.pathname.endsWith('/token')?f.token():f.list();
+  });
+  const request=(durationMinutes:unknown)=>new Request('https://workflow.example.invalid/github/action/tunnel',{
+   method:'POST',headers:{authorization:'Bearer '+jwt,'content-type':'application/json'},
+   body:JSON.stringify({attemptId,durationMinutes})
+  });
+  const inspect=async()=>({state:'running' as const});
+  assert.equal((await handleGithubActionClaimRequest(request(301),f.env,f.publicKey,inspect)).status,400);
+  assert.equal(requests.length,0);
+  const result=await handleGithubActionClaimRequest(request(20),f.env,f.publicKey,inspect);
+  assert.equal(result.status,200);
+  assert.equal(result.headers.get('cache-control'),'no-store');
+  assert.deepEqual(await result.json(),{result:'tunnel_credentials',origin:'https://openlist.'+tunnelDomain,token:tunnelToken});
+  assert.equal(requests.length,3);
  }finally{f.db.close();}
 });

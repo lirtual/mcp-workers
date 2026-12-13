@@ -13,6 +13,7 @@ const WORKFLOWS=new Map([
   ['.github/workflows/ubuntu.yml','ubuntu'],
   ['.github/workflows/code-server.yml','code-server'],
   ['.github/workflows/chrome.yml','chrome'],
+  ['.github/workflows/openlist.yml','openlist'],
 ]);
 const validMinute=(value:unknown):value is number=>
   typeof value==='number'&&Number.isSafeInteger(value)&&value>=1&&value<=MAX_DURATION;
