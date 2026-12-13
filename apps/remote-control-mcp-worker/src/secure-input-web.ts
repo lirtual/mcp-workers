@@ -93,7 +93,6 @@ function formValue() {
 function text(id, value) { document.getElementById(id).textContent = value == null ? "—" : String(value); }
 function describeTarget(target) {
   if (!target || typeof target.kind !== "string") return "Unsupported target";
-  if (target.kind === "task_process") return target.fields ? "Process input" : "Process input · " + target.name;
   if (target.kind === "github_repository_secret" || target.kind === "github_repository_variable") {
     const kind = target.kind.endsWith("_variable") ? "Variable" : "Secret";
     return "GitHub repository " + kind + " · " + target.repository + " · " + target.name;
@@ -109,7 +108,7 @@ function describeTarget(target) {
   return "Unsupported target";
 }
 function effectAndRecovery(target) {
-  if (target.kind === "task_process") return "Deliver once to a trusted process. All captured output for its session is permanently suppressed; delivery cannot be recalled.";
+  if (target.kind === "task_process") return "Input cannot be recalled. Captured session output will be permanently hidden.";
   if (target.kind === "github_repository_variable" || target.kind === "github_environment_variable")
     return "Set or replace the Variable. Restore its prior value or remove it to recover.";
   if (target.kind === "github_repository_secret" || target.kind === "github_environment_secret")
@@ -120,18 +119,10 @@ function effectAndRecovery(target) {
     return "Set or replace the Secret in an inactive version. The prior value cannot be read back; replace it to recover. Deployment requires a separate action.";
   return "Unsupported target.";
 }
-function executionLabel(execution, deviceName, target) {
-  const device = deviceName || execution.device_id;
-  const session = [];
-  if (execution.session_workflow_name) session.push(execution.session_workflow_name);
-  if (execution.session_run_id != null) session.push("Run " + execution.session_run_id);
-  if (execution.session_run_attempt != null) session.push("Attempt " + execution.session_run_attempt);
-  if (target.kind === "task_process") session.push("Process " + target.session_id.slice(0, 8));
-  return session.length ? device + " · " + session.join(" · ") : device;
-}
 function exactTarget(value) {
   const target = value.target, execution = value.execution;
   return [
+    ...(value.device_name ? ["Device: " + value.device_name] : []),
     "Device ID: " + execution.device_id,
     "Grant: " + execution.grant_type,
     ...(execution.session_workflow_name ? ["Workflow: " + execution.session_workflow_name] : []),
@@ -164,9 +155,11 @@ function updateControls() {
   submit.disabled = !canSubmit;
   cancel.disabled = !pending || expired || busy || needsStatus;
   refreshButton.disabled = busy;
-  refreshButton.hidden = !reviewed || checkingDelivery || isTerminal();
+  refreshButton.hidden = !reviewed || checkingDelivery || isTerminal() || (pending && !expired && !inputAttempted && !needsStatus);
   document.getElementById("pending-info").hidden = !pending || expired;
   document.getElementById("target-summary").hidden = !pending || expired;
+  document.getElementById("purpose").hidden = !reviewed || (isTerminal() && reviewed.state !== "succeeded") || expired;
+  document.getElementById("expiry-warning").hidden = !pending || expired || reviewed.expires_at - Date.now() > 120000;
   document.getElementById("exact-target-details").hidden = !pending || expired;
   if (!pending || expired) clearValues();
   if (expired) {
@@ -176,7 +169,8 @@ function updateControls() {
 function scheduleExpiry() {
   clearTimeout(expiryTimer);
   if (reviewed?.state === "pending" && !isExpired()) {
-    expiryTimer = setTimeout(updateControls, Math.max(0, reviewed.expires_at - Date.now()));
+    const remaining = reviewed.expires_at - Date.now();
+    expiryTimer = setTimeout(() => { updateControls(); scheduleExpiry(); }, remaining > 120000 ? remaining - 120000 : remaining);
   }
 }
 function showState(value) {
@@ -189,13 +183,17 @@ function showState(value) {
   } else if (value.state === "pending" && inputAttempted) {
     status.textContent = "Request still pending. Do not submit again; check the original ChatGPT request.";
   } else if (value.state === "pending") {
-    status.textContent = "Review the exact target before submitting.";
+    status.textContent = "";
   }
   if (value.state === "accepted" || value.state === "running") status.textContent = "Input submitted once. Waiting for the target Agent.";
   if (value.state === "unknown") status.textContent = "Outcome uncertain. Do not submit again; check the original ChatGPT request.";
-  if (value.state === "succeeded") status.textContent = reviewed.target.kind === "task_process"
-    ? "The target Agent confirmed input delivery. Check the original request for the task result."
-    : "The target Agent confirmed completion.";
+  if (value.state === "succeeded") {
+    const process = reviewed.target.kind === "task_process";
+    text("purpose", process ? "Input received" : "Operation completed");
+    status.textContent = process
+      ? "Close this page and return to the original request for the task result."
+      : "You can close this page.";
+  }
   if (value.state === "failed") status.textContent = value.error_code === "target_changed"
     ? "The target connection changed. No input was delivered to the target. Ask ChatGPT for a new request."
     : "The target Agent reported failure. Check the original request before recovery.";
@@ -248,14 +246,17 @@ function renderDetails(value) {
   reviewed = value;
   renderFields(value.target);
   text("purpose", value.purpose);
-  text("target", describeTarget(value.target));
-  const execution = value.execution;
-  text("execution", executionLabel(execution, value.device_name, value.target));
+  const process = value.target.kind === "task_process";
+  text("target", process ? "" : describeTarget(value.target));
+  document.getElementById("target").hidden = process;
+  text("execution", value.device_name || value.execution.device_id);
+  text("single-label", process ? value.target.name : "Value");
   const principal = value.provider_principal;
   document.getElementById("principal-row").hidden = !principal;
   text("principal", principal ? principal.identity + (principal.account_name ? " · " + principal.account_name : "") : "");
   text("effect", effectAndRecovery(value.target));
-  text("scope", value.is_production ? "Production" : "Marked non-production by requester; verify the resource");
+  text("scope", value.is_production ? "" : "Marked non-production by requester; verify the resource");
+  document.getElementById("scope").hidden = value.is_production;
   document.getElementById("production-authorization").hidden = !value.is_production;
   text("exact-target", exactTarget(value));
   text("expires", new Date(value.expires_at).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"}));
@@ -381,32 +382,37 @@ document.getElementById("refresh").addEventListener("click", async () => {
 });
   `;
   const body = renderPage({title:"RCA Secure Input", label:"Remote Control Agent", heading:"Secure Input", nonce:token, noReferrer:true,
-    styles:`#target-summary p{margin:6px 0} #secret{-webkit-text-security:disc} #effect{font-size:.9rem} #refresh{margin-top:10px}
+    styles:`main>header{display:none} #target-summary p{margin:6px 0} #secret{-webkit-text-security:disc} #effect{font-size:.875rem} #refresh{margin-top:10px}
+#purpose{font-size:clamp(19px,4vw,26px);line-height:1.4;letter-spacing:normal;font-weight:600;margin:0 0 12px}
+#status{font-size:1rem;color:var(--fg)}
+#exact-target-details{margin:4px 0 12px}
+#exact-target-details summary{font-size:.875rem}
+#expiry-warning{margin-bottom:10px}
+#details{margin-top:12px}
 #form-fields:not(:empty){margin-top:12px}
 #form-fields label{display:block;margin:0 0 6px;line-height:1.5}
 #form-fields .field{margin:0 0 12px}
 #secret{margin:6px 0 12px}
 #pending-info{margin:12px 0}
-#purpose{margin-bottom:8px}
 `,
     content:`
 <section id="signin-panel" hidden><a class="button primary" id="signin" href="${escapeHtml(clerkOwnerSignInUrl("/secure-input/" + requestId))}">Sign in with Clerk</a></section>
-<p id="status" class="status" role="status" aria-live="polite">Checking Owner session…</p>
+<h1 id="purpose" hidden></h1>
+<p id="status" class="status" role="status" aria-live="polite">Checking sign-in…</p>
 <a class="button" id="recovery" hidden href="/secure-input/${requestId}">Retry check</a>
-<section class="panel" id="details" hidden>
-<h2 id="purpose"></h2>
+<section id="details" hidden>
 <div id="target-summary"><p id="target"></p>
 <p id="execution"></p>
 <p id="principal-row" hidden><small>Account: </small><span id="principal"></span></p></div>
-<details id="exact-target-details"><summary>Exact target details</summary><pre id="exact-target"></pre></details>
+<details id="exact-target-details"><summary>Target details</summary><pre id="exact-target"></pre><small id="scope"></small></details>
 <div id="pending-info" hidden><p id="effect"></p>
-<small><span id="scope"></span> · Expires at <span id="expires"></span></small></div>
+<p id="expiry-warning" class="warning" hidden>Request expires soon (at <span id="expires"></span>).</p></div>
 <form id="secure-form" hidden>
-<div id="single-value"><label for="secret">Value</label>
+<div id="single-value"><label id="single-label" for="secret">Value</label>
 <textarea class="field" id="secret" disabled autocomplete="off" autocapitalize="off" spellcheck="false" required></textarea></div>
 <div id="form-fields"></div>
 <div id="production-authorization" hidden><label class="check warning"><input id="production-authorized" type="checkbox"> I authorize this production operation.</label></div>
-<div class="actions"><button class="button primary" id="submit" type="submit" disabled>Confirm &amp; submit</button>
+<div class="actions"><button class="button primary" id="submit" type="submit" disabled>Submit</button>
 <button class="button" id="cancel" type="button" disabled>Cancel</button></div>
 </form>
 <p id="error-code" hidden></p>
