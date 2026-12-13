@@ -20,12 +20,12 @@ import { runPublishedGitHubActionSession } from './github-action-session.ts';
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { evaluateArguments, evaluateCondition, toolSchemaDigest, PLAN_LIMITS } from './plan.ts';
-import {auxiliaryBarkStepId,type Plan,type Step} from './plan.ts';
+import {hasRetiredPollTrigger,auxiliaryBarkStepId,type Plan,type Step} from './plan.ts';
 import {settleVerifiedAuxiliaryBusiness} from './auxiliary-bark-recovery.ts';
 import {hasHistoricalTaggedGitHubAction} from './github-action-main.ts';
 import {hasRetiredWeixinAction} from './cloudflare-action-contract.ts';
 import type { Env } from './store.ts';
-import { expandPollTriggerContext,limitResult,WorkflowService } from './store.ts';
+import { limitResult,WorkflowService } from './store.ts';
 import { scopedPublicMcpFetch, PRODUCTION_PORTAL_ENDPOINT, type PortalServiceToken } from './mcp-public-fetch.ts';
 
 type Outcome={status:'succeeded'|'failed'|'skipped'|'indeterminate';output?:any;error_code?:string};
@@ -717,6 +717,7 @@ async function runAwaitedChild(
      return {status:'failed',error_code:'child_approved_version_changed'};
    let childPlan:unknown;
    try{childPlan=JSON.parse(published.plan);}catch{return {status:'failed',error_code:'published_plan_invalid'};}
+   if(hasRetiredPollTrigger(childPlan))return {status:'failed',error_code:'poll_trigger_retired'};
    if(hasHistoricalTaggedGitHubAction(childPlan)){
      const existing=await env.DB.prepare(
        'SELECT id FROM runs WHERE parent_run_id=? AND parent_step_id=?')
@@ -860,6 +861,10 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
     const version=await db.prepare('SELECT plan FROM workflow_versions WHERE id=?').bind(row.version_id).first<{plan:string}>();
     if(!version)throw Error('version_missing');
     const plan=JSON.parse(version.plan) as Plan;
+    if(hasRetiredPollTrigger(plan)){
+      if(row.outcome==='queued'||row.outcome==='running')throw Error('poll_trigger_retired');
+      return;
+    }
     const hasSession=plan.steps.some(s=>s.uses==='github.run'&&s.with.capability==='github.action'&&
       (s.with.action as {type?:unknown}|undefined)?.type==='session');
     const finishLifecycle=async(outcome:string,errorCode?:string|null)=>{
@@ -892,7 +897,7 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
     let triggerContext:Record<string,unknown>|undefined;
     try{triggerContext=row.trigger_context?JSON.parse(row.trigger_context) as Record<string,unknown>:undefined;}catch{throw Error('trigger_context_invalid');}
     const ctx={inputs,steps:{} as Record<string,Outcome>,
-      trigger:{type:triggerType,...(scheduledAt===null?{}:{utc_date:new Date(scheduledAt).toISOString().slice(0,10)}),...(triggerContext?expandPollTriggerContext(triggerContext):{})}};
+      trigger:{type:triggerType,...(scheduledAt===null?{}:{utc_date:new Date(scheduledAt).toISOString().slice(0,10)}),...triggerContext}};
     if(row.outcome==='queued'){
       // A native child create can become visible AFTER a cancellation request
       // (e.g. when create() loses its ACK). Fence the first business step with

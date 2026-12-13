@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-import { publicMcpEndpoint, scopedPublicMcpFetch, PRODUCTION_PORTAL_ENDPOINT, POLL_PORTAL_ENDPOINT } from '../src/mcp-public-fetch.ts';
+import { publicMcpEndpoint, scopedPublicMcpFetch, PRODUCTION_PORTAL_ENDPOINT } from '../src/mcp-public-fetch.ts';
 
 const TARGET = 'https://mcp.example.org/mcp?tenant=one';
 
@@ -158,15 +158,9 @@ test('service token cannot follow a Portal redirect to any other endpoint', asyn
   assert.deepEqual(seen,[PRODUCTION_PORTAL_ENDPOINT]);
 });
 
-test('Poll explicitly pins the native optimization URL without broadening other authenticated endpoints',async()=>{
- const token={clientId:'fixture-id',clientSecret:'fixture-secret'};let calls=0;
- const send=(async(request:Request)=>{calls++;assert.equal(request.url,POLL_PORTAL_ENDPOINT);assert.equal(request.headers.get('cf-access-client-secret'),token.clientSecret);assert.equal(request.redirect,'manual');return new Response(null,{status:202});}) as typeof fetch;
- assert.throws(()=>scopedPublicMcpFetch(POLL_PORTAL_ENDPOINT,send,token),/portal_auth_wrong_target/);
- for(const target of [POLL_PORTAL_ENDPOINT+'&other=1',PRODUCTION_PORTAL_ENDPOINT+'?optimize_context=code_mode','https://other.example/mcp?optimize_context=minimize_tools']){
-  assert.throws(()=>scopedPublicMcpFetch(target,send,token,target),/portal_auth_wrong_target/);
- }
- const scoped=scopedPublicMcpFetch(POLL_PORTAL_ENDPOINT,send,token,POLL_PORTAL_ENDPOINT);
- await assert.rejects(()=>scoped(PRODUCTION_PORTAL_ENDPOINT),/mcp_target_not_authorized/);
- await assert.rejects(()=>scoped(POLL_PORTAL_ENDPOINT+'&other=1'),/mcp_target_not_authorized/);
- assert.equal((await scoped(POLL_PORTAL_ENDPOINT,{method:'POST'})).status,202);assert.equal(calls,1);
+test('retired optimized endpoint cannot receive Portal credentials',()=>{
+ const token={clientId:'fixture-id',clientSecret:'fixture-secret'};
+ const send=(async()=>{throw Error('must not send');}) as typeof fetch;
+ const target=PRODUCTION_PORTAL_ENDPOINT+'?optimize_context=minimize_tools';
+ assert.throws(()=>scopedPublicMcpFetch(target,send,token,target),/portal_auth_wrong_target/);
 });

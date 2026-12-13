@@ -23,7 +23,6 @@ export function publicMcpEndpoint(input: string | URL): URL {
 // MCP may authenticate only to the owner's explicitly chosen Portal.
 // Never send this credential to an arbitrary endpoint from a Draft.
 export const PRODUCTION_PORTAL_ENDPOINT = 'https://mcp-portal.lirtual.dpdns.org/mcp';
-export const POLL_PORTAL_ENDPOINT = PRODUCTION_PORTAL_ENDPOINT + '?optimize_context=minimize_tools';
 export type PortalServiceToken = {clientId:string;clientSecret:string};
 
 /** Only use with an endpoint already checked against an owner operation grant. */
@@ -35,7 +34,7 @@ export function scopedPublicMcpFetch(
 ): typeof fetch {
   const approved = publicMcpEndpoint(approvedEndpoint).href;
   if (portalToken && (
-    (portalEndpoint !== PRODUCTION_PORTAL_ENDPOINT && portalEndpoint !== POLL_PORTAL_ENDPOINT) ||
+    portalEndpoint !== PRODUCTION_PORTAL_ENDPOINT ||
     approved !== portalEndpoint
   )) throw new Error('portal_auth_wrong_target');
   if (portalToken && (!portalToken.clientId || !portalToken.clientSecret))

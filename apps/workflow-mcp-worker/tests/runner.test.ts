@@ -8,7 +8,6 @@ import {handleWaitEvent} from '../src/wait-event-ingress.ts';
 import { WorkflowService, type Env } from '../src/store.ts';
 import {awaitedChildRunId,transferAwaitedChildCapacity,startReservedAwaitedChild} from '../src/child-capacity.ts';
 import { compilePlan,toolSchemaDigest, type ReadonlyOperation } from '../src/plan.ts';
-import {runScheduledSourcePolls} from '../src/source-poll.ts';
 // Exact schema returned by the existing read-only echo MCP fixture.
 const PINNED_SCHEMA={type:'object',properties:{
   value:{type:'string',maxLength:4096},
@@ -3226,19 +3225,78 @@ test('independent HTTP branches preserve real responses and never repeat a compl
  assert.equal(calls.length,3);
 });
 
-test('Poll admission and the native runner preserve single event, input alias, and watched-change references',async t=>{
+test('retired Poll definitions cannot be created, validated or published',async t=>{
+ const {service,sqlite}=setup(t);
+ const definition=JSON.stringify({version:1,name:'retired source',triggers:[{type:'poll',id:'source',interval_minutes:5,source:{type:'http',request:{url:'https://poll.example/items'}}}],steps:[{id:'out',uses:'result.emit',with:{data:'never'}}]});
+ await assert.rejects(compilePlan(definition),/poll_trigger_retired/);
+ const validation=await service.validateDefinition(definition);
+ assert.equal(validation.valid,false);assert.match(JSON.stringify(validation),/poll_trigger_retired/);
+ await assert.rejects(service.create(definition),/poll_trigger_retired/);
+ const wf=await service.create(JSON.stringify({version:1,name:'draft',steps:[{id:'out',uses:'result.emit',with:{data:'ok'}}]}));
+ await assert.rejects(service.update(wf.workflow_id,1,definition),/poll_trigger_retired/);
+ sqlite.prepare('UPDATE workflows SET draft=? WHERE id=?').run(definition,wf.workflow_id);
+ await assert.rejects(service.publish(wf.workflow_id,1),/poll_trigger_retired/);
+ assert.equal(sqlite.prepare('SELECT count(*) n FROM workflow_versions').get()?.n,0);
+});
+
+test('historical Poll Plan and Run remain readable but cannot be resumed, started or replayed',async t=>{
  const {service,run,env,sqlite}=setup(t);
- const original=globalThis.fetch;let items:unknown[]=[{id:'article',status:'old'}];
- globalThis.fetch=async()=>new Response(JSON.stringify({items}));t.after(()=>{globalThis.fetch=original;});
- const wf=await service.create(JSON.stringify({version:1,name:'poll runner',inputs:{article:null},
-  triggers:[{type:'poll',id:'article',interval_minutes:5,source:{type:'http',request:{url:'https://poll.example/articles'}},items_path:'items',watch_fields:['status'],input:'article'}],
-  steps:[{id:'emit',uses:'result.emit',with:{data:{body:{ref:'trigger.event.value.body'},previous:{ref:'trigger.previous.status'},changed:{ref:'trigger.changed_fields'},alias:{ref:'inputs.article.id'}}}}]}));
- await service.publish(wf.workflow_id,1);await runScheduledSourcePolls(env,300000);
- const body='文'.repeat(10*1024);items=[{id:'article',status:'new',body}];
- await runScheduledSourcePolls(env,600000);
- const row=sqlite.prepare('SELECT id,trigger_context FROM runs').get() as {id:string;trigger_context:string};
- assert.ok(row);assert.equal(row.trigger_context.includes('"events":'),false,'only one durable event copy');
- await run(row.id);
- const result=await service.result(row.id);assert.equal(result.status,'succeeded');
- assert.deepEqual(result.result,{body,previous:'old',changed:['status'],alias:'article'});
+ const wf=await service.create(JSON.stringify({version:1,name:'historical source',steps:[{id:'out',uses:'result.emit',with:{data:'never'}}]}));
+ await service.publish(wf.workflow_id,1);
+ const started=await service.start(wf.workflow_id,{},'historical-key');
+ const version=started.published_version_id;
+ const old=JSON.parse(String(sqlite.prepare('SELECT plan FROM workflow_versions WHERE id=?').get(version)?.plan));
+ const legacy={...old,triggers:[{type:'poll',id:'source',interval_minutes:5,source:{type:'http',request:{url:'https://poll.example/items'}},items_path:'items',id_field:'id',initial:'baseline',watch_fields:[],batch_size:1}]};
+ const snapshot=JSON.stringify(legacy);
+ sqlite.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(snapshot,version);
+ sqlite.prepare('UPDATE runs SET start_state=?,outcome=? WHERE id=?').run('start_unknown','queued',started.run_id);
+ const before=sqlite.prepare('SELECT * FROM runs WHERE id=?').get(started.run_id);
+ let creates=0,looks=0;
+ env.WORKFLOW.create=async()=>{creates++;throw Error('must not create');};
+ env.WORKFLOW.get=async()=>{looks++;throw Error('must not observe');};
+ assert.equal((await service.get(wf.workflow_id)).published_version_id,version);
+ assert.equal((await service.status(started.run_id)).status,'start_unknown');
+ assert.equal((await service.result(started.run_id)).status,'start_unknown');
+ await assert.rejects(service.start(wf.workflow_id),/poll_trigger_retired/);
+ await assert.rejects(service.start(wf.workflow_id,{},'historical-key'),/poll_trigger_retired/);
+ await assert.rejects(run(started.run_id),/poll_trigger_retired/);
+ await service.pause(wf.workflow_id);
+ await assert.rejects(service.resume(wf.workflow_id),/poll_trigger_retired/);
+ assert.deepEqual(sqlite.prepare('SELECT * FROM runs WHERE id=?').get(started.run_id),before);
+ assert.equal(sqlite.prepare('SELECT plan FROM workflow_versions WHERE id=?').get(version)?.plan,snapshot);
+ assert.equal(creates,0);assert.equal(looks,0);
+ // Existing terminal receipts remain available without native observation.
+ sqlite.prepare('UPDATE runs SET outcome=?,result=? WHERE id=?').run('succeeded','"historical result"',started.run_id);
+ const terminal=sqlite.prepare('SELECT * FROM runs WHERE id=?').get(started.run_id);
+ const replay=await service.start(wf.workflow_id,{},'historical-key');
+ assert.equal(replay.status,'succeeded');
+ assert.equal((await service.result(started.run_id)).result,'historical result');
+ await run(started.run_id);
+ assert.deepEqual(sqlite.prepare('SELECT * FROM runs WHERE id=?').get(started.run_id),terminal);
+ assert.equal(creates,0);assert.equal(looks,0);
+});
+
+test('a pinned historical Poll child is rejected at publication and at runtime without admission',async t=>{
+ const {service,run,env,sqlite}=setup(t);
+ const child=await service.create(JSON.stringify({version:1,name:'historical child',steps:[{id:'out',uses:'result.emit',with:{data:'never'}}]}));
+ const published=await service.publish(child.workflow_id,1);
+ const definition=JSON.stringify({version:1,name:'historical parent',steps:[{id:'delegate',flow:'child',workflow_id:child.workflow_id,version_id:published.published_version_id,inputs:{}}]});
+ const parent=await service.create(definition);
+ const checked=await service.validateDefinition(definition) as {valid:boolean;required_children?:Array<{workflow_id:string;version_id:string;digest:string}>};
+ assert.equal(checked.valid,true);
+ await service.publish(parent.workflow_id,1,[],false,false,[],checked.required_children!);
+ const legacy=JSON.parse(String(sqlite.prepare('SELECT plan FROM workflow_versions WHERE id=?').get(published.published_version_id)?.plan));
+ legacy.triggers=[{type:'poll',id:'source',interval_minutes:5,source:{type:'http',request:{url:'https://poll.example/items'}},items_path:'items',id_field:'id',initial:'baseline',watch_fields:[],batch_size:1}];
+ sqlite.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify(legacy),published.published_version_id);
+ const validation=await service.validateDefinition(definition);
+ assert.equal(validation.valid,false);assert.match(JSON.stringify(validation),/poll_trigger_retired/);
+ await assert.rejects(service.publish(parent.workflow_id,1,[],false,false,[],checked.required_children!),/poll_trigger_retired/);
+ let creates=0;
+ env.WORKFLOW.create=async()=>{creates++;};
+ const started=await service.start(parent.workflow_id);
+ await run(started.run_id);
+ assert.equal((await service.result(started.run_id)).status,'failed');
+ assert.equal(sqlite.prepare('SELECT error_code FROM run_steps WHERE run_id=? AND step_id=?').get(started.run_id,'delegate')?.error_code,'poll_trigger_retired');
+ assert.equal(sqlite.prepare('SELECT COUNT(*) n FROM runs WHERE workflow_id=?').get(child.workflow_id)?.n,0);
+ assert.equal(creates,1);
 });
