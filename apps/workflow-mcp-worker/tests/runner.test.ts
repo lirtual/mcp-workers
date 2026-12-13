@@ -101,6 +101,23 @@ function setup(t:test.TestContext){
   return {service,admit,run,env,sqlite};
 }
 
+test('the second Cron source supplies the actual scheduled UTC date to business steps',async t=>{
+  const {service,run,env,sqlite}=setup(t);
+  const minute=Date.UTC(2026,9,25,12,30);
+  const wf=await service.create(JSON.stringify({version:1,name:'Mixed Cron provenance',triggers:[
+    {type:'cron',id:'early',schedule:'0 12 * * *'},
+    {type:'cron',id:'late',schedule:'30 12 * * *'},
+  ],steps:[{id:'emit',uses:'result.emit',with:{require:{eq:[{ref:'trigger.utc_date'},'2026-10-25']},data:{source:{ref:'trigger.source_id'}}}}]}));
+  await service.publish(wf.workflow_id,1);
+  const {admitScheduledCron}=await import('../src/scheduled.ts');
+  assert.equal((await admitScheduledCron(env,minute)).started,1);
+  const row=sqlite.prepare('SELECT id FROM runs WHERE workflow_id=?').get(wf.workflow_id)!;
+  await run(String(row.id));
+  const result=await service.result(String(row.id));
+  assert.equal(result.status,'succeeded');
+  assert.deepEqual(result.result,{source:'late'});
+});
+
 test('native durable wait holds the Step and blocks dependent effects until resume',async t=>{
   const {service,admit,env,sqlite}=setup(t);
   const entered=deferred(),release=deferred();

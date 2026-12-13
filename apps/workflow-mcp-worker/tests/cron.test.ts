@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync,readdirSync} from 'node:fs';
 import {registerHooks} from 'node:module';
-import {cronMatchesUtc,parseUtcCron,cronScheduledAt} from '../src/cron.ts';
+import {cronMatchesUtc,parseUtcCron,cronScheduledAt,admittedTriggerType} from '../src/cron.ts';
 import {admitScheduledCron} from '../src/scheduled.ts';
 import {WorkflowService, StateError, type Env} from '../src/store.ts';
 import {compilePlan,PlanError} from '../src/plan.ts';
@@ -161,6 +161,27 @@ test('recent Run receipts distinguish actual Cron admission from manual and hist
   assert.equal((await s.service.get(plain.workflow_id,5)).recent_runs?.[0].cron_scheduled_at,null);
   for(const key of [null,'manual','cron-','cron-01','cron-A','cron-zzzzzzzzzzzzzzzzzzz','cron-'+((scheduledAt/60000)+1).toString(36)])
     assert.equal(cronScheduledAt(key,scheduledAt),null);
+});
+
+test('mixed-source history identifies the actual scheduled Cron and rejects a mismatched source',async t=>{
+  const s=setup(t), minute=Math.floor(Date.now()/60000)*60000;
+  const date=new Date(minute), matching=`${date.getUTCMinutes()} * * * *`, different=`${(date.getUTCMinutes()+1)%60} * * * *`;
+  const triggers=[{type:'webhook',id:'hook',token_sha256:'a'.repeat(64)},{type:'cron',id:'early',schedule:different},{type:'cron',id:'clock-two',schedule:matching}];
+  const wf=await s.service.create(JSON.stringify({...emission('Mixed'),triggers}));
+  await s.service.publish(wf.workflow_id,1);
+  assert.equal((await admitScheduledCron(s.env,minute)).started,1);
+  const actual=(await s.service.get(wf.workflow_id,5)).recent_runs![0];
+  assert.equal(actual.cron_scheduled_at,minute);
+  const encoded=(minute/60000).toString(36), key='cron-clock-two-'+encoded;
+  assert.equal(admittedTriggerType(triggers,key,minute,null),'cron');
+  for(const bad of ['cron-early-'+encoded,'cron-missing-'+encoded,'cron-'+encoded]){
+    assert.equal(admittedTriggerType(triggers,bad,minute,null),'other');
+  }
+  assert.equal(admittedTriggerType(triggers,key,minute,'parent'),'other');
+  // A changed published Plan does not rewrite the prior Run's provenance.
+  await s.service.update(wf.workflow_id,1,JSON.stringify(emission('Changed',different)));
+  await s.service.publish(wf.workflow_id,2);
+  assert.equal((await s.service.get(wf.workflow_id,5)).recent_runs![0].cron_scheduled_at,minute);
 });
 
 test('published-only scanning visits beyond the first 100 workflow IDs',async t=>{
