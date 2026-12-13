@@ -189,7 +189,7 @@ try {
       return {label:field.labels[0].firstChild.textContent,placeholder:field.placeholder,
       fallback:document.querySelector('#input-count').labels[0].firstChild.textContent,
       hints:document.querySelectorAll('#run-inputs .field-hint').length};`);
-    assert.deepEqual(labels,{label:'Download links',placeholder:'One value per line',fallback:'count',hints:0});
+    assert.deepEqual(labels,{label:'Download links',placeholder:'One item per line',fallback:'count',hints:0});
 
     await js("document.querySelector('#input-urls').value='https://example.test/a\\nhttps://example.test/b';document.querySelector('#input-path').value='/download';document.querySelector('#input-tool').value='2';");
     await click('#run-submit');

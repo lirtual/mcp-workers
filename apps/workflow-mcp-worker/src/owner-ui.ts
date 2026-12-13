@@ -523,7 +523,7 @@ function makeInputForm(w){
   }else if(shape.type==='array'||(shape.type==='string'&&typeof shape.default==='string'&&shape.default.includes('\\n'))){
    input=node('textarea');input.rows=4;input.spellcheck=false;
    if(shape.type==='array'){
-    input.placeholder='One value per line';
+    input.placeholder='One item per line';
     input.required=shape.required===true&&Number(shape.minItems)>0;
    }else input.required=shape.required===true&&Number(shape.minLength)>0;
   }else{
