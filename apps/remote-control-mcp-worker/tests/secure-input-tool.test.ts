@@ -20,13 +20,14 @@ test("request_secure_input forwards explicit production classification and rejec
     CLERK_OWNER_USER_ID: "user_testowner1",
     DEVICE_COORDINATOR: { idFromName: () => "owner", get: () => owner },
   } as never;
-  const call = (isProduction: unknown) => worker.fetch(new Request("https://rca.test/mcp", {
+  const call = (isProduction: unknown, presentation?: unknown) => worker.fetch(new Request("https://rca.test/mcp", {
     method: "POST",
     headers: { authorization: "Bearer portal-owner-token", "content-type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: {
       name: "request_secure_input",
       arguments: {
         purpose: "One-time test credential", is_production: isProduction,
+        ...(presentation ? { presentation } : {}),
         execution: { device_id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" },
         target: { kind: "task_process", session_id: "bbbbbbbb-cccc-dddd-eeee-ffffffffffff", name: "API_TOKEN" },
       },
@@ -42,6 +43,10 @@ test("request_secure_input forwards explicit production classification and rejec
   assert.equal(bad.status, 200);
   assert.match(await bad.text(), /Invalid secure input request/);
   assert.equal(forwarded.length, 1);
+  const presentation = { label: "Access token", placeholders: { API_TOKEN: "Enter value" } };
+  const updated = await call(false, presentation);
+  assert.match(await updated.text(), new RegExp(requestId));
+  assert.deepEqual((forwarded[1] as { request: { presentation: unknown } }).request.presentation, presentation);
 });
 
 // Execute the served page script with synthetic DOM/Clerk/HTTP boundaries.
@@ -351,20 +356,20 @@ test("secure input page distinguishes Cloudflare deploy and inactive version", a
     { ...base, mode: "deploy" }, "signed-in",
     { principal: { provider: "cloudflare", identity: "ray@example.com", account_id: account, account_name: "lirtual" } },
   );
-  assert.equal(deploy.element("target").textContent, "Cloudflare Secret · remote-control-mcp-worker · production · API_TOKEN · deploy now");
-  assert.match(deploy.element("effect").textContent, /Deploys immediately/);
+  assert.equal(deploy.element("target").textContent, "Cloudflare Secret · remote-control-mcp-worker · production · API_TOKEN");
+  assert.equal(deploy.element("effect").textContent, "The prior secret cannot be read back.");
   assert.equal(deploy.element("submit").textContent, "Set secret & deploy");
-  assert.equal(deploy.element("principal").textContent, "ray@example.com · lirtual");
+  assert.equal(deploy.element("principal").textContent, "lirtual");
   assert.equal(deploy.element("principal-row").hidden, false);
   const version = await secureInputPageFixture({ ...base, mode: "version" });
-  assert.match(version.element("target").textContent, /inactive version/);
+  assert.equal(version.element("target").textContent, deploy.element("target").textContent);
   assert.doesNotMatch(version.element("target").textContent, /deploy now/);
   assert.match(version.element("effect").textContent, /without deploying/);
   assert.doesNotMatch(version.element("effect").textContent, /Deploys immediately/);
   assert.equal(version.element("submit").textContent, "Set secret");
   assert.equal(version.element("principal").textContent, account);
   const unsupported = await secureInputPageFixture({ ...base, mode: "surprise" });
-  assert.match(unsupported.element("target").textContent, /unsupported mode/);
+  assert.equal(unsupported.element("target").textContent, "Unsupported target");
   assert.equal(unsupported.element("effect").textContent, "Unsupported target.");
   assert.equal(unsupported.element("submit").disabled, true);
 });
@@ -730,4 +735,15 @@ test("declared form hints use existing field IDs and do not supply values", asyn
   assert.equal(f.element("field-USER").value, "");
   assert.equal(f.element("field-PASS").value, "");
   assert.equal(f.element("field-PASS").type, "password");
+});
+
+test("Cloudflare target account remains distinguishable when no friendly account name is returned", async () => {
+  for (const account_id of ["a".repeat(32), "b".repeat(32)]) {
+    const f = await secureInputPageFixture({
+      kind: "cloudflare_worker_secret", account_id, worker_name: "example-worker",
+      environment: "default", name: "EXAMPLE_VALUE", mode: "deploy",
+    }, "signed-in", { principal: { provider: "cloudflare", identity: "owner@example.test", account_id } });
+    assert.equal(f.element("principal").textContent, account_id);
+    assert.equal(f.element("principal-row").hidden, false);
+  }
 });

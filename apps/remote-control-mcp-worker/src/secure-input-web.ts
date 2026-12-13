@@ -103,8 +103,8 @@ function describeTarget(target) {
     return "GitHub environment " + kind + " · " + target.repository + " · " + target.environment + " · " + target.name;
   }
   if (target.kind === "cloudflare_worker_secret") {
-    const mode = target.mode === "deploy" ? "deploy now" : target.mode === "version" ? "inactive version" : "unsupported mode";
-    return "Cloudflare Secret · " + target.worker_name + " · " + target.environment + " · " + target.name + " · " + mode;
+    if (target.mode !== "deploy" && target.mode !== "version") return "Unsupported target";
+    return "Cloudflare Secret · " + target.worker_name + " · " + target.environment + " · " + target.name;
   }
   return "Unsupported target";
 }
@@ -115,7 +115,7 @@ function effectAndRecovery(target) {
   if (target.kind === "github_repository_secret" || target.kind === "github_environment_secret")
     return "Replaces the current secret, if any. Its prior value cannot be read back.";
   if (target.kind === "cloudflare_worker_secret" && target.mode === "deploy")
-    return "Deploys immediately. The prior secret cannot be read back.";
+    return "The prior secret cannot be read back.";
   if (target.kind === "cloudflare_worker_secret" && target.mode === "version")
     return "Creates an inactive version without deploying. The prior secret cannot be read back.";
   return "Unsupported target.";
@@ -243,7 +243,7 @@ function renderDetails(value) {
   field.placeholder = process ? (value.presentation?.placeholders?.[value.target.name] ?? "") : "";
   const principal = value.provider_principal;
   const account = value.target.kind === "cloudflare_worker_secret" ? value.target.account_id : "";
-  const identity = principal ? principal.identity + (principal.account_name ? " · " + principal.account_name : "") : account;
+  const identity = account ? (principal?.account_name?.trim() || account) : principal?.identity;
   text("principal", identity || "");
   document.getElementById("principal-row").hidden = !identity;
   const effect = effectAndRecovery(value.target);
