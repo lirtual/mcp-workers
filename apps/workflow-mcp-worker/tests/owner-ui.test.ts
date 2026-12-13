@@ -215,6 +215,24 @@ test('workflow and Run loading feedback stays inside the dialog without adding i
  assert.equal(page.elements.get('run-primary-state')?.textContent,'Starting…');
 });
 
+test('terminal Task report explains the original Run without changing its failed state',async()=>{
+ const summary='离线任务受理未确认。请在网盘核实原任务，不要重复提交。';
+ const page=await runPage(async(url)=>{
+  if(url.endsWith('/inventory'))return Response.json({workflows:[workflow],active_runs:[{...activeRun,workflow_id:workflow.workflow_id,name:workflow.name}],active_sessions:[]});
+  if(url.endsWith('/workflow'))return Response.json(activeWorkflow);
+  if(url.endsWith('/status'))return Response.json({run_id:'run-active',status:'failed',
+    task_report:{step_id:'task',physical_state:'failed',result:{summary,outcome:'unknown'}},
+    steps:[{step_id:'task',status:'failed',error_code:'github_action_failed'}]});
+  throw Error(url);
+ });
+ await page.click(control(page));
+ const content=page.elements.get('run-detail-content')!;
+ assert.ok(content.children.some(e=>e.tagName==='P'&&e.textContent===summary));
+ assert.equal(page.elements.get('run-primary-state')?.textContent,'Failed');
+ assert.equal(page.elements.get('workflow-detail')?.open,true);
+ assert.ok(content.children.some(e=>e.textContent==='Github action failed'));
+});
+
 test('non-Session Step cancellation is grouped in a collapsed Steps disclosure',async()=>{
  const cancellations:Array<Record<string,unknown>>=[];
  const page=await runPage(async(url,init)=>{

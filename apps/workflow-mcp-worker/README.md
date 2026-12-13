@@ -321,7 +321,12 @@ unavailable required result fails the business Step/Run with a specific
 output-contract error, preserves its successful physical Attempt, blocks
 dependents and does not trigger failure-based Saga compensation or repeat
 the external effect. Real physical failure and Unknown keep their existing
-semantics. New explicit no-output Plans do not expose diagnostic Task
+semantics. For a terminal Run that explicitly selects a structured GitHub
+Task output, status and result can also expose a separate validated
+`task_report` (step ID, physical state and signed result) after confirmed
+physical success or failure. This report never changes the Run outcome or
+permits dependent Steps; the Portal displays a declared string `summary`
+when present. New explicit no-output Plans do not expose diagnostic Task
 receipts. Historical Plans keep their original receipt interpretation.
 Artifact references and Session lifecycle remain separate verified facts.
 

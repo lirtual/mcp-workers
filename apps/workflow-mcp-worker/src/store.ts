@@ -1,3 +1,4 @@
+import {selectedTaskReport} from './github-action-task-output.ts';
 import {resolveWorkflowOutput,workflowOutputInterface} from './workflow-output.ts';
 import {checkCloudflarePublicAdmission} from './cloudflare-public-inputs.ts';
 import {resolveWorkflowParameters,WorkflowInputError} from './workflow-parameters.ts';
@@ -1659,7 +1660,8 @@ throw new StateError('reserved_idempotency_key');
       !sessionIds.has(s.id)&&!(s.uses==='action.run'&&s.with.executor==='cloudflare'&&
       s.with.provider==='bark'&&s.with.action==='bark.send_notification'&&
       sessionIds.has((s.with.input as {session_step_id?:string})?.session_step_id??'')));
-    return {run_id,workflow_id:row.workflow_id,published_version_id:row.version_id,start_state:row.start_state,status:['succeeded','failed','indeterminate','cancelled'].includes(row.outcome)?row.outcome:row.start_state!=='started'?'start_unknown':applyStatus(native,row.outcome),steps,...(hasSessions?{sessions}:{}),...(saga?{saga}:{}),...(ownerUi?{has_business_result:hasBusinessResult}:{})};
+    const taskReport=terminal?await selectedTaskReport(this.db,publishedPlan,run_id):undefined;
+    return {run_id,workflow_id:row.workflow_id,published_version_id:row.version_id,start_state:row.start_state,status:['succeeded','failed','indeterminate','cancelled'].includes(row.outcome)?row.outcome:row.start_state!=='started'?'start_unknown':applyStatus(native,row.outcome),steps,...(hasSessions?{sessions}:{}),...(saga?{saga}:{}),...(taskReport?{task_report:taskReport}:{}),...(ownerUi?{has_business_result:hasBusinessResult}:{})};
   }
   /** Read a durable, reviewed dispatch receipt without waiting for or
    * reconciling the enclosing Run. New HTTP results are also public; other internal Step outputs remain private. */

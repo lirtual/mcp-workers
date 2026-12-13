@@ -3105,6 +3105,9 @@ test('signed Task result contract separates physical success from unusable outpu
   {name:'missing multi',value:null,status:'failed',physical:'success',shape:'multi',kind:'structured',code:'task_output_missing'},
   {name:'no output',value:{private:'diagnostic only'},status:'succeeded',physical:'success',shape:'direct',kind:'none'},
   {name:'physical failure',value:{count:1,verified:true},status:'failed',physical:'failure',shape:'direct',kind:'structured',code:'github_action_failed'},
+  {name:'physical failure invalid report',value:{count:1,verified:true,private:'no'},status:'failed',physical:'failure',shape:'direct',kind:'structured',code:'github_action_failed'},
+  {name:'physical failure missing report',value:null,status:'failed',physical:'failure',shape:'direct',kind:'structured',code:'github_action_failed'},
+  {name:'physical failure no output',value:{private:'diagnostic only'},status:'failed',physical:'failure',shape:'direct',kind:'none',code:'github_action_failed'},
   {name:'physical unknown',value:{count:1,verified:true},status:'indeterminate',physical:'unknown',shape:'direct',kind:'structured',code:'github_action_native_sleep_unconfirmed'},
  ] as const;
  let selected:(typeof cases)[number]=cases[0];
@@ -3177,6 +3180,10 @@ test('signed Task result contract separates physical success from unusable outpu
    assert.equal(result.steps.find(s=>s.step_id==='dependent')?.status,'succeeded');
    assert.deepEqual(result.result,cfg.kind==='none'?null:cfg.value);
   }
+  const expectedReport=cfg.name==='valid'||cfg.name==='physical failure'
+   ?{step_id:'task',physical_state:cfg.physical==='success'?'succeeded':'failed',result:cfg.value}:undefined;
+  assert.deepEqual((result as any).task_report,expectedReport,cfg.name+' report');
+  assert.deepEqual((await service.status(start.run_id,true) as any).task_report,expectedReport,cfg.name+' status report');
   await new WorkflowOrchestrator({} as ExecutionContext,env).run(event,native);
   assert.equal(posts,initial+1,'terminal replay must not dispatch: '+cfg.name);
  }
