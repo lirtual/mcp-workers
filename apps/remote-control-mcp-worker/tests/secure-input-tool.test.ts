@@ -173,7 +173,7 @@ test("secure input hides sign-in during initialization and uses a fixed canonica
   assert.ok(html.includes('id="recovery" hidden href="/secure-input/' + id + '">'));
   assert.ok(html.indexOf('id="status"') < html.indexOf('id="details"'));
   assert.match(html, /<script[^>]+clerk-js@6\.46\.3[^>]+data-clerk-publishable-key="pk_live_/);
-  assert.match(html, /<button[^>]*id="submit"[^>]*type="submit"[^>]*disabled>Confirm &amp; submit<\/button>/);
+  assert.match(html, /<button[^>]*id="submit"[^>]*type="submit"[^>]*disabled>Submit<\/button>/);
   assert.match(html, /<button[^>]*id="cancel"[^>]*type="button"[^>]*disabled>Cancel<\/button>/);
   assert.doesNotMatch(html, /target-confirmed/);
   assert.equal(headers.get("cache-control"), "no-store, max-age=0");
@@ -215,19 +215,25 @@ test("secure input refuses web submission when the browser cannot mask the secre
   assert.equal(element("secret").disabled, true);
   await invoke("secure-form", "submit");
   assert.equal(counts().submissions, 0);
-  assert.deepEqual(actions, ["details", "details"]);
+  assert.equal(element("refresh").hidden, true);
+  assert.deepEqual(actions, ["details"]);
 });
 
 test("secure input page obtains a current Owner token per action and never re-enables uncertain submission", async () => {
   const marker = "synthetic-marker";
   const { element, invoke, actions, bodies, counts, advance } = await secureInputPageFixture(undefined, "signed-in", { deviceName: "RAY-WORKSPACE" });
   assert.equal(element("submit").disabled, false);
-  assert.equal(element("execution").textContent, "RAY-WORKSPACE · Process bbbbbbbb");
+  assert.equal(element("execution").textContent, "RAY-WORKSPACE");
+  assert.equal(element("purpose").textContent, "Synthetic input");
+  assert.equal(element("status").textContent, "");
+  assert.equal(element("expiry-warning").hidden, true);
+  assert.equal(element("refresh").hidden, true);
   assert.match(element("exact-target").textContent, /Device ID: aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/);
   assert.match(element("exact-target").textContent, /Process session: bbbbbbbb-cccc-dddd-eeee-ffffffffffff/);
   assert.match(element("exact-target").textContent, /Input name: API_TOKEN/);
   assert.equal(element("production-authorization").hidden, true);
-  assert.equal(element("target").textContent, "Process input · API_TOKEN");
+  assert.equal(element("target").hidden, true);
+  assert.equal(element("single-label").textContent, "API_TOKEN");
   await invoke("refresh", "click");
   element("secret").value = marker;
   await invoke("secure-form", "submit");
@@ -250,14 +256,12 @@ test("secure input page obtains a current Owner token per action and never re-en
   assert.match(element("status").textContent, /cancelled/i);
   assert.equal(element("secure-form").hidden, true);
   assert.equal(element("refresh").hidden, true);
-  assert.deepEqual(actions, ["details", "details", "submit", "details", "details", "details", "details", "details", "details", "cancel"]);
+  assert.deepEqual(actions, ["details", "submit", "details", "details", "details", "details", "details", "details", "cancel"]);
   assert.equal(counts().tokens, actions.length);
 });
 
 test("secure input page distinguishes expiry before and during submission", async () => {
-  const opened = await secureInputPageFixture();
-  opened.setResult({ state: "expired" });
-  await opened.invoke("refresh", "click");
+  const opened = await secureInputPageFixture(undefined, "signed-in", { initialState: "expired" });
   assert.match(opened.element("status").textContent, /expired/i);
   assert.equal(opened.element("submit").disabled, true);
   assert.equal(opened.element("secure-form").hidden, true);
@@ -290,7 +294,7 @@ test("secure input page reconciles a cancelled request and an expiry during canc
 test("secure input page keeps production authorization independent of target confirmation", async () => {
   const marker = "synthetic-production-marker";
   const { element, invoke, bodies, counts } = await secureInputPageFixture(undefined, "signed-in", { production: true });
-  assert.equal(element("scope").textContent, "Production");
+  assert.equal(element("scope").hidden, true);
   assert.equal(element("production-authorization").hidden, false);
   element("secret").value = marker;
   await invoke("secure-form", "submit");
@@ -306,7 +310,7 @@ test("secure input page keeps production authorization independent of target con
 });
 
 test("secure input page shows the safe status classification and clears it after recovery", async () => {
-  const { element, invoke, setResult } = await secureInputPageFixture();
+  const { element, invoke, setResult } = await secureInputPageFixture(undefined, "signed-in", { initialState: "unknown" });
   setResult({ state: "unknown", error_code: "timed_out" });
   await invoke("refresh", "click");
   assert.equal(element("error-code").textContent, "timed_out");
@@ -319,7 +323,8 @@ test("secure input page shows the safe status classification and clears it after
   assert.equal(element("error-code").textContent, "");
   assert.equal(element("error-code").hidden, true);
   assert.equal(element("submit").disabled, true);
-  assert.match(element("status").textContent, /confirmed input delivery/);
+  assert.equal(element("purpose").textContent, "Input received");
+  assert.match(element("status").textContent, /original request for the task result/);
 });
 
 test("secure input page distinguishes GitHub Variable and Secret recovery", async () => {
@@ -376,7 +381,8 @@ test("secure input page shows the hosted session identity separately from the de
       session_attempt_id: attempt,
     },
   });
-  assert.equal(element("execution").textContent, "session-ubuntu · ubuntu · Run 123 · Attempt 2 · Process bbbbbbbb");
+  assert.equal(element("execution").textContent, "session-ubuntu");
+  assert.match(element("exact-target").textContent, /Device: session-ubuntu/);
   assert.match(element("exact-target").textContent, /Workflow: ubuntu/);
   assert.match(element("exact-target").textContent, /Run: 123/);
   assert.match(element("exact-target").textContent, /Run attempt: 2/);
@@ -423,7 +429,8 @@ test("secure input terminal states hide input and pending-only details, preservi
   const f = await secureInputPageFixture(undefined, "signed-in", { submitState: "succeeded" });
   f.element("secret").value = "synthetic-success-marker";
   await f.invoke("secure-form", "submit");
-  assert.match(f.element("status").textContent, /confirmed input delivery/);
+  assert.equal(f.element("purpose").textContent, "Input received");
+  assert.match(f.element("status").textContent, /original request for the task result/);
   assert.equal(f.element("secure-form").hidden, true);
   assert.equal(f.counts().submissions, 1);
 });
@@ -452,7 +459,8 @@ test("submission automatically resolves the original status without resending in
   f.setResult({ state: "succeeded" });
   f.advance(1000);
   await new Promise(resolve => setImmediate(resolve));
-  assert.match(f.element("status").textContent, /confirmed input delivery/);
+  assert.equal(f.element("purpose").textContent, "Input received");
+  assert.match(f.element("status").textContent, /original request for the task result/);
   assert.equal(f.element("secure-form").hidden, true);
   assert.equal(f.element("refresh").hidden, true);
   f.advance(60_000);
@@ -487,7 +495,8 @@ test("an interrupted submission is checked once per bounded interval, never rese
     assert.equal(f.actions.length, calls);
     f.setResult({ state: "succeeded" });
     await f.invoke("refresh", "click");
-    assert.match(f.element("status").textContent, /confirmed input delivery/);
+    assert.equal(f.element("purpose").textContent, "Input received");
+    assert.match(f.element("status").textContent, /original request for the task result/);
     assert.equal(f.counts().submissions, 1);
   }
 });
@@ -535,7 +544,8 @@ test("a stalled submit response is reconciled by status without another submissi
   assert.equal(finished, true, "submission wait must end at the bounded deadline");
   await submission;
   await new Promise(resolve => setImmediate(resolve));
-  assert.match(f.element("status").textContent, /confirmed input delivery/);
+  assert.equal(f.element("purpose").textContent, "Input received");
+  assert.match(f.element("status").textContent, /original request for the task result/);
   assert.deepEqual(f.actions, ["details", "submit", "details"]);
   assert.equal(f.counts().submissions, 1);
 });
@@ -644,4 +654,32 @@ test("dynamic form renders native input types and submits complete values once",
   assert.equal(f.element("field-PASS").value, "");
   await f.invoke("secure-form", "submit");
   assert.equal(f.counts().submissions, 1);
+});
+
+test("secure input shows deadline only when actionable and preserves the exact expiry", async () => {
+  const f = await secureInputPageFixture(undefined, "signed-in", { expiresIn: 180000 });
+  assert.equal(f.element("expiry-warning").hidden, true);
+  assert.equal(f.element("refresh").hidden, true);
+  f.advance(60000);
+  assert.equal(f.element("expiry-warning").hidden, false);
+  assert.equal(f.element("submit").disabled, false);
+  f.advance(120000);
+  assert.equal(f.element("expiry-warning").hidden, true);
+  assert.equal(f.element("submit").disabled, true);
+  assert.equal(f.element("refresh").hidden, false);
+  assert.match(f.element("status").textContent, /deadline reached/);
+});
+
+test("secure input success replaces the task purpose and hides all pending controls", async () => {
+  const f = await secureInputPageFixture(undefined, "signed-in", { submitState: "succeeded" });
+  f.element("secret").value = "synthetic";
+  await f.invoke("secure-form", "submit");
+  assert.equal(f.element("purpose").textContent, "Input received");
+  assert.equal(f.element("purpose").hidden, false);
+  assert.equal(f.element("secure-form").hidden, true);
+  assert.equal(f.element("target-summary").hidden, true);
+  assert.equal(f.element("exact-target-details").hidden, true);
+  assert.equal(f.element("pending-info").hidden, true);
+  assert.equal(f.element("refresh").hidden, true);
+  assert.equal(f.element("secret").value, "");
 });
