@@ -127,7 +127,7 @@ export const GITHUB_EVENT_PATTERNS=Object.freeze({
   workflow_path:/^\.github\/workflows\/(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9_.-]{0,100}\.ya?ml$/,
 });
 export type EmailTrigger = {type:'email';id?:string;address:string};
-export type PollTrigger={type:'poll';id:string;interval_minutes:number;source:Record<string,unknown>;items_path:string;id_field:string;initial:'baseline'|'process';watch_fields:string[];batch_size:number;input?:string;pagination?:{cursor_field:string;request_field:string;max_pages:number}};
+export type PollTrigger={type:'poll';id:string;interval_minutes:number;source:Record<string,unknown>;items_path:string;id_field:string;initial:'baseline'|'process';watch_fields:string[];batch_size:number;input?:string;pagination?:{cursor_field:string;request_field:string;max_pages:number;progress_field?:string;progress_request_field?:string}};
 export const emailAddressPattern=/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
 export type WorkflowTrigger = CronTrigger | WebhookTrigger | GithubEventTrigger | EmailTrigger | PollTrigger;
 export type PublicWorkflowOutput={step:string;schema?:Record<string,unknown>}|null;
@@ -617,24 +617,6 @@ if(!Array.isArray(spec.on)||spec.on.length<1||spec.on.length>2||
           const method=String(request.method??'GET').toUpperCase();
           if(!['GET','POST'].includes(method))
             throw new PlanError('invalid_poll_method',path+'/source/request/method');
-          if(method==='POST'){
-            const body=request.body;
-            const query=body&&typeof body==='object'&&!Array.isArray(body)?(body as Record<string,unknown>).query:undefined;
-            if(typeof query!=='string')throw new PlanError('poll_post_requires_graphql_query',path+'/source/request/body/query');
-            let code='',i=0;const quote='"',triple=quote.repeat(3);
-            while(i<query.length){
-              if(query[i]==='#'){while(i<query.length&&query[i]!=='\n'&&query[i]!=='\r')i++;continue;}
-              if(query[i]===quote){const block=query.startsWith(triple,i);i+=block?3:1;
-                while(i<query.length){if(block&&query.startsWith(triple,i)){i+=3;break;}if(!block&&query[i]===quote){i++;break;}if(!block&&query[i]==='\\')i+=2;else i++;}
-                code+=' ';continue;
-              }
-              code+=query[i++];
-            }
-            const document=code.replace(/^(?:\s|#[^\n\r]*(?:\r?\n|$))*/, '');
-            const names=document.match(/[A-Za-z_][A-Za-z0-9_]*/g)??[];
-            if(!/^(?:query\b|\{)/.test(document)||names.some(x=>x==='mutation'||x==='subscription'))
-              throw new PlanError('poll_post_requires_graphql_query',path+'/source/request/body/query');
-          }
           try{httpExpression(request,{id:'poll',uses:'http.request',needs:[],with:{}},path+'/source/request');}
           catch(error){throw error instanceof PlanError?error:new PlanError('invalid_poll_request',path+'/source/request');}
           compiledSource={type:'http',request};
@@ -683,12 +665,17 @@ if(!Array.isArray(spec.on)||spec.on.length<1||spec.on.length>2||
         let pagination:PollTrigger['pagination'];
         if(item.pagination!==undefined){
           const page=object(item.pagination,'invalid_poll_pagination');
-          keys(page,['cursor_field','request_field','max_pages'],path+'/pagination');
+          keys(page,['cursor_field','request_field','max_pages','progress_field','progress_request_field'],path+'/pagination');
           if(typeof page.cursor_field!=='string'||!page.cursor_field.split('.').every(k=>SAFE_ID.test(k))||
              typeof page.request_field!=='string'||!SAFE_ID.test(page.request_field)||
+             (page.progress_field!==undefined&&(typeof page.progress_field!=='string'||!page.progress_field.split('.').every(k=>SAFE_ID.test(k))))||
+             (page.progress_request_field!==undefined&&(typeof page.progress_request_field!=='string'||!SAFE_ID.test(page.progress_request_field)))||
+             ((page.progress_field===undefined)!==(page.progress_request_field===undefined))||
+             (page.progress_field!==undefined&&page.progress_field===page.cursor_field)||
+             (page.progress_request_field!==undefined&&page.progress_request_field===page.request_field)||
              !Number.isSafeInteger(page.max_pages)||Number(page.max_pages)<1||Number(page.max_pages)>4)
             throw new PlanError('invalid_poll_pagination',path+'/pagination');
-          pagination={cursor_field:page.cursor_field,request_field:page.request_field,max_pages:Number(page.max_pages)};
+          pagination={cursor_field:page.cursor_field,request_field:page.request_field,max_pages:Number(page.max_pages),...(page.progress_field?{progress_field:page.progress_field as string,progress_request_field:page.progress_request_field as string}:{})};
         }
         if(compiledSource.type==='feed'&&pagination)throw new PlanError('feed_pagination_unsupported',path+'/pagination');
         if(compiledSource.type==='mcp'&&pagination){
@@ -697,6 +684,7 @@ if(!Array.isArray(spec.on)||spec.on.length<1||spec.on.length>2||
           const fieldSchema=field&&typeof field==='object'&&!Array.isArray(field)?field as Record<string,unknown>:undefined;
           const types=fieldSchema?(Array.isArray(fieldSchema.type)?fieldSchema.type:[fieldSchema.type]):[];
           if(!fieldSchema||!types.includes('string'))throw new PlanError('poll_mcp_cursor_field_unavailable',path+'/pagination/request_field');
+          if(pagination.progress_request_field){const progress=properties[pagination.progress_request_field],schema=progress&&typeof progress==='object'&&!Array.isArray(progress)?progress as Record<string,unknown>:undefined,progressTypes=schema?(Array.isArray(schema.type)?schema.type:[schema.type]):[];if(!schema||!progressTypes.includes('string'))throw new PlanError('poll_mcp_progress_field_unavailable',path+'/pagination/progress_request_field');}
         }
         triggers.push({type:'poll',id,interval_minutes:Number(interval),source:compiledSource,
           items_path,id_field,initial,watch_fields:watchFields as string[],batch_size:Number(batchSize),

@@ -106,6 +106,17 @@ test('email admission routes only one active published Plan, deduplicates and re
  await s.service.pause(created.workflow_id);
  const paused=message();await handleWorkflowEmail(paused,s.env);assert.equal(paused.rejected.length,1);
 });
+test('email final admission guard validates the actual trigger and SMTP recipient',async t=>{
+ const s=fixture(t),second='reports@example.com';
+ const created=await s.service.create(JSON.stringify({...definition,triggers:[
+  {type:'email',id:'alerts',address},{type:'email',id:'reports',address:second},
+ ]}));await s.service.publish(created.workflow_id,1);
+ await handleWorkflowEmail(message({to:second}),s.env);
+ assert.equal(s.dispatches,1);
+ const row=s.db.prepare('SELECT trigger_context,inputs FROM runs').get() as {trigger_context:string;inputs:string};
+ assert.equal(JSON.parse(row.trigger_context).source_id,'reports');
+ assert.equal(JSON.parse(row.inputs).email.to,second);
+});
 test('temporary database failure is not acknowledged or permanently rejected; retry admits once',async t=>{
  const s=fixture(t);const created=await s.service.create(JSON.stringify(definition));await s.service.publish(created.workflow_id,1);
  s.failAdmission=true;const first=message();await assert.rejects(()=>handleWorkflowEmail(first,s.env),/temporary/);

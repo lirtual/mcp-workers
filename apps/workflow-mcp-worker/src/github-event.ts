@@ -54,9 +54,9 @@ function entityPayload(event:GithubEventName,raw:unknown,repository:string,repos
   return {payload:{action,[event==='issues'?'issue':'pull_request']:selected},identity:event+':'+e.id+':'+action+':'+String(e.updated_at??e.created_at??runId)};
  }
  if(event==='workflow_run'){
-  const e=root.workflow_run as Record<string,unknown>|undefined;if(!e||!Number.isSafeInteger(e.id)||!action)return null;
+  const e=root.workflow_run as Record<string,unknown>|undefined;if(!e||!Number.isSafeInteger(e.id)||!Number.isSafeInteger(e.run_attempt)||Number(e.run_attempt)<1||!action)return null;
   const payload={action,workflow_run:{id:e.id,name:e.name??null,event:e.event??null,status:e.status??null,conclusion:e.conclusion??null,html_url:e.html_url??null,head_branch:e.head_branch??null,head_sha:e.head_sha??null,run_number:e.run_number??null,run_attempt:e.run_attempt??null}};
-  return {payload,identity:'workflow_run:'+e.id+':'+action};
+  return {payload,identity:'workflow_run:'+e.id+':'+action+':attempt:'+e.run_attempt};
  }
  if(event==='repository_dispatch'){
   if(typeof root.action!=='string'||root.action.length>100)return null;

@@ -99,6 +99,16 @@ function redact(value:string,secrets:string[]):string{
  }
  return value;
 }
+function scrubHttpJson(value:unknown,secrets:string[]):unknown{
+ return typeof value==='string'?redact(value,secrets):
+  Array.isArray(value)?value.map(x=>scrubHttpJson(x,secrets)):
+  record(value)?Object.fromEntries(Object.entries(value).map(([k,v])=>[redact(k,secrets),scrubHttpJson(v,secrets)])):value;
+}
+/** Parse an HTTP JSON body only after decoding escapes, then redact resolved
+ * request Secrets from every key and string value before callers persist it. */
+export function parseRedactedHttpJson(text:string,secrets:string[]):unknown{
+ return scrubHttpJson(JSON.parse(text),secrets);
+}
 export async function executeHttp(db:Env['DB'],step:Step,runId:string,request:Prepared,outbound:typeof fetch=fetch):Promise<HttpOutcome>{
  const fence=await db.prepare(
   "INSERT INTO mcp_dispatch_fences(run_id,step_id,generation,created_at) SELECT ?,?,0,? WHERE EXISTS (SELECT 1 FROM runs WHERE id=? AND outcome='running') ON CONFLICT(run_id,step_id) DO NOTHING"
@@ -157,9 +167,7 @@ export async function executeHttp(db:Env['DB'],step:Step,runId:string,request:Pr
     try{
      const parsed=JSON.parse(result.body);
      // Decode JSON escapes before inspecting individual strings and keys.
-     const scrub=(value:unknown):unknown=>typeof value==='string'?redact(value,request.secrets):
-      Array.isArray(value)?value.map(scrub):record(value)?Object.fromEntries(Object.entries(value).map(([k,v])=>[redact(k,request.secrets),scrub(v)])):value;
-     result.json=scrub(parsed);result.json_state='parsed';
+     result.json=scrubHttpJson(parsed,request.secrets);result.json_state='parsed';
      if(JSON.stringify(parsed)!==JSON.stringify(result.json)){
       result.body=JSON.stringify(result.json);result.body_state='redacted';
      }

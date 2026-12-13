@@ -1173,7 +1173,10 @@ throw new StateError('reserved_idempotency_key');
     if(triggerContext&&(!expected_version_id||!idempotency_key||!SAFE_TRIGGER_ID.test(triggerContext.source_id)||
        !['cron','webhook','email','github_event','http_poll','mcp_poll','feed_poll'].includes(triggerContext.source_type)))
       throw new StateError('invalid_trigger_context');
-    const trustedEmail=!!expected_version_id&&/^email-[a-f0-9]{64}$/.test(idempotency_key??'');
+    const emailInput=inputs.email&&typeof inputs.email==='object'&&!Array.isArray(inputs.email)?inputs.email as Record<string,unknown>:null;
+    const emailAddress=typeof emailInput?.to==='string'?emailInput.to.toLowerCase():null;
+    const trustedEmail=!!expected_version_id&&/^email-[a-f0-9]{64}$/.test(idempotency_key??'')&&!!emailAddress&&
+      (!triggerContext||triggerContext.source_type==='email');
     let inputJson=json(inputs);
     let triggerContextJson=triggerContext===undefined?null:json(triggerContext);
     if(triggerContextJson!==null)limitResult({trigger_context:triggerContext});
@@ -1234,7 +1237,7 @@ throw new StateError('reserved_idempotency_key');
     if(!Array.isArray(activePlan.steps))throw new StateError('published_plan_invalid');
     if(activePlan.triggers?.some(trigger=>trigger.type==='email')&&Object.hasOwn(inputs,'email')&&!trustedEmail)
       throw new StateError('reserved_email_input');
-    if(trustedEmail&&!activePlan.triggers?.some(trigger=>trigger.type==='email'))throw new StateError('invalid_email_admission');
+    if(trustedEmail&&!activePlan.triggers?.some(trigger=>trigger.type==='email'&&trigger.address===emailAddress&&(!triggerContext?.source_id||trigger.id===triggerContext.source_id)))throw new StateError('invalid_email_admission');
     if(Object.hasOwn(activePlan,'http_approvals'))throw new StateError('http_plan_requires_republish');
     if(hasRetiredWeixinAction(activePlan))throw new StateError('weixin_action_retired');
     if(hasHistoricalTaggedGitHubAction(activePlan))throw new StateError('tagged_plan_admission_retired');
@@ -1325,10 +1328,10 @@ throw new StateError('reserved_idempotency_key');
       }
     }
     const id=crypto.randomUUID(),t=now();
-    const emailRouteGuard=` AND (SELECT COUNT(*) FROM workflows ew JOIN workflow_versions ev ON ev.id=ew.active_version_id WHERE ew.state='active' AND ew.deleted_at IS NULL AND EXISTS (SELECT 1 FROM json_each(ev.plan,'$.triggers') et WHERE json_extract(et.value,'$.type')='email' AND json_extract(et.value,'$.address')=?))=1`;
+    const emailRouteGuard=` AND (SELECT COUNT(*) FROM workflows ew JOIN workflow_versions ev ON ev.id=ew.active_version_id JOIN json_each(ev.plan,'$.triggers') et WHERE ew.state='active' AND ew.deleted_at IS NULL AND json_extract(et.value,'$.type')='email' AND json_extract(et.value,'$.address')=?)=1 AND EXISTS (SELECT 1 FROM json_each((SELECT plan FROM workflow_versions WHERE id=? AND workflow_id=?),'$.triggers') et WHERE json_extract(et.value,'$.type')='email' AND (? IS NULL OR json_extract(et.value,'$.id')=?) AND json_extract(et.value,'$.address')=?)`;
     const insert=await this.db.prepare(
       `INSERT OR IGNORE INTO runs(id,workflow_id,version_id,instance_id,admission_key,request_digest,inputs,trigger_context,start_state,outcome,created_at,updated_at,capacity_weight) SELECT ?,?,?,?,?,?,?,?, 'reserved','queued',?,?,? WHERE EXISTS (SELECT 1 FROM workflows WHERE id=? AND state='active' AND deleted_at IS NULL AND active_version_id=?) AND ${capacityAdmissionPredicate(weight as 1|2)}${trustedEmail?emailRouteGuard:''}`
-    ).bind(id,workflow_id,version,id,idempotency_key??null,request_digest,inputJson,triggerContextJson,t,t,weight,workflow_id,version,...(trustedEmail?[(activePlan.triggers!.find(trigger=>trigger.type==='email') as {address:string}).address]:[])).run();
+    ).bind(id,workflow_id,version,id,idempotency_key??null,request_digest,inputJson,triggerContextJson,t,t,weight,workflow_id,version,...(trustedEmail?[emailAddress,version,workflow_id,triggerContext?.source_id??null,triggerContext?.source_id??null,emailAddress]:[])).run();
     if(!insert.meta.changes){
       if(idempotency_key){const prior=await this.db.prepare('SELECT * FROM runs WHERE workflow_id=? AND admission_key=?').bind(workflow_id,idempotency_key).first<RunRow>();
         if(prior){
