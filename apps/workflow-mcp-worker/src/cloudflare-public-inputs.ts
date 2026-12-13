@@ -1,3 +1,4 @@
+import {evaluateArguments,PlanError} from './plan.ts';
 import type {Plan,Step} from './plan.ts';
 import {publicInputReference,WorkflowInputError} from './workflow-parameters.ts';
 import {validateActionInputValues,jsonActionInputBudget} from './action-input-schema.ts';
@@ -31,6 +32,18 @@ export function materializeCloudflarePublicInput(source:Record<string,unknown>,s
   const name=publicInputReference(value);
   return name?(Object.hasOwn(supplied,name)?[[key,supplied[name]]]:[]):[[key,evaluated[key]]];
  }));
+}
+
+/** Evaluate the real Action mapping. Only declared optional direct inputs may be
+ * absent in a strict sample; other unresolved references are unverified. */
+export function evaluateCloudflareInput(source:unknown,ctx:Parameters<typeof evaluateArguments>[1]|undefined,typed:boolean,strict=false):Record<string,unknown>{
+ if(!object(source))throw new PlanError('invalid_json_action_input');
+ const evaluated=ctx?(typed&&strict?
+  Object.fromEntries(Object.entries(source).filter(([,value])=>!publicInputReference(value))
+   .map(([key,value])=>[key,evaluateArguments(value,ctx,true)])):
+  evaluateArguments(source,ctx,strict)):source;
+ if(!object(evaluated))throw new PlanError('invalid_json_action_input');
+ return typed&&ctx?materializeCloudflarePublicInput(source,ctx.inputs,evaluated):evaluated;
 }
 
 export function checkCloudflarePublicAdmission(plan:Plan,step:Step,supplied:Record<string,unknown>):void{

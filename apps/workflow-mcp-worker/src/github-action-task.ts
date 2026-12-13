@@ -1,3 +1,4 @@
+import {encodeLiteralTaskInputs} from './github-action-inputs.ts';
 import {taskOutputContract,checkedTaskOutput} from './github-action-task-output.ts';
 import {hasPublicGitHubInputs,resolvePublicGitHubInputs} from './github-action-public-inputs.ts';
 import {WorkflowInputError} from './workflow-parameters.ts';
@@ -61,11 +62,9 @@ export async function runPublishedGitHubActionTask(
      ?{status:'failed',error_code:error.code}
      :{status:'indeterminate',error_code:'github_action_input_snapshot_unconfirmed'};
   }
- }else for(const [key,value] of Object.entries(raw.inputs)){
-  if(typeof value!=='string'&&typeof value!=='boolean'&&
-     (typeof value!=='number'||!Number.isFinite(value)))
-   return {status:'failed',error_code:'github_action_invalid_publication'};
-  inputs[key]=String(value);
+ }else{
+  try{inputs=encodeLiteralTaskInputs(raw.inputs as Record<string,unknown>);}
+  catch{return {status:'failed',error_code:'github_action_invalid_publication'};}
  }
  let contract:Awaited<ReturnType<typeof taskOutputContract>>;
  try{contract=await taskOutputContract(plan,stepPlan);}

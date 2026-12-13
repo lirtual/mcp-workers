@@ -38,6 +38,17 @@ export function resolveSessionActionInputs(
   return result;
 }
 
+/** Legacy literal Task dispatch sends the pinned scalar fields, not newly inferred defaults. */
+export function encodeLiteralTaskInputs(raw:Record<string,unknown>):Record<string,string>{
+ const inputs:Record<string,string>={};
+ for(const [key,value] of Object.entries(raw)){
+  if(typeof value!=='string'&&typeof value!=='boolean'&&
+    (typeof value!=='number'||!Number.isFinite(value)))throw Error('github_action_invalid_publication');
+  inputs[key]=String(value);
+ }
+ return inputs;
+}
+
 const RESERVED = new Set(['attempt_id', 'dispatch_id', 'capability_id']);
 const forbidden = (key: string): boolean =>
   RESERVED.has(key.toLowerCase()) || key.toLowerCase().startsWith('workflow_');

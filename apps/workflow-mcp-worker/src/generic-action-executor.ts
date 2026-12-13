@@ -1,4 +1,4 @@
-import {materializeCloudflarePublicInput} from './cloudflare-public-inputs.ts';
+import {evaluateCloudflareInput} from './cloudflare-public-inputs.ts';
 import type {Env} from './store.ts';
 import type {Plan,Step} from './plan.ts';
 import {canonical,reviewedActionDeployment} from './cloudflare-action-contract.ts';
@@ -8,6 +8,13 @@ import {evaluateArguments} from './plan.ts';
 type Result={status:'succeeded'|'failed'|'indeterminate';error_code?:string;output?:{status:string;[key:string]:unknown}};
 const failed=(error_code:string):Result=>({status:'failed',error_code});
 const unknown=(error_code='cloudflare_outcome_unknown'):Result=>({status:'indeterminate',error_code});
+export function evaluateGenericActionInput(plan:Plan,step:Step,ctx?:Parameters<typeof evaluateArguments>[1],strict=false){
+ const manifest=plan.cloudflare_action_contracts?.[step.id];
+ if(!manifest)throw Error('cloudflare_action_not_reviewed');
+ const input=evaluateCloudflareInput(step.with.input,ctx,plan.parameters!==undefined,strict);
+ validateJsonActionInput(manifest.input_schema,input,undefined,false,manifest.max_input_bytes);
+ return input;
+}
 /** One-shot normal JSON action. Never infer success from a lost Provider ACK. */
 export async function runGenericJsonAction(env:Env,plan:Plan,step:Step,runId:string,
  ctx?:{inputs:Record<string,unknown>;steps:Record<string,{status:string;output?:unknown}>}):Promise<Result>{
@@ -26,9 +33,7 @@ export async function runGenericJsonAction(env:Env,plan:Plan,step:Step,runId:str
    g.contract_digest===step.with.contract_digest);
  if(!grant)return failed('cloudflare_action_approval_required');
  let input:Record<string,unknown>;
- try{input=(ctx?evaluateArguments(step.with.input,ctx):step.with.input) as Record<string,unknown>;
-   if(plan.parameters!==undefined&&ctx)input=materializeCloudflarePublicInput(step.with.input as Record<string,unknown>,ctx.inputs,input);
-   validateJsonActionInput(manifest.input_schema,input,undefined,false,manifest.max_input_bytes);}
+ try{input=evaluateGenericActionInput(plan,step,ctx);}
  catch{return failed('invalid_json_action_input');}
  const provider=env.ACTIONS;if(!provider)return failed('cloudflare_provider_not_configured');
  const db=env.DB;

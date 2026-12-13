@@ -2786,7 +2786,7 @@ test('callback dispatch binds actual Run, exposes persisted receipt during wait 
   await execute(natural.run_id);
   assert.equal((await service.result(natural.run_id)).result,'report');
   assert.equal(calls,1);
-  await assert.rejects(()=>service.stepResult(natural.run_id,'signal'),/step_result_not_public/);
+  assert.equal((await service.stepResult(natural.run_id,'signal')).result_state,'not_public');
   await assert.rejects(()=>service.stepResult(natural.run_id,'missing'),/step_not_found/);
   sqlite.prepare("UPDATE runs SET outcome='failed' WHERE id=?").run(natural.run_id);
   assert.equal((await service.stepResult(natural.run_id,'write')).status,'succeeded');
@@ -2897,6 +2897,16 @@ for(const typed of [false,true])test((typed?'typed':'legacy')+' unified daily re
   const grant:ReadonlyOperation={endpoint:target,tool:'github-actions_workflow_dispatch',scope:'write',schema_digest:await toolSchemaDigest(schema)};
   const created=await service.create(JSON.stringify(definition));
   await service.publish(created.workflow_id,1,[grant],true,false,[],[],[{executor:'cloudflare',provider:'email',action:'email.send',contract_digest:pin,deployment_id:deployment}],true,true);
+  const sample=await service.validate(created.workflow_id,1,{
+   step_id:'email',steps:{validate_report:{status:'succeeded'},signal:{status:'succeeded',
+    output:{subject:'日报',text:'正文',html:'<p>正文</p>'}}}
+  });
+  assert.equal(sample.valid,true);
+  assert.deepEqual('sample' in sample?sample.sample:null,{mode:'sample',step_id:'email',status:'checked',
+   input:{to:'agent@example.invalid',subject:'日报',text:'正文',html:'<p>正文</p>'}});
+  assert.equal(mailCalls,0);
+  assert.equal(calls,0);
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM runs').get()?.n,0);
   const version=(sqlite.prepare('SELECT active_version_id FROM workflows WHERE id=?').get(created.workflow_id) as {active_version_id:string}).active_version_id;
   const firstDay=Math.floor(Date.now()/86400000)-1;
   const dateFor=(offset:number)=>new Date((firstDay-offset)*86400000).toISOString().slice(0,10);
@@ -2921,6 +2931,12 @@ for(const typed of [false,true])test((typed?'typed':'legacy')+' unified daily re
   assert.equal((await service.result(started.run_id)).steps.find(s=>s.step_id==='email')?.status,'skipped');
   event=report(false);started=await service.start(created.workflow_id,typed?{day:'1999-01-01'}:{day:'1999-01-01',trigger:{utc_date:'1999-01-01'}},'cron-'+minute.toString(36),version);await execute(started.run_id);
   assert.deepEqual((await service.result(started.run_id)).result,{status:'accepted',message_id:'fixture-receipt'});
+  const emailDiag=await service.stepResult(started.run_id,'email');
+  assert.equal(emailDiag.status,'succeeded');
+  assert.equal(emailDiag.result_state,'not_public');
+  assert.equal(emailDiag.cloudflare_invocation_id,sqlite.prepare(
+   'SELECT invocation_id FROM cloudflare_action_invocations WHERE run_id=? AND step_id=?').get(started.run_id,'email')?.invocation_id);
+  assert.equal((await service.stepResult(started.run_id,'signal')).status,'succeeded');
   assert.equal(calls,1);assert.equal(mailCalls,1);
   manual=true;event=report(true,'Partial');started=await service.start(created.workflow_id,{resend:true,day:dateFor(0),source_run_id:'777',source_run_attempt:'1'},'manual-fixture');await execute(started.run_id);
   assert.equal(calls,1);assert.equal(mailCalls,2);assert.equal((await service.result(started.run_id)).steps.find(s=>s.step_id==='dispatch')?.status,'skipped');
@@ -3079,6 +3095,10 @@ test('explicit Workflow result selects one projection, never the last internal e
   const result=await service.result(start.run_id);
   assert.equal(result.status,'succeeded');
   assert.deepEqual(result.result,output===undefined?'not the public result':output===null?null:{ok:false});
+  const diag=await service.stepResult(start.run_id,'a_public');
+  assert.equal(diag.result_state,output?'available':'not_public');
+  assert.deepEqual(diag.result,output?{ok:false}:null);
+  assert.equal((await service.stepResult(start.run_id,'z_private')).result_state,'not_public');
  }
  const bad=await service.create(JSON.stringify({version:1,name:'Bad projection',output:{step:'a_public',schema},steps:[
   {...steps[0],with:{data:{ok:'wrong'}}},...steps.slice(1),
@@ -3186,6 +3206,16 @@ test('signed Task result contract separates physical success from unusable outpu
   assert.equal(posts,initial+1,cfg.name);
   const attempt=sqlite.prepare('SELECT state FROM step_attempts WHERE run_id=?').get(start.run_id)!;
   assert.equal(attempt.state,cfg.physical==='success'?'succeeded':cfg.physical==='failure'?'failed':'claimed');
+  if(cfg.shape==='direct'){
+   const diag=await service.stepResult(start.run_id,'task');
+   assert.equal(diag.status,cfg.status);
+   assert.equal(diag.github_attempt?.state,attempt.state);
+   assert.equal(diag.github_attempt?.run_id,41+posts);
+   assert.equal(diag.error_code,'code' in cfg?cfg.code:null);
+   if(cfg.name==='valid')assert.deepEqual(diag.result,cfg.value);
+   else assert.equal(diag.result,null);
+   assert.equal(posts,initial+1,'Step diagnosis must not dispatch');
+  }
   const sourceStep=result.steps.find(s=>s.step_id===(cfg.shape==='direct'?'task':'each_0_task'));
   if('code' in cfg){
    assert.equal(sourceStep?.error_code,cfg.code,cfg.name);
@@ -3316,4 +3346,24 @@ test('a pinned historical Poll child is rejected at publication and at runtime w
  assert.equal(sqlite.prepare('SELECT error_code FROM run_steps WHERE run_id=? AND step_id=?').get(started.run_id,'delegate')?.error_code,'poll_trigger_retired');
  assert.equal(sqlite.prepare('SELECT COUNT(*) n FROM runs WHERE workflow_id=?').get(child.workflow_id)?.n,0);
  assert.equal(creates,1);
+});
+
+test('pinned Step diagnostics distinguish new causal skips, historical unknown and private outputs',async t=>{
+ const {service,admit,run,sqlite}=setup(t);
+ const started=await admit([
+  {id:'private',uses:'result.emit',with:{data:{secret:'private-value'}}},
+  {id:'condition',uses:'result.emit',needs:['private'],if:false,with:{data:'never'}},
+  {id:'blocked',uses:'result.emit',needs:['condition'],with:{data:'never'}},
+ ]);
+ await run(started.run_id);
+ const privateStep=await service.stepResult(started.run_id,'private');
+ assert.equal(privateStep.status,'succeeded');
+ assert.equal(privateStep.result_state,'not_public');
+ assert.equal(privateStep.result,null);
+ assert.ok(!JSON.stringify(privateStep).includes('private-value'));
+ assert.equal((await service.stepResult(started.run_id,'condition')).skip_reason,'condition_false');
+ assert.equal((await service.stepResult(started.run_id,'blocked')).skip_reason,'dependency_blocked');
+ assert.deepEqual(JSON.parse(JSON.stringify((await service.stepResult(started.run_id,'blocked')).dependencies)),[{step_id:'condition',status:'skipped'}]);
+ sqlite.prepare("UPDATE run_steps SET error_code=NULL WHERE run_id=? AND step_id='condition'").run(started.run_id);
+ assert.equal((await service.stepResult(started.run_id,'condition')).skip_reason,'unknown');
 });

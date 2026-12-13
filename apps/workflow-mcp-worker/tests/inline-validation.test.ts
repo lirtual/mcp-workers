@@ -239,3 +239,71 @@ test('Create and Update reject retired public github.run syntax before any D1 wr
  }
  assert.equal(touched,0);
 });
+
+test('single Step sample verifies representative email logic without execution or storage',async()=>{
+ const service=new WorkflowService({DB:{prepare(){throw Error('unexpected D1');}},
+  WORKFLOW:{create(){throw Error('unexpected Run');}}} as unknown as Env);
+ const definition=JSON.stringify({version:1,name:'Sample email',steps:[
+  {id:'source',uses:'result.emit',with:{data:{body:{ref:'inputs.body'}}}},
+  {id:'report',uses:'result.emit',needs:['source'],
+   if:{matches:[{ref:'steps.source.output.body'},'Order [0-9]+']},
+   with:{require:{eq:[{ref:'inputs.enabled'},true]},data:{subject:{concat:['Received ',{extract:[{ref:'steps.source.output.body'},'Order ([0-9]+)']}]}}}}
+ ]});
+ const check=(sample:NonNullable<Parameters<typeof validateWorkflowTarget>[1]['sample']>)=>
+  validateWorkflowTarget(service,{definition,sample});
+ const body={body:'Order 123'};
+ const sample={step_id:'report',inputs:{enabled:true},steps:{source:{status:'succeeded',output:body}}};
+ const good=await check(sample);
+ assert.equal(good.valid,true);
+ assert.deepEqual('sample' in good?good.sample:null,{step_id:'report',mode:'sample',status:'checked',output:{subject:'Received 123'}});
+ for(const [candidate,status,reason] of [
+  [{...sample,steps:{source:{status:'succeeded',output:{body:'Nothing'}}}},'skipped','condition_false'],
+  [{...sample,steps:{source:{status:'indeterminate'}}},'skipped','dependency_blocked'],
+  [{...sample,inputs:{enabled:false}},'failed','result_condition_failed'],
+  [{...sample,steps:{}},'unverified','missing_dependency_sample'],
+  [{...sample,steps:{source:{status:'succeeded',output:{}}}},'unverified','unresolved_required_reference'],
+ ] as const){
+  const actual=await check(candidate);
+  assert.equal(actual.valid,true);
+  assert.deepEqual('sample' in actual?actual.sample:null,{step_id:'report',mode:'sample',status,reason});
+ }
+ assert.equal('sample' in await validateWorkflowTarget(service,{definition}),false);
+ const invalid=await validateWorkflowTarget(service,{definition:'{}',sample});
+ assert.equal(invalid.valid,false);
+ assert.equal('sample' in invalid,false);
+});
+
+test('HTTP sample prepares real request syntax but cannot resolve runtime credentials',async()=>{
+ const env={DB:{prepare(){throw Error('unexpected D1');}}} as unknown as Env;
+ Object.defineProperty(env,'WORKFLOW_SECRET_SAMPLE',{get(){throw Error('Secret read');}});
+ const service=new WorkflowService(env);
+ const definition=(headers:unknown)=>JSON.stringify({version:1,name:'HTTP sample',steps:[
+  {id:'request',uses:'http.request',with:{url:'https://example.com/orders',method:'POST',headers,body:{message:{ref:'inputs.message'}}}}
+ ]});
+ const sample={step_id:'request',inputs:{message:'fixture'}};
+ const good=await service.validateDefinition(definition({'x-fixture':'ok'}),sample);
+ assert.equal(good.valid,true);
+ assert.deepEqual('sample' in good?good.sample:null,{step_id:'request',mode:'sample',status:'checked',request:{
+  url:'https://example.com/orders',method:'POST',headers:{'content-type':'application/json','x-fixture':'ok'},
+  body:'{"message":"fixture"}',timeout_ms:12000,redirect:'manual'}});
+ const unknown=await service.validateDefinition(definition({'x-token':{secret:'SAMPLE'}}),sample);
+ assert.equal(unknown.valid,true);
+ assert.deepEqual('sample' in unknown?unknown.sample:null,{step_id:'request',mode:'sample',status:'unverified',reason:'runtime_secret_not_resolved'});
+});
+
+test('ordinary Bark sample normalizes content and rejects a wrong field type without dispatch',async()=>{
+ const service=new WorkflowService({DB:{prepare(){throw Error('unexpected D1');}},
+  ACTIONS:{execute(){throw Error('unexpected notification');}}} as unknown as Env);
+ const {contract_digest}=await cloudflareActionManifest('bark');
+ const definition=JSON.stringify({version:1,name:'Notification sample',steps:[
+  {id:'notify',uses:'action.run',with:{executor:'cloudflare',provider:'bark',
+   action:'bark.send_notification',contract_digest,input:{notification:{body:{ref:'inputs.body'},title:{ref:'inputs.title'}}}}}
+ ]});
+ const evaluate=(title:unknown)=>service.validateDefinition(definition,{step_id:'notify',inputs:{body:{count:3},title}});
+ const good=await evaluate('Report');
+ assert.equal(good.valid,true);
+ assert.deepEqual('sample' in good?good.sample:null,{step_id:'notify',mode:'sample',status:'checked',input:{body:'{"count":3}',title:'Report'}});
+ const bad=await evaluate(42);
+ assert.equal(bad.valid,true);
+ assert.deepEqual('sample' in bad?bad.sample:null,{step_id:'notify',mode:'sample',status:'failed',reason:'invalid_bark_notification'});
+});

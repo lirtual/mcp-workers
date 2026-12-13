@@ -1,4 +1,4 @@
-import {explicitWorkflowOutput,invalidWorkflowProjection,isOutputContractError} from './workflow-output.ts';
+import {explicitWorkflowOutput,isOutputContractError} from './workflow-output.ts';
 import {checkCloudflarePublicAdmission} from './cloudflare-public-inputs.ts';
 import {resolveWorkflowParameters,WorkflowInputError} from './workflow-parameters.ts';
 import {admittedTriggerType,cronScheduledAt} from './cron.ts';
@@ -28,23 +28,8 @@ import type { Env } from './store.ts';
 import { limitResult,WorkflowService } from './store.ts';
 import { scopedPublicMcpFetch, PRODUCTION_PORTAL_ENDPOINT, type PortalServiceToken } from './mcp-public-fetch.ts';
 
-type Outcome={status:'succeeded'|'failed'|'skipped'|'indeterminate';output?:any;error_code?:string};
-/** Branch joins permit skipped alternatives, but no branch executing must not
- * accidentally authorize downstream Action effects (especially github.run).
- * Preserve all_succeeded for old Plans and for Steps without an explicit join.
- */
-function dependenciesPermitRun(s:Step,completed:Record<string,Outcome>):boolean{
-  const states=s.needs.map(id=>completed[id]?.status);
-  if(s.needs_policy!=='allow_skipped')return states.every(status=>status==='succeeded');
-  return states.some(status=>status==='succeeded')&&
-    states.every(status=>status==='succeeded'||status==='skipped');
-}
+import {dependenciesPermitRun,stepSkipReason,evaluateEmit,evaluateMcpArguments,hasUnresolvedArgument,type StepOutcome as Outcome} from './step-logic.ts';
 const now=()=>Date.now();
-// A missing Run-input reference must not silently disappear during JSON
-// serialization, changing the meaning of an approved external MCP call.
-const hasUnresolvedArgument=(value:unknown):boolean=>
-  value===undefined||(Array.isArray(value)?value.some(hasUnresolvedArgument):
-    value!==null&&typeof value==='object'&&Object.values(value).some(hasUnresolvedArgument));
 async function callApprovedMcp(env:Env,plan:Plan,step:Step,args:Record<string,unknown>,
   runId:string,stepId:string):Promise<unknown>{
   // Enforce the approved published contract before any remote call.
@@ -339,7 +324,7 @@ async function runForeachStep(
   try{
     await db.prepare("INSERT INTO run_steps(run_id,step_id,status,updated_at) VALUES(?,?,'running',?) ON CONFLICT(run_id,step_id) DO NOTHING")
       .bind(runId,s.id,now()).run();
-    if(!dependenciesPermitRun(s,ctx.steps))return {status:'skipped'};
+    if(!dependenciesPermitRun(s,ctx.steps))return {status:'skipped',error_code:'dependency_blocked'};
     const config=s.with;
     if(Array.isArray(config.templates))
       return await runMultiForeach(env,plan,s,runId,step,ctx);
@@ -491,7 +476,7 @@ if(outcome.status==='succeeded')succeeded++;
  */
 async function runBoundedLoop(env:Env,plan:Plan,s:Step,runId:string,step:WorkflowStep,
   ctx:{inputs:Record<string,unknown>;steps:Record<string,Outcome>}):Promise<Outcome>{
-  if(!dependenciesPermitRun(s,ctx.steps))return {status:'skipped'};
+  if(!dependenciesPermitRun(s,ctx.steps))return {status:'skipped',error_code:'dependency_blocked'};
   const mode=s.with.mode;
   const max=s.with.max_iterations;
   const template=s.with.template as
@@ -598,7 +583,7 @@ async function runDurableWait(
   env:Env,s:Step,runId:string,step:WorkflowStep,
   outcomes:Record<string,Outcome>,
 ):Promise<Outcome>{
-  if(!dependenciesPermitRun(s,outcomes))return {status:'skipped'};
+  if(!dependenciesPermitRun(s,outcomes))return {status:'skipped',error_code:'dependency_blocked'};
   const duration=Number(s.with.duration_seconds);
   if(!Number.isSafeInteger(duration)||duration<1||duration>300)
     return {status:'failed',error_code:'invalid_wait_duration'};
@@ -634,7 +619,7 @@ async function runWaitForEvent(
   env:Env,s:Step,runId:string,step:WorkflowStep,
   outcomes:Record<string,Outcome>,
 ):Promise<Outcome>{
-  if(!dependenciesPermitRun(s,outcomes))return {status:'skipped'};
+  if(!dependenciesPermitRun(s,outcomes))return {status:'skipped',error_code:'dependency_blocked'};
   const timeout=Number(s.with.timeout_seconds);
   if(!Number.isSafeInteger(timeout)||timeout<1||timeout>3600)
     return {status:'failed',error_code:'invalid_event_wait_timeout'};
@@ -686,7 +671,7 @@ async function runAwaitedChild(
  env:Env,plan:Plan,s:Step,runId:string,step:WorkflowStep,
  ctx:{inputs:Record<string,unknown>;steps:Record<string,Outcome>},
 ):Promise<Outcome>{
- if(!dependenciesPermitRun(s,ctx.steps))return {status:'skipped'};
+ if(!dependenciesPermitRun(s,ctx.steps))return {status:'skipped',error_code:'dependency_blocked'};
  const detached=s.with.mode==='detached';
  const target=s.with.workflow_id,version=s.with.version_id;
  const approval=plan.child_approvals?.find(x=>x.workflow_id===target&&x.version_id===version);
@@ -941,9 +926,9 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
             // Persist pending Steps as skipped, not an unexplained unknown
             // status; previously completed/failed Steps retain their result.
             for(const pendingStep of pending.values()){
-              await db.prepare(`INSERT INTO run_steps(run_id,step_id,status,updated_at)
-                VALUES(?,?,'skipped',?) ON CONFLICT(run_id,step_id)
-                DO UPDATE SET status='skipped',output=NULL,error_code=NULL,updated_at=excluded.updated_at
+              await db.prepare(`INSERT INTO run_steps(run_id,step_id,status,error_code,updated_at)
+                VALUES(?,?,'skipped','run_cancelled',?) ON CONFLICT(run_id,step_id)
+                DO UPDATE SET status='skipped',output=NULL,error_code=excluded.error_code,updated_at=excluded.updated_at
                 WHERE run_steps.status IN ('waiting','running')`)
                 .bind(id,pendingStep.id,now()).run();
             }
@@ -955,8 +940,8 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
         // Earlier confirmed effects retain their native rollback handlers.
         if(plan.saga&&(failed||uncertain)){
           for(const waiting of pending.values()){
-            await db.prepare(`INSERT INTO run_steps(run_id,step_id,status,updated_at)
-              VALUES(?,?,'skipped',?) ON CONFLICT(run_id,step_id) DO NOTHING`)
+            await db.prepare(`INSERT INTO run_steps(run_id,step_id,status,error_code,updated_at)
+              VALUES(?,?,'skipped','saga_blocked',?) ON CONFLICT(run_id,step_id) DO NOTHING`)
               .bind(id,waiting.id,now()).run();
           }
           break;
@@ -985,8 +970,8 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
                 try{
                   await db.prepare("INSERT INTO run_steps(run_id,step_id,status,updated_at) VALUES(?,?,'running',?) ON CONFLICT(run_id,step_id) DO NOTHING")
                     .bind(id,s.id,now()).run();
-                  if(!dependenciesPermitRun(s,ctx.steps))return {status:'skipped'};
-                  if(s.if!==undefined&&!evaluateCondition(s.if,ctx))return {status:'skipped'};
+                  const skip=stepSkipReason(s,ctx);
+                  if(skip)return {status:'skipped',error_code:skip};
                   return await runPublishedCloudflareAction(this.env,plan,s,id,undefined,ctx);
                 }catch{return {status:'indeterminate',error_code:'cloudflare_dispatch_unconfirmed'};}
               })
@@ -995,9 +980,8 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
               try{
                 await db.prepare("INSERT INTO run_steps(run_id,step_id,status,updated_at) VALUES(?,?,'running',?) ON CONFLICT(run_id,step_id) DO NOTHING")
                   .bind(id,s.id,now()).run();
-                if(!dependenciesPermitRun(s,ctx.steps))
-                  return {status:'skipped'} as Outcome;
-                if(s.if!==undefined&&!evaluateCondition(s.if,ctx))return {status:'skipped'} as Outcome;
+                const skip=stepSkipReason(s,ctx);
+                if(skip)return {status:'skipped',error_code:skip};
                 if(s.approval?.required){
                   // Native wake is only a hint; D1 holds the one-use decision.
                   // No GitHub Attempt or POST exists before this gate succeeds.
@@ -1027,28 +1011,12 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
               // must never replace a previously persisted terminal Step state.
               await db.prepare("INSERT INTO run_steps(run_id,step_id,status,updated_at) VALUES(?,?,'running',?) ON CONFLICT(run_id,step_id) DO NOTHING")
                 .bind(id,s.id,now()).run();
-              if(!dependenciesPermitRun(s,ctx.steps))
-                  return {status:'skipped'};
-              if(s.if!==undefined&&!evaluateCondition(s.if,ctx))return {status:'skipped'};
+              const skip=stepSkipReason(s,ctx);
+              if(skip)return {status:'skipped',error_code:skip};
               // Exhaustive runtime dispatch is required even for a pinned plan
               // read from D1. Never reinterpret a future/unknown capability as
               // a successful result.emit operation.
-              if(s.uses==='result.emit'){
-                if(s.with.require!==undefined){
-                  try{
-                    if(!evaluateCondition(s.with.require,ctx,true))
-                      return {status:'failed',error_code:'result_condition_failed'};
-                  }catch{return {status:'failed',error_code:'result_condition_failed'};}
-                }
-                const output=evaluateArguments(s.with.data,ctx);
-                if(invalidWorkflowProjection(plan,s,output))
-                  return {status:'failed',error_code:'workflow_output_invalid'};
-                try{return {status:'succeeded',output:limitResult(output)};}
-                catch(error){
-                  if(plan.output?.step===s.id)return {status:'failed',error_code:'workflow_output_invalid'};
-                  throw error;
-                }
-              }
+              if(s.uses==='result.emit')return evaluateEmit(plan,s,ctx,limitResult);
               if(s.uses==='http.request'){
                 try{
                   let request;
@@ -1064,9 +1032,7 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
                 }
               }
               if(s.uses==='mcp.call'){
-                const a=evaluateArguments(s.with.arguments,ctx);
-                if(!a||typeof a!=='object'||Array.isArray(a)||hasUnresolvedArgument(a))
-                  throw Error('invalid_arguments');
+                const a=evaluateMcpArguments(s,ctx);
                 try{
                   return {status:'succeeded',output:await callApprovedMcp(this.env,plan,s,a as Record<string,unknown>,id,s.id)};
                 }catch(error){
