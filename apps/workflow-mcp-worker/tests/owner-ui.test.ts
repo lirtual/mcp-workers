@@ -1762,7 +1762,8 @@ test('typed Run controls use native values and recover a confirmed parameter rej
  assert.equal(page.elements.get('json-inputs'),undefined);
  assert.equal(field('urls').tagName,'TEXTAREA');
  assert.equal(field('tool').tagName,'SELECT');
- assert.deepEqual(field('tool').children.map(x=>x.textContent),['aria2','PikPak','115 Open']);
+ assert.deepEqual(field('tool').children.map(x=>x.textContent),['Aria2','PikPak','115 Open']);
+ assert.equal(field('tool').value,'1');
  assert.deepEqual(field('operation').children.map(x=>x.textContent),['Copy','Move']);
  assert.deepEqual(field('operation').children.map(x=>x.value),['1','2']);
  assert.equal(field('operation').value,'1');
@@ -1796,11 +1797,12 @@ test('typed Run controls use native values and recover a confirmed parameter rej
  assert.equal(field('urls').getAttribute('aria-invalid'),'true');
  assert.match(page.elements.get('dialog-feedback')!.textContent,/urls:/);
  field('urls').value='https://example.test/c';
+ field('tool').value='1';
  await page.input(field('urls'));
  assert.equal(field('urls').getAttribute('aria-invalid'),null);
  assert.equal(page.elements.get('dialog-feedback')!.textContent,'');
  await page.submit(page.elements.get('run-form')!);
  assert.equal(sent.length,2);
  assert.notEqual(sent[1].idempotency_key,sent[0].idempotency_key);
- assert.deepEqual(sent[1].inputs,{...sent[0].inputs,urls:['https://example.test/c']});
+ assert.deepEqual(sent[1].inputs,{...sent[0].inputs,urls:['https://example.test/c'],tool:'aria2'});
 });

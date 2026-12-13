@@ -185,11 +185,11 @@ try {
     await click('[data-control-workflow=download]');
     await eventually(()=>js('return document.querySelector("#workflow-detail").open && document.querySelector("#input-urls")?.tagName==="TEXTAREA"'),'typed parameters');
     const native=await js('const q=s=>document.querySelector(s);return {json:!!q("#json-inputs"),tool:q("#input-tool").selectedOptions[0].textContent,count:q("#input-count").value,min:q("#input-count").min,max:q("#input-count").max,date:q("#input-date").type,scroll:document.documentElement.scrollWidth};');
-    assert.deepEqual(native,{json:false,tool:'aria2',count:'60',min:'1',max:'300',date:'date',scroll:width});
+    assert.deepEqual(native,{json:false,tool:'Aria2',count:'60',min:'1',max:'300',date:'date',scroll:width});
     const choices=await js(`const q=s=>document.querySelector(s),op=q('#input-operation'),dest=q('#input-path');
       return {operation:[...op.options].map(x=>x.textContent),selected:op.selectedOptions[0].textContent,
         tool:[...q('#input-tool').options].map(x=>x.textContent),example:dest.placeholder,empty:dest.matches(':placeholder-shown'),value:dest.value};`);
-    assert.deepEqual(choices,{operation:['Copy','Move'],selected:'Copy',tool:['aria2','PikPak'],example:'/Storage/Folder',empty:true,value:''});
+    assert.deepEqual(choices,{operation:['Copy','Move'],selected:'Copy',tool:['Aria2','PikPak'],example:'/Storage/Folder',empty:true,value:''});
     const labels=await js(`const field=document.querySelector('#input-urls');
       return {label:field.labels[0].firstChild.textContent,placeholder:field.placeholder,
       fallback:document.querySelector('#input-count').labels[0].firstChild.textContent,
