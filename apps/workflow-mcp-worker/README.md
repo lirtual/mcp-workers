@@ -28,7 +28,146 @@ A Published Plan can combine automatic sources. If it has more than one trigger,
 
 For periodic data checks, use Cron with a reviewed Action; choose the interval by business freshness requirements. GitHub Actions performs heavy computation, bulk data processing and file work. Cloudflare Workflows coordinates execution and recovery. Native Poll is retired; historical Plans and Runs remain readable and cannot be restarted.
 
-GitHub event sources retain push and add release, issues, pull_request, workflow_run, and repository_dispatch. Use the existing signed relay route /triggers/github/{workflow_id}/{trigger_id}. Push keeps its empty-body protocol. Other events POST the payload from the configured GitHub Actions workflow. The Worker verifies OIDC issuer, audience, repository ID, event name, an exact ref or bounded tag/PR ref pattern, and the separately pinned workflow_ref (which defaults to the exact branch for legacy definitions). This allows tags and PR merge refs to vary while the relay workflow file remains pinned. It then checks the payload repository and required event fields. Payload business fields come from the authenticated relay; they are not signed OIDC claims. No PAT or second GitHub executor is introduced.
+GitHub Event supports push, release, issues, pull_request, workflow_run, and repository_dispatch on the existing signed relay route `/triggers/github/{workflow_id}/{trigger_id}`. Push keeps its empty-body protocol; other events POST a bounded projection of the native event, not the entire payload. The Worker verifies the OIDC issuer, audience, repository name and ID, event, event ref, and the exact trusted relay identity (`repository/workflow_path@workflow_ref`). The relay identity is the signed `job_workflow_ref` when present; direct/legacy tokens without that claim use the signed `workflow_ref`. A present but mismatched Job identity is rejected, never downgraded to the caller identity. No PAT or separate event receiver is needed.
+
+Use a direct relay for events on a fixed trusted branch or tag; `workflow_ref` defaults to that exact `ref`. For wildcard branches/tags or PR merge refs, specify an exact trusted branch/tag in `workflow_ref`. If the event runs at a different ref, invoke a same-repository reusable relay at that trusted ref (for example, `uses: owner/repo/.github/workflows/relay.yml@main`, not a relative path that uses the caller commit). Set `workflow_path` to the actual relay file, not the caller file. The relay job uses `id-token: write`, reads the native GitHub event context, and forwards to its configured Workflow trigger. Do not check out or execute PR-controlled code, accept caller-supplied payloads or arbitrary destinations, or enable additional fork permissions just to deliver an event. GitHub permission policy can prevent fork PRs from obtaining OIDC tokens; this is not a supported bypass. Event payload business fields come from the trusted relay; they are not themselves signed OIDC claims.
+
+#### Relay payload and PR routing
+
+Keep `repository: {id, full_name}` and `action` from the native event, then project only the supported entity fields. Do not forward the entire event. The request body limit is 48 KiB after UTF-8 JSON serialization.
+
+| Event | Native payload fields to retain |
+| --- | --- |
+| `release` | `release`: id, tag_name, name, draft, prerelease, html_url, published_at, updated_at, body (first 8192 UTF-16 code units) |
+| `issues` | `issue`: id, number, title, state, html_url, updated_at, created_at, user.login, labels (first 50 names as objects) |
+| `pull_request` | `pull_request`: same issue fields plus merged, base.ref, head.ref, head.sha |
+| `workflow_run` | `workflow_run`: id, run_attempt, name, event, status, conclusion, html_url, head_branch, head_sha, run_number |
+| `repository_dispatch` | `client_payload` (JSON serialization limited to 16384 UTF-16 code units); retain action |
+
+Fail explicitly if the projected body still exceeds the limit. Preserve identity fields and timestamps, rather than truncating them. Push sends no body.
+
+An open or unmerged closed PR normally uses `refs/pull/<number>/merge`. A merged PR's closed event uses the destination branch, e.g. `refs/heads/main`. To receive both, declare distinct trigger IDs for the PR merge pattern and exact destination branch. Route using the native event ref, not a fabricated ref.
+
+#### Minimal PR and Release reusable relay example
+
+Copy the following definitions to the source repository and Workflow Draft. Replace `owner/repo`, `123456789`, the example origin and `WORKFLOW_ID` with the reviewed repository name/ID, Worker origin and Workflow ID. These are examples, not installed CI workflows.
+
+```yaml
+version: 1
+name: repository-events
+inputs:
+  github: null
+triggers:
+  - type: github_event
+    id: pr_open
+    repository: owner/repo
+    repository_id: 123456789
+    event: pull_request
+    ref: refs/pull/*/merge
+    workflow_path: .github/workflows/relay.yml
+    workflow_ref: refs/heads/main
+  - type: github_event
+    id: pr_merged
+    repository: owner/repo
+    repository_id: 123456789
+    event: pull_request
+    ref: refs/heads/main
+    workflow_path: .github/workflows/relay.yml
+    workflow_ref: refs/heads/main
+  - type: github_event
+    id: release
+    repository: owner/repo
+    repository_id: 123456789
+    event: release
+    ref: refs/tags/*
+    workflow_path: .github/workflows/relay.yml
+    workflow_ref: refs/heads/main
+steps:
+  - id: received
+    uses: result.emit
+    with:
+      data: {ref: inputs.github}
+```
+
+Caller `.github/workflows/repository-events.yml`:
+
+```yaml
+name: Repository events
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, closed]
+  release:
+    types: [published]
+permissions:
+  id-token: write
+jobs:
+  relay:
+    uses: owner/repo/.github/workflows/relay.yml@main
+```
+
+Trusted `.github/workflows/relay.yml` on main:
+
+```yaml
+name: Relay repository events
+on: workflow_call
+permissions:
+  id-token: write
+jobs:
+  relay:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Forward native event
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import {readFileSync} from 'node:fs';
+          const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+          const payload = {repository: {id: event.repository.id, full_name: event.repository.full_name}, action: event.action};
+          let source;
+          if (process.env.GITHUB_EVENT_NAME === 'pull_request') {
+            const p = event.pull_request;
+            const ref = process.env.GITHUB_REF;
+            if (ref === 'refs/heads/main' && event.action === 'closed' && p.merged) {
+              source = 'pr_merged';
+            } else if (ref === 'refs/pull/' + p.number + '/merge' && !p.merged) {
+              source = 'pr_open';
+            } else {
+              throw Error('Unexpected PR ref');
+            }
+            const {id, number, title, state, html_url, updated_at, created_at, merged} = p;
+            payload.pull_request = {id, number, title, state, html_url, updated_at, created_at, merged,
+              user: {login: p.user?.login}, labels: (p.labels ?? []).slice(0, 50).map(l => ({name: l.name})),
+              base: {ref: p.base.ref}, head: {ref: p.head.ref, sha: p.head.sha}};
+          } else if (process.env.GITHUB_EVENT_NAME === 'release') {
+            source = 'release';
+            const {id, tag_name, name, draft, prerelease, html_url, published_at, updated_at, body} = event.release;
+            payload.release = {id, tag_name, name, draft, prerelease, html_url, published_at, updated_at,
+              body: typeof body === 'string' ? body.slice(0, 8192) : ''};
+          } else {
+            throw Error('Unexpected event');
+          }
+          const body = JSON.stringify(payload);
+          if (Buffer.byteLength(body) > 48 * 1024) throw Error('Projected event exceeds 48 KiB');
+          const endpoint = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL);
+          endpoint.searchParams.set('audience', 'workflow-github-action');
+          const oidc = await fetch(endpoint, {
+            headers: {Authorization: 'Bearer ' + process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN},
+            redirect: 'error',
+          });
+          if (!oidc.ok) throw Error('OIDC request failed: ' + oidc.status);
+          const {value: token} = await oidc.json();
+          if (typeof token !== 'string' || !token) throw Error('OIDC token missing');
+          const response = await fetch('https://workflow.example.org/triggers/github/WORKFLOW_ID/' + source, {
+            method: 'POST', headers: {Authorization: 'Bearer ' + token, 'Content-Type': 'application/json'},
+            body, redirect: 'error',
+          });
+          if (response.status !== 200 && response.status !== 202) throw Error('Relay rejected: ' + response.status);
+          console.log('Event accepted or replayed');
+          JS
+```
+
+Use the deployment's actual OIDC audience (production: `workflow-github-action`). The 202 and 200 responses establish admission and replay, not business completion. Inspect the resulting Run; never log tokens or raw event contents, or retry an unknown delivery automatically. The caller does not supply the relay's destination or payload.
 
 ### Email trigger
 
