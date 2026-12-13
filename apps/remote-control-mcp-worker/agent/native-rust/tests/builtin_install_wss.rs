@@ -903,6 +903,23 @@ fn signed_ubuntu_manual_access_recovers_after_abrupt_disconnect() {
         std::fs::copy(source.join(name), tools.join(name)).unwrap();
         std::fs::set_permissions(tools.join(name), std::fs::Permissions::from_mode(0o600)).unwrap();
     }
+    let named_helper = source.join("session_tunnel.py").is_file();
+    if named_helper {
+        let file = tools.join("session_tunnel.py");
+        std::fs::copy(source.join("session_tunnel.py"), &file).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let credentials = runtime.join("session-tunnel-credentials");
+        std::fs::create_dir(&credentials).unwrap();
+        std::fs::set_permissions(&credentials, std::fs::Permissions::from_mode(0o700)).unwrap();
+        for (name, value) in [
+            ("origin", "https://ubuntu.sessions.example.invalid\n"),
+            ("token", "fixture-connector-token\n"),
+        ] {
+            let path = credentials.join(name);
+            std::fs::write(&path, value).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
     if source.join("web_session_gate.py").is_file() {
         let gate = tools.join("web_session_gate.py");
         std::fs::copy(source.join("web_session_gate.py"), &gate).unwrap();
@@ -933,7 +950,11 @@ fn signed_ubuntu_manual_access_recovers_after_abrupt_disconnect() {
         r#"#!/bin/bash
 set -eu
 umask 077
-printf 'https://%s.trycloudflare.com\n' "${RUNNER_TEMP##*/}" > "$RUNNER_TEMP/session-tunnel-url"
+if [[ -n "${SESSION_TUNNEL_CREDENTIALS:-}" ]]; then
+  cat "$SESSION_TUNNEL_CREDENTIALS/origin" > "$RUNNER_TEMP/session-tunnel-url"
+else
+  printf 'https://%s.trycloudflare.com\n' "${RUNNER_TEMP##*/}" > "$RUNNER_TEMP/session-tunnel-url"
+fi
 exec sleep 600
 "#,
     )

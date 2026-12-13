@@ -1662,7 +1662,6 @@ pub(crate) fn session_access_url(directory: &Path) -> Option<String> {
     let value = raw.strip_suffix('\n')?;
     let parsed = url::Url::parse(value).ok()?;
     let host = parsed.host_str()?;
-    let subdomain = host.strip_suffix(".trycloudflare.com")?;
     if parsed.scheme() != "https"
         || parsed.port().is_some()
         || !parsed.username().is_empty()
@@ -1670,13 +1669,37 @@ pub(crate) fn session_access_url(directory: &Path) -> Option<String> {
         || parsed.path() != "/"
         || parsed.query().is_some()
         || parsed.fragment().is_some()
-        || subdomain.is_empty()
-        || !subdomain
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         || value != format!("https://{host}")
     {
         return None;
+    }
+    let identity_parent = directory.parent()?;
+    let helper = identity_parent.join("browser-gui-tools/session_tunnel.py");
+    if fs::symlink_metadata(&helper).is_ok() {
+        // New helpers use the exact signed, parent-private origin, never an
+        // arbitrary HTTPS URL from the GUI child. Retain old staged helpers
+        // only for the coordinated migration window.
+        private_path(&helper, false).ok()?;
+        let credentials = identity_parent.parent()?.join("session-tunnel-credentials");
+        private_path(&credentials, true).ok()?;
+        let expected = credentials.join("origin");
+        private_path(&expected, false).ok()?;
+        if fs::metadata(&expected).ok()?.len() > 181
+            || fs::read_to_string(expected).ok()?.strip_suffix('\n')? != value
+            || !host.starts_with("ubuntu.")
+            || host.ends_with(".trycloudflare.com")
+        {
+            return None;
+        }
+    } else {
+        let subdomain = host.strip_suffix(".trycloudflare.com")?;
+        if subdomain.is_empty()
+            || !subdomain
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            return None;
+        }
     }
     Some(value.to_owned())
 }
@@ -2336,6 +2359,54 @@ pub(crate) fn prepare_selected(
 mod tests {
     use super::*;
     const DEVICE: &str = "123e4567-e89b-42d3-a456-426614174001";
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn fixed_gui_locator_must_match_private_parent_origin() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(temp.path()).unwrap();
+        let parent = root.join("session-rca");
+        private_directory(&parent).unwrap();
+        let tools = parent.join("browser-gui-tools");
+        private_directory(&tools).unwrap();
+        let access = parent.join("browser-access-fixture");
+        private_directory(&access).unwrap();
+        let write = |path: &Path, value: &str| {
+            fs::write(path, value).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        };
+        let locator = access.join("session-tunnel-url");
+        write(&locator, "https://legacy.trycloudflare.com\n");
+        assert_eq!(
+            session_access_url(&access).as_deref(),
+            Some("https://legacy.trycloudflare.com")
+        );
+        write(&tools.join("session_tunnel.py"), "# named helper");
+        assert_eq!(session_access_url(&access), None);
+        let credentials = root.join("session-tunnel-credentials");
+        private_directory(&credentials).unwrap();
+        write(
+            &credentials.join("origin"),
+            "https://ubuntu.sessions.example.invalid\n",
+        );
+        for wrong in [
+            "https://legacy.trycloudflare.com\n",
+            "https://ubuntu.other.example.invalid\n",
+            "https://chrome.sessions.example.invalid\n",
+            "https://ubuntu.sessions.example.invalid/evil\n",
+        ] {
+            write(&locator, wrong);
+            assert_eq!(session_access_url(&access), None);
+        }
+        write(&locator, "https://ubuntu.sessions.example.invalid\n");
+        assert_eq!(
+            session_access_url(&access).as_deref(),
+            Some("https://ubuntu.sessions.example.invalid")
+        );
+        fs::remove_file(credentials.join("origin")).unwrap();
+        assert_eq!(session_access_url(&access), None);
+    }
+
     #[test]
     fn protocol_only_slot_requires_browser_probe_before_managed_reuse() {
         let temp = tempfile::tempdir().unwrap();
