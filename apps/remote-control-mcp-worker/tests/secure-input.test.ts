@@ -260,3 +260,42 @@ test("task form declaration and canonical input reject ambiguous or oversized va
     r => normalizeSecureInputValue(r.target, value) !== null)).status, 200);
   assert.ok(!JSON.stringify([...store.rows]).includes(" synthetic-form-marker-1133 "));
 });
+
+test("presentation metadata is optional, target-scoped, and preserves the old target representation", async () => {
+  const target = { kind: "task_process", session_id: randomUUID(), name: "TOKEN" };
+  const input = githubInput({ target });
+  const presentation = { label: "Access token", placeholders: { TOKEN: "Enter access token" } };
+  const parsed = parseSecureInputRequest({ ...input, presentation });
+  assert.ok(parsed);
+  assert.deepEqual(parsed.target, target);
+  assert.deepEqual(parsed.presentation, presentation);
+  for (const invalid of [
+    {}, { label: " " }, { label: "x".repeat(257) }, { placeholders: {} },
+    { placeholders: { OTHER: "Enter value" } }, { placeholders: { TOKEN: 12 } },
+    { unexpected: "text" },
+  ]) assert.equal(parseSecureInputRequest({ ...input, presentation: invalid }), null);
+  assert.equal(parseSecureInputRequest(githubInput({ presentation })), null);
+  const form = { kind: "task_process", session_id: randomUUID(), fields: [
+    { id: "USER", label: "Account", type: "text" }, { id: "PASS", label: "Password", type: "password" },
+  ] };
+  assert.equal(parseSecureInputRequest(githubInput({ target: form, presentation: { label: "Duplicate" } })), null);
+  const declared = parseSecureInputRequest(githubInput({ target: form, presentation: { placeholders: { USER: "Email address" } } }));
+  assert.ok(declared);
+  assert.deepEqual(declared.target, form);
+  const record = await createSecureInputRecord(makeStore() as never, parsed, "owner_user_1", execution);
+  assert.deepEqual((publicSecureInputRecord(record) as { presentation: unknown }).presentation, presentation);
+  assert.equal(await secureInputTargetBinding(record), record.target_binding);
+  assert.notEqual(await secureInputTargetBinding({ ...record, presentation: { label: "Different" } }), record.target_binding);
+});
+
+test("pre-change requests retain the original binding calculation", async () => {
+  const record = await createPending(makeStore());
+  const canonical = JSON.stringify({
+    request_id: record.request_id, task_id: record.task_id, owner_user_id: record.owner_user_id,
+    purpose: record.purpose, target: record.target, execution: record.execution,
+    is_production: record.is_production, provider_principal: record.provider_principal,
+  });
+  const original = Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical))).toString("hex");
+  assert.equal(await secureInputTargetBinding(record), original);
+  assert.equal(Object.hasOwn(publicSecureInputRecord(record), "presentation"), false);
+});

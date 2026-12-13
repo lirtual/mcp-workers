@@ -49,7 +49,7 @@ test("request_secure_input forwards explicit production classification and rejec
 async function secureInputPageFixture(
   target: Record<string, unknown> = { kind: "task_process", session_id: "bbbbbbbb-cccc-dddd-eeee-ffffffffffff", name: "API_TOKEN" },
   auth: "signed-in" | "signed-out" | "missing" | "load-failed" | "load-stalled" | "indeterminate" | "rejected" = "signed-in",
-  options: { production?: boolean; deviceName?: string; execution?: Record<string, unknown>; principal?: Record<string, unknown>; hiddenInputSupported?: boolean; initialState?: string; expiresIn?: number; submitState?: string; submitExpired?: boolean; submitCancelled?: boolean; submitInterrupted?: boolean; submitStalled?: boolean; submitTargetChanged?: boolean; detailsStalled?: boolean; cancelExpired?: boolean; cancelStalled?: boolean } = {},
+  options: { presentation?: Record<string, unknown>; production?: boolean; deviceName?: string; execution?: Record<string, unknown>; principal?: Record<string, unknown>; hiddenInputSupported?: boolean; initialState?: string; expiresIn?: number; submitState?: string; submitExpired?: boolean; submitCancelled?: boolean; submitInterrupted?: boolean; submitStalled?: boolean; submitTargetChanged?: boolean; detailsStalled?: boolean; cancelExpired?: boolean; cancelStalled?: boolean } = {},
 ) {
   target ??= { kind: "task_process", session_id: "bbbbbbbb-cccc-dddd-eeee-ffffffffffff", name: "API_TOKEN" };
   const id = randomUUID();
@@ -67,7 +67,7 @@ async function secureInputPageFixture(
   assert.ok(source);
   type Handler = (event: { preventDefault(): void }) => Promise<void>;
   type Element = { hidden: boolean; disabled: boolean; checked: boolean; value: string;
-    textContent: string; id?: string; type?: string; htmlFor?: string; required?: boolean;
+    textContent: string; placeholder?: string; id?: string; type?: string; htmlFor?: string; required?: boolean;
     replaceChildren(): void; append(...children: Element[]): void; addEventListener(type: string, handler: Handler): void };
   const handlers = new Map<string, Handler>(), elements = new Map<string, Element>();
   const element = (id: string) => {
@@ -155,6 +155,7 @@ async function secureInputPageFixture(
       if (options.detailsStalled && submissions > 0) await new Promise(() => {});
       return Response.json({ ...(resultState ?? { state: cancelled ? "cancelled" : "pending" }), purpose: "Synthetic input",
         target, execution, is_production: options.production === true, expires_at: expiresAt,
+        ...(options.presentation ? { presentation: options.presentation } : {}),
         ...(options.deviceName ? { device_name: options.deviceName } : {}),
         ...(options.principal ? { provider_principal: options.principal } : {}),
       });
@@ -229,7 +230,7 @@ test("secure input page obtains a current Owner token per action and never re-en
   assert.equal(element("expiry-warning").hidden, true);
   assert.equal(element("refresh").hidden, true);
   assert.equal(element("target").hidden, true);
-  assert.equal(element("single-label").textContent, "API_TOKEN");
+  assert.equal(element("single-label").textContent, "Value");
   await invoke("refresh", "click");
   element("secret").value = marker;
   await invoke("secure-form", "submit");
@@ -291,7 +292,7 @@ test("production input requires the explicit operation button", async () => {
   const marker = "synthetic-production-marker";
   const { html, element, invoke, bodies, counts } = await secureInputPageFixture(undefined, "signed-in", { production: true, deviceName: "WORK" });
   assert.doesNotMatch(html, /production-authorized|production-authorization|type="checkbox"/);
-  assert.equal(element("submit").textContent, "Submit for production");
+  assert.equal(element("submit").textContent, "Submit");
   assert.equal(element("submit").type, "button");
   assert.equal(element("execution").textContent, "WORK");
   assert.equal(counts().submissions, 0);
@@ -676,10 +677,10 @@ test("secure input success replaces the task purpose and hides all pending contr
 
 test("production provider actions require deliberate activation with the actual effect visible", async () => {
   const cases = [
-    [{kind:"github_repository_secret",repository:"owner/repo",name:"TOKEN"}, "Set production secret"],
-    [{kind:"github_environment_variable",repository:"owner/repo",environment:"production",name:"NAME"}, "Set production variable"],
-    [{kind:"cloudflare_worker_secret",account_id:"a".repeat(32),worker_name:"worker",environment:"production",name:"TOKEN",mode:"deploy"}, "Set secret & deploy to production"],
-    [{kind:"cloudflare_worker_secret",account_id:"a".repeat(32),worker_name:"worker",environment:"production",name:"TOKEN",mode:"version"}, "Set production secret"],
+    [{kind:"github_repository_secret",repository:"owner/repo",name:"TOKEN"}, "Set secret"],
+    [{kind:"github_environment_variable",repository:"owner/repo",environment:"production",name:"NAME"}, "Set variable"],
+    [{kind:"cloudflare_worker_secret",account_id:"a".repeat(32),worker_name:"worker",environment:"production",name:"TOKEN",mode:"deploy"}, "Set secret & deploy"],
+    [{kind:"cloudflare_worker_secret",account_id:"a".repeat(32),worker_name:"worker",environment:"production",name:"TOKEN",mode:"version"}, "Set secret"],
   ] as const;
   for (const [target, label] of cases) {
     const f = await secureInputPageFixture({...target}, "signed-in", {production:true,submitState:"succeeded"});
@@ -697,4 +698,36 @@ test("production provider actions require deliberate activation with the actual 
     assert.equal(f.element("purpose").textContent,"Operation completed");
     assert.equal(f.element("refresh").hidden,true);
   }
+});
+
+test("hosted input hides session metadata and uses the same visible actions in both classifications", async () => {
+  for (const production of [false, true]) {
+    const f = await secureInputPageFixture(undefined, "signed-in", {
+      production, deviceName: "session-ubuntu-123",
+      execution: { device_id: randomUUID(), grant_type: "session", session_run_id: 123 },
+      presentation: { label: "Access token", placeholders: { API_TOKEN: "Enter access token" } },
+    });
+    assert.equal(f.element("target-summary").hidden, true);
+    assert.equal(f.element("execution").hidden, true);
+    assert.equal(f.element("execution").textContent, "");
+    assert.equal(f.element("single-label").textContent, "Access token");
+    assert.equal(f.element("secret").placeholder, "Enter access token");
+    assert.equal(f.element("secret").value, "");
+    assert.equal(f.element("submit").textContent, "Submit");
+    assert.equal(f.element("refresh").hidden, true);
+    assert.equal(f.counts().submissions, 0);
+  }
+});
+
+test("declared form hints use existing field IDs and do not supply values", async () => {
+  const f = await secureInputPageFixture({ kind: "task_process", session_id: randomUUID(), fields: [
+    { id: "USER", label: "Account", type: "text" },
+    { id: "PASS", label: "Password", type: "password" },
+  ] }, "signed-in", { presentation: { placeholders: { USER: "Email address" } } });
+  assert.equal(f.element("single-value").hidden, true);
+  assert.equal(f.element("field-USER").placeholder, "Email address");
+  assert.equal(f.element("field-PASS").placeholder, "");
+  assert.equal(f.element("field-USER").value, "");
+  assert.equal(f.element("field-PASS").value, "");
+  assert.equal(f.element("field-PASS").type, "password");
 });
