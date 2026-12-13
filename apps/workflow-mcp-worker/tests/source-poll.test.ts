@@ -62,7 +62,9 @@ test('complete scheduled handler keeps a mixed ten-source baseline under 50 D1 q
  s.env.WORKFLOW_MCP_PORTAL_ENDPOINT=PRODUCTION_PORTAL_ENDPOINT;s.env.WORKFLOW_MCP_PORTAL_CLIENT_ID='test-client';s.env.WORKFLOW_MCP_PORTAL_CLIENT_SECRET='test-secret';
  const peer=new Client({name:'mixed-budget-discovery',version:'0.1.0'}),transport=new StreamableHTTPClientTransport(new URL('https://workflow-fixture.invalid/mcp'),{fetch:(input,init)=>readonlyWorker.fetch(new Request(input,init))});
  await peer.connect(transport);const tool=(await peer.listTools()).tools.find(x=>x.name==='echo')!;await peer.close();const schema_digest=await toolSchemaDigest(tool.inputSchema,tool.outputSchema);
- globalThis.fetch=async(input,init)=>{const request=new Request(input,init);if(new URL(request.url).href!==PRODUCTION_PORTAL_ENDPOINT)return respond([{id:'http-item',status:'current'}]);let body:BodyInit|null=null;if(request.method!=='GET'&&request.method!=='HEAD'){const message=await request.clone().json() as Record<string,unknown>;if(message.method==='tools/call')message.params={...(message.params as Record<string,unknown>),arguments:{value:JSON.stringify({items:[{id:'mcp-item',status:'current'}]})}};body=JSON.stringify(message);}return readonlyWorker.fetch(new Request('https://workflow-fixture.invalid/mcp',{method:request.method,headers:request.headers,body}));};
+ globalThis.fetch=async(input,init)=>{const request=new Request(input,init);if(request.url!==PRODUCTION_PORTAL_ENDPOINT+'?optimize_context=minimize_tools')return respond([{id:'http-item',status:'current'}]);let body:BodyInit|null=null;if(request.method!=='GET'&&request.method!=='HEAD'){const message=await request.clone().json() as Record<string,unknown>;if(message.method==='tools/list')throw Error('unexpected full directory');
+ if(message.method==='tools/call'&&(message.params as {name:string})?.name==='portal_query_tools')return new Response(JSON.stringify({jsonrpc:'2.0',id:message.id,result:{content:[{type:'text',text:JSON.stringify({tools:[tool]})}]}}),{headers:{'content-type':'application/json'}});
+ if(message.method==='tools/call')message.params={...(message.params as Record<string,unknown>),arguments:{value:JSON.stringify({items:[{id:'mcp-item',status:'current'}]})}};body=JSON.stringify(message);}return readonlyWorker.fetch(new Request('https://workflow-fixture.invalid/mcp',{method:request.method,headers:request.headers,body}));};
  t.after(()=>{globalThis.fetch=original;});
  for(let i=0;i<10;i++){const trigger=i<6?{...base.triggers[0],id:`http_${i}`,source:{type:'http',request:{url:`https://poll.example/${i}`,method:'GET'}}}:{...base.triggers[0],id:`mcp_${i}`,source:{type:'mcp',endpoint:PRODUCTION_PORTAL_ENDPOINT,tool:'echo',arguments:{value:'ignored'},input_schema:tool.inputSchema,output_schema:tool.outputSchema}};const wf=await s.service.create(JSON.stringify({...base,name:`mixed budget ${i}`,triggers:[trigger]}));await s.service.publish(wf.workflow_id,1,i<6?[]:[{endpoint:PRODUCTION_PORTAL_ENDPOINT,tool:'echo',scope:'read',schema_digest}],i>=6);}
  const hook=registerHooks({resolve(specifier,context,next){if(specifier==='cloudflare:workers')return {url:'data:text/javascript,export class WorkflowEntrypoint {} export class WorkerEntrypoint {}',shortCircuit:true};return next(specifier,context);}});
@@ -325,7 +327,7 @@ test('capacity rejection keeps pending events and source identity recoverable',a
 
 
 test('MCP Poll calls only the exact approved read-only Portal tool and honors revocation generation',async t=>{
- const s=setup(t),original=globalThis.fetch;let page2=JSON.stringify({items:[{id:'two'}]}),toolLists=0,toolCalls=0;
+ const s=setup(t),original=globalThis.fetch;let page2=JSON.stringify({items:[{id:'two'}]}),toolLists=0,toolQueries=0,toolCalls=0,discovery:'ok'|'duplicate'|'changed'|'write'='ok';
  s.env.WORKFLOW_MCP_PORTAL_ENDPOINT=PRODUCTION_PORTAL_ENDPOINT;s.env.WORKFLOW_MCP_PORTAL_CLIENT_ID='test-client';s.env.WORKFLOW_MCP_PORTAL_CLIENT_SECRET='test-secret';
  const peer=new Client({name:'schema-discovery',version:'0.1.0'});const transport=new StreamableHTTPClientTransport(new URL('https://workflow-fixture.invalid/mcp'),{fetch:(input,init)=>readonlyWorker.fetch(new Request(input,init))});
  await peer.connect(transport);const tool=(await peer.listTools()).tools.find(x=>x.name==='echo')!;await peer.close();
@@ -346,11 +348,21 @@ test('MCP Poll calls only the exact approved read-only Portal tool and honors re
  });
  globalThis.fetch=async(input,init)=>{
   const request=new Request(input,init),url=new URL(request.url);
-  if(url.href!==PRODUCTION_PORTAL_ENDPOINT)return original(input,init);
+  if(url.origin+url.pathname!==PRODUCTION_PORTAL_ENDPOINT)return original(input,init);
   const headers=new Headers(request.headers);let body:BodyInit|null=null;
   if(request.method!=='GET'&&request.method!=='HEAD'){
    let message=await request.clone().json() as Record<string,any>;
-   if(message.method==='tools/list')toolLists++;if(message.method==='tools/call'&&message.params?.name==='echo'){toolCalls++;message.params.arguments.value=message.params.arguments.value==='page-2'?page2:toolCalls===3?JSON.stringify({items:[{id:'four'}],next_cursor:'page-2'}):JSON.stringify({items:[{id:'one'}],next_cursor:'page-2'});}
+   if(message.method==='tools/list')toolLists++;
+   if(message.method==='tools/call'&&message.params?.name==='portal_query_tools'){
+    assert.equal(url.href,PRODUCTION_PORTAL_ENDPOINT+'?optimize_context=minimize_tools');
+    assert.equal(message.params.arguments.pattern,'^echo$');
+    assert.equal(headers.get('cf-access-client-id'),'test-client');
+    assert.equal(headers.get('cf-access-client-secret'),'test-secret');
+    toolQueries++;
+    const definition=discovery==='changed'?{...tool,inputSchema:{type:'object',properties:{}}}:discovery==='write'?{...tool,annotations:{readOnlyHint:false}}:tool;
+    return new Response(JSON.stringify({jsonrpc:'2.0',id:message.id,result:{content:[{type:'text',text:JSON.stringify({tools:discovery==='duplicate'?[tool,tool]:[definition]})}]}}),{headers:{'content-type':'application/json'}});
+   }
+   if(message.method==='tools/call'&&message.params?.name==='echo'){toolCalls++;message.params.arguments.value=message.params.arguments.value==='page-2'?page2:toolCalls===3?JSON.stringify({items:[{id:'four'}],next_cursor:'page-2'}):JSON.stringify({items:[{id:'one'}],next_cursor:'page-2'});}
    body=JSON.stringify(message);
   }
   const peerRequest=new Request('https://workflow-fixture.invalid/mcp',{method:request.method,headers,body});
@@ -361,12 +373,18 @@ test('MCP Poll calls only the exact approved read-only Portal tool and honors re
  await assert.rejects(()=>compilePlan({...definition,triggers:[{...definition.triggers[0],pagination:{cursor_field:'next_cursor',request_field:'cursor',max_pages:2}}]}),/poll_mcp_cursor_field_unavailable/);
  const wf=await s.service.create(JSON.stringify(definition));
  await s.service.publish(wf.workflow_id,1,[{endpoint:PRODUCTION_PORTAL_ENDPOINT,tool:'echo',scope:'read',schema_digest}],true);
- await runScheduledSourcePolls(s.env,300000);assert.equal(s.dispatches,0);assert.equal(toolLists,1);assert.equal(toolCalls,2,'max_pages=2 reads both MCP pages in the same scheduled check');assert.equal(pinnedCalls,2);
+ await runScheduledSourcePolls(s.env,300000);assert.equal(s.dispatches,0);assert.equal(toolLists,0);assert.equal(toolQueries,1);assert.equal(toolCalls,2,'max_pages=2 reads both MCP pages in the same scheduled check');assert.equal(pinnedCalls,2);
  page2=JSON.stringify({items:[{id:'three'}]});
- await runScheduledSourcePolls(s.env,600000);assert.equal(s.dispatches,1);assert.equal(toolLists,2);assert.equal(toolCalls,4);
- await runScheduledSourcePolls(s.env,900000);assert.equal(s.dispatches,2);assert.equal(toolLists,2);assert.equal(toolCalls,4,'a pending event is admitted before another page check');
+ await runScheduledSourcePolls(s.env,600000);assert.equal(s.dispatches,1);assert.equal(toolLists,0);assert.equal(toolQueries,2);assert.equal(toolCalls,4);
+ await runScheduledSourcePolls(s.env,900000);assert.equal(s.dispatches,2);assert.equal(toolLists,0);assert.equal(toolQueries,2);assert.equal(toolCalls,4,'a pending event is admitted before another page check');
+ for(const [mode,time,error] of [['duplicate',1200000,'poll_mcp_tool_not_readonly'],['changed',1500000,'poll_mcp_schema_changed'],['write',1800000,'poll_mcp_tool_not_readonly']] as const){
+  discovery=mode;await runScheduledSourcePolls(s.env,time);
+  assert.equal(toolCalls,4);
+  assert.equal(s.db.prepare('SELECT last_error FROM source_poll_state').get()!.last_error,error);
+ }
+ discovery='ok';
  s.db.prepare("UPDATE portal_connection_auth SET state='revoked',generation=generation+1 WHERE id='portal'").run();
- await runScheduledSourcePolls(s.env,1200000);assert.equal(s.dispatches,2);
+ await runScheduledSourcePolls(s.env,2100000);assert.equal(s.dispatches,2);assert.equal(toolCalls,4);
  const check=await s.service.get(wf.workflow_id) as {source_checks?:Array<{status:string;error_code:string|null}>};
  assert.equal(check.source_checks?.[0]?.status,'source_failed');
  assert.equal(check.source_checks?.[0]?.error_code,'poll_mcp_authorization_changed');
@@ -470,4 +488,64 @@ test('stable Poll computes each item identity only once per check',async t=>{
  assert.equal(result.checked,1);assert.equal(result.admitted,0);
  for(const value of values)assert.equal(seen.filter(x=>x===JSON.stringify(value.id)).length,1,value.id);
  assert.equal(s.db.prepare('SELECT COUNT(*) n FROM source_poll_items').get()!.n,28);
+});
+
+test('conditional GET uses only a completely committed representation and never hides a pending or rejected event',async t=>{
+ const s=setup(t),original=globalThis.fetch;let items:unknown[]=[{id:'a',status:'A'}],etag='"a"';const sent:(string|null)[]=[];
+ globalThis.fetch=async(input,init)=>{const tag=new Headers(init?.headers).get('if-none-match');sent.push(tag);return tag===etag?new Response(null,{status:304,headers:{etag}}):new Response(JSON.stringify({items}),{headers:{etag}});};
+ t.after(()=>{globalThis.fetch=original;});
+ const wf=await s.service.create(JSON.stringify(base));await s.service.publish(wf.workflow_id,1);
+ await runScheduledSourcePolls(s.env,300000);await runScheduledSourcePolls(s.env,600000);
+ assert.deepEqual(sent,[null,'"a"']);assert.equal(s.dispatches,0);
+ assert.equal(s.db.prepare('SELECT last_status FROM source_poll_state').get()!.last_status,'no_change');
+ etag='"b"';items=[{id:'a',status:'B'},{id:'big',body:'x'.repeat(60*1024)}];
+ await runScheduledSourcePolls(s.env,900000);
+ assert.equal(s.dispatches,1);assert.equal(s.db.prepare('SELECT last_error FROM source_poll_state').get()!.last_error,'poll_event_too_large');
+ etag='"a"';items=[{id:'a',status:'A'}];await runScheduledSourcePolls(s.env,1200000);
+ assert.equal(sent.at(-1),null,'a rejected observation invalidates any old validator');
+ assert.equal(s.dispatches,2,'A-to-B-to-A is preserved even after partial admission');
+ await runScheduledSourcePolls(s.env,1500000);assert.equal(sent.at(-1),'"a"');
+});
+test('conditional feed accepts 304 only after a valid committed baseline and ignores untrusted unsolicited 304',async t=>{
+ const s=setup(t),original=globalThis.fetch;const sent:(string|null)[]=[];let reply='unsolicited';
+ globalThis.fetch=async(input,init)=>{sent.push(new Headers(init?.headers).get('if-none-match'));if(reply==='unsolicited'||reply==='same')return new Response(null,{status:304,headers:{etag:'W/"a"'}});return new Response('<rss><channel><item><guid>a</guid></item></channel></rss>',{headers:{etag:'W/"a"'}});};
+ t.after(()=>{globalThis.fetch=original;});
+ const wf=await s.service.create(JSON.stringify({...base,triggers:[{...base.triggers[0],source:{type:'feed',url:'https://feed.example/rss'}}]}));await s.service.publish(wf.workflow_id,1);
+ assert.equal((await runScheduledSourcePolls(s.env,300000)).failed,1);
+ reply='new';await runScheduledSourcePolls(s.env,600000);reply='same';assert.equal((await runScheduledSourcePolls(s.env,900000)).failed,0);
+ assert.deepEqual(sent,[null,null,'W/"a"']);assert.equal(s.db.prepare('SELECT COUNT(*) n FROM source_poll_items').get()!.n,1);assert.equal(s.dispatches,0);
+});
+test('no conditional validator for secret or paginated HTTP requests',async t=>{
+ const s=setup(t),original=globalThis.fetch;let calls=0;
+ Object.assign(s.env,{WORKFLOW_SECRET_POLL_TEST:'test-secret'});
+ globalThis.fetch=async(input,init)=>{calls++;assert.equal(new Headers(init?.headers).get('if-none-match'),null);return new Response(JSON.stringify({items:[{id:'a'}]}),{headers:{etag:'"same"'}});};
+ t.after(()=>{globalThis.fetch=original;});
+ for(const trigger of [{...base.triggers[0],source:{type:'http',request:{url:'https://poll.example/items',headers:{authorization:{secret:'POLL_TEST'}}}}},{...base.triggers[0],id:'paged',pagination:{cursor_field:'next_cursor',request_field:'page',max_pages:2}}]){
+  const wf=await s.service.create(JSON.stringify({...base,triggers:[trigger]}));await s.service.publish(wf.workflow_id,1);
+ }
+ await runScheduledSourcePolls(s.env,300000);await runScheduledSourcePolls(s.env,600000);assert.equal(calls,4);
+});
+
+test('v28 validator migration retains a populated v27 poll state',t=>{
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+ const files=readdirSync(new URL('../migrations/',import.meta.url)).filter(x=>/^\d{4}_.+\.sql$/.test(x)).sort();
+ for(const f of files.slice(0,-1))db.exec(readFileSync(new URL('../migrations/'+f,import.meta.url),'utf8'));
+ db.exec("INSERT INTO source_poll_state(workflow_id,trigger_id,version_id,semantic_digest,next_check_at,baseline_complete,last_status) VALUES('w','t','v','d',42,1,'no_change'); INSERT INTO source_poll_items(workflow_id,trigger_id,identity_hash,identity_value,watch_json,revision) VALUES('w','t','h','id','{}',3)");
+ const before=db.prepare('SELECT * FROM source_poll_state').get(),items=db.prepare('SELECT * FROM source_poll_items').all();
+ db.exec(readFileSync(new URL('../migrations/'+files.at(-1),import.meta.url),'utf8'));
+ assert.deepEqual({...db.prepare('SELECT * FROM source_poll_state').get()},{...before,response_etag:null});
+ assert.deepEqual(db.prepare('SELECT * FROM source_poll_items').all(),items);
+});
+test('stale candidate cannot reuse an ETag consumed by another lease',async t=>{
+ const s=setup(t),original=globalThis.fetch;let calls=0;
+ globalThis.fetch=async(input,init)=>{calls++;assert.equal(new Headers(init?.headers).get('if-none-match'),null);return new Response(JSON.stringify({items:[{id:'a',status:'A'}]}),{headers:{etag:'"a"'}});};
+ t.after(()=>{globalThis.fetch=original;});
+ const wf=await s.service.create(JSON.stringify(base));await s.service.publish(wf.workflow_id,1);
+ await runScheduledSourcePolls(s.env,300000);
+ const native=s.env.DB;let invalidated=false;
+ s.env.DB={...native,prepare(sql:string){let stmt=native.prepare(sql);return {bind(...args:any[]){stmt=stmt.bind(...args);return this;},async all<T>(){const result=await stmt.all<T>();if(!invalidated&&sql.includes('AS total_count')){invalidated=true;s.db.exec('UPDATE source_poll_state SET response_etag=NULL');}return result;},async first<T>(){return stmt.first<T>();},async run(){return stmt.run();}} as unknown as D1PreparedStatement;}} as Env['DB'];
+ await runScheduledSourcePolls(s.env,600000);
+ assert.equal(calls,1,'stale candidate cannot acquire with a consumed validator');
+ await runScheduledSourcePolls(s.env,660000);
+ assert.equal(calls,2,'next tick reads full body');
 });
