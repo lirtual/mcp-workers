@@ -3,7 +3,8 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { canonicalJsonString, toolSchemaDigest, type Plan, type PollTrigger } from './plan.ts';
 import { PRODUCTION_PORTAL_ENDPOINT, scopedPublicMcpFetch } from './mcp-public-fetch.ts';
 import { parseRedactedHttpJson, resolveHttpFields } from './http-action.ts';
-import { WorkflowService, type Env } from './store.ts';
+import { WorkflowService, serializeRunPayload, StateError, type Env, type TriggerContext } from './store.ts';
+import { resolveWorkflowParameters, WorkflowInputError } from './workflow-parameters.ts';
 import { ScheduledD1BudgetExceeded } from './scheduled-d1-budget.ts';
 
 const MAX_BYTES=1024*1024, MAX_ITEMS=400, MAX_SOURCE_PAGES_PER_TICK=32, parser=new XMLParser({ignoreAttributes:false,processEntities:false});
@@ -37,7 +38,10 @@ async function readHttp(env:Env,t:PollTrigger,cursor:string|null,progressCursor:
  const req=structuredClone((t.source as {request:Record<string,unknown>}).request);
  if(t.pagination&&(cursor||progressCursor)){if(String(req.method??'GET').toUpperCase()==='GET'){const u=new URL(String(req.url));if(cursor)u.searchParams.set(t.pagination.request_field,cursor);if(progressCursor&&t.pagination.progress_request_field)u.searchParams.set(t.pagination.progress_request_field,progressCursor);req.url=u.href;}else{req.body={...(obj(req.body)?req.body:{}),...(cursor?{[t.pagination.request_field]:cursor}:{}),...(progressCursor&&t.pagination.progress_request_field?{[t.pagination.progress_request_field]:progressCursor}:{})};}}
  const p=resolveHttpFields(req,env,()=>undefined);const c=new AbortController();const timer=setTimeout(()=>c.abort(),Number(req.timeout_ms??12000));
- try{const r=await fetch(p.url.href,{method:p.method,headers:p.headers,...(p.body===undefined?{}:{body:p.body}),redirect:p.redirect,signal:c.signal});try{return parseRedactedHttpJson(await body(r),p.secrets);}catch(e){if(e instanceof SyntaxError)throw Error('poll_json_invalid');throw e;}}finally{clearTimeout(timer);}
+ try{const r=await fetch(p.url.href,{method:p.method,headers:p.headers,...(p.body===undefined?{}:{body:p.body}),redirect:p.redirect,signal:c.signal});try{const result=parseRedactedHttpJson(await body(r),p.secrets);
+  if(p.method==='POST'&&obj(req.body)&&typeof req.body.query==='string'&&obj(result)&&Object.hasOwn(result,'errors')&&
+    (!Array.isArray(result.errors)||result.errors.length>0))throw Error('poll_graphql_errors');
+  return result;}catch(e){if(e instanceof SyntaxError)throw Error('poll_json_invalid');throw e;}}finally{clearTimeout(timer);}
 }
 async function readFeed(t:PollTrigger):Promise<unknown>{const c=new AbortController(),timer=setTimeout(()=>c.abort(),12000);try{const r=await fetch(String(t.source.url),{headers:{accept:'application/atom+xml, application/rss+xml, application/xml, text/xml'},redirect:'manual',signal:c.signal});return xmlFeed(await body(r));}catch(e){if(c.signal.aborted)throw Error('poll_source_timeout');throw e;}finally{clearTimeout(timer);}}
 type McpPollTool=Awaited<ReturnType<Client['listTools']>>['tools'][number];
@@ -91,21 +95,41 @@ async function snapshot(values:unknown[],t:PollTrigger,old:Map<string,{identity:
  }return result;
 }
 const leaseOwner=`EXISTS(SELECT 1 FROM source_poll_state s JOIN workflows w ON w.id=s.workflow_id WHERE s.workflow_id=? AND s.trigger_id=? AND s.lease_token=? AND s.semantic_digest=? AND s.version_id=? AND s.lease_until>? AND w.state='active' AND w.deleted_at IS NULL AND w.active_version_id=?)`;
-async function queue(env:Env,w:string,v:string,t:PollTrigger,semanticDigest:string,leaseToken:string,items:Item[],now:number,clock:()=>number):Promise<number>{
- const ordered=[...items].sort((a,b)=>a.identity_hash.localeCompare(b.identity_hash));const groups:Item[][]=[];for(let i=0;i<ordered.length;i+=t.batch_size)groups.push(ordered.slice(i,i+t.batch_size));const stmts=[];
- for(const group of groups){const payload=group.map(x=>({id:x.identity,identity:x.identity,value:x.value,...(x.previous?{previous:x.previous}:{}),changed_fields:x.changed_fields}));
+function eventContext(t:PollTrigger,eventId:string,event:Record<string,unknown>):TriggerContext{
+ return {type:'other',source_id:t.id,source_type:sourceType(t),event_id:eventId,event};
+}
+async function queue(env:Env,w:string,v:string,p:Plan,t:PollTrigger,semanticDigest:string,leaseToken:string,items:Item[],now:number,clock:()=>number){
+ const ordered=[...items].sort((a,b)=>a.identity_hash.localeCompare(b.identity_hash));const stmts:D1PreparedStatement[]=[];
+ let rejected:string|null=null;
+ async function add(group:Item[]):Promise<void>{
+  const payload=group.map(x=>({id:x.identity,identity:x.identity,value:x.value,...(x.previous?{previous:x.previous}:{}),changed_fields:x.changed_fields}));
   const entries:Entry[]=group.map(x=>({identity:x.identity,identity_hash:x.identity_hash,watch:x.watch,revision:x.revision}));
-  const eventId=await hash({source:t.id,semantic_digest:semanticDigest,entries:entries.map(x=>[x.identity_hash,x.revision])});const event={source_id:t.id,source_type:sourceType(t),event_id:eventId,events:payload,...(t.batch_size===1?payload[0]:{})};
+  const eventId=await hash({source:t.id,semantic_digest:semanticDigest,entries:entries.map(x=>[x.identity_hash,x.revision])});
+  const event={source_id:t.id,source_type:sourceType(t),event_id:eventId,...(t.batch_size===1?payload[0]:{events:payload})};
   const inputs=t.input?{[t.input]:t.batch_size===1?payload[0]:payload}:{},key='source-event-'+await hash({w,t:t.id,semantic_digest:semanticDigest,eventId});
+  try{
+   serializeRunPayload(inputs,eventContext(t,eventId,event));
+   serializeRunPayload(resolveWorkflowParameters(p,inputs));
+  }catch(e){
+   if(e instanceof StateError&&['payload_too_large','result_too_large'].includes(e.code)){
+    if(group.length>1){const mid=Math.ceil(group.length/2);await add(group.slice(0,mid));await add(group.slice(mid));}
+    else rejected='poll_event_too_large';
+    return;
+   }
+   if(e instanceof WorkflowInputError){rejected=e.code;return;}
+   throw e;
+  }
   stmts.push(env.DB.prepare(`INSERT OR IGNORE INTO source_poll_pending(workflow_id,trigger_id,version_id,event_id,identity_hash,revision,event_json,input_json,watch_json,admission_key,created_at) SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE ${leaseOwner}`).bind(w,t.id,v,eventId,'batch',0,JSON.stringify({event,entries}),JSON.stringify(inputs),JSON.stringify(entries),key,now,w,t.id,leaseToken,semanticDigest,v,clock(),v));
  }
- if(stmts.length)await env.DB.batch(stmts);return stmts.length;
+ for(let i=0;i<ordered.length;i+=t.batch_size)await add(ordered.slice(i,i+t.batch_size));
+ if(stmts.length)await env.DB.batch(stmts);
+ return {queued:stmts.length,rejected};
 }
 type AdmissionBudget={remaining:number;attempted:boolean};
 async function admit(env:Env,w:string,v:string,t:PollTrigger,semanticDigest:string,leaseToken:string,budget:AdmissionBudget,clock:()=>number){const q=await env.DB.prepare("SELECT p.event_id,p.event_json,p.input_json,p.admission_key FROM source_poll_pending p JOIN source_poll_state s ON s.workflow_id=p.workflow_id AND s.trigger_id=p.trigger_id JOIN workflows w ON w.id=s.workflow_id WHERE p.workflow_id=? AND p.trigger_id=? AND s.lease_token=? AND s.lease_until>? AND s.semantic_digest=? AND s.version_id=? AND w.state='active' AND w.deleted_at IS NULL AND w.active_version_id=? ORDER BY p.created_at,p.event_id LIMIT 33").bind(w,t.id,leaseToken,clock(),semanticDigest,v,v).all<{event_id:string;event_json:string;input_json:string;admission_key:string}>();const pending=q.results??[];let count=0;
  if(!pending.length)return {count:0,blocked:false,status:'admitted'};
  const processLimit=Math.min(32,budget.remaining);if(!processLimit)return {count:0,blocked:true,status:'admission_backlog'};
- for(const row of pending.slice(0,processLimit)){const frozen=JSON.parse(row.event_json) as {event:Record<string,unknown>;entries:Entry[]};const ctx={type:'other',source_id:t.id,source_type:sourceType(t),event_id:row.event_id,event:frozen.event,events:Array.isArray(frozen.event.events)?frozen.event.events:[],...(obj(frozen.event.previous)?{previous:frozen.event.previous}:{}),...(Array.isArray(frozen.event.changed_fields)?{changed_fields:frozen.event.changed_fields as string[]}: {})};
+ for(const row of pending.slice(0,processLimit)){const frozen=JSON.parse(row.event_json) as {event:Record<string,unknown>;entries:Entry[]};const ctx=eventContext(t,row.event_id,frozen.event);
   try{const prior=await env.DB.prepare('SELECT version_id FROM runs WHERE workflow_id=? AND admission_key=?').bind(w,row.admission_key).first<{version_id:string}>();const targetVersion=prior?.version_id??v;budget.remaining--;budget.attempted=true;const started=await new WorkflowService(env).start(w,JSON.parse(row.input_json) as Record<string,unknown>,row.admission_key,targetVersion,false,prior?undefined:v,ctx);
    if(started.start_state==='start_unknown'){count++;await env.DB.prepare("UPDATE source_poll_state SET last_status='startup_unknown',last_error='workflow_start_unconfirmed' WHERE workflow_id=? AND trigger_id=? AND lease_token=? AND semantic_digest=? AND lease_until>?").bind(w,t.id,leaseToken,semanticDigest,clock()).run();return {count,blocked:true,status:'admission_unknown'};}
    const guard=`EXISTS(SELECT 1 FROM source_poll_state s JOIN workflows w ON w.id=s.workflow_id WHERE s.workflow_id=? AND s.trigger_id=? AND s.lease_token=? AND s.lease_until>? AND s.semantic_digest=? AND s.version_id=? AND w.state='active' AND w.deleted_at IS NULL AND w.active_version_id=?)`;
@@ -119,8 +143,10 @@ async function admit(env:Env,w:string,v:string,t:PollTrigger,semanticDigest:stri
 type PollState={semantic_digest:string|null;cursor:string|null;progress_cursor:string|null;pending_progress_cursor:string|null;baseline_complete:number|null};
 async function releaseBlocked(env:Env,w:string,v:string,t:PollTrigger,leaseToken:string,semanticDigest:string,scheduledTime:number,status:string,clock:()=>number){return env.DB.prepare('UPDATE source_poll_state SET next_check_at=?,last_checked_at=?,last_status=?,lease_token=NULL,lease_until=0 WHERE workflow_id=? AND trigger_id=? AND lease_token=? AND semantic_digest=? AND lease_until>? AND EXISTS(SELECT 1 FROM workflows WHERE id=? AND state=\'active\' AND deleted_at IS NULL AND active_version_id=?)').bind(scheduledTime+t.interval_minutes*60000,scheduledTime,status,w,t.id,leaseToken,semanticDigest,clock(),w,v).run();}
 async function poll(env:Env,w:string,v:string,p:Plan,t:PollTrigger,scheduledTime:number,clock:()=>number,mcpSession:McpPollSession|undefined,pageLimit:number,current:PollState,hasPending:boolean,budget:AdmissionBudget){
- const digest=await hash({source:t.source,items_path:t.items_path,id_field:t.id_field,initial:t.initial,watch_fields:t.watch_fields,input:t.input??null,pagination:t.pagination??null});
- const reset=current.semantic_digest!==null&&current.semantic_digest!==digest,leaseToken=crypto.randomUUID();
+ const semantics=await hash({source:t.source,items_path:t.items_path,id_field:t.id_field,initial:t.initial,watch_fields:t.watch_fields,input:t.input??null,pagination:t.pagination??null});
+ const reset=current.semantic_digest!==null&&current.semantic_digest.split(':')[0]!==semantics,leaseToken=crypto.randomUUID();
+ // A source returning to former semantics must not reuse historical Run keys.
+ const digest=reset||current.semantic_digest===null?semantics+':'+leaseToken:current.semantic_digest;
  const acquisitionTime=clock();
  const lock=await env.DB.batch([
   env.DB.prepare('INSERT OR IGNORE INTO source_poll_state(workflow_id,trigger_id,version_id,semantic_digest,next_check_at,lease_until) VALUES(?,?,?,?,0,0)').bind(w,t.id,v,digest),
@@ -144,15 +170,16 @@ async function poll(env:Env,w:string,v:string,p:Plan,t:PollTrigger,scheduledTime
   }
   const items=await snapshot(result.items,t,old);
   const changes=items.filter(x=>baseline?t.initial==='process'&&!old.has(x.identity_hash):!old.has(x.identity_hash)||x.changed_fields.length>0);
-  let baselineWrites:D1PreparedStatement[]|null=null;
+  let baselineWrites:D1PreparedStatement[]|null=null,queued=0,rejected:string|null=null;
   if(baseline&&t.initial==='baseline'){
    baselineWrites=items.map(x=>env.DB.prepare(`INSERT OR IGNORE INTO source_poll_items(workflow_id,trigger_id,identity_hash,identity_value,watch_json,revision) SELECT ?,?,?,?,?,0 WHERE ${leaseOwner}`).bind(w,t.id,x.identity_hash,x.identity,JSON.stringify(x.watch),w,t.id,leaseToken,digest,v,clock(),v));
-  }else await queue(env,w,v,t,digest,leaseToken,changes,scheduledTime,clock);
-  const newly=changes.length?await admit(env,w,v,t,digest,leaseToken,budget,clock):{count:0,blocked:false,status:'admitted'},blocked=newly.blocked;
-  const status=blocked?newly.status:result.deferred?'budget_deferred':changes.length?'events_admitted':'no_change';
+  }else ({queued,rejected}=await queue(env,w,v,p,t,digest,leaseToken,changes,scheduledTime,clock));
+  const newly=queued?await admit(env,w,v,t,digest,leaseToken,budget,clock):{count:0,blocked:false,status:'admitted'},blocked=newly.blocked||rejected!==null;
+  const rejectionStatus=rejected==='poll_event_too_large'?'capacity_limited':'input_invalid';
+  const status=newly.blocked?newly.status:rejected?rejectionStatus:result.deferred?'budget_deferred':changes.length?'events_admitted':'no_change';
   const nextProgress=result.deferred?(reset?null:current.progress_cursor):result.progressCursor;
   const pendingProgress=result.deferred?result.progressCursor:null;
-  const saveStatement=env.DB.prepare('UPDATE source_poll_state SET version_id=?,baseline_complete=CASE WHEN ?=1 THEN 1 ELSE baseline_complete END,next_check_at=?,cursor=?,progress_cursor=?,pending_progress_cursor=?,last_checked_at=?,last_status=?,last_error=CASE WHEN ?=1 THEN NULL ELSE last_error END,lease_token=NULL,lease_until=0 WHERE workflow_id=? AND trigger_id=? AND lease_token=? AND semantic_digest=? AND lease_until>? AND EXISTS(SELECT 1 FROM workflows WHERE id=? AND state=\'active\' AND deleted_at IS NULL AND active_version_id=?)').bind(v,baseline&&!blocked&&!result.deferred?1:reset?0:current.baseline_complete??0,scheduledTime+t.interval_minutes*60000,blocked?effectiveCursor:result.cursor,blocked?(reset?null:current.progress_cursor??null):nextProgress,blocked?(reset?null:current.pending_progress_cursor??null):pendingProgress,scheduledTime,status,blocked?0:1,w,t.id,leaseToken,digest,clock(),w,v);
+  const saveStatement=env.DB.prepare('UPDATE source_poll_state SET version_id=?,baseline_complete=CASE WHEN ?=1 THEN 1 ELSE baseline_complete END,next_check_at=?,cursor=?,progress_cursor=?,pending_progress_cursor=?,last_checked_at=?,last_status=?,last_error=CASE WHEN ? IS NOT NULL THEN ? WHEN ?=1 THEN NULL ELSE last_error END,lease_token=NULL,lease_until=0 WHERE workflow_id=? AND trigger_id=? AND lease_token=? AND semantic_digest=? AND lease_until>? AND EXISTS(SELECT 1 FROM workflows WHERE id=? AND state=\'active\' AND deleted_at IS NULL AND active_version_id=?)').bind(v,baseline&&!blocked&&!result.deferred?1:reset?0:current.baseline_complete??0,scheduledTime+t.interval_minutes*60000,blocked?effectiveCursor:result.cursor,blocked?(reset?null:current.progress_cursor??null):nextProgress,blocked?(reset?null:current.pending_progress_cursor??null):pendingProgress,scheduledTime,status,newly.blocked?null:rejected,newly.blocked?null:rejected,blocked?0:1,w,t.id,leaseToken,digest,clock(),w,v);
   const saved=baselineWrites?((await env.DB.batch([...baselineWrites,saveStatement])).at(-1)! as D1Result):await saveStatement.run();
   if(!saved.meta.changes)return {checked:false,count:0,status:'stale_lease'};
   return {checked:true,count:pending.count+newly.count,status};

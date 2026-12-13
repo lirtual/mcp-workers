@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync,readdirSync} from 'node:fs';
 import {registerHooks} from 'node:module';
-import {WorkflowService,type Env} from '../src/store.ts';
+import {expandPollTriggerContext,WorkflowService,type Env} from '../src/store.ts';
 import {compilePlan,PlanError} from '../src/plan.ts';
 import {runScheduledSourcePolls} from '../src/source-poll.ts';
 import {Client,StreamableHTTPClientTransport} from '@modelcontextprotocol/client';
@@ -130,8 +130,8 @@ test('baseline, no-op, new identity and A-to-B-to-A changes create only event Ru
  await runScheduledSourcePolls(s.env,1500000);assert.equal(s.dispatches,3);
  const contexts=s.db.prepare('SELECT trigger_context FROM runs ORDER BY created_at').all() as Array<{trigger_context:string}>;
  assert.equal(contexts.length,3);
- assert.deepEqual(JSON.parse(contexts[1]!.trigger_context).changed_fields,['status']);
- assert.deepEqual(JSON.parse(contexts[2]!.trigger_context).previous,{status:'B'});
+ assert.deepEqual(expandPollTriggerContext(JSON.parse(contexts[1]!.trigger_context)).changed_fields,['status']);
+ assert.deepEqual(expandPollTriggerContext(JSON.parse(contexts[2]!.trigger_context)).previous,{status:'B'});
  assert.equal(s.db.prepare('SELECT last_status FROM source_poll_state').get()!.last_status,'events_admitted');
 });
 test('source baseline and seen identities survive Step and schedule publication changes',async t=>{
@@ -165,6 +165,11 @@ test('source semantic changes create a new event admission namespace',async t=>{
  mode='b-event';await runScheduledSourcePolls(s.env,1200000);
  assert.equal(s.dispatches,2,'the same upstream item ID under a changed source starts a distinct Run');
  assert.equal(s.db.prepare('SELECT COUNT(*) n FROM runs WHERE workflow_id=?').get(wf.workflow_id)!.n,2);
+ await s.service.update(wf.workflow_id,2,JSON.stringify(originalPlan));await s.service.publish(wf.workflow_id,3);
+ mode='a-empty';await runScheduledSourcePolls(s.env,1500000);assert.equal(s.dispatches,2);
+ mode='a-event';await runScheduledSourcePolls(s.env,1800000);
+ assert.equal(s.dispatches,3,'returning to a former source establishes a fresh admission namespace');
+ assert.equal(s.db.prepare('SELECT COUNT(DISTINCT admission_key) n FROM runs WHERE workflow_id=?').get(wf.workflow_id)!.n,3);
 });
 test('semantic reset rolls back digest, identities and pending cleanup as one D1 batch',async t=>{
  const s=setup(t),original=globalThis.fetch;globalThis.fetch=async()=>respond([{id:'same',status:'known'}]);t.after(()=>{globalThis.fetch=original;});
@@ -301,7 +306,7 @@ test('bounded batch snapshots expose an event array through trigger.events for f
  items=[{id:'b',status:'new'},{id:'a',status:'new'}];await runScheduledSourcePolls(s.env,600000);
  assert.equal(s.dispatches,1);
  const row=s.db.prepare('SELECT trigger_context FROM runs WHERE workflow_id=?').get(wf.workflow_id) as {trigger_context:string};
- const ctx=JSON.parse(row.trigger_context);assert.equal(ctx.events.length,2);assert.deepEqual(ctx.events.map((x:Record<string,unknown>)=>x.id),['a','b']);
+ const ctx=expandPollTriggerContext(JSON.parse(row.trigger_context)) as {events:Record<string,unknown>[]};assert.equal(ctx.events.length,2);assert.deepEqual(ctx.events.map((x:Record<string,unknown>)=>x.id),['a','b']);
 });
 test('capacity rejection keeps pending events and source identity recoverable',async t=>{
  const s=setup(t),original=globalThis.fetch;let items:unknown[]=[{id:'a',status:'A'}];globalThis.fetch=async()=>respond(items);t.after(()=>{globalThis.fetch=original;});
@@ -351,4 +356,71 @@ test('MCP Poll calls only the exact approved read-only Portal tool and honors re
  const check=await s.service.get(wf.workflow_id) as {source_checks?:Array<{status:string;error_code:string|null}>};
  assert.equal(check.source_checks?.[0]?.status,'source_failed');
  assert.equal(check.source_checks?.[0]?.error_code,'poll_mcp_authorization_changed');
+});
+
+test('a 20 KiB event fits admission and preserves its complete body',async t=>{
+ const s=setup(t),original=globalThis.fetch;let items:unknown[]=[];globalThis.fetch=async()=>respond(items);t.after(()=>{globalThis.fetch=original;});
+ const wf=await s.service.create(JSON.stringify(base));await s.service.publish(wf.workflow_id,1);
+ await runScheduledSourcePolls(s.env,300000);
+ const body='a'.repeat(20*1024);items=[{id:'article',status:'new',body}];
+ await runScheduledSourcePolls(s.env,600000);
+ assert.equal(s.dispatches,1);
+ const row=s.db.prepare('SELECT trigger_context FROM runs').get() as {trigger_context:string};
+ assert.equal(JSON.parse(row.trigger_context).event.value.body,body);
+ assert.equal(s.db.prepare('SELECT COUNT(*) n FROM source_poll_pending').get()!.n,0);
+});
+test('oversized event is diagnosed without poisoning pending or marking it seen; smaller events still run',async t=>{
+ const s=setup(t),original=globalThis.fetch;let items:unknown[]=[];globalThis.fetch=async()=>respond(items);t.after(()=>{globalThis.fetch=original;});
+ const wf=await s.service.create(JSON.stringify(base));await s.service.publish(wf.workflow_id,1);
+ await runScheduledSourcePolls(s.env,300000);
+ items=[{id:'large',body:'x'.repeat(60*1024)},{id:'small',body:'ok'}];
+ const limited=await runScheduledSourcePolls(s.env,600000);
+ assert.equal(s.dispatches,1);
+ assert.equal(limited.capacity_limited,1);
+ assert.equal(s.db.prepare('SELECT last_error FROM source_poll_state').get()!.last_error,'poll_event_too_large');
+ assert.equal(s.db.prepare('SELECT COUNT(*) n FROM source_poll_pending').get()!.n,0);
+ assert.deepEqual(s.db.prepare('SELECT identity_value FROM source_poll_items').all().map(x=>x.identity_value),['small']);
+ items.push({id:'later',body:'ok'});await runScheduledSourcePolls(s.env,900000);assert.equal(s.dispatches,2);
+ items=[{id:'large',body:'now small'},...items.slice(1)];await runScheduledSourcePolls(s.env,1200000);assert.equal(s.dispatches,3);
+});
+test('GraphQL partial errors neither establish a baseline nor commit an incremental watermark',async t=>{
+ const s=setup(t),original=globalThis.fetch;let payload:unknown={data:{items:[{id:'bad'}],watermark:'invalid'},errors:[{message:'partial failure'}]};
+ globalThis.fetch=async()=>new Response(JSON.stringify(payload));t.after(()=>{globalThis.fetch=original;});
+ const definition={...base,triggers:[{...base.triggers[0],items_path:'data.items',source:{type:'http',request:{url:'https://poll.example/graphql',method:'POST',body:{query:'query Items { items { id } watermark }'}}},pagination:{cursor_field:'data.next',request_field:'cursor',max_pages:2,progress_field:'data.watermark',progress_request_field:'since'}}]};
+ const wf=await s.service.create(JSON.stringify(definition));await s.service.publish(wf.workflow_id,1);
+ const result=await runScheduledSourcePolls(s.env,300000);assert.equal(result.failed,1);
+ assert.equal(s.db.prepare('SELECT baseline_complete FROM source_poll_state').get()!.baseline_complete,0);
+ assert.equal(s.db.prepare('SELECT progress_cursor FROM source_poll_state').get()!.progress_cursor,null);
+ assert.equal(s.db.prepare('SELECT COUNT(*) n FROM source_poll_items').get()!.n,0);
+ payload={data:{items:[{id:'good'}],watermark:'valid'}};await runScheduledSourcePolls(s.env,600000);
+ assert.equal(s.db.prepare('SELECT progress_cursor FROM source_poll_state').get()!.progress_cursor,'valid');
+ payload={data:{items:[{id:'new'}],watermark:'invalid'},errors:[{message:'partial again'}]};await runScheduledSourcePolls(s.env,900000);
+ assert.equal(s.dispatches,0);assert.equal(s.db.prepare('SELECT progress_cursor FROM source_poll_state').get()!.progress_cursor,'valid');
+});
+
+test('bounded batches split to the Run payload budget without losing events',async t=>{
+ const s=setup(t),original=globalThis.fetch;let items:unknown[]=[];globalThis.fetch=async()=>respond(items);t.after(()=>{globalThis.fetch=original;});
+ const definition={...base,triggers:[{...base.triggers[0],batch_size:2}]};
+ const wf=await s.service.create(JSON.stringify(definition));await s.service.publish(wf.workflow_id,1);
+ await runScheduledSourcePolls(s.env,300000);
+ items=[{id:'a',body:'a'.repeat(30*1024)},{id:'b',body:'b'.repeat(30*1024)}];
+ await runScheduledSourcePolls(s.env,600000);assert.equal(s.dispatches,1);
+ await runScheduledSourcePolls(s.env,900000);assert.equal(s.dispatches,2);
+ const rows=s.db.prepare('SELECT trigger_context FROM runs').all() as {trigger_context:string}[];
+ const ids=rows.flatMap(row=>(expandPollTriggerContext(JSON.parse(row.trigger_context)).events as {id:string}[]).map(x=>x.id)).sort();
+ assert.deepEqual(ids,['a','b']);
+ assert.equal(s.db.prepare('SELECT COUNT(*) n FROM source_poll_pending').get()!.n,0);
+});
+test('an oversized event does not commit a new page token or progress watermark',async t=>{
+ const s=setup(t),original=globalThis.fetch;let payload:unknown={items:[],watermark:'before'};
+ globalThis.fetch=async()=>new Response(JSON.stringify(payload));t.after(()=>{globalThis.fetch=original;});
+ const definition={...base,triggers:[{...base.triggers[0],pagination:{cursor_field:'next',request_field:'cursor',max_pages:1,progress_field:'watermark',progress_request_field:'since'}}]};
+ const wf=await s.service.create(JSON.stringify(definition));await s.service.publish(wf.workflow_id,1);
+ await runScheduledSourcePolls(s.env,300000);
+ payload={items:[{id:'oversize',body:'x'.repeat(60*1024)},{id:'valid'}],next:'next-page',watermark:'after'};
+ const result=await runScheduledSourcePolls(s.env,600000);
+ assert.equal(result.capacity_limited,1);assert.equal(s.dispatches,1);
+ const state=s.db.prepare('SELECT cursor,progress_cursor,pending_progress_cursor,last_error FROM source_poll_state').get()!;
+ assert.deepEqual({...state},{cursor:null,progress_cursor:'before',pending_progress_cursor:null,last_error:'poll_event_too_large'});
+ assert.equal(s.db.prepare('SELECT COUNT(*) n FROM source_poll_pending').get()!.n,0);
 });

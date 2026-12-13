@@ -25,7 +25,7 @@ import {settleVerifiedAuxiliaryBusiness} from './auxiliary-bark-recovery.ts';
 import {hasHistoricalTaggedGitHubAction} from './github-action-main.ts';
 import {hasRetiredWeixinAction} from './cloudflare-action-contract.ts';
 import type { Env } from './store.ts';
-import { limitResult,WorkflowService } from './store.ts';
+import { expandPollTriggerContext,limitResult,WorkflowService } from './store.ts';
 import { scopedPublicMcpFetch, PRODUCTION_PORTAL_ENDPOINT, type PortalServiceToken } from './mcp-public-fetch.ts';
 
 type Outcome={status:'succeeded'|'failed'|'skipped'|'indeterminate';output?:any;error_code?:string};
@@ -892,7 +892,7 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
     let triggerContext:Record<string,unknown>|undefined;
     try{triggerContext=row.trigger_context?JSON.parse(row.trigger_context) as Record<string,unknown>:undefined;}catch{throw Error('trigger_context_invalid');}
     const ctx={inputs,steps:{} as Record<string,Outcome>,
-      trigger:{type:triggerType,...(scheduledAt===null?{}:{utc_date:new Date(scheduledAt).toISOString().slice(0,10)}),...(triggerContext??{})}};
+      trigger:{type:triggerType,...(scheduledAt===null?{}:{utc_date:new Date(scheduledAt).toISOString().slice(0,10)}),...(triggerContext?expandPollTriggerContext(triggerContext):{})}};
     if(row.outcome==='queued'){
       // A native child create can become visible AFTER a cancellation request
       // (e.g. when create() loses its ACK). Fence the first business step with

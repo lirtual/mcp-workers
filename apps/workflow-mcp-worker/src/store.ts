@@ -121,6 +121,26 @@ export function cleanError(e:unknown):string {
   return 'internal_error';
 }
 export function limitResult<T>(value:T,maxBytes=MAX_RESULT):T {if(new TextEncoder().encode(JSON.stringify(value)).byteLength>maxBytes)throw new StateError('result_too_large');return value;}
+// Poll preflight and Run admission share the serialized payload limits.
+export function serializeRunPayload(inputs:Record<string,unknown>,triggerContext?:TriggerContext){
+  const inputJson=json(inputs);
+  const triggerContextJson=triggerContext===undefined?null:json(triggerContext);
+  if(triggerContextJson!==null)limitResult({trigger_context:triggerContext});
+  return {inputJson,triggerContextJson};
+}
+
+// Store each poll event once; derive the documented aliases when a Run executes.
+// Historical contexts already containing events retain their original shape.
+export function expandPollTriggerContext(ctx:Record<string,unknown>):Record<string,unknown>{
+  if(!['http_poll','mcp_poll','feed_poll'].includes(String(ctx.source_type))||Array.isArray(ctx.events)||
+    !ctx.event||typeof ctx.event!=='object'||Array.isArray(ctx.event))return ctx;
+  const event=ctx.event as Record<string,unknown>;
+  const {source_id,source_type,event_id,events,...entry}=event;
+  return {...ctx,events:Array.isArray(events)?events:[entry],
+    ...(Object.hasOwn(entry,'previous')?{previous:entry.previous}:{}),
+    ...(Array.isArray(entry.changed_fields)?{changed_fields:entry.changed_fields}:{})};
+}
+
 export function applyStatus(native:string, outcome:string):string {
   if(['succeeded','failed','indeterminate','cancelled'].includes(outcome))return outcome;
   if(native==='waiting')return 'waiting';
@@ -1177,9 +1197,7 @@ throw new StateError('reserved_idempotency_key');
     const emailAddress=typeof emailInput?.to==='string'?emailInput.to.toLowerCase():null;
     const trustedEmail=!!expected_version_id&&/^email-[a-f0-9]{64}$/.test(idempotency_key??'')&&!!emailAddress&&
       (!triggerContext||triggerContext.source_type==='email');
-    let inputJson=json(inputs);
-    let triggerContextJson=triggerContext===undefined?null:json(triggerContext);
-    if(triggerContextJson!==null)limitResult({trigger_context:triggerContext});
+    let {inputJson,triggerContextJson}=serializeRunPayload(inputs,triggerContext);
     let request_digest=await digest(canonicalJsonString(triggerContext===undefined?inputs:{inputs,trigger_context:triggerContext}));
     // An accepted admission keeps its pinned version across republish/pause.
     if(idempotency_key){
