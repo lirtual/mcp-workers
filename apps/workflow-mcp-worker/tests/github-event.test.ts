@@ -136,6 +136,48 @@ test('dynamic GitHub event uses the fixed reusable Job identity, never the calle
  }
 });
 
+test('closed merged PR uses the destination branch while open PR uses the merge ref',async t=>{
+ const s=setup(t),pair=await generateKeyPair('RS256');
+ const definition={...wf(),triggers:[
+  {type:'github_event',id:'pr_open',repository:id,repository_id:repoId,event:'pull_request',ref:'refs/pull/*/merge',workflow_ref:ref,workflow_path:relay},
+  {type:'github_event',id:'pr_merged',repository:id,repository_id:repoId,event:'pull_request',ref,workflow_ref:ref,workflow_path:relay}
+ ]};
+ const created=await s.service.create(JSON.stringify(definition));const published=await s.service.publish(created.workflow_id,1);
+ const payload={action:'closed',repository:{id:repoId,full_name:id},pull_request:{id:27,number:27,title:'Merged change',state:'closed',merged:true,updated_at:'2026-01-01T00:00:00Z',base:{ref:'main'},head:{ref:'feature',sha:'b'.repeat(40)}}};
+ const token=await sign(pair.privateKey,{event_name:'pull_request',ref,workflow_ref:id+'/.github/workflows/caller.yml@'+ref,job_workflow_ref:id+'/'+relay+'@'+ref});
+ const send=(source:string)=>handleGithubEvent(new Request(base+created.workflow_id+'/'+source,{method:'POST',headers:{authorization:'Bearer '+token},body:JSON.stringify(payload)}),s.env,pair.publicKey);
+ assert.equal((await send('pr_open')).status,401);assert.equal(s.dispatches,0);
+ const first=await send('pr_merged');assert.equal(first.status,202);
+ const receipt=await first.json() as {run_id:string;published_version_id:string};
+ assert.equal(receipt.published_version_id,published.published_version_id);
+ const repeated=await send('pr_merged');assert.equal(repeated.status,200);assert.equal((await repeated.json() as {run_id:string}).run_id,receipt.run_id);
+ const row=s.db.prepare('SELECT inputs,trigger_context FROM runs WHERE id=?').get(receipt.run_id)!;
+ const github=JSON.parse(String(row.inputs)).github;
+ assert.equal(github.ref,ref);assert.equal(github.payload.pull_request.merged,true);
+ assert.equal(github.payload.pull_request.base.ref,'main');
+ assert.equal(JSON.parse(String(row.trigger_context)).source_id,'pr_merged');assert.equal(s.dispatches,1);
+});
+
+test('bounded native event projection admits a large release without forwarding unrelated data',async t=>{
+ const s=setup(t),pair=await generateKeyPair('RS256');
+ const definition=wf({event:'release',ref:'refs/tags/*',workflow_ref:ref});
+ const created=await s.service.create(JSON.stringify(definition));await s.service.publish(created.workflow_id,1);
+ const token=await sign(pair.privateKey,{event_name:'release',ref:'refs/tags/v1.2.3',workflow_ref:id+'/.github/workflows/caller.yml@refs/tags/v1.2.3',job_workflow_ref:id+'/'+relay+'@'+ref});
+ const release={id:28,tag_name:'v1.2.3',name:'Release',draft:false,prerelease:false,html_url:'https://example.org/release',published_at:'2026-01-01T00:00:00Z',updated_at:'2026-01-01T00:00:00Z',body:'汉'.repeat(18000)};
+ const raw={action:'published',repository:{id:repoId,full_name:id,extra:'x'.repeat(50000)},release:{...release,assets:Array.from({length:20},()=>({description:'x'.repeat(3000)}))}};
+ const send=(payload:unknown)=>handleGithubEvent(request(created.workflow_id,token,JSON.stringify(payload)),s.env,pair.publicKey);
+ assert.ok(Buffer.byteLength(JSON.stringify(raw))>48*1024);
+ const oversized=await send(raw);assert.ok([400,413].includes(oversized.status));assert.equal(s.dispatches,0);
+ const projected={action:raw.action,repository:{id:repoId,full_name:id},release:{...release,body:release.body.slice(0,8192)}};
+ assert.ok(Buffer.byteLength(JSON.stringify(projected))<48*1024);
+ const accepted=await send(projected);assert.equal(accepted.status,202);
+ const first=await accepted.json() as {run_id:string};
+ const stored=s.db.prepare('SELECT inputs FROM runs WHERE id=?').get(first.run_id)!;
+ const event=JSON.parse(String(stored.inputs)).github.payload.release;
+ assert.equal(event.id,28);assert.equal(event.tag_name,'v1.2.3');assert.equal(event.body,release.body.slice(0,8192));assert.equal(Object.hasOwn(event,'assets'),false);
+ const replay=await send(projected);assert.equal(replay.status,200);assert.equal((await replay.json() as {run_id:string}).run_id,first.run_id);assert.equal(s.dispatches,1);
+});
+
 test('explicit mismatched Job identity must never fall back to a matching caller',async()=>{
  const pair=await generateKeyPair('RS256');const trigger=(await compilePlan(wf())).plan.triggers![0];
  if(trigger.type!=='github_event')throw Error('invalid_test_trigger');
