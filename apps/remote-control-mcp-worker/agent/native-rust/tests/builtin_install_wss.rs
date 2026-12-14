@@ -921,7 +921,10 @@ fn signed_ubuntu_manual_access_recovers_after_abrupt_disconnect() {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
     }
-    assert!(source.join("web_session_gate.py").is_file(), "fixed Ubuntu GUI gate helper is required");
+    assert!(
+        source.join("web_session_gate.py").is_file(),
+        "fixed Ubuntu GUI gate helper is required"
+    );
     if source.join("web_session_gate.py").is_file() {
         let gate = tools.join("web_session_gate.py");
         std::fs::copy(source.join("web_session_gate.py"), &gate).unwrap();
