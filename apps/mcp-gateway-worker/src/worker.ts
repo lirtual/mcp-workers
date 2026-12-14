@@ -3,7 +3,6 @@ import {
   parseGatewayResource,
   authorizeGatewayMessage,
   filterGatewayToolList,
-  gatewayResourceReadToolName,
 } from "@mcp-workers/portal-auth";
 
 export interface Env {
@@ -24,7 +23,6 @@ interface Dependencies {
 
 const MAX_REQUEST_BYTES = 1_048_576;
 const MAX_DISCOVERY_BYTES = 2_097_152;
-const MAX_RESOURCE_BYTES = 2_097_152;
 const JSON_MCP = "application/json";
 const SSE_MCP = "text/event-stream";
 // Resource metadata and the 401 challenge describe scopes required by this resource.
@@ -130,145 +128,10 @@ async function readLimited(response: Response, maxBytes: number): Promise<string
   return new TextDecoder("utf-8", { fatal: true }).decode(body);
 }
 
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown> : null;
-}
-
-function validResourceUri(value: unknown, serverId: string): value is string {
-  if (typeof value !== "string" || value.trim().length === 0 || value.length > 4096) return false;
-  try { return new URL(value).protocol === `${serverId}:`; } catch { return false; }
-}
-
-function parseJsonRpcResponse(body: string, mediaType: string, id: string | number): Record<string, unknown> | null {
-  const messages: unknown[] = [];
-  if (mediaType.includes(JSON_MCP)) {
-    try { messages.push(JSON.parse(body)); } catch { return null; }
-  } else if (mediaType.includes(SSE_MCP)) {
-    for (const raw of body.replace(/\r\n/g, "\n").split("\n\n")) {
-      if (!raw.trim()) continue;
-      const data = raw.split("\n")
-        .filter((line) => line.startsWith("data:"))
-        .map((line) => line.slice(5).trimStart()).join("\n");
-      if (!data || data === "[DONE]") continue;
-      try { messages.push(JSON.parse(data)); } catch { return null; }
-    }
-  } else {
-    return null;
-  }
-  return messages.map(asRecord).find((message) =>
-    message?.jsonrpc === "2.0" && message.id === id) ?? null;
-}
-
-function resourceToolError(id: string | number, message: string): Response {
-  return Response.json({
-    jsonrpc: "2.0", id,
-    result: { content: [{ type: "text", text: message }], isError: true },
-  }, { headers: { "cache-control": "no-store" } });
-}
-
-function resourceToolResult(id: string | number, contents: unknown[]): Response {
-  const safeContents: Record<string, unknown>[] = [];
-  const content: Record<string, unknown>[] = [];
-  for (const value of contents) {
-    const resource = asRecord(value);
-    if (!resource || typeof resource.uri !== "string") {
-      return resourceToolError(id, "The upstream resources/read response contained an invalid resource.");
-    }
-    const hasText = typeof resource.text === "string";
-    const hasBlob = typeof resource.blob === "string";
-    if (hasText === hasBlob) {
-      return resourceToolError(id, "The upstream resources/read response must contain exactly one text or blob value per resource.");
-    }
-    const mimeType = typeof resource.mimeType === "string" ? resource.mimeType : undefined;
-    const safe: Record<string, unknown> = {
-      uri: resource.uri,
-      ...(mimeType ? { mimeType } : {}),
-      ...(hasText ? { text: resource.text } : { blob: resource.blob }),
-    };
-    if (asRecord(resource.annotations)) safe.annotations = resource.annotations;
-    safeContents.push(safe);
-    if (hasText) {
-      content.push({
-        type: "text",
-        text: `Resource URI: ${resource.uri}${mimeType ? `\nMIME type: ${mimeType}` : ""}\n\n${resource.text as string}`,
-      });
-    } else if (mimeType?.startsWith("image/")) {
-      content.push({ type: "image", data: resource.blob, mimeType });
-    } else {
-      content.push({ type: "resource", resource: safe });
-    }
-  }
-  return Response.json({
-    jsonrpc: "2.0", id,
-    result: { content, structuredContent: { contents: safeContents } },
-  }, { headers: { "cache-control": "no-store" } });
-}
-
-async function readResourceThroughPortal(
-  send: typeof fetch,
-  portalUrl: string,
-  headers: Headers,
-  serverId: string,
-  requestMessage: Record<string, unknown>,
-  modern: boolean,
-): Promise<Response> {
-  const params = asRecord(requestMessage.params);
-  const args = asRecord(params?.arguments);
-  const uri = args?.uri;
-  const id = requestMessage.id as string | number;
-  if (!args || Object.keys(args).length !== 1 || !validResourceUri(uri, serverId)) {
-    return resourceToolError(id, "Provide the exact resource URI returned by this MCP server; its URI scheme must match the selected server.");
-  }
-  const resourceHeaders = new Headers(headers);
-  if (modern) {
-    resourceHeaders.set("Mcp-Method", "resources/read");
-    resourceHeaders.set("Mcp-Name", uri);
-  } else {
-    resourceHeaders.delete("Mcp-Method");
-    resourceHeaders.delete("Mcp-Name");
-  }
-  const resourceParams: Record<string, unknown> = { uri };
-  if (params?._meta !== undefined) resourceParams._meta = params._meta;
-  const body = JSON.stringify({ jsonrpc: "2.0", id, method: "resources/read", params: resourceParams });
-  let upstream: Response;
-  try {
-    upstream = await send(portalUrl, {
-      method: "POST", redirect: "manual", headers: resourceHeaders, body,
-    });
-  } catch {
-    return error(502, "portal_resource_unavailable");
-  }
-  if (upstream.status >= 300 && upstream.status < 400) return error(502, "portal_redirect_rejected");
-  if (!upstream.ok) return error(502, "portal_resource_unavailable");
-  let raw: string | null;
-  try { raw = await readLimited(upstream, MAX_RESOURCE_BYTES); } catch { return error(502, "portal_invalid_resource"); }
-  if (raw === null) return error(502, "portal_invalid_resource");
-  const response = parseJsonRpcResponse(raw, upstream.headers.get("content-type") ?? "", id);
-  if (!response) return error(502, "portal_invalid_resource");
-  const upstreamError = asRecord(response.error);
-  if (upstreamError) {
-    const message = typeof upstreamError.message === "string"
-      ? upstreamError.message.slice(0, 2000) : "The upstream resources/read request failed.";
-    return resourceToolError(id, `Resource read failed: ${message}`);
-  }
-  const result = asRecord(response.result);
-  if (!result || !Array.isArray(result.contents)) {
-    return resourceToolError(id, "The upstream resources/read response did not contain a contents array.");
-  }
-  return resourceToolResult(id, result.contents);
-}
-
-function filterDiscovery(
-  body: string,
-  mediaType: string,
-  serverId: string,
-  modern = false,
-  includeResourceRead = false,
-): { body: string; contentType: string } | null {
+function filterDiscovery(body: string, mediaType: string, serverId: string, modern = false): { body: string; contentType: string } | null {
   if (mediaType.includes(JSON_MCP)) {
     try {
-      const safe = filterGatewayToolList(JSON.parse(body), serverId, modern, includeResourceRead);
+      const safe = filterGatewayToolList(JSON.parse(body), serverId, modern);
       return safe ? { body: JSON.stringify(safe), contentType: JSON_MCP } : null;
     } catch {
       return null;
@@ -277,7 +140,6 @@ function filterDiscovery(
   if (!mediaType.includes(SSE_MCP)) return null;
   const events: string[] = [];
   let found = false;
-  let resourceReadIncluded = false;
   for (const raw of body.replace(/\r\n/g, "\n").split("\n\n")) {
     if (!raw.trim()) continue;
     const lines = raw.split("\n");
@@ -285,13 +147,8 @@ function filterDiscovery(
     if (!data || data === "[DONE]") continue;
     let parsed: unknown;
     try { parsed = JSON.parse(data); } catch { return null; }
-    const filtered = filterGatewayToolList(parsed, serverId, modern, includeResourceRead && !resourceReadIncluded);
+    const filtered = filterGatewayToolList(parsed, serverId, modern);
     if (filtered === null) return null;
-    const filteredResult = asRecord(asRecord(filtered)?.result);
-    if (Array.isArray(filteredResult?.tools) &&
-        filteredResult.tools.some((tool: unknown) => asRecord(tool)?.name === gatewayResourceReadToolName(serverId))) {
-      resourceReadIncluded = true;
-    }
     found = true;
     // Recreate a minimal event: discard untrusted metadata and annotations.
     events.push("event: message\ndata: " + JSON.stringify(filtered) + "\n\n");
@@ -328,7 +185,7 @@ async function toolEnabledNow(
   serverId: string,
   toolName: string,
   modern: boolean,
-): Promise<"enabled" | "resource_read" | "disabled" | "unavailable"> {
+): Promise<"enabled" | "disabled" | "unavailable"> {
   let cursor: string | undefined;
   const seen = new Set<string>();
   for (let page = 0; page < 16; page++) {
@@ -370,9 +227,7 @@ async function toolEnabledNow(
       if (item.result.tools.some((tool) => tool.name === toolName)) return "enabled";
       if (typeof item.result.nextCursor === "string") nextCursor = item.result.nextCursor;
     }
-    if (!nextCursor) {
-      return toolName === gatewayResourceReadToolName(serverId) ? "resource_read" : "disabled";
-    }
+    if (!nextCursor) return "disabled";
     if (seen.has(nextCursor)) return "unavailable";
     seen.add(nextCursor);
     cursor = nextCursor;
@@ -454,17 +309,7 @@ export async function gatewayFetch(
     const toolName = (message as { params: { name: string } }).params.name;
     const state = await toolEnabledNow(dependencies.sendPortal ?? fetch, env.PORTAL_MCP_URL, headers, serverId, toolName, modern);
     if (state === "disabled") return error(403, "tool_not_available");
-    if (state === "unavailable") return error(502, "portal_tools_unavailable");
-    if (state === "resource_read") {
-      return readResourceThroughPortal(
-        dependencies.sendPortal ?? fetch,
-        env.PORTAL_MCP_URL,
-        headers,
-        serverId,
-        message as Record<string, unknown>,
-        modern,
-      );
-    }
+    if (state !== "enabled") return error(502, "portal_tools_unavailable");
   }
   let upstream: Response;
   try {
@@ -492,7 +337,7 @@ export async function gatewayFetch(
   let text: string | null;
   try { text = await readLimited(upstream, MAX_DISCOVERY_BYTES); } catch { return error(502, "portal_invalid_tools"); }
   if (text === null) return error(502, "portal_invalid_tools");
-  const safe = filterDiscovery(text, upstream.headers.get("content-type") ?? "", serverId, modern, true);
+  const safe = filterDiscovery(text, upstream.headers.get("content-type") ?? "", serverId, modern);
   if (!safe) return error(502, "portal_invalid_tools");
   return new Response(safe.body, {
     status: 200,

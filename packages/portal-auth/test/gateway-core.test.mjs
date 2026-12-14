@@ -4,7 +4,6 @@ import {
   parseGatewayResource,
   authorizeGatewayMessage,
   filterGatewayToolList,
-  gatewayResourceReadToolName,
 } from '../src/gateway-core.ts';
 
 const origin = 'https://gateway.example.test';
@@ -76,39 +75,6 @@ test('tool discovery omits every other server and Portal tools without duplicati
     ], nextCursor: 'cursor-2' },
   });
   assert.equal(filterGatewayToolList({ jsonrpc: '2.0', result: { tools: 'bad' } }, 'sentry'), null);
-});
-
-test('tool discovery adds one read-only resource bridge only on the final page', () => {
-  const firstPage = { jsonrpc: '2.0', id: 1, result: { tools: [{ name: 'sentry_issue_list' }], nextCursor: 'next' } };
-  const finalPage = { jsonrpc: '2.0', id: 2, result: { tools: [{ name: 'sentry_issue_get' }] } };
-  assert.equal(gatewayResourceReadToolName('sentry'), 'sentry_gateway_readResource');
-  assert.equal(gatewayResourceReadToolName('portal'), null);
-  assert.deepEqual(filterGatewayToolList(firstPage, 'sentry', false, true), {
-    jsonrpc: '2.0', id: 1, result: { tools: [{ name: 'sentry_issue_list' }], nextCursor: 'next' },
-  });
-  const projected = filterGatewayToolList(finalPage, 'sentry', false, true);
-  assert.equal(projected.result.tools.length, 2);
-  assert.equal(projected.result.tools[1].name, 'sentry_gateway_readResource');
-  assert.deepEqual(projected.result.tools[1].inputSchema.required, ['uri']);
-  assert.equal(projected.result.tools[1].annotations.readOnlyHint, true);
-  assert.equal(projected.result.tools[1].annotations.idempotentHint, true);
-  assert.equal(projected.result.tools[1].execution.taskSupport, 'forbidden');
-});
-
-test('an empty pagination cursor is treated as the final page for the resource bridge', () => {
-  const response = { jsonrpc: '2.0', id: 1, result: { tools: [], nextCursor: '' } };
-  const projected = filterGatewayToolList(response, 'sentry', false, true);
-  assert.equal(projected.result.nextCursor, undefined);
-  assert.equal(projected.result.tools[0].name, 'sentry_gateway_readResource');
-});
-
-test('a native tool with the reserved resource bridge name is not shadowed', () => {
-  const response = { jsonrpc: '2.0', id: 1, result: { tools: [
-    { name: 'sentry_gateway_readResource', description: 'Native upstream tool' },
-  ] } };
-  const projected = filterGatewayToolList(response, 'sentry', false, true);
-  assert.equal(projected.result.tools.length, 1);
-  assert.equal(projected.result.tools[0].description, 'Native upstream tool');
 });
 
 test('disallows execution notifications, unsupported top-level routing, and method-specific parameter overrides', () => {

@@ -30,14 +30,6 @@ const toolList = () => jsonResponse({
     { name: "portal_toggle_single_server" },
   ] },
 });
-const apifoxToolList = () => jsonResponse({
-  jsonrpc: "2.0", id: 1, result: { tools: [
-    { name: "apifox_discoverMethods" },
-    { name: "apifox_readMethod" },
-    { name: "apifox_writeMethod" },
-    { name: "apifox_deleteMethod" },
-  ] },
-});
 
 test("unauthenticated MCP GET exposes a resource-specific 401 challenge for Clerk discovery", async () => {
   const response = await gatewayFetch(new Request(origin + "/mcp/sentry"), env);
@@ -71,7 +63,7 @@ test("authenticated tool discovery projects the current server and strips caller
   });
   assert.equal(forwarded, 1);
   assert.equal(response.status, 200);
-  assert.deepEqual((await response.json()).result.tools.map((t) => t.name), ["sentry_issue_list", "sentry_gateway_readResource"]);
+  assert.deepEqual((await response.json()).result.tools.map((t) => t.name), ["sentry_issue_list"]);
   assert.equal(response.headers.has("CF-Access-Client-Secret"), false);
 });
 
@@ -122,143 +114,6 @@ test("invalid or unknown MCP methods fail closed before upstream requests", asyn
 test("missing runtime configuration blocks upstream calls", async () => {
   const response = await gatewayFetch(request("sentry"), { ...env, CF_ACCESS_CLIENT_SECRET: "" });
   assert.equal(response.status, 503);
-});
-
-test("Apifox tools/list exposes a read-only resource bridge for tool-only clients", async () => {
-  const response = await gatewayFetch(request("apifox"), env, {
-    verifyOAuth: async () => true,
-    sendPortal: async () => apifoxToolList(),
-  });
-  assert.equal(response.status, 200);
-  const tool = (await response.json()).result.tools.find((item) => item.name === "apifox_gateway_readResource");
-  assert.ok(tool);
-  assert.deepEqual(tool.inputSchema.required, ["uri"]);
-  assert.equal(tool.annotations.readOnlyHint, true);
-  assert.equal(tool.annotations.idempotentHint, true);
-  assert.equal(tool.execution.taskSupport, "forbidden");
-});
-
-test("resource bridge translates a scoped tool call into upstream resources/read", async () => {
-  const uri = "apifox://skill/project-governance";
-  const calls = [];
-  const response = await gatewayFetch(request("apifox", "POST", message("tools/call", {
-    name: "apifox_gateway_readResource", arguments: { uri }, _meta: { progressToken: "legacy-progress" },
-  })), env, {
-    verifyOAuth: async () => true,
-    sendPortal: async (_url, init) => {
-      const requestMessage = JSON.parse(init.body);
-      calls.push(requestMessage.method);
-      assert.equal(init.headers.get("CF-Access-Client-Id"), "gateway-machine-id");
-      assert.equal(init.headers.get("CF-Access-Client-Secret"), "gateway-machine-secret");
-      assert.equal(init.headers.get("Mcp-Method"), null);
-      assert.equal(init.headers.has("Mcp-Name"), false);
-      assert.equal(init.headers.has("authorization"), false);
-      assert.equal(init.headers.has("cookie"), false);
-      assert.equal(init.redirect, "manual");
-      if (requestMessage.method === "tools/list") return apifoxToolList();
-      assert.equal(requestMessage.method, "resources/read");
-      assert.deepEqual(requestMessage.params, { uri, _meta: { progressToken: "legacy-progress" } });
-      return jsonResponse({ jsonrpc: "2.0", id: 1, result: { contents: [
-        { uri, mimeType: "text/markdown", text: "# Project governance" },
-      ] } });
-    },
-  });
-  assert.equal(response.status, 200);
-  assert.deepEqual(calls, ["tools/list", "resources/read"]);
-  const result = (await response.json()).result;
-  assert.match(result.content[0].text, /# Project governance/);
-  assert.equal(result.structuredContent.contents[0].uri, uri);
-});
-
-test("resource bridge rejects a URI from another server before resources/read", async () => {
-  const calls = [];
-  const response = await gatewayFetch(request("sentry", "POST", message("tools/call", {
-    name: "sentry_gateway_readResource", arguments: { uri: "apifox://schema/listProjects" },
-  })), env, {
-    verifyOAuth: async () => true,
-    sendPortal: async (_url, init) => {
-      const requestMessage = JSON.parse(init.body);
-      calls.push(requestMessage.method);
-      return toolList();
-    },
-  });
-  assert.equal(response.status, 200);
-  assert.deepEqual(calls, ["tools/list"]);
-  const result = (await response.json()).result;
-  assert.equal(result.isError, true);
-  assert.match(result.content[0].text, /URI scheme must match/);
-});
-
-test("resource bridge returns upstream JSON-RPC errors as tool errors", async () => {
-  const response = await gatewayFetch(request("sentry", "POST", message("tools/call", {
-    name: "sentry_gateway_readResource", arguments: { uri: "sentry://schema/listProjects" },
-  })), env, {
-    verifyOAuth: async () => true,
-    sendPortal: async (_url, init) => {
-      const requestMessage = JSON.parse(init.body);
-      if (requestMessage.method === "tools/list") return toolList();
-      return jsonResponse({ jsonrpc: "2.0", id: 1, error: { code: -32602, message: "Resource not found" } });
-    },
-  });
-  assert.equal(response.status, 200);
-  const result = (await response.json()).result;
-  assert.equal(result.isError, true);
-  assert.match(result.content[0].text, /Resource not found/);
-});
-
-test("resource bridge parses SSE resources/read responses", async () => {
-  const uri = "apifox://schema/listProjects";
-  const response = await gatewayFetch(request("apifox", "POST", message("tools/call", {
-    name: "apifox_gateway_readResource", arguments: { uri },
-  })), env, {
-    verifyOAuth: async () => true,
-    sendPortal: async (_url, init) => {
-      const requestMessage = JSON.parse(init.body);
-      if (requestMessage.method === "tools/list") return apifoxToolList();
-      const payload = JSON.stringify({ jsonrpc: "2.0", id: 1, result: { contents: [
-        { uri, mimeType: "application/json", text: "{\"projects\":[]}" },
-      ] } });
-      return new Response(`event: message\ndata: ${payload}\n\n`, {
-        headers: { "content-type": "text/event-stream" },
-      });
-    },
-  });
-  assert.equal(response.status, 200);
-  assert.match((await response.json()).result.content[0].text, /projects/);
-});
-
-test("resource bridge rejects Portal redirects without following service credentials", async () => {
-  const response = await gatewayFetch(request("apifox", "POST", message("tools/call", {
-    name: "apifox_gateway_readResource", arguments: { uri: "apifox://schema/listProjects" },
-  })), env, {
-    verifyOAuth: async () => true,
-    sendPortal: async (_url, init) => {
-      if (JSON.parse(init.body).method === "tools/list") return apifoxToolList();
-      return new Response(null, { status: 302, headers: { location: "https://evil.example.test" } });
-    },
-  });
-  assert.equal(response.status, 502);
-  assert.equal(response.headers.has("location"), false);
-});
-
-test("a native upstream tool is not shadowed by the resource bridge", async () => {
-  const calls = [];
-  const response = await gatewayFetch(request("sentry", "POST", message("tools/call", {
-    name: "sentry_gateway_readResource", arguments: { uri: "sentry://skill/project-governance" },
-  })), env, {
-    verifyOAuth: async () => true,
-    sendPortal: async (_url, init) => {
-      const requestMessage = JSON.parse(init.body);
-      calls.push(requestMessage.method);
-      if (requestMessage.method === "tools/list") {
-        return jsonResponse({ jsonrpc: "2.0", id: 1, result: { tools: [{ name: "sentry_gateway_readResource" }] } });
-      }
-      return jsonResponse({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: "native" }] } });
-    },
-  });
-  assert.equal(response.status, 200);
-  assert.deepEqual(calls, ["tools/list", "tools/call"]);
-  assert.equal((await response.json()).result.content[0].text, "native");
 });
 
 test("tools/call checks the live Portal tool list before performing a side effect", async () => {
@@ -396,39 +251,11 @@ test('modern tools/list sends matching headers and retains required list result 
   assert.equal(response.status,200);
   assert.equal(forwarded,true);
   const parsed=await response.json();
-  assert.deepEqual(parsed.result.tools.map(t=>t.name),['raindrop_collection_list','raindrop_gateway_readResource']);
+  assert.deepEqual(parsed.result.tools.map(t=>t.name),['raindrop_collection_list']);
   assert.equal(parsed.result.resultType,'complete');
   assert.equal(parsed.result.ttlMs,0);
   assert.equal(parsed.result.cacheScope,'private');
 });
-test('modern resource bridge rewrites MCP method headers and preserves request metadata', async () => {
-  const uri = "sentry://schema/listProjects";
-  const name = "sentry_gateway_readResource";
-  const calls = [];
-  const response = await gatewayFetch(modernRequest("sentry", "tools/call", { name, arguments: { uri } }, name), env, {
-    verifyOAuth: async () => true,
-    sendPortal: async (_url, init) => {
-      const requestMessage = JSON.parse(init.body);
-      calls.push(requestMessage.method);
-      assert.equal(init.headers.get("Mcp-Protocol-Version"), "2026-07-28");
-      assert.equal(init.headers.get("Mcp-Method"), requestMessage.method);
-      assert.equal(init.headers.get("Mcp-Name"), requestMessage.method === "resources/read" ? uri : null);
-      if (requestMessage.method === "tools/list") {
-        assert.equal(requestMessage.params._meta["io.modelcontextprotocol/protocolVersion"], "2026-07-28");
-        return toolList();
-      }
-      assert.equal(requestMessage.method, "resources/read");
-      assert.deepEqual(requestMessage.params, { uri, _meta: modernMeta });
-      return jsonResponse({ jsonrpc: "2.0", id: 1, result: { contents: [
-        { uri, mimeType: "application/json", text: "{\"projects\":[]}" },
-      ] } });
-    },
-  });
-  assert.equal(response.status, 200);
-  assert.deepEqual(calls, ["tools/list", "resources/read"]);
-  assert.match((await response.json()).result.content[0].text, /projects/);
-});
-
 test('modern tool call validates live catalog with correct per-request headers and metadata',async()=>{
   const calls=[];
   const name='raindrop_collection_list';
@@ -473,7 +300,7 @@ test('modern SSE tool-list response remains usable and scoped', async () => {
   assert.match(response.headers.get('content-type')??'',/text\/event-stream/);
   const text=await response.text();
   const result=JSON.parse(text.slice(text.indexOf('data: ')+6).trim());
-  assert.deepEqual(result.result.tools.map(t=>t.name),['raindrop_collection_list','raindrop_gateway_readResource']);
+  assert.deepEqual(result.result.tools.map(t=>t.name),['raindrop_collection_list']);
   assert.equal(result.result.resultType,'complete');
   assert.equal(result.result.cacheScope,'private');
 });
