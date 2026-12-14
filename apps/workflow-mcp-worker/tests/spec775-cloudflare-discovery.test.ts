@@ -93,3 +93,20 @@ test('public Cloudflare Action uses the shared contract and reserves github rout
   getContract:async()=>({manifest:routed,deployment_id:deployment,contract_digest:await digest(routed)}),
  } as any}),/cloudflare_action_catalog_untrusted/);
 });
+
+
+test('selected Provider discovery reads only requested contracts and still rejects duplicate IDs',async()=>{
+ const reads:string[]=[];
+ const selected={listActions:async()=>[{action_id:'json.other'},{action_id:'json.report'}],
+  getContract:async(id:string)=>{
+   reads.push(id);
+   if(id!=='json.report')throw Error('unrelated_contract_not_needed');
+   return {manifest:report,deployment_id:deployment,contract_digest:await digest(report)};
+  }};
+ const result=await discoverCloudflareActionCatalog({ACTIONS:selected as any},new Set(['json.report']));
+ assert.deepEqual(result.actions.map(a=>a.action_id),['json.report']);
+ assert.deepEqual(reads,['json.report']);
+ const duplicate={...selected,listActions:async()=>[{action_id:'json.report'},{action_id:'json.report'}]};
+ await assert.rejects(()=>discoverCloudflareActionCatalog({ACTIONS:duplicate as any},new Set(['json.report'])),
+  /cloudflare_action_catalog_untrusted/);
+});

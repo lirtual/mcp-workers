@@ -95,6 +95,8 @@ export async function resolvePublicActionDefinition(definition:string,env:Pick<E
  }
  if(generic.length>128)throw new PlanError('too_many_action_steps','/steps');
  const manifests:Record<string,Record<string,unknown>>={};
+ const requestedCloudflareActions=new Set(generic.map(({step})=>
+   (step.with as Record<string,unknown>).action_id as string).filter(id=>!id.startsWith('github.')));
  let cloudflare:Awaited<ReturnType<typeof discoverCloudflareActionCatalog>>|undefined;
  let github:Awaited<ReturnType<typeof listAvailableGitHubActions>>|undefined;
  for(const {step,nested} of generic){
@@ -117,7 +119,7 @@ export async function resolvePublicActionDefinition(definition:string,env:Pick<E
      }};
    }else{
      if(nested)throw new PlanError('unsupported_foreach_action','/steps');
-     cloudflare??=await discoverCloudflareActionCatalog(env);
+     cloudflare??=await discoverCloudflareActionCatalog(env,requestedCloudflareActions);
      const action=cloudflare.actions.find(a=>a.action_id===actionId);
      if(!action)throw new PlanError('action_not_discovered','/steps');
      applyRules(withData,action.input_schema,nested,key=>cloudflareBusinessInput(action.action_id,action.side_effect,key));
