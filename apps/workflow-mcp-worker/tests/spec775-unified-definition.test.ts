@@ -141,3 +141,20 @@ test('typed email content can bind but the reviewed recipient remains a literal'
  invalid.parameters.recipient={bind:{step:'mail',input:'to'}};
  await assert.rejects(()=>resolvePublicActionDefinition(JSON.stringify(invalid),env),/unsupported_parameter_binding/);
 });
+
+test('ordinary definitions reuse the already checked YAML/JSON document without changing compiled Plan or digest',async()=>{
+ const {resolvePublicActionDefinition}=await import('../src/public-action-definition.ts');
+ const {compilePublicPlan}=await import('../src/plan.ts');
+ const source={version:1,name:'sample',steps:[{id:'emit',uses:'result.emit',with:{data:{value:'Order 123'}}}]};
+ for(const definition of [JSON.stringify(source),`version: 1\nname: sample\nsteps:\n  - id: emit\n    uses: result.emit\n    with:\n      data: { value: 'Order 123' }\n`]){
+  const resolved=await resolvePublicActionDefinition(definition,{});
+  assert.equal(typeof resolved.definition,'object');
+  assert.deepEqual(await compilePublicPlan(resolved.definition,resolved.manifests),await compilePublicPlan(definition));
+ }
+ const duplicate='{"version":1,"version":1,"name":"sample","steps":[]}';
+ await assert.rejects(()=>resolvePublicActionDefinition(duplicate,{}),/invalid_yaml_or_json/);
+ const oversized=JSON.stringify({...source,name:'sample',steps:[{id:'emit',uses:'result.emit',with:{data:'中'.repeat(11000)}}]});
+ assert.ok(oversized.length<32768&&new TextEncoder().encode(oversized).byteLength>32768);
+ const result=await new WorkflowService({} as any).validateDefinition(oversized);
+ assert.equal(result.valid,false);assert.equal(result.issues[0]?.code,'definition_too_large');
+});

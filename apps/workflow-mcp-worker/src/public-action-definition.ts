@@ -3,7 +3,7 @@ import YAML from 'yaml';
 import type {Env} from './store.ts';
 import {discoverCloudflareActionCatalog} from './action-catalog.ts';
 import {listAvailableGitHubActions} from './github-action-catalog.ts';
-import {PlanError} from './plan.ts';
+import {PLAN_LIMITS,PlanError} from './plan.ts';
 import {publicParameterName,publicInputReference,normalizeParameterContract,reviewedActionParameter,intersectParameterRule} from './workflow-parameters.ts';
 import {CLOUDFLARE_ACTION_ID,GITHUB_ACTION_ID} from './action-contract.ts';
 
@@ -83,8 +83,15 @@ export async function resolvePublicActionDefinition(definition:string,env:Pick<E
    }
  };
  if(!generic.length){
-   if(parameters)parsed.parameters=normalizeParameterContract(parameters);
-   return {definition:parameters?JSON.stringify(parsed):definition,manifests:{}};
+   if(parameters){
+     parsed.parameters=normalizeParameterContract(parameters);
+     return {definition:JSON.stringify(parsed),manifests:{}};
+   }
+   // The compiler accepts an already parsed definition. Preserve its original
+   // UTF-8 limit before reusing the document checked above instead of parsing twice.
+   if(new TextEncoder().encode(definition).byteLength>PLAN_LIMITS.definitionBytes)
+     throw new PlanError('definition_too_large');
+   return {definition:parsed,manifests:{}};
  }
  if(generic.length>128)throw new PlanError('too_many_action_steps','/steps');
  const manifests:Record<string,Record<string,unknown>>={};
