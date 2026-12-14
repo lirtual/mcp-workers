@@ -46,10 +46,6 @@ function toolIsFrom(serverId: string, name: string): boolean {
   return validServerId(serverId) && name.startsWith(prefix) && name.length > prefix.length;
 }
 
-export function gatewayResourceReadToolName(serverId: string): string | null {
-  return validServerId(serverId) ? `${serverId}_gateway_readResource` : null;
-}
-
 export function authorizeGatewayMessage(
   payload: unknown,
   serverId: string,
@@ -128,15 +124,9 @@ export function authorizeGatewayMessage(
 
 /**
  * Project a Portal tools/list response onto the current Clerk Resource.
- * Optionally add the read-only resource bridge for tool-only clients.
  * Never return other Portal result fields or administrative tools.
  */
-export function filterGatewayToolList(
-  payload: unknown,
-  serverId: string,
-  modern = false,
-  includeResourceRead = false,
-): unknown | null {
+export function filterGatewayToolList(payload: unknown, serverId: string, modern = false): unknown | null {
   if (!validServerId(serverId)) return null;
   const response = record(payload);
   const result = record(response?.result);
@@ -147,39 +137,8 @@ export function filterGatewayToolList(
     const tool = record(item);
     return tool && typeof tool.name === "string" && toolIsFrom(serverId, tool.name);
   });
-  const resourceToolName = gatewayResourceReadToolName(serverId);
-  const hasNextCursor = typeof result.nextCursor === "string" && result.nextCursor.length > 0;
-  if (includeResourceRead && resourceToolName && !hasNextCursor &&
-      !tools.some((item: unknown) => record(item)?.name === resourceToolName)) {
-    tools.push({
-      name: resourceToolName,
-      title: "Read MCP Resource",
-      description: "Read a resource exposed by this MCP server using its exact URI. Use a URI returned by this server's discovery tools; its URI scheme must match the selected server ID. This is a read-only bridge to MCP resources/read; it does not execute a business method.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          uri: {
-            type: "string",
-            minLength: 1,
-            maxLength: 4096,
-            description: "Exact resource URI returned by this MCP server; its URI scheme must match the selected server ID.",
-          },
-        },
-        required: ["uri"],
-        additionalProperties: false,
-        $schema: "http://json-schema.org/draft-07/schema#",
-      },
-      annotations: {
-        readOnlyHint: true,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
-      execution: { taskSupport: "forbidden" },
-    });
-  }
   const projected: Record<string, unknown> = { tools };
-  if (hasNextCursor) projected.nextCursor = result.nextCursor;
+  if (typeof result.nextCursor === "string") projected.nextCursor = result.nextCursor;
   if (modern) {
     projected.resultType = "complete";
     projected.ttlMs = 0;

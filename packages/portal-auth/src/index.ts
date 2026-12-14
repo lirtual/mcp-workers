@@ -84,10 +84,5 @@ export async function authenticatePortalRequest(
 }
 
 
-export {
-  parseGatewayResource,
-  authorizeGatewayMessage,
-  filterGatewayToolList,
-  gatewayResourceReadToolName,
-} from "./gateway-core.ts";
+export { parseGatewayResource, authorizeGatewayMessage, filterGatewayToolList } from "./gateway-core.ts";
 export type { GatewayDecision } from "./gateway-core.ts";
