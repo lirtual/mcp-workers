@@ -28,12 +28,12 @@ function render(key: string): Response {
     lookup:lookupPath,approve:approvePath,
   });
   const html=renderPage({title:"Authorize RCA device", label:"Remote Control Agent", heading:"Authorize device", nonce,
-    styles:`#fingerprint{font-family:ui-monospace,SFMono-Regular,Consolas,monospace} #approve{width:100%;margin-top:8px} #cancel{display:flex;margin:0 auto}`,
+    styles:`#fingerprint{font-family:ui-monospace,SFMono-Regular,Consolas,monospace} #approve{width:100%;margin-top:8px} #cancel{display:flex;margin:0 auto;border-color:transparent;background:transparent;color:var(--muted)} #cancel:hover:not(:disabled){background:var(--surface);color:var(--fg)}`,
     content:`
 <p id="status" class="status" role="status" aria-live="polite">Preparing authorization…</p>
 <button class="button primary" id="login" hidden>Sign in with Clerk</button>
-<section class="panel" id="details" hidden><dl><dt>Device</dt><dd id="name"></dd><dt>Fingerprint</dt><dd id="fingerprint"></dd><dt>Grant</dt><dd id="mode"></dd><dt>Expires</dt><dd id="expiry"></dd></dl>
-<p>Remote operations run with the Agent's local OS permissions. Approve only a device you recognize and compare the full fingerprint with your installer.</p>
+<section class="panel" id="details" hidden><dl><dt>Device</dt><dd id="name"></dd><dt>Fingerprint</dt><dd id="fingerprint"></dd><dt>Access</dt><dd id="mode"></dd><dt>Request expires</dt><dd id="expiry"></dd></dl>
+<p>Remote access uses the Agent's local account permissions.</p>
 <label class="check"><input type="checkbox" id="match"> The fingerprint matches my terminal.</label>
 <button class="button primary" id="approve" disabled>Approve device</button></section>
 <button class="button" id="cancel">Cancel</button>
@@ -119,8 +119,8 @@ if(!stopped){
     reviewed=data;
     if(Date.now()>=reviewed.expires_at){finish("Request expired. Check the installer.");return;}
     el("name").textContent=reviewed.name;el("fingerprint").textContent=reviewed.fingerprint;
-    el("mode").textContent=reviewed.grant_type;el("expiry").textContent=new Date(reviewed.expires_at).toLocaleString();
-    details.hidden=false;status.textContent="Review this device before approving.";
+    el("mode").textContent=reviewed.grant_type.slice(0,1).toUpperCase()+reviewed.grant_type.slice(1);el("expiry").textContent=new Date(reviewed.expires_at).toLocaleTimeString();
+    details.hidden=false;status.textContent="";
     expireAt(reviewed.expires_at);
   }catch{if(!stopped)finish("Unable to verify identity or load pending device. Check the installer and reopen its link if still valid.");}};
   script.onerror=()=>{if(!stopped)finish("Clerk unavailable. Check the installer and reopen its link if still valid.");};
