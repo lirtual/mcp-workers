@@ -8,7 +8,7 @@ import {recordedCloudflareFileStep} from './cloudflare-selected-file-ingress.ts'
 import {watchPersistedSessions} from './github-action-session-watch.ts';
 import {compensateSession,sagaFailureRequired} from './saga.ts';
 import {awaitedChildRunId,transferAwaitedChildCapacity,admitDetachedChild,startReservedDetachedChild,startReservedAwaitedChild} from './child-capacity.ts';
-import {canonicalJsonString} from './plan.ts';
+import {canonicalJsonString,PlanError} from './plan.ts';
 import {eventTypeForStep,payloadDigest,EVENT_WAIT_UUID} from './event-wait.ts';
 import {waitForRuntimeApproval} from './runtime-approval.ts';
 import {reservePortalCall} from './portal-authorization.ts';
@@ -30,6 +30,19 @@ import { scopedPublicMcpFetch, PRODUCTION_PORTAL_ENDPOINT, type PortalServiceTok
 
 import {dependenciesPermitRun,stepSkipReason,evaluateEmit,evaluateMcpArguments,hasUnresolvedArgument,type StepOutcome as Outcome} from './step-logic.ts';
 const now=()=>Date.now();
+// A condition error is deterministic and occurs before any dispatch fence.
+// Keep this catch local to evaluation; an exception after dispatch may still
+// mean an external effect occurred.
+function preDispatchOutcome(s:Step,ctx:Parameters<typeof stepSkipReason>[1]):Outcome|undefined{
+  try{
+    const skip=stepSkipReason(s,ctx);
+    if(skip)return {status:'skipped',error_code:skip};
+  }catch(error){
+    if(error instanceof PlanError)return {status:'failed',error_code:error.code};
+    throw error;
+  }
+}
+
 async function callApprovedMcp(env:Env,plan:Plan,step:Step,args:Record<string,unknown>,
   runId:string,stepId:string):Promise<unknown>{
   // Enforce the approved published contract before any remote call.
@@ -881,7 +894,8 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
       inputs.email={...inputs.email,received_at:new Date(row.created_at).toISOString()};
     let triggerContext:Record<string,unknown>|undefined;
     try{triggerContext=row.trigger_context?JSON.parse(row.trigger_context) as Record<string,unknown>:undefined;}catch{throw Error('trigger_context_invalid');}
-    const ctx={inputs,steps:{} as Record<string,Outcome>,
+    const ctx={inputs,steps:{} as Record<string,Outcome>,expressions:plan.expressions,
+      ...(plan.expressions==='extended'?{time:{run_created_at:row.created_at,...(scheduledAt===null?{}:{cron_scheduled_at:scheduledAt})}}:{}),
       trigger:{type:triggerType,...(scheduledAt===null?{}:{utc_date:new Date(scheduledAt).toISOString().slice(0,10)}),...triggerContext}};
     if(row.outcome==='queued'){
       // A native child create can become visible AFTER a cancellation request
@@ -970,8 +984,8 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
                 try{
                   await db.prepare("INSERT INTO run_steps(run_id,step_id,status,updated_at) VALUES(?,?,'running',?) ON CONFLICT(run_id,step_id) DO NOTHING")
                     .bind(id,s.id,now()).run();
-                  const skip=stepSkipReason(s,ctx);
-                  if(skip)return {status:'skipped',error_code:skip};
+                  const preflight=preDispatchOutcome(s,ctx);
+                  if(preflight)return preflight;
                   return await runPublishedCloudflareAction(this.env,plan,s,id,undefined,ctx);
                 }catch{return {status:'indeterminate',error_code:'cloudflare_dispatch_unconfirmed'};}
               })
@@ -980,8 +994,8 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
               try{
                 await db.prepare("INSERT INTO run_steps(run_id,step_id,status,updated_at) VALUES(?,?,'running',?) ON CONFLICT(run_id,step_id) DO NOTHING")
                   .bind(id,s.id,now()).run();
-                const skip=stepSkipReason(s,ctx);
-                if(skip)return {status:'skipped',error_code:skip};
+                const preflight=preDispatchOutcome(s,ctx);
+                if(preflight)return preflight;
                 if(s.approval?.required){
                   // Native wake is only a hint; D1 holds the one-use decision.
                   // No GitHub Attempt or POST exists before this gate succeeds.
@@ -1011,8 +1025,8 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
               // must never replace a previously persisted terminal Step state.
               await db.prepare("INSERT INTO run_steps(run_id,step_id,status,updated_at) VALUES(?,?,'running',?) ON CONFLICT(run_id,step_id) DO NOTHING")
                 .bind(id,s.id,now()).run();
-              const skip=stepSkipReason(s,ctx);
-              if(skip)return {status:'skipped',error_code:skip};
+              const preflight=preDispatchOutcome(s,ctx);
+              if(preflight)return preflight;
               // Exhaustive runtime dispatch is required even for a pinned plan
               // read from D1. Never reinterpret a future/unknown capability as
               // a successful result.emit operation.
@@ -1020,8 +1034,8 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
               if(s.uses==='http.request'){
                 try{
                   let request;
-                  try{request=resolveHttpFields(s.with,this.env,v=>evaluateArguments(v,ctx,true));}
-                  catch(error){return {status:'failed',error_code:error instanceof HttpDispatchError?error.code:'http_invalid_request'};}
+                  try{request=resolveHttpFields(s.with,this.env,v=>evaluateArguments(v,ctx,true),false,plan.expressions==='extended');}
+                  catch(error){return {status:'failed',error_code:error instanceof HttpDispatchError||plan.expressions==='extended'&&error instanceof PlanError?error.code:'http_invalid_request'};}
                   return await executeHttp(db,s,id,request);
                 }catch(error){
                   if(error instanceof HttpDispatchError)

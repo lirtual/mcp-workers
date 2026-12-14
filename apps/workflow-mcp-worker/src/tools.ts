@@ -16,6 +16,7 @@ const sampleSchema=z.object({
  steps:z.record(z.string(),z.object({status:z.enum(['succeeded','failed','skipped','indeterminate','cancelled']),output:z.unknown().optional()}).strict()).optional(),
  trigger:z.object({type:z.enum(['cron','manual','other','email']),utc_date:z.string().optional(),
   source_id:z.string().optional(),source_type:z.string().optional(),event_id:z.string().optional(),event:z.unknown().optional()}).strict().optional(),
+ time:z.object({run_created_at:z.number().int().optional(),cron_scheduled_at:z.number().int().optional()}).strict().optional(),
 }).strict();
 const id=z.string().uuid();
 const revision=z.number().int().positive();

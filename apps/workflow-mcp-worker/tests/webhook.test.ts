@@ -182,3 +182,51 @@ test('stable trigger IDs route same-type Webhooks independently and namespace eq
  assert.equal((await invoke('first',first,'after-reorder')).status,202);
  assert.equal(s.dispatches,4,'route identity follows stable IDs rather than trigger array order');
 });
+
+test('opt-in request event preserves body, repeated fields, selected headers and source identity',async t=>{
+ const s=setup(t);
+ const make={...definition(),triggers:[{type:'webhook',id:'source',token_sha256:digest(TOKEN),request:{headers:['x-business-id']}}],
+  steps:[{id:'emit',uses:'result.emit',with:{data:{ref:'trigger.event'}}}]};
+ const wf=await s.service.create(JSON.stringify(make));await s.service.publish(wf.workflow_id,1);
+ const url=host+'/triggers/webhook/'+wf.workflow_id+'/source';
+ const invoke=(type:string,body:string,id:string,query='?tag=a&tag=b&empty=')=>handleWorkflowWebhook(new Request(url+query,{method:'POST',headers:{
+  authorization:'Bearer '+TOKEN,'content-type':type,'x-workflow-event-id':id,'x-business-id':'123','cookie':'private','cf-access-jwt-assertion':'fixture-jwt','cf-access-client-id':'fixture-id','x-unselected':'private'},body}),s.env);
+ const fixtures=[
+  ['application/json','{"hello":"world"}',{hello:'world'}],
+  ['application/json','[1,false,null]',[1,false,null]],
+  ['application/x-www-form-urlencoded','tag=one&tag=two&x=a+b',{tag:['one','two'],x:'a b'}],
+  ['application/x-www-form-urlencoded','?key=a',{'?key':'a'}],
+  ['text/plain','hello','hello'],['application/xml','<hello/>','<hello/>'],
+ ] as const;
+ for(const [index,[type,body,expected]] of fixtures.entries()){
+  const id='delivery-'+index;
+  const admitted=await invoke(type,body,id);assert.equal(admitted.status,202);
+  const {run_id}=await admitted.json() as {run_id:string};
+  const row=s.db.prepare('SELECT inputs,trigger_context FROM runs WHERE id=?').get(run_id)!;
+  assert.deepEqual(JSON.parse(row.inputs as string),{});
+  assert.deepEqual(JSON.parse(row.trigger_context as string),{type:'other',source_id:'source',source_type:'webhook',event_id:id,
+   event:{body:expected,query:{tag:['a','b'],empty:''},headers:{'x-business-id':'123'}}});
+  assert.equal((await invoke(type,body,id)).status,200);
+  assert.equal((await invoke(type,body,id,'?tag=changed')).status,409);
+ }
+ for(const [type,body,status] of [
+  ['application/json','null',400],['application/json','{',400],['application/json','true',400],['application/json','{"n":1e999}',400],
+  ['application/x-www-form-urlencoded','a=%GG',400],['application/x-www-form-urlencoded','a=%FF',400],
+  ['application/octet-stream','bytes',415],['text/plain','x'.repeat(8193),413],
+ ] as const)assert.equal((await invoke(type,body,'invalid')).status,status);
+ assert.equal((await invoke('text/plain','hello','invalid','?a=%FF')).status,400);
+ assert.equal((await invoke('text/plain','hello','invalid','?a='+'x'.repeat(8193))).status,413);
+ assert.equal(s.dispatches,fixtures.length);
+});
+
+test('new webhook request contract is explicit and cannot select credential headers',async()=>{
+ const base={type:'webhook',id:'source',token_sha256:digest(TOKEN)};
+ for(const headers of [['authorization'],['cookie'],['cf-access-jwt-assertion'],['cf-access-client-id'],['cf-access-client-secret'],['x-api-key'],['x-token'],['X-Business'],['x-id','x-id']]){
+  await assert.rejects(()=>compilePlan({...definition(),triggers:[{...base,request:{headers}}]}),PlanError);
+ }
+ await assert.rejects(()=>compilePlan({...definition(),triggers:[{...base,id:undefined,request:{}}]}),PlanError);
+ const plan=await compilePlan({...definition(),triggers:[{...base,request:{}}],steps:[
+  {id:'call',uses:'http.request',with:{url:'https://example.org/',method:'POST',body_format:'json',body:{ref:'trigger.event.body'}}}
+ ]});
+ assert.deepEqual(plan.plan.triggers,[{...base,request:{}}]);
+});

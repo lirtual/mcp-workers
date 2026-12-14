@@ -28,6 +28,51 @@ For current accepted values and input schemas, use the live Workflow MCP tools, 
 
 A Published Plan can combine automatic sources. If it has more than one trigger, give each a unique stable ID; routing and idempotency use that ID, never array position. A single legacy trigger keeps its existing route and deduplication behavior.
 
+#### Webhook request data
+
+Use the existing authenticated POST route `/triggers/webhook/{workflow_id}/{trigger_id}`.
+An existing trigger without `request` retains its JSON Object-to-input mapping
+and existing event identity. For new request-oriented Workflows, opt in with
+a stable trigger ID and `request: {headers: [x-business-id]}` (or
+`request: {}` to collect no headers):
+
+```yaml
+version: 1
+name: incoming-event
+triggers:
+  - type: webhook
+    id: incoming
+    token_sha256: <64-character SHA-256 digest of the bearer token>
+    request:
+      headers: [x-business-id]
+steps:
+  - id: event
+    uses: result.emit
+    with:
+      data: {ref: trigger.event.body}
+```
+
+The existing Trigger Context contains `trigger.event.body`, `.query` and
+`.headers`. JSON Object/Array bodies retain their JSON types; URL-encoded
+form bodies and Query use maps with single values as strings and repeated
+values as ordered string arrays. Text and XML remain UTF-8 strings; XML
+is not parsed. Only explicitly named lowercase business headers are stored;
+authentication, Cookie, Cloudflare Access credentials and credential-like
+header names cannot be selected.
+No raw request copy is persisted. Map needed fields explicitly using
+references and expressions in Steps; the request does not populate
+Workflow inputs. Use optional/default parameters for this source, not required
+manual parameters. Other Actions retain their reviewed input contracts.
+
+Malformed payloads return 400, oversized requests 413, unsupported
+Content-Type 415. The existing 8 KiB request allowance covers the body,
+Query and selected headers, with the existing serialized-event ceiling.
+The bearer credential, version fence, pause, capacity and admission semantics
+remain unchanged. Use `X-Workflow-Event-Id` for a stable source-scoped
+event identity: identical retries reuse the Run; changed event data conflicts
+(409). Without it each submission is a distinct event. HTTP 202 means
+accepted, not completed; use the Run result to verify the business outcome.
+
 For periodic data checks, use Cron with a reviewed Action; choose the interval by business freshness requirements. GitHub Actions performs heavy computation, bulk data processing and file work. Cloudflare Workflows coordinates execution and recovery. Native Poll is retired; historical Plans and Runs remain readable and cannot be restarted.
 
 GitHub Event supports push, release, issues, pull_request, workflow_run, and repository_dispatch on the existing signed relay route `/triggers/github/{workflow_id}/{trigger_id}`. Push keeps its empty-body protocol; other events POST a bounded projection of the native event, not the entire payload. The Worker verifies the OIDC issuer, audience, repository name and ID, event, event ref, and the exact trusted relay identity (`repository/workflow_path@workflow_ref`). The relay identity is the signed `job_workflow_ref` when present; direct/legacy tokens without that claim use the signed `workflow_ref`. A present but mismatched Job identity is rejected, never downgraded to the caller identity. No PAT or separate event receiver is needed.
@@ -306,6 +351,56 @@ non-string text operands fail. Prefer short, specific patterns for untrusted
 input; avoid ambiguous nested repetitions. Test for null before concatenating
 an optional extraction. For example, a condition can match a project line
 with `{matches: [{ref: inputs.email.text}, '^project: example$', 'm']}`.
+
+#### Basic data and calendar expressions
+
+Opt in at the definition root with `expressions: extended`. Only then does a
+single-key object `{calc: [operation, ...operands]}` mean a calculation.
+Old Plans retain literal `calc` objects and their existing operators; objects
+named `trim`, `date`, etc. remain ordinary JSON. A calculation's result
+is data, not executable syntax. Use these forms in result projections,
+conditions, and existing expression-aware mappings (reviewed Actions keep
+their input contracts).
+
+| Operation | Operands and result |
+| --- | --- |
+| trim | string → trimmed string |
+| replace | string, literal search, literal replacement → first match replaced |
+| split / join | string, separator → string array; string array, separator → string |
+| coalesce | one or more values → first non-null/non-missing value, else null; preserves 0, false and empty string |
+| length | string (UTF-16 units), array or object → length / own-key count |
+| json_parse / json_stringify | JSON text → JSON value; JSON value → JSON text |
+| to_string | finite number, boolean or string → string |
+| to_number | finite number or explicit decimal numeric string → finite number |
+| to_boolean | boolean or exact string true/false → boolean |
+| run_time / cron_time | no operands → fixed UTC ISO instant; Cron time requires confirmed Cron admission |
+| date / date_time | ISO instant with explicit offset, IANA zone → local ISO date / offset-bearing ISO date-time |
+| date_add | ISO date, signed integer, days/months/years → calendar date; constrain month/year overflow to last valid day |
+| day_bounds | ISO date, IANA zone → UTC ISO instant object with inclusive start, exclusive end |
+| unix_ms / from_unix_ms | offset-bearing ISO instant → epoch milliseconds; integer milliseconds → UTC ISO instant |
+
+For example, calculate the previous local calendar day with
+`{calc: [date_add, {calc: [date, {calc: [cron_time]}, Asia/Shanghai]}, -1, days]}`.
+Use `day_bounds` on that date for a query range: local days can span 23 or
+25 hours. Dates are YYYY-MM-DD, timestamp units are milliseconds, and Cron
+schedules remain UTC. Runtime time facts are the persisted Run creation time
+and verified scheduled instant, never wall-clock time at evaluation.
+Invalid operations fail compilation; invalid operands fail the Step.
+A missing direct reference may fall through in coalesce; other missing
+required references fail (sample reports unverified when context is absent).
+For a sample requiring time, supply `sample.time.run_created_at` and/or
+`sample.time.cron_scheduled_at` as epoch milliseconds; supply
+`sample.trigger.type: cron` for simulated Cron time. The UTC date is derived from the supplied scheduled
+instant; a conflicting explicit UTC date makes the sample unverified. Samples
+do not establish real admission facts.
+
+Use native protocol handling, orchestration and bounded deterministic
+calculations here. Reuse reviewed Actions for independent common operations,
+GitHub Actions for heavy computation or files, and MCP/HTTP or reviewed
+Actions for platform-specific integration. Add capabilities for demonstrated
+reuse and lifecycle value, not a general language or connector catalog.
+
+#### HTTP request and response details
 
 HTTP concatenation also supports literal business-secret parts; other
 operators cannot access secrets. Use complete secret URLs or Query fields

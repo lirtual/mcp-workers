@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "test": "node --harmony-temporal --experimental-strip-types --test tests/*.test.ts",
     "typecheck": "tsc --noEmit",
     "check": "pnpm --filter @mcp-workers/ui check && pnpm run typecheck && pnpm test && pnpm run deploy:dry-run",
     "deploy:dry-run": "wrangler deploy --dry-run --outdir .build/workflow",
@@ -26,6 +26,6 @@
     "@types/html-to-text": "9.0.4",
     "@types/node": "24.10.4",
     "typescript": "6.0.3",
-    "wrangler": "4.151.0"
+    "wrangler": "4.173.1"
   }
 }

@@ -18,11 +18,11 @@ function constantTimeDigestEqual(left:string,right:string):boolean{
   for(let i=0;i<64;i++)difference|=left.charCodeAt(i)^right.charCodeAt(i);
   return difference===0;
 }
-async function boundedInputs(request:Request):Promise<Record<string,unknown>|null>{
+async function boundedBody(request:Request):Promise<string>{
   const declared=Number(request.headers.get('content-length'));
   if(Number.isFinite(declared)&&declared>MAX_BYTES)throw new StateError('payload_too_large');
   const reader=request.body?.getReader();
-  if(!reader)return null;
+  if(!reader)return "";
   let length=0;
   const chunks:Uint8Array[]=[];
   try{
@@ -37,13 +37,52 @@ async function boundedInputs(request:Request):Promise<Record<string,unknown>|nul
   const bytes=new Uint8Array(length);
   let offset=0;
   for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
-  const raw:unknown=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+  return new TextDecoder('utf-8',{fatal:true}).decode(bytes);
+}
+function legacyInputs(body:string):Record<string,unknown>|null{
+  const raw:unknown=JSON.parse(body);
   if(!raw||typeof raw!=='object'||Array.isArray(raw))return null;
   const values=raw as Record<string,unknown>;
   if(Object.keys(values).length>32||
      Object.keys(values).some(k=>!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(k)||
        ['constructor','prototype','__proto__'].includes(k)))return null;
   return values;
+}
+
+function formFields(raw:string):Record<string,string|string[]>{
+  // URLSearchParams normally replaces invalid UTF-8/percent escapes; reject
+  // malformed encodings rather than admitting a different business event.
+  decodeURIComponent(raw.replace(/\+/g,' '));
+  const values=new Map<string,string|string[]>();
+  for(const [key,value] of new URLSearchParams("?"+raw)){
+    const previous=values.get(key);
+    if(previous===undefined)values.set(key,value);
+    else if(Array.isArray(previous))previous.push(value);
+    else values.set(key,[previous,value]);
+  }
+  return Object.fromEntries(values);
+}
+function extendedType(type:string|undefined):boolean{
+  return type==='application/json'||type==='application/x-www-form-urlencoded'||
+    type==='application/xml'||!!type?.startsWith('text/')||!!(type?.startsWith('application/')&&type.endsWith('+xml'));
+}
+function requestEvent(request:Request,type:string,raw:string,selected:string[]){
+  const queryRaw=new URL(request.url).search.slice(1);
+  const headers=Object.fromEntries(selected.flatMap(name=>{
+    const value=request.headers.get(name);
+    return value===null?[]:[[name,value]];
+  }));
+  if(new TextEncoder().encode(raw+queryRaw+JSON.stringify(headers)).byteLength>MAX_BYTES)
+    throw new StateError('payload_too_large');
+  let body:unknown=raw;
+  if(type==='application/json'){
+    body=JSON.parse(raw,(_key,value)=>{
+      if(typeof value==='number'&&!Number.isFinite(value))throw new StateError('invalid_payload');
+      return value;
+    });
+    if(!body||typeof body!=='object')throw new StateError('invalid_payload');
+  }else if(type==='application/x-www-form-urlencoded')body=formFields(raw);
+  return {body,query:formFields(queryRaw),headers};
 }
 
 /** One narrowly scoped bearer credential per published Webhook plan.
@@ -77,10 +116,20 @@ export async function handleWorkflowWebhook(request:Request,env:Env):Promise<Res
     const eventId=request.headers.get('x-workflow-event-id');
     if(eventId!==null&&!EVENT_ID.test(eventId))return response(400,'invalid_event_id');
     const type=request.headers.get('content-type')?.split(';',1)[0].trim().toLowerCase();
-    if(type!=='application/json')return response(415,'invalid_content_type');
+    const extended=trigger.request!==undefined;
+    if(extended?!extendedType(type):type!=='application/json')return response(415,'invalid_content_type');
     let inputs:Record<string,unknown>|null;
-    try{inputs=await boundedInputs(request);}
-    catch(error){return response(error instanceof StateError&&error.code==='payload_too_large'?413:400,'invalid_payload');}
+    let event:unknown;
+    try{
+      const raw=await boundedBody(request);
+      if(extended){
+        event=requestEvent(request,type!,raw,trigger.request!.headers??[]);
+        inputs={};
+      }else{
+        inputs=legacyInputs(raw);
+        event=inputs;
+      }
+    }catch(error){return response(error instanceof StateError&&error.code==='payload_too_large'?413:400,'invalid_payload');}
     if(!inputs)return response(400,'invalid_payload');
     const defined=plan.inputs??{};
     if(plan.parameters===undefined&&Object.keys(inputs).some(key=>!Object.hasOwn(defined,key)))
@@ -89,7 +138,7 @@ export async function handleWorkflowWebhook(request:Request,env:Env):Promise<Res
       'webhook-'+await sha256(trigger.id===undefined?eventId:trigger.id+':'+eventId);
     try{
       const started=await new WorkflowService(env).start(match[1],inputs,key,row.active_version_id,false,undefined,
-        trigger.id===undefined?undefined:{type:'other',source_id:trigger.id,source_type:'webhook',event_id:eventId??key,event:inputs});
+        trigger.id===undefined?undefined:{type:'other',source_id:trigger.id,source_type:'webhook',event_id:eventId??key,event});
       return Response.json({...started,deduplication:eventId===null?'none':'stable_event_id'},{
         status:'idempotent_replay' in started&&started.idempotent_replay?200:202,
         headers:{'cache-control':'no-store'},
@@ -100,6 +149,7 @@ export async function handleWorkflowWebhook(request:Request,env:Env):Promise<Res
         if(['workflow_not_active','published_version_changed','idempotency_conflict'].includes(error.code))
           return response(409,error.code);
         if(error.code==='run_capacity_exceeded')return response(429,error.code);
+        if(extended&&['payload_too_large','result_too_large'].includes(error.code))return response(413,'invalid_payload');
       }
       return response(503,'admission_unavailable');
     }

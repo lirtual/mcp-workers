@@ -1,3 +1,4 @@
+import {calcOperands,calculate,type CalculationTime} from './basic-expressions.ts';
 import {cloudflareBusinessInput} from './cloudflare-public-inputs.ts';
 import {normalizeParameterContract,normalizePublicOutputSchema,publicInputReference,type ParameterContract} from './workflow-parameters.ts';
 import {validateJsonActionInput} from './action-input-schema.ts';
@@ -125,7 +126,14 @@ export function auxiliaryBarkStepId(plan:Plan):string|null{
   plan.steps[1]!.id:null;
 }
 export type ReadonlyOperation = { endpoint:string; tool:string; scope:'read'|'write'; schema_digest:string };
-export type WebhookTrigger = {type:'webhook';id?:string;token_sha256:string};
+// Explicitly selected business headers only. Standard credentials and
+// common credential-bearing names cannot be selected.
+function isWebhookBusinessHeader(name:unknown):name is string{
+  return typeof name==='string'&&/^[a-z][a-z0-9-]{0,63}$/.test(name)&&
+    !/authorization|cookie|token|secret|api-?key|credential|password/i.test(name)&&
+    name!=='cf-access-jwt-assertion'&&name!=='cf-access-client-id';
+}
+export type WebhookTrigger = {type:'webhook';id?:string;token_sha256:string;request?:{headers?:string[]}};
 export type GithubEventName='push'|'release'|'issues'|'pull_request'|'workflow_run'|'repository_dispatch';
 export type GithubEventTrigger = {type:'github_event';id?:string;repository:string;repository_id:number;event:GithubEventName;ref:string;workflow_ref?:string;workflow_path:string};
 export const GITHUB_EVENT_PATTERNS=Object.freeze({
@@ -138,7 +146,7 @@ export type EmailTrigger = {type:'email';id?:string;address:string};
 export const emailAddressPattern=/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
 export type WorkflowTrigger = CronTrigger | WebhookTrigger | GithubEventTrigger | EmailTrigger;
 export type PublicWorkflowOutput={step:string;schema?:Record<string,unknown>}|null;
-export type Plan = { version: 1; failure_notification?:true; output?:PublicWorkflowOutput; name: string; steps: Step[]; saga?:{on:('failure'|'cancel')[]}; saga_compensation_approved?:true; inputs?: Record<string, unknown>; parameters?:ParameterContract; triggers?: WorkflowTrigger[]; mcp_approvals?: ReadonlyOperation[]; mcp_target_risks_accepted?: true; mcp_write_execution_approved?:true; mcp_connection_generation?: number; github_execution_approved?: true; cloudflare_execution_approved?: true; cloudflare_action_approvals?:Array<{executor:'cloudflare';provider:string;action:string;contract_digest:string;deployment_id:string}>;  github_action_approvals?: Array<{repository:string;repositoryId:number;workflowId:number;workflowPath:string;commitSha:string;type:'task'|'session';contractDigest:string}>; github_dynamic_input_contracts?:Record<string,DiscoveredAction>; child_approvals?:Array<{workflow_id:string;version_id:string;digest:string}>; cloudflare_action_contracts?:Record<string,Record<string,unknown>> };
+export type Plan = { version: 1; failure_notification?:true; expressions?:'extended'; output?:PublicWorkflowOutput; name: string; steps: Step[]; saga?:{on:('failure'|'cancel')[]}; saga_compensation_approved?:true; inputs?: Record<string, unknown>; parameters?:ParameterContract; triggers?: WorkflowTrigger[]; mcp_approvals?: ReadonlyOperation[]; mcp_target_risks_accepted?: true; mcp_write_execution_approved?:true; mcp_connection_generation?: number; github_execution_approved?: true; cloudflare_execution_approved?: true; cloudflare_action_approvals?:Array<{executor:'cloudflare';provider:string;action:string;contract_digest:string;deployment_id:string}>;  github_action_approvals?: Array<{repository:string;repositoryId:number;workflowId:number;workflowPath:string;commitSha:string;type:'task'|'session';contractDigest:string}>; github_dynamic_input_contracts?:Record<string,DiscoveredAction>; child_approvals?:Array<{workflow_id:string;version_id:string;digest:string}>; cloudflare_action_contracts?:Record<string,Record<string,unknown>> };
 const SAFE_ID = /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const OBJECT_PROTOTYPE_KEYS = new Set(['constructor','toString','toLocaleString','valueOf','hasOwnProperty','isPrototypeOf','propertyIsEnumerable']);
@@ -171,13 +179,18 @@ function refCheck(ref: string, step?: {id:string;needs:string[]}, allowItem=fals
   if(parts[0]==='steps' && step && step.needs.includes(parts[1]) && parts.length>=3 && ['status','output'].includes(parts[2])) return;
   throw new PlanError('invalid_step_reference',path);
 }
-function expression(v: unknown, step?: {id:string; needs:string[]}, depth=0, opaqueKeys=false, allowItem=false, path='/', allowTrigger=false, allowTriggerCondition=false): void {
+function validateExpression(v: unknown, step?: {id:string; needs:string[]}, depth=0, opaqueKeys=false, allowItem=false, path='/', allowTrigger=false, allowTriggerCondition=false,extended=false): void {
   if(depth>15) throw new PlanError('expression_too_deep',path);
   if(v===null || typeof v==='string'||typeof v==='number'||typeof v==='boolean') return;
-  if(Array.isArray(v)) { if(v.length>100) throw new PlanError('expression_too_large',path); for(const [index,x] of v.entries()) expression(x,step,depth+1,opaqueKeys,allowItem,path+'/'+index,allowTrigger,allowTriggerCondition); return; }
+  if(Array.isArray(v)) { if(v.length>100) throw new PlanError('expression_too_large',path); for(const [index,x] of v.entries()) validateExpression(x,step,depth+1,opaqueKeys,allowItem,path+'/'+index,allowTrigger,allowTriggerCondition,extended); return; }
   if(!v||typeof v!=='object')throw new PlanError('invalid_expression',path);
   const o=object(v,'invalid_expression');
   const names=Object.keys(o);
+  if(extended&&names.length===1&&names[0]==='calc'){
+    const {args}=calcOperands(o.calc,path+'/calc');
+    for(const [i,arg] of args.entries())validateExpression(arg,step,depth+1,opaqueKeys,allowItem,path+'/calc/'+(i+1),allowTrigger,allowTriggerCondition,extended);
+    return;
+  }
   if(names.length===1 && names[0]==='ref'){
     if(typeof o.ref!=='string') throw new PlanError('invalid_reference',path+'/ref');
     refCheck(o.ref,step,allowItem,path+'/ref',allowTrigger,allowTriggerCondition);return;
@@ -186,27 +199,27 @@ function expression(v: unknown, step?: {id:string; needs:string[]}, depth=0, opa
     const op=names[0],arg=o[op];
     if(op==='concat'){
       if(!Array.isArray(arg)||!arg.length||arg.length>100)throw new PlanError('invalid_operator',path+'/concat');
-      for(const [index,x] of arg.entries())expression(x,step,depth+1,opaqueKeys,allowItem,path+'/concat/'+index,allowTrigger,allowTriggerCondition);
+      for(const [index,x] of arg.entries())validateExpression(x,step,depth+1,opaqueKeys,allowItem,path+'/concat/'+index,allowTrigger,allowTriggerCondition,extended);
     }else{
       if(!Array.isArray(arg)||arg.length<2||arg.length>3)throw new PlanError('invalid_operator',path+'/'+op);
       textPattern(arg[1],arg.length===3?arg[2]:'',path+'/'+op);
-      expression(arg[0],step,depth+1,opaqueKeys,allowItem,path+'/'+op+'/0',allowTrigger,allowTriggerCondition);
+      validateExpression(arg[0],step,depth+1,opaqueKeys,allowItem,path+'/'+op+'/0',allowTrigger,allowTriggerCondition,extended);
     }
     return;
   }
   if(names.length===1 && ['eq','ne','gt','lt','and','or','not'].includes(names[0])) {
     const op=names[0], arg=o[op];
-    if(op==='not'){expression(arg,step,depth+1,opaqueKeys,allowItem,path+'/not',allowTrigger,allowTriggerCondition);return;}
+    if(op==='not'){validateExpression(arg,step,depth+1,opaqueKeys,allowItem,path+'/not',allowTrigger,allowTriggerCondition,extended);return;}
     if(!Array.isArray(arg)||arg.length<(op==='and'||op==='or'?1:2)||arg.length>(op==='and'||op==='or'?16:2))throw new PlanError('invalid_operator',path+'/'+op);
-    for(const [index,x] of arg.entries())expression(x,step,depth+1,opaqueKeys,allowItem,path+'/'+op+'/'+index,allowTrigger,allowTriggerCondition);
+    for(const [index,x] of arg.entries())validateExpression(x,step,depth+1,opaqueKeys,allowItem,path+'/'+op+'/'+index,allowTrigger,allowTriggerCondition,extended);
     return;
   }
   for(const [name,x] of Object.entries(o)){
     if(name==='__proto__'||name==='prototype'||name==='constructor')throw new PlanError('invalid_argument_key',path);
     if(!opaqueKeys&&RESERVED.has(name.toLowerCase()))throw new PlanError('unsafe_expression',path);
     // Arbitrary object keys may contain secrets; only include a known schema key in a public path.
-    expression(x,step,depth+1,opaqueKeys,allowItem,
-      ['data','arguments','inputs','notification'].includes(name)?path+'/'+name:path,allowTrigger,allowTriggerCondition);
+    validateExpression(x,step,depth+1,opaqueKeys,allowItem,
+      ['data','arguments','inputs','notification'].includes(name)?path+'/'+name:path,allowTrigger,allowTriggerCondition,extended);
   }
 }
 // Only prove facts about locally literal outputs or a source-reviewed, closed
@@ -222,17 +235,17 @@ function textPattern(pattern:unknown,flags:unknown,path='/'):RegExp{
     throw new PlanError('invalid_text_pattern',path);
   try{return new RegExp(pattern,flags);}catch{throw new PlanError('invalid_text_pattern',path);}
 }
-function literalOutputAt(value:unknown,fields:string[],path:string):KnownOutput {
+function literalOutputAt(value:unknown,fields:string[],path:string,extended=false):KnownOutput {
   for(const field of fields){
     if(value&&typeof value==='object'&&!Array.isArray(value)){
       const record=value as Record<string,unknown>;
-      if(Object.keys(record).length===1&&expressionOperators.has(Object.keys(record)[0]!))return unknownOutput;
+      if(Object.keys(record).length===1&&(expressionOperators.has(Object.keys(record)[0]!)||extended&&Object.hasOwn(record,"calc")))return unknownOutput;
       if(!Object.hasOwn(record,field))throw new PlanError('unknown_output_field',path);
       value=record[field];
     }else throw new PlanError('unknown_output_field',path);
   }
   if(value&&typeof value==='object'&&!Array.isArray(value)&&
-     Object.keys(value).length===1&&expressionOperators.has(Object.keys(value)[0]!))return unknownOutput;
+     Object.keys(value).length===1&&(expressionOperators.has(Object.keys(value)[0]!)||extended&&Object.hasOwn(value,"calc")))return unknownOutput;
   return {known:true,type:typeOf(value)};
 }
 function declaredOutputAt(schema:unknown,fields:string[],path:string):KnownOutput {
@@ -255,7 +268,7 @@ function declaredOutputAt(schema:unknown,fields:string[],path:string):KnownOutpu
   return unknownOutput;
 }
 export async function validateStaticOutputReferences(steps:Step[],trustedManifests:Record<string,Record<string,unknown>>={},
-  trustedGitHubContracts:Record<string,DiscoveredAction>={}):Promise<void>{
+  trustedGitHubContracts:Record<string,DiscoveredAction>={},extended=false):Promise<void>{
   const manifests=new Map<string,Record<string,unknown>>();
   for(const s of steps)if(s.uses==='action.run'){
     const kind=s.with.action==='weixin.notify_download'?'download':s.with.provider==='bark'?'bark':'unified-generic';
@@ -267,7 +280,7 @@ export async function validateStaticOutputReferences(steps:Step[],trustedManifes
     if(parts[0]!=='steps'||parts[2]!=='output'||parts.length<3)return unknownOutput;
     const local=scope?.steps.find(s=>s.id===parts[1]);
     const producer=local??steps.find(s=>s.id===parts[1]);
-    if(producer?.uses==='result.emit')return literalOutputAt(producer.with.data,parts.slice(3),path);
+    if(producer?.uses==='result.emit')return literalOutputAt(producer.with.data,parts.slice(3),path,extended);
     if(producer?.uses==='github.run'){
       const source=local?scope?.contracts[producer.id]:trustedGitHubContracts[producer.id];
       if(!source)return unknownOutput; // Historic no-schema contracts stay readable.
@@ -363,11 +376,19 @@ export async function toolSchemaDigest(inputSchema:unknown, outputSchema?:unknow
   const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(serial));
   return [...new Uint8Array(hash)].map(v=>v.toString(16).padStart(2,'0')).join('');
 }
-export function evaluateExpression(v: unknown, ctx: {inputs:Record<string,unknown>;steps:Record<string,{status:string;output?:unknown}>;item?:{value:unknown;index:number};trigger?:{type:'cron'|'manual'|'other'|'email';utc_date?:string;source_id?:string;source_type?:string;event_id?:string;event?:unknown}},requireResolvedRefs=false): any {
+export type EvaluationContext = {inputs:Record<string,unknown>;steps:Record<string,{status:string;output?:unknown}>;item?:{value:unknown;index:number};trigger?:{type:'cron'|'manual'|'other'|'email';utc_date?:string;source_id?:string;source_type?:string;event_id?:string;event?:unknown}} & {expressions?:'extended';time?:CalculationTime};
+export function evaluateExpression(v: unknown, ctx: EvaluationContext,requireResolvedRefs=false): any {
   if(Array.isArray(v))return v.map(x=>evaluateExpression(x,ctx,requireResolvedRefs));
   if(v===null||typeof v!=='object')return v;
   const o=v as Record<string,unknown>;
   if(Object.keys(o).length===1){
+    if(ctx.expressions==='extended'&&Object.hasOwn(o,'calc')){
+      return calculate(o.calc,(arg,allowMissing)=>{
+        const directRef=arg!==null&&typeof arg==='object'&&!Array.isArray(arg)&&
+          Object.keys(arg).length===1&&Object.hasOwn(arg,'ref');
+        return evaluateExpression(arg,ctx,!(allowMissing&&directRef));
+      },ctx.time??{});
+    }
     if('ref' in o) {let parts=String(o.ref).split('.');let value:any=parts[0]==='inputs'?ctx.inputs:parts[0]==='item'?ctx.item:parts[0]==='steps'?ctx.steps:parts[0]==='trigger'?ctx.trigger:undefined; for(const p of parts.slice(1)) {if(value===null||(typeof value!=='object'&&typeof value!=='function')||!Object.hasOwn(value,p)){if(requireResolvedRefs)throw new PlanError('unresolved_required_reference');return undefined;}value=value[p];}if(value===undefined&&requireResolvedRefs)throw new PlanError('unresolved_required_reference');return value;}
     if('matches' in o||'extract' in o){
       const match='matches' in o;
@@ -399,7 +420,7 @@ export function evaluateExpression(v: unknown, ctx: {inputs:Record<string,unknow
   }
   return Object.fromEntries(Object.entries(o).map(([k,x])=>[k,evaluateExpression(x,ctx,requireResolvedRefs)]));
 }
-export function evaluateCondition(condition: unknown, ctx: {inputs:Record<string,unknown>;steps:Record<string,{status:string;output?:unknown}>;item?:{value:unknown;index:number};trigger?:{type:'cron'|'manual'|'other'|'email';utc_date?:string;source_id?:string;source_type?:string;event_id?:string;event?:unknown}},requireResolvedRefs=false): boolean {
+export function evaluateCondition(condition: unknown, ctx: EvaluationContext,requireResolvedRefs=false): boolean {
   const value=evaluateExpression(condition,ctx,requireResolvedRefs);
   if(typeof value!=='boolean')throw new PlanError('non_boolean_condition');
   return value;
@@ -483,7 +504,7 @@ function checkGitHubActionWith(withData:Record<string,unknown>,path:string,param
 
 // HTTP uses the regular expression grammar plus literal business-secret
 // references and string concatenation for URL/header composition.
-function httpExpression(value:unknown,step:Step,path:string):void{
+function httpExpression(value:unknown,step:Step,path:string,extended=false):void{
   let dynamic=false;
   const walk=(v:unknown,depth=0,inOperator=false):unknown=>{
     if(depth>15)throw new PlanError('expression_too_deep',path);
@@ -500,12 +521,12 @@ function httpExpression(value:unknown,step:Step,path:string):void{
       dynamic=true;
       return {concat:o.concat.map(part=>walk(part,depth+1,inOperator))};
     }
-    const operator=names.length===1&&expressionOperators.has(names[0]!);
+    const operator=names.length===1&&(expressionOperators.has(names[0]!)||extended&&names[0]==='calc');
     if(operator)dynamic=true;
     return Object.fromEntries(Object.entries(o).map(([k,x])=>[k,walk(x,depth+1,inOperator||operator)]));
   };
   const walked=walk(value);
-  expression(walked,step,0,true,false,path);
+  validateExpression(walked,step,0,true,false,path,true,false,extended);
   if(!dynamic){
     try{prepareHttp(value as Record<string,unknown>);}
     catch(error){throw new PlanError(error instanceof Error?error.message:'invalid_http_operation',path);}
@@ -521,9 +542,15 @@ export async function compilePlan(source: string|unknown, publicDefinition=false
   }
   if(hasRetiredPollTrigger(raw))throw new PlanError('poll_trigger_retired','/triggers');
   validateFiniteNumbers(raw);
-  const o=object(raw,'invalid_definition');keys(o,['version','name','inputs','parameters','triggers','steps','saga','output','failure_notification']);
+  const o=object(raw,'invalid_definition');keys(o,['version','name','inputs','parameters','triggers','steps','saga','output','failure_notification','expressions']);
+  if(o.expressions!==undefined&&o.expressions!=='extended')throw new PlanError('invalid_expression_mode','/expressions');
   if(o.failure_notification!==undefined&&typeof o.failure_notification!=='boolean')
     throw new PlanError('invalid_failure_notification','/failure_notification');
+  const extended=o.expressions==='extended';
+  // An opt-in format marker keeps ordinary JSON objects in old immutable Plans
+  // unchanged, including objects named after operations.
+  const expression=(v:unknown,step?:{id:string;needs:string[]},depth=0,opaqueKeys=false,allowItem=false,path='/',allowTrigger=false,allowTriggerCondition=false)=>
+    validateExpression(v,step,depth,opaqueKeys,allowItem,path,allowTrigger,allowTriggerCondition,extended);
   const parameters=o.parameters===undefined?undefined:normalizeParameterContract(o.parameters);
   if(parameters!==undefined&&o.inputs!==undefined)throw new PlanError('legacy_inputs_with_parameters','/inputs');
   let saga:{on:('failure'|'cancel')[]}|undefined;
@@ -570,12 +597,24 @@ if(!Array.isArray(spec.on)||spec.on.length<1||spec.on.length>2||
           throw new PlanError('cron_required_parameters','/parameters');
         triggers.push({type:'cron',schedule:item.schedule as string,...baseId});
       }else if(item.type==='webhook'){
-        keys(item,['type','id','token_sha256'],path);
+        keys(item,['type','id','token_sha256','request'],path);
         if(typeof item.token_sha256!=='string'||!/^[a-f0-9]{64}$/.test(item.token_sha256))
           throw new PlanError('invalid_webhook_token_hash',path+'/token_sha256');
         if(webhookTokens.has(item.token_sha256))throw new PlanError('duplicate_webhook_source',path);
         webhookTokens.add(item.token_sha256);
-        triggers.push({type:'webhook',token_sha256:item.token_sha256,...baseId});
+        let request:WebhookTrigger['request'];
+        if(item.request!==undefined){
+          if(id===undefined)throw new PlanError('trigger_id_required',path+'/id');
+          if(parameters&&Object.values(parameters).some(rule=>rule.required))
+            throw new PlanError('webhook_request_required_parameters','/parameters');
+          const config=object(item.request,'invalid_webhook_request');keys(config,['headers'],path+'/request');
+          if(config.headers!==undefined&&(!Array.isArray(config.headers)||
+            config.headers.length>32||!config.headers.every(isWebhookBusinessHeader)||
+            new Set(config.headers).size!==config.headers.length))
+            throw new PlanError('invalid_webhook_headers',path+'/request/headers');
+          request=config.headers===undefined?{}:{headers:config.headers as string[]};
+        }
+        triggers.push({type:'webhook',token_sha256:item.token_sha256,...baseId,...(request===undefined?{}:{request})});
       }else if(item.type==='email'){
         keys(item,['type','id','address'],path);
         if(typeof item.address!=='string'||item.address.length>254||!emailAddressPattern.test(item.address))
@@ -743,7 +782,7 @@ if(!Array.isArray(spec.on)||spec.on.length<1||spec.on.length>2||
       const op=candidate.condition&&typeof candidate.condition==='object'&&
         !Array.isArray(candidate.condition)?Object.keys(candidate.condition):[];
       if(typeof candidate.condition!=='boolean'&&
-         !(op.length===1&&['ref','eq','ne','gt','lt','and','or','not','matches'].includes(op[0])))
+         !(op.length===1&&(['ref','eq','ne','gt','lt','and','or','not','matches'].includes(op[0])||extended&&op[0]==='calc')))
         throw new PlanError('invalid_loop_condition',path+'/condition');
       if(template.uses==='mcp.call')
         expression(withData.arguments,ctx,0,true,true,path+'/template/with/arguments');
@@ -1236,12 +1275,12 @@ if(s.uses==='action.run'&&s.with.provider==='bark'&&
         if(child.if!==undefined){
           checkChild(child.if,childPath+'/if');
           const op=child.if&&typeof child.if==='object'&&!Array.isArray(child.if)?Object.keys(child.if):[];
-          if(typeof child.if!=='boolean'&&!(op.length===1&&['ref','eq','ne','gt','lt','and','or','not','matches'].includes(op[0])))
+          if(typeof child.if!=='boolean'&&!(op.length===1&&(['ref','eq','ne','gt','lt','and','or','not','matches'].includes(op[0])||extended&&op[0]==='calc')))
             throw new PlanError('invalid_condition',childPath+'/if');
         }
       }
     }else if(s.uses==='http.request'){
-      httpExpression(s.with,s,'/steps/'+steps.indexOf(s)+'/with');
+      httpExpression(s.with,s,'/steps/'+steps.indexOf(s)+'/with',extended);
     }else if(s.uses==='mcp.call') expression(s.with.arguments,s,0,true,false,'/steps/'+steps.indexOf(s)+'/with/arguments',true);
     else if(s.uses==='github.run' && s.with.capability==='github.action') {
       // Action identity is an immutable literal, never a runtime expression.
@@ -1257,13 +1296,13 @@ if(s.uses==='action.run'&&s.with.provider==='bark'&&
       expression(s.with.data,s,0,false,false,path+'/data',true);
       expression(s.with.require,s,0,false,false,path+'/require',true,true);
       const op=s.with.require&&typeof s.with.require==='object'&&!Array.isArray(s.with.require)?Object.keys(s.with.require):[];
-      if(typeof s.with.require!=='boolean'&&!(op.length===1&&['ref','eq','ne','gt','lt','and','or','not','matches'].includes(op[0])))
+      if(typeof s.with.require!=='boolean'&&!(op.length===1&&(['ref','eq','ne','gt','lt','and','or','not','matches'].includes(op[0])||extended&&op[0]==='calc')))
         throw new PlanError('invalid_condition',path+'/require');
     } else expression(s.with,s,0,false,false,'/steps/'+steps.indexOf(s)+'/with',true);
     if(s.if!==undefined){
       expression(s.if,s,0,false,false,'/steps/'+steps.indexOf(s)+'/if',true,true);
       const op=s.if && typeof s.if==='object' && !Array.isArray(s.if)?Object.keys(s.if):[];
-      if(typeof s.if!=='boolean' && !(op.length===1 && ['ref','eq','ne','gt','lt','and','or','not','matches'].includes(op[0])))throw new PlanError('invalid_condition');
+      if(typeof s.if!=='boolean' && !(op.length===1 && (['ref','eq','ne','gt','lt','and','or','not','matches'].includes(op[0])||extended&&op[0]==='calc')))throw new PlanError('invalid_condition');
     }
   }
   if(parameters!==undefined){
@@ -1283,7 +1322,7 @@ if(s.uses==='action.run'&&s.with.provider==='bark'&&
     };
     steps.forEach((s,i)=>check(s,'/steps/'+i));
   }
-  await validateStaticOutputReferences(steps,trustedManifests);
+  await validateStaticOutputReferences(steps,trustedManifests,{},extended);
   // Initial reviewed-write slice permits one static external write per Plan.
   // Do not turn a single owner grant into a multi-write fan-out.
   const writeSteps=steps.filter(s=>s.uses==='mcp.call'&&s.with.scope==='write');
@@ -1316,7 +1355,7 @@ if(s.uses==='action.run'&&s.with.provider==='bark'&&
       output={step:source.id};
     }
   }
-  const plan:Plan={version:1,name:o.name,steps:sorted,...(o.failure_notification===true?{failure_notification:true as const}:{}),...(output===undefined?{}:{output}),...(Object.keys(trustedManifests).length?{cloudflare_action_contracts:trustedManifests}:{}),...(saga?{saga}:{}),...(o.inputs===undefined?{}:{inputs:o.inputs as Record<string,unknown>}),...(parameters===undefined?{}:{parameters}),...(triggers?{triggers}:{})};
+  const plan:Plan={version:1,name:o.name,steps:sorted,...(extended?{expressions:"extended" as const}:{}),...(o.failure_notification===true?{failure_notification:true as const}:{}),...(output===undefined?{}:{output}),...(Object.keys(trustedManifests).length?{cloudflare_action_contracts:trustedManifests}:{}),...(saga?{saga}:{}),...(o.inputs===undefined?{}:{inputs:o.inputs as Record<string,unknown>}),...(parameters===undefined?{}:{parameters}),...(triggers?{triggers}:{})};
   const serial=JSON.stringify(canonical(plan));
   const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(serial));
   const digest=[...new Uint8Array(hash)].map(x=>x.toString(16).padStart(2,'0')).join('');
