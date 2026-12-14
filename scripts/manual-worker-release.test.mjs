@@ -561,6 +561,21 @@ test("Workflow ordinary release refuses any unmaintained source declaration chan
  assert.equal(workflowDeployedSource(legacy),'ff4504dbe2fc34f2068167ea498f1536ee988565');
  assert.throws(()=>workflowDeployedSource({id:'unknown'}),/provenance unavailable/);
  assert.equal(verifyWorkflowUnchangedDeclaration(config,tagged,observed=>{assert.equal(observed,sha);return raw;}),true);
+ const beforeTunnel=structuredClone(config);
+ beforeTunnel.secrets.required=['MCP_ACCESS_TOKEN','WORKFLOW_MCP_PORTAL_CLIENT_SECRET','WORKFLOW_GITHUB_DISPATCH_TOKEN'];
+ assert.equal(verifyWorkflowUnchangedDeclaration(config,tagged,()=>JSON.stringify(beforeTunnel)),true,
+   'the reviewed Tunnel Secret may be introduced through the ordinary release');
+ for(const mutate of [
+   c=>c.secrets.required.pop(),
+   c=>c.secrets.required.push('OTHER_SECRET'),
+   c=>c.secrets.required.push('TUNNEL_API_TOKEN','TUNNEL_API_TOKEN'),
+   c=>c.secrets.other='unexpected',
+   c=>c.routes[0].pattern='unexpected.example',
+ ]) {
+   const mutated=structuredClone(beforeTunnel);mutate(mutated);
+   assert.throws(()=>verifyWorkflowUnchangedDeclaration(config,tagged,()=>JSON.stringify(mutated)),
+     /declaration changed/);
+ }
  const beforeOwner=structuredClone(config);
  beforeOwner.services=beforeOwner.services.filter(item=>item.binding!=='REMOTE_CONTROL_OWNER');
  assert.equal(beforeOwner.services.length,1);
