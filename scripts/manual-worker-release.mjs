@@ -1197,6 +1197,13 @@ export function verifyWorkflowUnchangedDeclaration(sourceConfig,version,readSour
   // Read its historical declaration without imposing the CURRENT schema on it.
   const deployedConfig=JSON.parse(readSource(workflowDeployedSource(version)).replace(/^\s*\/\/.*$/gm,''));
   const same=(left,right)=>JSON.stringify(canonical(left))===JSON.stringify(canonical(right));
+  // The reviewed Named Tunnel credential is staged and read back by the
+  // existing release. Allow its exact declaration addition, not resource drift.
+  const required=REQUIRED_SECRETS['workflow-mcp-worker'];
+  if(same(sourceConfig.secrets?.required,required)&&
+    same(deployedConfig.secrets?.required,required.filter(name=>name!=='TUNNEL_API_TOKEN'))){
+    deployedConfig.secrets.required=required;
+  }
   const owner={binding:'REMOTE_CONTROL_OWNER',service:'remote-control-mcp-worker',
     entrypoint:'WorkflowOwnerControl'};
   const ownerBindings=sourceConfig.services?.filter(item=>item.binding==='REMOTE_CONTROL_OWNER');
