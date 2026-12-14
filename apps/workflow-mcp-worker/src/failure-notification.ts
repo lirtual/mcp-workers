@@ -31,15 +31,17 @@ export async function recordMissedCrons(db:D1Database,events:MissedCron[]){
 }
 
 /** The unknown start notification never changes the original Run outcome. */
-export async function recordUnconfirmedCronStart(db:D1Database,runId:string,cutoff:number,now:number){
+export async function recordUnconfirmedRunStart(db:D1Database,runId:string,cutoff:number,now:number){
  await db.prepare(`INSERT OR IGNORE INTO workflow_failure_notifications
   (id,workflow_id,version_id,run_id,admission_key,outcome,error_code,occurred_at,updated_at)
- SELECT 'cron:'||r.workflow_id||':'||r.admission_key,r.workflow_id,r.version_id,r.id,
+ SELECT CASE WHEN substr(r.admission_key,1,5)='cron-'
+   THEN 'cron:'||r.workflow_id||':'||r.admission_key ELSE 'run:'||r.id END,
+ r.workflow_id,r.version_id,r.id,
  r.admission_key,'indeterminate','start_unconfirmed',?,?
  FROM runs r JOIN workflow_versions v ON v.id=r.version_id AND v.workflow_id=r.workflow_id
  WHERE r.id=? AND r.parent_run_id IS NULL AND r.outcome='queued'
   AND r.start_state IN ('reserved','start_unknown') AND r.created_at<=?
-  AND substr(r.admission_key,1,5)='cron-' AND json_extract(v.plan,'$.failure_notification')=1`)
+  AND json_extract(v.plan,'$.failure_notification')=1`)
   .bind(now,now,runId,cutoff).run();
 }
 const descriptions:Record<string,string>={

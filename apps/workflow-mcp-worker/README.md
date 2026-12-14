@@ -564,7 +564,13 @@ Cron admission cannot start. The default is disabled. Review the exact Bark gran
 existing published versions and ordinary business Steps are unchanged.
 
 Notification delivery is separate from the Run outcome. The existing minute Cron
-processes durable pending notifications within its query budget. A send with an
+processes up to two pending notifications and one opted-in unsettled Run before
+ordinary admission, so sustained admission pressure cannot starve notifications.
+New intents can be sent on a following tick; sustained arrivals beyond this bounded
+capacity can accumulate a backlog. Stale top-level starts are checked regardless
+of trigger; an unavailable lookup produces an unknown-start notice without changing
+the Run outcome or recreating the instance. Later ordinary reads/admissions can
+reconcile the same Run. A send with an
 unconfirmed acknowledgement is not replayed. `workflow_status` exposes a Run's
 notification receipt; `workflow_get` with `recent_runs_limit` also returns bounded
 `recent_failure_notifications`, including missed schedules without Runs. The receipt

@@ -1,4 +1,4 @@
-import {readFailureNotification,recentFailureNotifications,recordUnconfirmedCronStart} from './failure-notification.ts';
+import {readFailureNotification,recentFailureNotifications,recordUnconfirmedRunStart} from './failure-notification.ts';
 import {validateActionInputValues} from './action-input-schema.ts';
 import {resolvePersistedGitHubAction,type PersistedGitHubAttemptIdentity} from './github-action-attempt-inspection.ts';
 import {evaluateStepSample,type StepSample} from './step-sample.ts';
@@ -1499,7 +1499,7 @@ throw new StateError('reserved_idempotency_key');
     return (await this.db.prepare('SELECT * FROM runs WHERE id=?').bind(row.id).first<RunRow>())!;
   }
   /** Recover only opted-in unsettled Runs with existing terminal evidence
-   * or stale Cron start reservations. Never poll ordinary running instances. */
+   * or stale top-level start reservations, regardless of trigger. Never poll ordinary running instances. */
   async reconcileFailureNotificationRuns(limit:number){
     if(limit<=0)return;
     const t=now(),cutoff=t-START_RECONCILE_WINDOW_MS;
@@ -1510,7 +1510,7 @@ throw new StateError('reserved_idempotency_key');
         AND ((r.start_state='started' AND r.execution_terminal_proof IS NOT NULL
           AND (r.native_complete_seen_at IS NULL OR r.native_complete_seen_at<=?))
           OR (r.parent_run_id IS NULL AND r.outcome='queued' AND r.start_state IN ('reserved','start_unknown')
-          AND r.created_at<=? AND substr(r.admission_key,1,5)='cron-'
+          AND r.created_at<=?
           AND NOT EXISTS(SELECT 1 FROM workflow_failure_notifications n WHERE n.run_id=r.id)))
       ORDER BY r.updated_at,r.id LIMIT ?`)
       .bind(t-OUTCOME_SETTLE_WINDOW_MS,cutoff,limit).all<RunRow>();
@@ -1518,7 +1518,7 @@ throw new StateError('reserved_idempotency_key');
       try{
         if(row.start_state!=='started'){
           await this.reconcileStart(row);
-          await recordUnconfirmedCronStart(this.db,row.id,cutoff,t);
+          await recordUnconfirmedRunStart(this.db,row.id,cutoff,t);
           continue;
         }
         const proof=JSON.parse(row.execution_terminal_proof??'null') as {instance_id?:string;status?:string;observed_at?:number}|null;

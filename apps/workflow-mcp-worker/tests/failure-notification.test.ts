@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
+import {registerHooks} from 'node:module';
 import {readFileSync,readdirSync} from 'node:fs';
 import {compilePublicPlan} from '../src/plan.ts';
 import {WorkflowService,type Env} from '../src/store.ts';
 import {cloudflareActionManifest} from '../src/cloudflare-action-contract.ts';
-import {deliverPendingFailureNotifications,recordMissedCrons,recordUnconfirmedCronStart} from '../src/failure-notification.ts';
+import {deliverPendingFailureNotifications,recordMissedCrons,recordUnconfirmedRunStart} from '../src/failure-notification.ts';
 import {admitScheduledCron} from '../src/scheduled.ts';
 
 const definition={version:1,name:'Unattended task',steps:[{id:'out',uses:'result.emit',with:{data:'ok'}}]};
@@ -139,7 +140,7 @@ test('unconfirmed Cron start preserves queued business state and shares terminal
  const s=await runtime(t);
  const rid=s.run('cron-stale');
  s.sqlite.prepare("UPDATE runs SET outcome='queued',start_state='start_unknown',created_at=1 WHERE id=?").run(rid);
- await recordUnconfirmedCronStart(s.db,rid,2,3);
+ await recordUnconfirmedRunStart(s.db,rid,2,3);
  assert.equal(s.notices()[0].outcome,'indeterminate');
  assert.equal(s.sqlite.prepare('SELECT outcome FROM runs WHERE id=?').get(rid)?.outcome,'queued');
  s.finish(rid,'failed');
@@ -239,4 +240,96 @@ test('observed Cron admission failures retain a receipt batch at the Free D1 que
  assert.equal(budget.used,50);
  assert.equal(budget.remaining,0);
  assert.equal(s.sqlite.prepare('SELECT count(*) AS n FROM runs').get()?.n,8);
+});
+
+async function scheduledWorker(){
+ const hook=registerHooks({resolve(specifier,context,next){
+  if(specifier==='cloudflare:workers')return {url:'data:text/javascript,export class WorkflowEntrypoint {} export class WorkerEntrypoint {}',shortCircuit:true};
+  return next(specifier,context);
+ }});
+ try{return (await import('../src/index.ts')).default;}finally{hook.deregister();}
+}
+
+test('actual minute ticks send pending failures despite continuously saturated admissions and respect the query ceiling',async t=>{
+ const s=await runtime(t);
+ const worker=await scheduledWorker();
+ const plan=JSON.parse(String(s.sqlite.prepare('SELECT plan FROM workflow_versions WHERE id=?').get(s.published.published_version_id)?.plan));
+ plan.triggers=Array.from({length:5},(_,i)=>({type:'cron',id:'source'+i,schedule:'* * * * *'}));
+ s.sqlite.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify(plan),s.published.published_version_id);
+ const running=Array.from({length:8},()=>s.run());
+ const native=s.env.DB;
+ let queries=0,inBatch=false,creates=0,admissionReads=0;
+ s.env.WORKFLOW.create=async()=>{creates++;};
+ s.env.DB={
+  prepare(sql:string){
+   if(sql.includes("w.state='active' AND w.deleted_at IS NULL AND w.id>?"))admissionReads++;
+   let stmt=native.prepare(sql);
+   return {bind(...args:any[]){stmt=stmt.bind(...args);return this;},
+    async first<T>(){queries++;return stmt.first<T>();},async all<T>(){queries++;return stmt.all<T>();},
+    async run(){if(!inBatch)queries++;return stmt.run();}};
+  },
+  async batch(items:any[]){queries++;inBatch=true;try{return await native.batch(items);}finally{inBatch=false;}}
+ } as unknown as Env['DB'];
+ const minute=Math.floor(Date.now()/3600000)*3600000+60000;
+ const oldest={workflow_id:s.wf.workflow_id,version_id:s.published.published_version_id,admission_key:'cron-oldest',outcome:'not_started' as const,error_code:'run_capacity_exceeded',occurred_at:minute-60000};
+ await recordMissedCrons(s.db,[oldest]);
+ for(let i=0;i<3;i++){
+  queries=0;const before=s.messages.length;
+  await worker.scheduled({scheduledTime:minute+i*60000} as ScheduledController,s.env);
+  assert.ok(s.messages.length>before,'pending notices must make progress during each saturated tick');
+  assert.ok(queries<=50,'Free D1 ceiling: '+queries);
+  assert.equal(s.notices().length,1+5*(i+1),'each observed due trigger retains a receipt');
+  assert.equal(s.sqlite.prepare('SELECT count(*) AS n FROM runs').get()?.n,8);
+  assert.equal(admissionReads,i+1,'ordinary Cron admission still runs');
+ }
+ assert.equal(s.notices()[0].status,'accepted','oldest pending failure reaches the provider first');
+ assert.equal(creates,0);
+ assert.equal(new Set(s.messages.map(m=>m.invocation_id)).size,s.messages.length);
+ // Restore capacity and switch to one due source. Ordinary admission is still
+ // usable while a notification backlog exists.
+ s.finish(running[0],'succeeded');
+ plan.triggers=[{type:'cron',schedule:'* * * * *'}];
+ s.sqlite.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify(plan),s.published.published_version_id);
+ queries=0;await worker.scheduled({scheduledTime:minute+3*60000} as ScheduledController,s.env);
+ assert.equal(creates,1);assert.ok(queries<=50);
+});
+
+test('actual scheduled recovery covers non-Cron start uncertainty without creating or replaying business work',async t=>{
+ const s=await runtime(t);
+ const worker=await scheduledWorker();
+ const manual=s.run(),email=s.run('email-test'),webhook=s.run('webhook-test'),github=s.run('github-event-test'),fresh=s.run('manual-fresh');
+ const disabled=await s.service.create(JSON.stringify(definition));
+ const pub=await s.service.publish(disabled.workflow_id,1);
+ const off=s.run('disabled');
+ s.sqlite.prepare('UPDATE runs SET workflow_id=?,version_id=? WHERE id=?').run(disabled.workflow_id,pub.published_version_id,off);
+ const old=Date.now()-11*60_000;
+ s.sqlite.prepare("UPDATE runs SET outcome='queued',start_state='start_unknown',created_at=?,updated_at=? WHERE id!=?").run(old,old,fresh);
+ s.sqlite.prepare("UPDATE runs SET outcome='queued',start_state='reserved' WHERE id=?").run(fresh);
+ await s.service.pause(s.wf.workflow_id); // Existing admissions remain valid.
+ let creates=0;const observed:string[]=[];
+ s.env.WORKFLOW.create=async()=>{creates++;};
+ s.env.WORKFLOW.get=async(id)=>{
+  observed.push(id);
+  if(id===manual||id===github)throw Error('instance.not_found');
+  if(id===email)throw Error('temporarily unavailable');
+  return {status:async()=>({status:'running'})};
+ };
+ const minute=Math.floor(Date.now()/3600000)*3600000+60000;
+ for(let i=0;i<6;i++)await worker.scheduled({scheduledTime:minute+i*60000} as ScheduledController,s.env);
+ const row=(id:string)=>s.sqlite.prepare('SELECT outcome,start_state,error_code FROM runs WHERE id=?').get(id)!;
+ assert.equal(row(manual).outcome,'indeterminate');
+ assert.equal(row(github).error_code,'start_unconfirmed');
+ assert.equal(row(webhook).start_state,'started');
+ assert.equal(row(email).outcome,'queued','unavailable lookup is not proof of failed business');
+ assert.equal(row(off).start_state,'start_unknown','opt-out does not add background recovery');
+ assert.equal(row(fresh).start_state,'reserved','confirmation window still applies');
+ assert.deepEqual(new Set(observed),new Set([manual,email,webhook,github]));
+ assert.equal(creates,0);
+ assert.equal(s.notices().length,3);
+ assert.ok(s.notices().every(n=>n.status==='accepted'&&n.id==='run:'+n.run_id));
+ assert.equal(s.messages.length,3);
+ s.finish(email,'failed');
+ await worker.scheduled({scheduledTime:minute+6*60000} as ScheduledController,s.env);
+ assert.equal(s.notices().length,3,'late terminal outcome shares the existing start-unknown notification identity');
+ assert.equal(s.messages.length,3);
 });

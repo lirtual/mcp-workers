@@ -25,6 +25,13 @@ export default {
  async scheduled(controller:ScheduledController,env:Env):Promise<void>{
   if(!env.DB||!env.WORKFLOW)throw Error('workflow_bindings_missing');
   const d1Budget=new ScheduledD1QueryBudget(),scheduledEnv={...env,DB:d1Budget.wrap(env.DB)} as Env;
+  // Give the existing bounded notification and recovery work a chance before
+  // potentially saturated admission consumes the shared Free-plan allowance.
+  // With no pending work these are just two indexed reads.
+  try{await deliverPendingFailureNotifications(scheduledEnv,2);}
+  catch{console.warn('workflow_failure_notification_tick_unavailable');}
+  try{await new WorkflowService(scheduledEnv).reconcileFailureNotificationRuns(1);}
+  catch{console.warn('workflow_failure_notification_recovery_unavailable');}
   // Reuse the existing minute tick; no extra scheduler or sensitive logging.
   const result=await admitScheduledCron(scheduledEnv,controller.scheduledTime,d1Budget);
   if(result.capacity_skipped||result.failed)
@@ -36,14 +43,7 @@ export default {
     if(proof.unavailable||proof.conflicts)
       console.warn('workflow_terminal_proof_tick',JSON.stringify(proof));
   }catch{console.warn('workflow_terminal_proof_collection_unavailable');}
-  // The same minute tick, after ordinary admission and existing proof collection.
-  // Bound work by the remaining Free-plan D1 query budget.
-  try{
-    if(d1Budget.remaining>=12)
-      await new WorkflowService(scheduledEnv).reconcileFailureNotificationRuns(1);
-    if(d1Budget.remaining>=7)
-      await deliverPendingFailureNotifications(scheduledEnv,Math.min(2,Math.floor((d1Budget.remaining-1)/6)));
-  }catch{console.warn('workflow_failure_notification_tick_unavailable');}
+
  },
  async fetch(request:Request,env:Env):Promise<Response>{
   const url=new URL(request.url);
