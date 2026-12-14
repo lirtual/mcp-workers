@@ -53,7 +53,8 @@ async function fixture(t:test.TestContext){
  const provider={getContract:async()=>({deployment_id:version,contract_digest:manifest.contract_digest}),
   execute:async(_action:string,input:any)=>{
    sends++;
-   assert.equal(input.notification.url,url);
+   const sessionUrl=(sql.prepare("SELECT session_url FROM session_executions WHERE run_id=? AND step_id='chrome_session'").get(runId) as {session_url:string}).session_url;
+   assert.equal(input.notification.url,new URL(sessionUrl).href);
    assert.equal(input.notification.body,'Open the temporary session');
    return {status:'accepted',input_digest:input.input_digest};
   }};
@@ -251,6 +252,6 @@ test('reviewed code-server Ready only uses signed HTTPS locator',async t=>{
   notification=input.notification;return {status:'accepted',input_digest:input.input_digest};
  };
  assert.equal((await runBarkAction(f.env,f.plan,f.bark,runId,f.ctx,f.inspect)).status,'succeeded');
- assert.equal(notification.url,codeServerUrl);
+ assert.equal(notification.url,new URL(codeServerUrl).href);
  assert.equal(notification.title,'Code-server ready');
 });
