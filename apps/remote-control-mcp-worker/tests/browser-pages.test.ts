@@ -153,6 +153,34 @@ test("pairing only displays sign-in for a confirmed signed-out Owner", async () 
   }
 });
 
+test("pairing review presents concise access details and keeps the exact approval contract", async () => {
+  const { html } = await page("/pair");
+  assert.match(html, /<dt>Access<\/dt>/);
+  assert.match(html, /<dt>Request expires<\/dt>/);
+  assert.doesNotMatch(html, /Review this device before approving|<dt>Grant<\/dt>|<dt>Expires<\/dt>/);
+  assert.match(html, /The fingerprint matches my terminal/);
+  for (const grant of ["permanent", "temporary"] as const) {
+    const f = await pairingFixture();
+    const expires = Date.now() + 60000;
+    const fingerprint = "0123456789abcdef01234567";
+    f.behavior.fetch = async (path) => path === "/pair/lookup"
+      ? Response.json({ pairing_id: "synthetic-id", name: "Device", fingerprint, grant_type: grant, expires_at: expires })
+      : Response.json({ status: "approved", grant_type: grant });
+    await f.sdk.onload!();
+    assert.equal(f.element("details").hidden, false);
+    assert.equal(f.element("status").textContent, "");
+    assert.equal(f.element("mode").textContent, grant === "permanent" ? "Permanent" : "Temporary");
+    assert.equal(f.element("expiry").textContent, new Date(expires).toLocaleTimeString());
+    assert.equal(f.element("fingerprint").textContent, fingerprint);
+    assert.equal(f.element("approve").disabled, true);
+    await f.element("approve").onclick!();
+    assert.equal(f.requests.length, 1);
+    await f.approve();
+    assert.deepEqual(JSON.parse(String(f.requests[1]!.options.body)), { pairing_id: "synthetic-id", expected_fingerprint: fingerprint, expected_grant_type: grant });
+    assert.match(f.element("status").textContent, /Device approved/);
+  }
+});
+
 test("pairing SDK and Clerk initialization timeouts stop with recovery and no late lookup", async () => {
   for (const phase of ["sdk", "clerk"] as const) {
     const f = await pairingFixture();
