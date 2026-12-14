@@ -584,7 +584,8 @@ export class WorkflowService {
    * Failure notification is not a DAG Step and never expands the ordinary
    * Cloudflare Step combinations. A previously auto-granted Bark Step cannot
    * implicitly authorize the additional lifecycle effect. */
-  private async reviewCloudflareEffects(plan:Plan,requireLive:boolean){
+  private async reviewCloudflareEffects(plan:Plan,requireLive:boolean,
+    inspected:ReadonlyArray<{action_id:string;contract_digest:string;deployment_id:string}>=[]){
     const provider=this.env.ACTIONS;
     if(requireLive&&!provider)throw new StateError('cloudflare_provider_not_configured');
     const manifests=await Promise.all(plan.steps.filter(s=>s.uses==='action.run').map(async s=>
@@ -595,10 +596,17 @@ export class WorkflowService {
     if(failure&&!manifests.some(m=>m.action===failure.action&&m.contract_digest===failure.contract_digest))
       manifests.push(failure);
     return Promise.all(manifests.map(async manifest=>{
-      let live=null;
-      try{live=provider?await provider.getContract(manifest.action,manifest.contract_digest):null;}
-      catch{if(requireLive)throw new StateError('cloudflare_provider_identity_unconfirmed');}
-      const deployment=reviewedActionDeployment(live,manifest.contract_digest);
+      // Validate may reuse only the exact contract inspected by this request.
+      // Publish always retains its independent live pinned lookup.
+      const evidence=!requireLive?inspected.find(x=>x.action_id===manifest.action&&
+        x.contract_digest===manifest.contract_digest):undefined;
+      let deployment=reviewedActionDeployment(evidence,manifest.contract_digest);
+      if(!deployment){
+        let live=null;
+        try{live=provider?await provider.getContract(manifest.action,manifest.contract_digest):null;}
+        catch{if(requireLive)throw new StateError('cloudflare_provider_identity_unconfirmed');}
+        deployment=reviewedActionDeployment(live,manifest.contract_digest);
+      }
       if(requireLive&&!deployment)throw new StateError('cloudflare_provider_identity_mismatch');
       return {explicit:Boolean(failure&&manifest.action===failure.action&&
         manifest.contract_digest===failure.contract_digest)||needsExplicitCloudflareEffectGrant(manifest),
@@ -619,7 +627,7 @@ export class WorkflowService {
       const {digest,plan}=await compilePublicPlan(resolved.definition,resolved.manifests);
       const reviewedGitHubActions=await this.checkedGitHubActions(plan);
       resolveWorkflowOutput(plan);
-      const reviewedCloudflare=await this.reviewCloudflareEffects(plan,false);
+      const reviewedCloudflare=await this.reviewCloudflareEffects(plan,false,resolved.cloudflareContracts);
       const githubApprovals:GitHubActionApproval[]=reviewedGitHubActions.map(action=>({
         executor:'github',repository:action.repository,repository_id:action.repositoryId,
         workflow_id:action.workflowId,workflow_path:action.workflowPath,

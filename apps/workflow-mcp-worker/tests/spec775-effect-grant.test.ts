@@ -39,7 +39,7 @@ async function fixture(t:test.TestContext,changes:Record<string,unknown>){
  const service=new WorkflowService({DB:db,ACTIONS:provider} as unknown as Env);
  const approval={executor:'cloudflare' as const,provider:'json',action:'json.mark',
   contract_digest:digest,deployment_id:deploymentId};
- return {sqlite,service,approval};
+ return {sqlite,service,approval,provider};
 }
 
 test('unclassified side effects cannot inherit an automatic Publish grant',async t=>{
@@ -85,4 +85,35 @@ test('Provider review marker must be a real boolean, not a string',async t=>{
  const f=await fixture(t,{auto_grant_reviewed:'true'});
  await assert.rejects(f.service.publishReviewed(workflowId,1),/cloudflare_action_catalog_untrusted/);
  assert.equal((f.sqlite.prepare('SELECT COUNT(*) AS n FROM workflow_versions').get() as {n:number}).n,0);
+});
+
+test('Validate reuses inspected identity but Publish rechecks live identity and refuses stale approvals',async t=>{
+ const f=await fixture(t,{});
+ const original=f.provider.getContract;
+ const reads:Array<string|undefined>=[];
+ let changed=false;
+ let deploymentChanged=false;
+ f.provider.getContract=async (_id?:string,pin?:string)=>{
+  reads.push(pin);
+  const result=await original();
+  if(changed&&pin)return {...result,contract_digest:'f'.repeat(64)};
+  return deploymentChanged?{...result,deployment_id:'33333333-3333-4333-8333-333333333333'}:result;
+ };
+ const validated=await f.service.validate(workflowId,1);
+ assert.equal(validated.valid,true,JSON.stringify(validated));
+ assert.deepEqual(reads,[undefined]);
+ const approved=(validated as any).required_action_approvals;
+ assert.equal(approved[0].deployment_id,deploymentId);
+ changed=true;
+ await assert.rejects(f.service.publishReviewed(workflowId,1,{approved_actions:approved}),/cloudflare_provider_identity_mismatch/);
+ assert.deepEqual(reads,[undefined,undefined,f.approval.contract_digest]);
+ assert.equal((f.sqlite.prepare('SELECT COUNT(*) AS n FROM workflow_versions').get() as {n:number}).n,0);
+ changed=false;
+ deploymentChanged=true;
+ await assert.rejects(f.service.publishReviewed(workflowId,1,{approved_actions:approved}),/cloudflare_action_explicit_authorization_required/);
+ assert.equal((f.sqlite.prepare('SELECT COUNT(*) AS n FROM workflow_versions').get() as {n:number}).n,0);
+ deploymentChanged=false;
+ const published=await f.service.publishReviewed(workflowId,1,{approved_actions:approved});
+ assert.equal(published.state,'active');
+ assert.deepEqual(reads,[undefined,undefined,f.approval.contract_digest,undefined,f.approval.contract_digest,undefined,f.approval.contract_digest]);
 });
