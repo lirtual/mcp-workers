@@ -65,6 +65,7 @@ test('public action_id resolves inside bounded GitHub Task foreach, not generic 
    ]},
  }]});
  const translated=await resolvePublicActionDefinition(definition,env as any);
+ assert.ok(typeof translated.definition==='string');
  const parsed=JSON.parse(translated.definition);
  assert.equal(parsed.steps[0].template.steps[0].with.executor,'github');
  assert.equal(parsed.steps[0].template.steps[0].with.action.ref,DYNAMIC_MAIN_REF);
