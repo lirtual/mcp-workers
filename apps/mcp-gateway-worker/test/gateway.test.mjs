@@ -412,7 +412,7 @@ test('modern resource bridge rewrites MCP method headers and preserves request m
       calls.push(requestMessage.method);
       assert.equal(init.headers.get("Mcp-Protocol-Version"), "2026-07-28");
       assert.equal(init.headers.get("Mcp-Method"), requestMessage.method);
-      assert.equal(init.headers.has("Mcp-Name"), false);
+      assert.equal(init.headers.get("Mcp-Name"), requestMessage.method === "resources/read" ? uri : null);
       if (requestMessage.method === "tools/list") {
         assert.equal(requestMessage.params._meta["io.modelcontextprotocol/protocolVersion"], "2026-07-28");
         return toolList();

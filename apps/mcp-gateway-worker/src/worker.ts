@@ -221,9 +221,13 @@ async function readResourceThroughPortal(
     return resourceToolError(id, "Provide the exact resource URI returned by this MCP server; its URI scheme must match the selected server.");
   }
   const resourceHeaders = new Headers(headers);
-  if (modern) resourceHeaders.set("Mcp-Method", "resources/read");
-  else resourceHeaders.delete("Mcp-Method");
-  resourceHeaders.delete("Mcp-Name");
+  if (modern) {
+    resourceHeaders.set("Mcp-Method", "resources/read");
+    resourceHeaders.set("Mcp-Name", uri);
+  } else {
+    resourceHeaders.delete("Mcp-Method");
+    resourceHeaders.delete("Mcp-Name");
+  }
   const resourceParams: Record<string, unknown> = { uri };
   if (params?._meta !== undefined) resourceParams._meta = params._meta;
   const body = JSON.stringify({ jsonrpc: "2.0", id, method: "resources/read", params: resourceParams });
