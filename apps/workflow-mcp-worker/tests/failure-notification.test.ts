@@ -160,3 +160,83 @@ test('actual Cron admission at capacity records a notification without a synthet
  assert.match(s.messages[0].notification.body,/No free Workflow run slot/);
  assert.equal((await s.service.get(s.wf.workflow_id,5)).recent_failure_notifications?.length,1);
 });
+
+test('persisted native terminal evidence automatically settles unknown outcomes; complete waits for its existing confirmation window',async t=>{
+ const s=await runtime(t);
+ const errored=s.run(),complete=s.run(),terminated=s.run(),active=s.run();
+ const save=s.sqlite.prepare('UPDATE runs SET execution_terminal_proof=? WHERE id=?');
+ for(const [id,status] of [[errored,'errored'],[complete,'complete'],[terminated,'terminated']])
+  save.run(JSON.stringify({instance_id:id,status,observed_at:Date.now()}),id);
+ await s.service.reconcileFailureNotificationRuns(8);
+ const row=(id:string)=>s.sqlite.prepare('SELECT outcome,error_code,native_complete_seen_at FROM runs WHERE id=?').get(id)!;
+ assert.equal(row(errored).error_code,'orchestration_errored');
+ assert.equal(row(terminated).error_code,'orchestration_terminated');
+ assert.equal(row(complete).outcome,'running');
+ assert.ok(row(complete).native_complete_seen_at);
+ assert.equal(row(active).outcome,'running');
+ s.sqlite.prepare('UPDATE runs SET native_complete_seen_at=? WHERE id=?').run(Date.now()-11*60_000,complete);
+ await s.service.reconcileFailureNotificationRuns(8);
+ assert.equal(row(complete).error_code,'outcome_unconfirmed');
+ assert.equal(s.notices().length,3);
+ await s.service.reconcileFailureNotificationRuns(8);
+ await deliverPendingFailureNotifications(s.env,3);
+ assert.equal(s.messages.length,3);
+ assert.ok(s.messages.every(m=>m.notification.title.includes('Outcome unknown')));
+});
+
+test('stale Cron start recovery records unknown without redispatch; positive absence settles the original Run',async t=>{
+ const s=await runtime(t);
+ const unknown=s.run('cron-unknown'),missing=s.run('cron-missing'),found=s.run('cron-found');
+ s.sqlite.prepare("UPDATE runs SET outcome='queued',start_state='start_unknown',created_at=?").run(Date.now()-11*60_000);
+ let creates=0;
+ s.env.WORKFLOW.create=async()=>{creates++;};
+ s.env.WORKFLOW.get=async(id)=>{
+  if(id===unknown)throw Error('temporary network error');
+  if(id===missing)throw Error('instance.not_found');
+  return {status:async()=>({status:'running'})};
+ };
+ await s.service.reconcileFailureNotificationRuns(8);
+ assert.equal(creates,0);
+ const row=(id:string)=>s.sqlite.prepare('SELECT outcome,start_state,error_code FROM runs WHERE id=?').get(id)!;
+ assert.equal(row(unknown).outcome,'queued');
+ assert.equal(row(missing).outcome,'indeterminate');
+ assert.equal(row(missing).error_code,'start_unconfirmed');
+ assert.equal(row(found).start_state,'started');
+ assert.equal(s.notices().length,2);
+ await s.service.reconcileFailureNotificationRuns(8);
+ assert.equal(s.notices().length,2);
+});
+
+test('v28 upgrade preserves historical Runs and does not enqueue old failures',async t=>{
+ const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());
+ const dir=new URL('../migrations/',import.meta.url);
+ for(const file of readdirSync(dir).filter(f=>/^\d{4}_.+\.sql$/.test(f)&&!f.startsWith('0029')).sort())
+  sqlite.exec(readFileSync(new URL(file,dir),'utf8'));
+ sqlite.exec("INSERT INTO workflows(id,name,draft,created_at,updated_at) VALUES('wf','old','{}',1,1); INSERT INTO workflow_versions(id,workflow_id,digest,plan,created_at) VALUES('v','wf','digest','{}',1); INSERT INTO runs(id,workflow_id,version_id,instance_id,request_digest,inputs,start_state,outcome,created_at,updated_at) VALUES('old','wf','v','old','digest','{}','started','failed',1,2),('current','wf','v','current','digest','{}','started','running',1,2)");
+ const old=sqlite.prepare('SELECT * FROM runs ORDER BY id').all();
+ sqlite.exec(readFileSync(new URL('0029_failure_notifications.sql',dir),'utf8'));
+ assert.deepEqual(sqlite.prepare('SELECT * FROM runs ORDER BY id').all(),old);
+ sqlite.exec("UPDATE runs SET outcome='failed' WHERE id='current'");
+ assert.equal(sqlite.prepare('SELECT count(*) AS n FROM workflow_failure_notifications').get()?.n,0);
+});
+
+test('observed Cron admission failures retain a receipt batch at the Free D1 query ceiling',async t=>{
+ const s=await runtime(t);
+ const {ScheduledD1QueryBudget}=await import('../src/scheduled-d1-budget.ts');
+ const plan=JSON.parse(String(s.sqlite.prepare('SELECT plan FROM workflow_versions WHERE id=?').get(s.published.published_version_id)?.plan));
+ // Multiple due sources share a bounded admission budget. They have no
+ // available Run capacity, and must not lose the later observed failures.
+ plan.triggers=Array.from({length:5},(_,i)=>({type:'cron',id:'source'+i,schedule:'* * * * *'}));
+ s.sqlite.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify(plan),s.published.published_version_id);
+ for(let i=0;i<8;i++)s.run();
+ const budget=new ScheduledD1QueryBudget();
+ const env={...s.env,DB:budget.wrap(s.db)};
+ const minute=Math.floor(Date.now()/60_000)*60_000;
+ const result=await admitScheduledCron(env,minute,budget);
+ assert.equal(result.due,5);
+ assert.equal(result.capacity_skipped+result.failed,5);
+ assert.equal(s.notices().length,5);
+ assert.equal(budget.used,50);
+ assert.equal(budget.remaining,0);
+ assert.equal(s.sqlite.prepare('SELECT count(*) AS n FROM runs').get()?.n,8);
+});

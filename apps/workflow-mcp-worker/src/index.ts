@@ -26,7 +26,7 @@ export default {
   if(!env.DB||!env.WORKFLOW)throw Error('workflow_bindings_missing');
   const d1Budget=new ScheduledD1QueryBudget(),scheduledEnv={...env,DB:d1Budget.wrap(env.DB)} as Env;
   // Reuse the existing minute tick; no extra scheduler or sensitive logging.
-  const result=await admitScheduledCron(scheduledEnv,controller.scheduledTime);
+  const result=await admitScheduledCron(scheduledEnv,controller.scheduledTime,d1Budget);
   if(result.capacity_skipped||result.failed)
     console.warn('workflow_cron_tick',JSON.stringify(result));
   // Admission is authoritative and runs first. A failed evidence read or

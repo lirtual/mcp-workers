@@ -2,6 +2,7 @@ import {recordMissedCrons,type MissedCron} from './failure-notification.ts';
 import {cronMatchesUtc, type CronTrigger} from './cron.ts';
 import {WorkflowService, StateError, type Env} from './store.ts';
 import type {Plan} from './plan.ts';
+import type {ScheduledD1QueryBudget} from './scheduled-d1-budget.ts';
 
 type PublishedCronRow={id:string;active_version_id:string;plan:string};
 export type CronTickResult={checked:number;due:number;started:number;replayed:number;
@@ -11,7 +12,7 @@ export type CronTickResult={checked:number;due:number;started:number;replayed:nu
  * existing WorkflowService and Cloudflare WorkflowOrchestrator, respectively.
  * No backfill/queue: an undelivered minute or exhausted capacity is skipped.
  */
-export async function admitScheduledCron(env:Env,scheduledTime:number):Promise<CronTickResult>{
+export async function admitScheduledCron(env:Env,scheduledTime:number,budget?:ScheduledD1QueryBudget):Promise<CronTickResult>{
   if(!Number.isSafeInteger(scheduledTime)||scheduledTime<0)throw Error('invalid_scheduled_time');
   const stats:CronTickResult={checked:0,due:0,started:0,replayed:0,
     capacity_skipped:0,version_skipped:0,failed:0};
@@ -21,6 +22,7 @@ export async function admitScheduledCron(env:Env,scheduledTime:number):Promise<C
   let lastId='';
   const minute=Math.floor(scheduledTime/60000);
   const missed:MissedCron[]=[];
+  budget?.reserveCronReceipt();
   try{
   for(let page=0;page<10;page++){
     const {results}=await env.DB.prepare(
@@ -75,6 +77,7 @@ export async function admitScheduledCron(env:Env,scheduledTime:number):Promise<C
   if(!tail)return stats;
   throw Error('cron_scan_budget_exceeded');
   }finally{
+    budget?.releaseCronReceipt();
     try{await recordMissedCrons(env.DB,missed);}
     catch{console.warn('workflow_missed_cron_notification_unrecorded',missed.length);}
   }
