@@ -64,8 +64,10 @@ function inspectedManifest(actionId:string,raw:unknown){
 const hash=async (value:unknown)=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',
  new TextEncoder().encode(JSON.stringify(canonical(value))))),b=>b.toString(16).padStart(2,'0')).join('');
 
-/** A private Service Binding is the sole source. Discovery never loads code. */
-export async function discoverCloudflareActionCatalog(env:Pick<Env,'ACTIONS'>){
+/** A private Service Binding is the sole source. Discovery never loads code.
+ * Exact Action selection avoids fetching or hashing unrelated Provider contracts.
+ * The complete inventory is still checked for invalid IDs and duplicates. */
+export async function discoverCloudflareActionCatalog(env:Pick<Env,'ACTIONS'>,requested?:ReadonlySet<string>){
  if(!env.ACTIONS)throw Error('cloudflare_provider_not_configured');
  let found:Awaited<ReturnType<NonNullable<Env['ACTIONS']>['listActions']>>;
  try{found=await env.ACTIONS.listActions();}catch{throw Error('cloudflare_provider_unavailable');}
@@ -82,6 +84,7 @@ export async function discoverCloudflareActionCatalog(env:Pick<Env,'ACTIONS'>){
   if(!record(item)||typeof item.action_id!=='string'||!CLOUDFLARE_ACTION_ID.test(item.action_id)||
     seen.has(item.action_id)||item.action_id.startsWith('weixin.'))reject();
   seen.add(item.action_id);
+  if(requested&&!requested.has(item.action_id))continue;
   let info:Awaited<ReturnType<NonNullable<Env['ACTIONS']>['getContract']>>;
   try{info=await env.ACTIONS.getContract(item.action_id);}catch{throw Error('cloudflare_provider_contract_unavailable');}
   if(!record(info)||typeof info.deployment_id!=='string'||!DEPLOYMENT.test(info.deployment_id)||

@@ -158,3 +158,19 @@ test('ordinary definitions reuse the already checked YAML/JSON document without 
  const result=await new WorkflowService({} as any).validateDefinition(oversized);
  assert.equal(result.valid,false);assert.equal(result.issues[0]?.code,'definition_too_large');
 });
+
+
+test('validating one public Action does not fetch unreferenced Provider contracts',async()=>{
+ const reads:string[]=[];
+ const environment={ACTIONS:{
+  listActions:async()=>[{action_id:'json.other'},{action_id:'json.report'}],
+  getContract:async(id:string)=>{
+   reads.push(id);
+   if(id!=='json.report')throw Error('unreferenced_provider_contract');
+   return {manifest,contract_digest,deployment_id:deployment};
+  },
+ }} as any;
+ const result=await new WorkflowService(environment).validateDefinition(definition({message:'hello'}));
+ assert.equal(result.valid,true,JSON.stringify(result));
+ assert.deepEqual(reads,['json.report','json.report']);
+});
