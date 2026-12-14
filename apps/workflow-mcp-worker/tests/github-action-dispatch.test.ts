@@ -39,3 +39,50 @@ test('reserved caller input and invalid IDs reject before network',async()=>{
   await assert.rejects(dispatchReviewedGitHubAction(action,'refs/heads/main','token',attempt,inputs),/dispatch_invalid/);
  }
 });
+
+test('definite dispatch rejection retains safe upstream evidence without guessing or retrying',async()=>{
+ for(const [status,message,requestId,reason] of [
+  [422,'Actions has been disabled for this repository.','AB12:CD34:EF56:1234','actions_disabled_repository'],
+  [422,'Actions has been disabled for this user','AB12:CD34:EF56:1234','actions_disabled_user'],
+  [422,"Workflow does not have 'workflow_dispatch' trigger",'AB12:CD34:EF56:1234','workflow_trigger'],
+  [403,'Resource not accessible by integration','AB12:CD34:EF56:1234','integration_scope'],
+  [422,'private-token and request payload','private-token','unknown'],
+ ] as const){
+  let posts=0;
+  const outcome=await dispatchReviewedGitHubAction(action,'refs/heads/main','token',attempt,{},async req=>{
+   if(req.method==='GET')return valid();
+   posts++;return Response.json({message,errors:[{detail:'private-token'}]},
+    {status,headers:{'x-github-request-id':requestId}});
+  });
+  assert.deepEqual(outcome,{status:'rejected',httpStatus:status,reason,
+   ...(requestId==='private-token'?{}:{request_id:requestId})});
+  assert.equal(posts,1);
+  assert.doesNotMatch(JSON.stringify(outcome),/private-token/);
+ }
+});
+
+
+test('missing, oversized or unreadable rejection body keeps the definite HTTP outcome',async()=>{
+ for(const body of [null,'not json',JSON.stringify({message:'private'.repeat(4000)}),
+  new ReadableStream<Uint8Array>({start(c){c.error(new Error('private body error'));}})]){
+  let posts=0;
+  const outcome=await dispatchReviewedGitHubAction(action,'refs/heads/main','token',attempt,{},async req=>{
+   if(req.method==='GET')return valid();
+   posts++;return new Response(body,{status:422,headers:{'x-github-request-id':'AB12:CD34:EF56:1234'}});
+  });
+  assert.deepEqual(outcome,{status:'rejected',httpStatus:422,reason:'unknown',request_id:'AB12:CD34:EF56:1234'});
+  assert.equal(posts,1);
+ }
+});
+
+
+test('stalled diagnostic body cannot erase a definite rejection',async()=>{
+ let cancelled=false;
+ const body=new ReadableStream<Uint8Array>({cancel(){cancelled=true;}});
+ const result=await dispatchReviewedGitHubAction(action,'refs/heads/main','token',attempt,{},async req=>{
+  if(req.method==='GET')return valid();
+  return new Response(body,{status:422});
+ });
+ assert.deepEqual(result,{status:'rejected',httpStatus:422,reason:'unknown'});
+ assert.equal(cancelled,true);
+});

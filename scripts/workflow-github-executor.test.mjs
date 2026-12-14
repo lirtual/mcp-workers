@@ -162,6 +162,7 @@ jobs:
 `;
   const requests=[];
   let firstStatusRead=true;
+  let dispatchRejection=false;
   let laterConclusion='skipped';
   let extraSteps=[];
   let duplicateKnownStep=false;
@@ -174,8 +175,11 @@ jobs:
     else if(url.pathname.endsWith('/contents/.github/workflows/verify-action.yml'))
       body={type:'file',path:'.github/workflows/verify-action.yml',encoding:'base64',
         content:Buffer.from(source).toString('base64')};
-    else if(url.pathname.endsWith('/dispatches'))
+    else if(url.pathname.endsWith('/dispatches')) {
+      if(dispatchRejection)return Response.json({message:'Actions has been disabled for this repository',errors:['private-token']},
+        {status:422,headers:{'x-github-request-id':'AB12:CD34:EF56:1234'}});
       body={workflow_run_id:44112233,run_url:'https://api.github.com/run/44112233'};
+    }
     else if(url.pathname.endsWith('/actions/runs/44112233')&&
         !url.pathname.endsWith('/jobs')) {
       if(firstStatusRead){firstStatusRead=false;status=404;body={message:'Not Found'};}
@@ -212,6 +216,13 @@ jobs:
   assert.ok(requests.every(request=>request.headers.get('authorization')==='Bearer token'));
   assert.equal(requests.filter(request=>new URL(request.url).pathname.endsWith('/dispatches')).length,1);
   assert.deepEqual(pauses,[1000]);
+  dispatchRejection=true;
+  await assert.rejects(verifyWorkflowGitHubDispatchPermission(repository,'token',http),error=>{
+    assert.match(error.message,/status=422; reason=actions_disabled_repository; request_id=AB12:CD34:EF56:1234/);
+    assert.doesNotMatch(error.message,/private-token/);
+    return true;
+  });
+  dispatchRejection=false;
   firstStatusRead=true;
   laterConclusion='success';
   await assert.rejects(verifyWorkflowGitHubDispatchPermission(repository,'token',http),

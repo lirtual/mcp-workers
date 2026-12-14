@@ -1,3 +1,5 @@
+import {readGitHubRejectionEvidence} from '../apps/workflow-mcp-worker/src/github-dispatch.ts';
+
 /** Resolve the one deployment-approved GitHub executor from its Repository Variable.
  * This is read-only and must run under the protected selected-Worker release.
  * Its result, not the unverified name, is the deployed runtime identity.
@@ -68,8 +70,10 @@ async function request(path, token, http, endpoint, options={}) {
         : response.status === 408 || response.status === 425 ||
           response.status === 429 || response.status >= 500
           ? 'temporarily_unavailable' : 'http_status';
+    const evidence=await readGitHubRejectionEvidence(response);
     throw Error('GitHub executor request failed: endpoint=' + endpoint +
-      '; category=' + category + '; status=' + response.status);
+      '; category=' + category + '; status=' + response.status +
+      '; reason=' + evidence.reason + (evidence.request_id?'; request_id='+evidence.request_id:''));
   }
   let body;
   try {

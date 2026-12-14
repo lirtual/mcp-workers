@@ -1,6 +1,6 @@
 import type {ReviewedGitHubAction} from './github-action-review.ts';
 import {verifyActionDispatchRef} from './github-action-dispatch-ref.ts';
-import type {DispatchOutcome} from './github-dispatch.ts';
+import {readGitHubRejectionEvidence,type DispatchOutcome} from './github-dispatch.ts';
 
 type Http=(request:Request)=>Promise<Response>;
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -38,7 +38,7 @@ export async function dispatchReviewedGitHubAction(
   }));
  }catch{return {status:'dispatch_unknown'};}
  if([400,401,403,404,422].includes(response.status))
-  return {status:'rejected',httpStatus:response.status as 400|401|403|404|422,reason:'unknown'};
+  return {status:'rejected',httpStatus:response.status as 400|401|403|404|422,...await readGitHubRejectionEvidence(response)};
  if(response.status!==200)return {status:'dispatch_unknown'};
  try{
   const text=await response.text();

@@ -149,6 +149,12 @@ export async function registerAndDispatchGitHubAction(
    ?{status:'rejected',httpStatus:422,reason:'policy'}
    :{status:'dispatch_unknown'};
  }
+ // Synthetic preflight denials are not HTTP responses. Correlate actual
+ // GitHub rejection evidence with the existing durable Attempt; never log raw bodies.
+ if(outcome.status==='rejected'&&outcome.reason!=='policy')
+  console.warn('workflow_github_dispatch_rejected',JSON.stringify({run_id:data.runId,
+   step_id:data.stepId,attempt_id:data.attemptId,http_status:outcome.httpStatus,
+   reason:outcome.reason,...(outcome.request_id?{request_id:outcome.request_id}:{})}));
  const persisted=await recordGithubDispatchResult(db,data.attemptId,outcome);
  if(!persisted)throw Error('github_action_dispatch_result_unconfirmed');
  return outcome;

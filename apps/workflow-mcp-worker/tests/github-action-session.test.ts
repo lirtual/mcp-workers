@@ -1423,7 +1423,8 @@ test('Session admission fails before Run reservation if the Action executor is n
  }finally{f.db.close();}
 });
 
-test('definitively rejected GitHub dispatch releases a Session slot with no physical Run',async()=>{
+test('definitively rejected GitHub dispatch releases a Session slot with no physical Run',async t=>{
+ const warning=t.mock.method(console,'warn',()=>{});
  const f=fixture();
  try{
   const workflow={do:async(_name:string,_opts:unknown,cb:()=>Promise<unknown>)=>cb()} as unknown as WorkflowStep;
@@ -1434,10 +1435,17 @@ test('definitively rejected GitHub dispatch releases a Session slot with no phys
    (plan as unknown as Plan).steps[0],run(1),workflow,async req=>{
     if(req.method==='GET')return Response.json({ref:'refs/tags/release-v1',
       object:{type:'commit',sha:action.commitSha}});
-    posts++;return new Response(null,{status:422});
+    posts++;return Response.json({message:'Actions has been disabled for this repository',errors:['private-token']},
+     {status:422,headers:{'x-github-request-id':'AB12:CD34:EF56:1234'}});
    });
   assert.deepEqual(response,{status:'failed',error_code:'github_session_dispatch_rejected'});
   assert.equal(posts,1);
+  const events=warning.mock.calls.filter(call=>call.arguments[0]==='workflow_github_dispatch_rejected');
+  assert.equal(events.length,1);
+  const evidence=JSON.parse(events[0].arguments[1] as string);
+  assert.deepEqual(evidence,{run_id:run(1),step_id:'launch',
+   attempt_id:f.db.prepare('SELECT attempt_id FROM step_attempts').get()?.attempt_id,
+   http_status:422,reason:'actions_disabled_repository',request_id:'AB12:CD34:EF56:1234'});
   assert.equal(f.db.prepare('SELECT state FROM step_attempts').get()?.state,'rejected');
   assert.equal(f.db.prepare('SELECT candidate_run_id FROM step_attempts').get()?.candidate_run_id,null);
   assert.equal(f.db.prepare('SELECT state FROM session_executions').get()?.state,'terminated');
