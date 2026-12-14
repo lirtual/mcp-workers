@@ -11,6 +11,7 @@ Spec #392 生产 Workflow 发布的单记录历史例外：仅对 2026-10-26 的
 ## Source of truth
 
 - Wrangler defines non-secret settings, Cloudflare bindings and required Secret names; never commit secret values.
+- Workflow code releases apply the reviewed source declaration of the `temporal` compatibility flag together with the new code; the compatibility date and other native settings are retained. Configuration sync retains the actually active code and its runtime flags. The existing candidate integrity and readback checks cover the flag; unrelated declaration changes still require independent maintenance.
 - The GitHub Repository provides Secret CLOUDFLARE_API_TOKEN, the default MCP_ACCESS_TOKEN and Variable CLOUDFLARE_ACCOUNT_ID. No GitHub Environment overrides remain. Binding names do not establish whether deployed token values match.
 - The post-#849 release contract uses a single GitHub **Repository** source for all selected Workers, without job Environments. Only an independently authorized, `main`-only, manual **Release Worker** run publishes production. Editing a GitHub Secret alone does not rotate live credentials.
 - The seven maintained business MCP Workers require `MCP_ACCESS_TOKEN`; the independent `mcp-gateway-worker` instead uses Clerk OAuth and a dedicated Cloudflare Access service identity. `WORKFLOW_MCP_PORTAL_CLIENT_ID` is a required **plain-text Variable**, not a Secret.

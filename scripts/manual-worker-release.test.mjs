@@ -447,6 +447,28 @@ test("Workflow release stages GitHub credentials, while config sync copies activ
  const previous={desiredWorkflowConfigDigest:reviewedWorkflowConfigDigest(body),
    desiredWorkflowModuleDigest:workflowModulesDigest(modules)};
  assert.equal(verifyWorkflowCandidate(previous,candidate,candidateId,sha),true);
+ const temporalSource={...sourceConfig,compatibility_flags:['temporal']};
+ const temporalBody=pinnedWorkflowVersionBody(version,modules,sha,{secrets,variables},temporalSource);
+ assert.deepEqual(temporalBody.compatibility_flags,['temporal']);
+ const nativeWithoutFlags=structuredClone(version);
+ delete nativeWithoutFlags.compatibility_flags;
+ assert.deepEqual(pinnedWorkflowVersionBody(nativeWithoutFlags,modules,sha,{secrets,variables},temporalSource),temporalBody,
+   'native Version API may omit empty compatibility flags');
+ assert.equal(temporalBody.compatibility_date,version.compatibility_date);
+ assert.deepEqual({...temporalBody,compatibility_flags:body.compatibility_flags},body);
+ const temporalExpected={...previous,desiredWorkflowConfigDigest:reviewedWorkflowConfigDigest(temporalBody)};
+ const temporalCandidate={...candidate,compatibility_flags:['temporal']};
+ assert.equal(verifyWorkflowCandidate(temporalExpected,temporalCandidate,candidateId,sha),true);
+ assert.throws(()=>verifyWorkflowCandidate(temporalExpected,candidate,candidateId,sha),/candidate/);
+ const syncBody=pinnedWorkflowVersionBody(version,modules,sha,{secrets,variables},temporalSource,{configurationSync:true});
+ assert.deepEqual(syncBody,body,'configuration sync must retain the active runtime flags');
+ assert.deepEqual(pinnedWorkflowVersionBody({...version,compatibility_flags:['temporal']},modules,sha,
+   {secrets,variables},temporalSource).compatibility_flags,['temporal']);
+ for(const flags of [['nodejs_compat'],['temporal','nodejs_compat'],['temporal','temporal']])
+   assert.throws(()=>pinnedWorkflowVersionBody(version,modules,sha,{secrets,variables},
+     {...sourceConfig,compatibility_flags:flags}),/compatibility flags/);
+ assert.throws(()=>pinnedWorkflowVersionBody({...version,compatibility_flags:['temporal']},modules,sha,
+   {secrets,variables},sourceConfig),/compatibility flags/);
  const serializedSourceMap=Buffer.from(JSON.stringify({mappings:'AAAA',names:[],
    sources:['index.ts'],version:3},null,2)).toString('base64');
  const equivalentCandidate=structuredClone(candidate);
@@ -557,10 +579,30 @@ test("Workflow ordinary release refuses any unmaintained source declaration chan
  const raw=readFileSync(new URL('../apps/workflow-mcp-worker/wrangler.jsonc',import.meta.url),'utf8');
  const config=readConfiguration('workflow-mcp-worker',raw);
  const legacy={id:'2b22ecb6-d67a-4ff2-83c6-828d92017ccf',annotations:{}};
- const sha='b'.repeat(40),tagged={id:'candidate',annotations:{'workers/tag':sha}};
+ const sha='b'.repeat(40),tagged={id:'candidate',annotations:{'workers/tag':sha},compatibility_flags:['temporal']};
  assert.equal(workflowDeployedSource(legacy),'ff4504dbe2fc34f2068167ea498f1536ee988565');
  assert.throws(()=>workflowDeployedSource({id:'unknown'}),/provenance unavailable/);
  assert.equal(verifyWorkflowUnchangedDeclaration(config,tagged,observed=>{assert.equal(observed,sha);return raw;}),true);
+ const beforeTemporal=structuredClone(config);
+ delete beforeTemporal.compatibility_flags;
+ const activeWithoutTemporal={...tagged};
+ delete activeWithoutTemporal.compatibility_flags;
+ assert.equal(verifyWorkflowUnchangedDeclaration(config,activeWithoutTemporal,()=>JSON.stringify(beforeTemporal)),true,
+   'the reviewed Temporal flag may be introduced only with the ordinary code release');
+ assert.throws(()=>verifyWorkflowUnchangedDeclaration(config,activeWithoutTemporal,()=>raw),/compatibility flags/);
+ assert.throws(()=>verifyWorkflowUnchangedDeclaration(config,tagged,()=>JSON.stringify(beforeTemporal)),/compatibility flags/);
+ for(const mutate of [
+   c=>c.compatibility_flags=['temporal','nodejs_compat'],
+   c=>c.compatibility_flags=['nodejs_compat'],
+   c=>c.compatibility_flags=['temporal','temporal'],
+   c=>c.compatibility_date='2026-12-01',
+   c=>c.triggers.crons=['*/5 * * * *'],
+ ]) {
+   const changed=structuredClone(config);mutate(changed);
+   assert.throws(()=>verifyWorkflowUnchangedDeclaration(changed,activeWithoutTemporal,()=>JSON.stringify(beforeTemporal)),
+     /declaration changed/);
+ }
+ assert.throws(()=>verifyWorkflowUnchangedDeclaration(beforeTemporal,tagged,()=>raw),/declaration changed/);
  const beforeTunnel=structuredClone(config);
  beforeTunnel.secrets.required=['MCP_ACCESS_TOKEN','WORKFLOW_MCP_PORTAL_CLIENT_SECRET','WORKFLOW_GITHUB_DISPATCH_TOKEN'];
  assert.equal(verifyWorkflowUnchangedDeclaration(config,tagged,()=>JSON.stringify(beforeTunnel)),true,
