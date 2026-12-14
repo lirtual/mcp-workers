@@ -188,6 +188,7 @@ test('OpenList signed live Session uses the same Bark admission as Chrome',async
  const f=await fixture(t);
  (f.plan.steps[0]!.with.action as {workflowPath:string}).workflowPath='.github/workflows/openlist.yml';
  f.sql.exec("UPDATE step_attempts SET workflow_ref='lirtual/github-actions/.github/workflows/openlist.yml@refs/tags/v1'");
+ f.sql.prepare('UPDATE session_executions SET session_url=?').run('https://openlist.sessions.example.invalid');
  const draft=structuredClone(f.plan);
  delete draft.cloudflare_execution_approved;
  delete draft.cloudflare_action_approvals;
@@ -243,11 +244,13 @@ test('reviewed code-server Ready only uses signed HTTPS locator',async t=>{
  (f.bark.with.input as any).notification={body:'Completed'};
  f.sql.prepare('UPDATE step_attempts SET workflow_ref=?').run(
    action.repository+'/'+action.workflowPath+'@refs/heads/main');
+ const codeServerUrl='https://code-server.sessions.example.invalid';
+ f.sql.prepare('UPDATE session_executions SET session_url=?').run(codeServerUrl);
  let notification:any;
  (f.env.ACTIONS as any).execute=async (_:string,input:any)=>{
   notification=input.notification;return {status:'accepted',input_digest:input.input_digest};
  };
  assert.equal((await runBarkAction(f.env,f.plan,f.bark,runId,f.ctx,f.inspect)).status,'succeeded');
- assert.equal(notification.url,url);
+ assert.equal(notification.url,codeServerUrl);
  assert.equal(notification.title,'Code-server ready');
 });
