@@ -1542,7 +1542,7 @@ for(const web of ['chrome','code-server'])test('signed '+web+' Ready persists ex
   assert.equal(status.sessions?.[0]?.session_url,url);
   assert.equal(status.sessions?.[0]?.private_hostname,null);
   assert.equal((await handleGithubActionClaimRequest(request(url),env,publicKey,inspect)).status,200);
-  assert.deepEqual(await (await handleGithubActionClaimRequest(request('https://code-server.sessions.example.invalid'),env,publicKey,inspect)).json(),{result:'ready_denied'});
+  assert.deepEqual(await (await handleGithubActionClaimRequest(request('https://'+(web==='chrome'?'code-server':'chrome')+'.sessions.example.invalid'),env,publicKey,inspect)).json(),{result:'ready_denied'});
   assert.equal(f.db.prepare('SELECT session_url FROM session_executions').get()?.session_url,url);
   for(const invalid of ['https://localhost/','http://example-test-session.trycloudflare.com',
    'https://example-test-session.trycloudflare.com.evil.org/',
