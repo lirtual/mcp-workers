@@ -6,7 +6,8 @@ import {registerHooks} from 'node:module';
 import {cronMatchesUtc,parseUtcCron,cronScheduledAt,admittedTriggerType} from '../src/cron.ts';
 import {admitScheduledCron} from '../src/scheduled.ts';
 import {WorkflowService, StateError, type Env} from '../src/store.ts';
-import {compilePlan,PlanError} from '../src/plan.ts';
+import {compilePlan} from '../src/plan-compiler.ts';
+import {PlanError} from '../src/plan.ts';
 
 const emission=(name:string, schedule?:string)=>({
   version:1,name,...(schedule?{triggers:[{type:'cron',schedule}]}:{}),

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import {registerHooks} from 'node:module';
-import {compilePlan} from '../src/plan.ts';
+import {compilePlan} from '../src/plan-compiler.ts';
 import {WorkflowService} from '../src/store.ts';
 import {waitForRuntimeApproval,recordRuntimeApproval} from '../src/runtime-approval.ts';
 import {registerAndDispatchGitHubAction} from '../src/github-action-orchestration.ts';

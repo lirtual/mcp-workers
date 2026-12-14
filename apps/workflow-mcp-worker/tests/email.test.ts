@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import {handleWorkflowEmail,normalizeEmail} from '../src/email.ts';
-import {compilePlan,PlanError} from '../src/plan.ts';
+import {compilePlan} from '../src/plan-compiler.ts';
+import {PlanError} from '../src/plan.ts';
 import {WorkflowService,type Env} from '../src/store.ts';
 import {admittedTriggerType} from '../src/cron.ts';
 

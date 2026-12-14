@@ -3,7 +3,7 @@ import type {Env} from './store.ts';
 import type {Plan,Step} from './plan.ts';
 import {canonical,reviewedActionDeployment} from './cloudflare-action-contract.ts';
 import {validateJsonActionInput} from './action-input-schema.ts';
-import {evaluateArguments} from './plan.ts';
+import {evaluateArguments} from './basic-expressions.ts';
 
 type Result={status:'succeeded'|'failed'|'indeterminate';error_code?:string;output?:{status:string;[key:string]:unknown}};
 const failed=(error_code:string):Result=>({status:'failed',error_code});

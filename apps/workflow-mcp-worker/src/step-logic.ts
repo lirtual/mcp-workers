@@ -1,4 +1,5 @@
-import {evaluateArguments,evaluateCondition,PlanError,type Plan,type Step} from './plan.ts';
+import {evaluateArguments, evaluateCondition} from './basic-expressions.ts';
+import {PlanError, type Plan, type Step} from './plan.ts';
 import {invalidWorkflowProjection} from './workflow-output.ts';
 
 export type StepContext=Parameters<typeof evaluateArguments>[1];

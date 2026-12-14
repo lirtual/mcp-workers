@@ -19,7 +19,8 @@ import {usesFrozenForeachTaskInputs,reviewedForeachTaskContract,checkedFrozenTas
 import { runPublishedGitHubActionSession } from './github-action-session.ts';
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-import { evaluateArguments, evaluateCondition, toolSchemaDigest, PLAN_LIMITS } from './plan.ts';
+import {evaluateArguments, evaluateCondition} from './basic-expressions.ts';
+import {toolSchemaDigest, PLAN_LIMITS} from './plan.ts';
 import {hasRetiredPollTrigger,auxiliaryBarkStepId,type Plan,type Step} from './plan.ts';
 import {settleVerifiedAuxiliaryBusiness} from './auxiliary-bark-recovery.ts';
 import {hasHistoricalTaggedGitHubAction} from './github-action-main.ts';

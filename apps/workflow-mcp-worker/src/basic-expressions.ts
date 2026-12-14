@@ -135,3 +135,60 @@ export function calculate(value:unknown,evaluate:(v:unknown,allowMissing?:boolea
   default:return timeOperation(op,v,time);
  }
 }
+
+export function textPattern(pattern:unknown,flags:unknown,path='/'):RegExp{
+  // Patterns are authored in the immutable Plan, never supplied by external input.
+  if(typeof pattern!=='string'||typeof flags!=='string'||!/^[imsu]*$/.test(flags))
+    throw new PlanError('invalid_text_pattern',path);
+  try{return new RegExp(pattern,flags);}catch{throw new PlanError('invalid_text_pattern',path);}
+}
+export type EvaluationContext = {inputs:Record<string,unknown>;steps:Record<string,{status:string;output?:unknown}>;item?:{value:unknown;index:number};trigger?:{type:'cron'|'manual'|'other'|'email';utc_date?:string;source_id?:string;source_type?:string;event_id?:string;event?:unknown}} & {expressions?:'extended';time?:CalculationTime};
+export function evaluateExpression(v: unknown, ctx: EvaluationContext,requireResolvedRefs=false): any {
+  if(Array.isArray(v))return v.map(x=>evaluateExpression(x,ctx,requireResolvedRefs));
+  if(v===null||typeof v!=='object')return v;
+  const o=v as Record<string,unknown>;
+  if(Object.keys(o).length===1){
+    if(ctx.expressions==='extended'&&Object.hasOwn(o,'calc')){
+      return calculate(o.calc,(arg,allowMissing)=>{
+        const directRef=arg!==null&&typeof arg==='object'&&!Array.isArray(arg)&&
+          Object.keys(arg).length===1&&Object.hasOwn(arg,'ref');
+        return evaluateExpression(arg,ctx,!(allowMissing&&directRef));
+      },ctx.time??{});
+    }
+    if('ref' in o) {let parts=String(o.ref).split('.');let value:any=parts[0]==='inputs'?ctx.inputs:parts[0]==='item'?ctx.item:parts[0]==='steps'?ctx.steps:parts[0]==='trigger'?ctx.trigger:undefined; for(const p of parts.slice(1)) {if(value===null||(typeof value!=='object'&&typeof value!=='function')||!Object.hasOwn(value,p)){if(requireResolvedRefs)throw new PlanError('unresolved_required_reference');return undefined;}value=value[p];}if(value===undefined&&requireResolvedRefs)throw new PlanError('unresolved_required_reference');return value;}
+    if('matches' in o||'extract' in o){
+      const match='matches' in o;
+      const args=o[match?'matches':'extract'];
+      if(!Array.isArray(args)||args.length<2||args.length>3)throw new PlanError('invalid_operator');
+      const input=evaluateExpression(args[0],ctx,requireResolvedRefs);
+      const pattern=textPattern(args[1],args.length===3?args[2]:'');
+      if(typeof input!=='string')throw new PlanError('invalid_text_operand');
+      if(match)return pattern.test(input);
+      const result=pattern.exec(input);
+      return result===null?null:result.length>1?result[1]??null:result[0];
+    }
+    if('concat' in o){
+      if(!Array.isArray(o.concat)||!o.concat.length||o.concat.length>100)throw new PlanError('invalid_operator');
+      return o.concat.map(x=>{
+        const value=evaluateExpression(x,ctx,requireResolvedRefs);
+        if(typeof value!=='string'&&typeof value!=='boolean'&&!(typeof value==='number'&&Number.isFinite(value)))
+          throw new PlanError('invalid_text_operand');
+        return String(value);
+      }).join('');
+    }
+    if('eq' in o) {const [a,b]=(o.eq as unknown[]).map(x=>evaluateExpression(x,ctx,requireResolvedRefs));return a===b;}
+    if('ne' in o) {const [a,b]=(o.ne as unknown[]).map(x=>evaluateExpression(x,ctx,requireResolvedRefs));return a!==b;}
+    if('gt' in o) {const [a,b]=(o.gt as unknown[]).map(x=>evaluateExpression(x,ctx,requireResolvedRefs));return typeof a==='number'&&typeof b==='number'&&a>b;}
+    if('lt' in o) {const [a,b]=(o.lt as unknown[]).map(x=>evaluateExpression(x,ctx,requireResolvedRefs));return typeof a==='number'&&typeof b==='number'&&a<b;}
+    if('and' in o)return (o.and as unknown[]).every(x=>evaluateCondition(x,ctx,requireResolvedRefs));
+    if('or' in o)return (o.or as unknown[]).some(x=>evaluateCondition(x,ctx,requireResolvedRefs));
+    if('not' in o)return !evaluateCondition(o.not,ctx,requireResolvedRefs);
+  }
+  return Object.fromEntries(Object.entries(o).map(([k,x])=>[k,evaluateExpression(x,ctx,requireResolvedRefs)]));
+}
+export function evaluateCondition(condition: unknown, ctx: EvaluationContext,requireResolvedRefs=false): boolean {
+  const value=evaluateExpression(condition,ctx,requireResolvedRefs);
+  if(typeof value!=='boolean')throw new PlanError('non_boolean_condition');
+  return value;
+}
+export const evaluateArguments=evaluateExpression;

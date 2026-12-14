@@ -5,7 +5,8 @@ import {readFileSync} from 'node:fs';
 import {registerHooks} from 'node:module';
 import {DatabaseSync} from 'node:sqlite';
 import type {WorkflowEvent,WorkflowStep} from 'cloudflare:workers';
-import {compilePlan,PlanError} from '../src/plan.ts';
+import {compilePlan} from '../src/plan-compiler.ts';
+import {PlanError} from '../src/plan.ts';
 import {handleWaitEvent} from '../src/wait-event-ingress.ts';
 import {WorkflowService,type Env} from '../src/store.ts';
 

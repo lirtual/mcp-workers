@@ -5,7 +5,8 @@ import {readFileSync} from 'node:fs';
 import {generateKeyPair,SignJWT} from 'jose';
 import {handleGithubEvent,verifyGithubPushEvent,verifyGithubEventPayload} from '../src/github-event.ts';
 import {WorkflowService,StateError,type Env} from '../src/store.ts';
-import {compilePlan,PlanError} from '../src/plan.ts';
+import {compilePlan} from '../src/plan-compiler.ts';
+import {PlanError} from '../src/plan.ts';
 import {admitScheduledCron} from '../src/scheduled.ts';
 
 const id='lirtual/mcp-workers',repoId=1414936394;

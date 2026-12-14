@@ -5,7 +5,8 @@ import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import {handleWorkflowWebhook} from '../src/webhook.ts';
 import {WorkflowService,StateError,type Env} from '../src/store.ts';
-import {compilePlan,PlanError} from '../src/plan.ts';
+import {compilePlan} from '../src/plan-compiler.ts';
+import {PlanError} from '../src/plan.ts';
 import {admitScheduledCron} from '../src/scheduled.ts';
 
 const TOKEN=Buffer.alloc(32,0x42).toString('base64url');

@@ -1,4 +1,5 @@
-import {evaluateArguments,PlanError} from './plan.ts';
+import {evaluateArguments} from './basic-expressions.ts';
+import {PlanError} from './plan.ts';
 import type {Plan,Step} from './plan.ts';
 import {publicInputReference,WorkflowInputError} from './workflow-parameters.ts';
 import {validateActionInputValues,jsonActionInputBudget} from './action-input-schema.ts';

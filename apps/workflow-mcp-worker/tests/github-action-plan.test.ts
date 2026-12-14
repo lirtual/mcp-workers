@@ -3,7 +3,8 @@ import {checkedFrozenTaskInputs,reviewedForeachTaskContract,frozenTaskInputDiges
 import {reviewedGitHubAction} from '../src/github-action-review.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compilePlan,publishedGitHubActionStep } from '../src/plan.ts';
+import {compilePlan} from '../src/plan-compiler.ts';
+import {publishedGitHubActionStep} from '../src/plan.ts';
 
 const action={
   repository:'lirtual/github-actions',repositoryId:123,workflowId:456,

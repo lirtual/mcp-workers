@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {validateStaticOutputReferences,type Step} from '../src/plan.ts';
+import {validateStaticOutputReferences} from '../src/plan-compiler.ts';
+import {type Step} from '../src/plan.ts';
 import { parseGitHubAction,githubActionInputSchema } from '../src/github-action-contract.ts';
 import {validateGitHubActionInputs,validateForeachTaskInputTemplate} from '../src/github-action-inputs.ts';
 import {reviewedGitHubAction} from '../src/github-action-review.ts';

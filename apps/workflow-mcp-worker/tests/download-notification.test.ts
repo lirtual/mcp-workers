@@ -4,7 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {cloudflareActionManifest} from '../src/cloudflare-action-contract.ts';
-import {compilePlan} from '../src/plan.ts';
+import {compilePlan} from '../src/plan-compiler.ts';
 import {runBarkAction} from '../src/bark-action-executor.ts';
 import {DOWNLOAD_COMPLETED_TEXT} from '../src/download-notification-executor.ts';
 import type {Plan,Step} from '../src/plan.ts';

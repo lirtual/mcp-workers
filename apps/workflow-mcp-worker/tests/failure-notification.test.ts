@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {registerHooks} from 'node:module';
 import {readFileSync,readdirSync} from 'node:fs';
-import {compilePublicPlan} from '../src/plan.ts';
+import {compilePublicPlan} from '../src/plan-compiler.ts';
 import {WorkflowService,type Env} from '../src/store.ts';
 import {cloudflareActionManifest} from '../src/cloudflare-action-contract.ts';
 import {deliverPendingFailureNotifications,recordMissedCrons,recordUnconfirmedRunStart} from '../src/failure-notification.ts';

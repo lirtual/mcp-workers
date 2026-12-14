@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {compilePlan} from '../src/plan.ts';
+import {compilePlan} from '../src/plan-compiler.ts';
 import {cloudflareActionManifest,hasRetiredWeixinAction,isRetiredWeixinAction} from '../src/cloudflare-action-contract.ts';
 
 test('every historical Weixin contract and compatibility alias is retired at compile-time',async()=>{

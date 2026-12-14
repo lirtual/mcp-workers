@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {compilePlan,PlanError} from '../src/plan.ts';
+import {compilePlan} from '../src/plan-compiler.ts';
+import {PlanError} from '../src/plan.ts';
 import {compensateSession,compensateCancelledSessions,sagaReceiptId} from '../src/saga.ts';
 import type {Env} from '../src/store.ts';
 import type {requestGitHubActionCancellation} from '../src/github-action-cancel.ts';
