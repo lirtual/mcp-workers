@@ -157,7 +157,7 @@ test('Ubuntu web admission reads the current signed GUI only, and rejects stale 
     transaction:async<T>(fn:(tx:Pick<DurableObjectStorage,"get"|"put"|"delete"|"list">)=>Promise<T>):Promise<T>=>fn(storage as unknown as DurableObjectStorage),
   };
   const state={storage,getWebSockets:(tag:string)=>tag===key?[socket]:[]} as unknown as DurableObjectState;
-  owner=new OwnerCoordinator(state,{WORKFLOW_SESSION_AUTHORIZATION:{
+  owner=new OwnerCoordinator(state,{SESSION_DOMAIN:'lirtual.dpdns.org',WORKFLOW_SESSION_AUTHORIZATION:{
     authorizeSessionAttempt:async()=>decision,
     authorizeWebSession:async()=>({allowed:false}),
     authorizeUbuntuBrowserParent:async()=>admitted?decision:{allowed:false},
