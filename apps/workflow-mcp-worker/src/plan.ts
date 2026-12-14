@@ -138,7 +138,7 @@ export type EmailTrigger = {type:'email';id?:string;address:string};
 export const emailAddressPattern=/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
 export type WorkflowTrigger = CronTrigger | WebhookTrigger | GithubEventTrigger | EmailTrigger;
 export type PublicWorkflowOutput={step:string;schema?:Record<string,unknown>}|null;
-export type Plan = { version: 1; output?:PublicWorkflowOutput; name: string; steps: Step[]; saga?:{on:('failure'|'cancel')[]}; saga_compensation_approved?:true; inputs?: Record<string, unknown>; parameters?:ParameterContract; triggers?: WorkflowTrigger[]; mcp_approvals?: ReadonlyOperation[]; mcp_target_risks_accepted?: true; mcp_write_execution_approved?:true; mcp_connection_generation?: number; github_execution_approved?: true; cloudflare_execution_approved?: true; cloudflare_action_approvals?:Array<{executor:'cloudflare';provider:string;action:string;contract_digest:string;deployment_id:string}>;  github_action_approvals?: Array<{repository:string;repositoryId:number;workflowId:number;workflowPath:string;commitSha:string;type:'task'|'session';contractDigest:string}>; github_dynamic_input_contracts?:Record<string,DiscoveredAction>; child_approvals?:Array<{workflow_id:string;version_id:string;digest:string}>; cloudflare_action_contracts?:Record<string,Record<string,unknown>> };
+export type Plan = { version: 1; failure_notification?:true; output?:PublicWorkflowOutput; name: string; steps: Step[]; saga?:{on:('failure'|'cancel')[]}; saga_compensation_approved?:true; inputs?: Record<string, unknown>; parameters?:ParameterContract; triggers?: WorkflowTrigger[]; mcp_approvals?: ReadonlyOperation[]; mcp_target_risks_accepted?: true; mcp_write_execution_approved?:true; mcp_connection_generation?: number; github_execution_approved?: true; cloudflare_execution_approved?: true; cloudflare_action_approvals?:Array<{executor:'cloudflare';provider:string;action:string;contract_digest:string;deployment_id:string}>;  github_action_approvals?: Array<{repository:string;repositoryId:number;workflowId:number;workflowPath:string;commitSha:string;type:'task'|'session';contractDigest:string}>; github_dynamic_input_contracts?:Record<string,DiscoveredAction>; child_approvals?:Array<{workflow_id:string;version_id:string;digest:string}>; cloudflare_action_contracts?:Record<string,Record<string,unknown>> };
 const SAFE_ID = /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const OBJECT_PROTOTYPE_KEYS = new Set(['constructor','toString','toLocaleString','valueOf','hasOwnProperty','isPrototypeOf','propertyIsEnumerable']);
@@ -521,7 +521,9 @@ export async function compilePlan(source: string|unknown, publicDefinition=false
   }
   if(hasRetiredPollTrigger(raw))throw new PlanError('poll_trigger_retired','/triggers');
   validateFiniteNumbers(raw);
-  const o=object(raw,'invalid_definition');keys(o,['version','name','inputs','parameters','triggers','steps','saga','output']);
+  const o=object(raw,'invalid_definition');keys(o,['version','name','inputs','parameters','triggers','steps','saga','output','failure_notification']);
+  if(o.failure_notification!==undefined&&typeof o.failure_notification!=='boolean')
+    throw new PlanError('invalid_failure_notification','/failure_notification');
   const parameters=o.parameters===undefined?undefined:normalizeParameterContract(o.parameters);
   if(parameters!==undefined&&o.inputs!==undefined)throw new PlanError('legacy_inputs_with_parameters','/inputs');
   let saga:{on:('failure'|'cancel')[]}|undefined;
@@ -1314,7 +1316,7 @@ if(s.uses==='action.run'&&s.with.provider==='bark'&&
       output={step:source.id};
     }
   }
-  const plan:Plan={version:1,name:o.name,steps:sorted,...(output===undefined?{}:{output}),...(Object.keys(trustedManifests).length?{cloudflare_action_contracts:trustedManifests}:{}),...(saga?{saga}:{}),...(o.inputs===undefined?{}:{inputs:o.inputs as Record<string,unknown>}),...(parameters===undefined?{}:{parameters}),...(triggers?{triggers}:{})};
+  const plan:Plan={version:1,name:o.name,steps:sorted,...(o.failure_notification===true?{failure_notification:true as const}:{}),...(output===undefined?{}:{output}),...(Object.keys(trustedManifests).length?{cloudflare_action_contracts:trustedManifests}:{}),...(saga?{saga}:{}),...(o.inputs===undefined?{}:{inputs:o.inputs as Record<string,unknown>}),...(parameters===undefined?{}:{parameters}),...(triggers?{triggers}:{})};
   const serial=JSON.stringify(canonical(plan));
   const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(serial));
   const digest=[...new Uint8Array(hash)].map(x=>x.toString(16).padStart(2,'0')).join('');

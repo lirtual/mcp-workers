@@ -1,3 +1,4 @@
+import {deliverPendingFailureNotifications} from './failure-notification.ts';
 import { createMcpHandler } from '@modelcontextprotocol/server';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import {decideSessionAdmission,type SessionAdmission,decideWebSessionAdmission,type WebSessionAdmission,decideUbuntuBrowserParent} from './session-device-authority.ts';
@@ -13,7 +14,7 @@ import {handleWaitEvent} from './wait-event-ingress.ts';
 import {handleGithubEvent} from './github-event.ts';
 import { handleGithubActionClaimRequest } from './github-action-ingress.ts';
 import {handleGithubActionPublicConfig} from './github-action-public-config.ts';
-import type { Env } from './store.ts';
+import {WorkflowService,type Env} from './store.ts';
 import { handleOwnerUi, isOwnerUiPath } from './owner-ui.ts';
 export { WorkflowOrchestrator };
 const error=(status:number,code:string)=>Response.json({error:code},{status,headers:{'cache-control':'no-store',...(status===401?{'www-authenticate':'Bearer'}:{})}});
@@ -24,8 +25,15 @@ export default {
  async scheduled(controller:ScheduledController,env:Env):Promise<void>{
   if(!env.DB||!env.WORKFLOW)throw Error('workflow_bindings_missing');
   const d1Budget=new ScheduledD1QueryBudget(),scheduledEnv={...env,DB:d1Budget.wrap(env.DB)} as Env;
+  // Give the existing bounded notification and recovery work a chance before
+  // potentially saturated admission consumes the shared Free-plan allowance.
+  // With no pending work these are just two indexed reads.
+  try{await deliverPendingFailureNotifications(scheduledEnv,2);}
+  catch{console.warn('workflow_failure_notification_tick_unavailable');}
+  try{await new WorkflowService(scheduledEnv).reconcileFailureNotificationRuns(1);}
+  catch{console.warn('workflow_failure_notification_recovery_unavailable');}
   // Reuse the existing minute tick; no extra scheduler or sensitive logging.
-  const result=await admitScheduledCron(scheduledEnv,controller.scheduledTime);
+  const result=await admitScheduledCron(scheduledEnv,controller.scheduledTime,d1Budget);
   if(result.capacity_skipped||result.failed)
     console.warn('workflow_cron_tick',JSON.stringify(result));
   // Admission is authoritative and runs first. A failed evidence read or
@@ -35,6 +43,7 @@ export default {
     if(proof.unavailable||proof.conflicts)
       console.warn('workflow_terminal_proof_tick',JSON.stringify(proof));
   }catch{console.warn('workflow_terminal_proof_collection_unavailable');}
+
  },
  async fetch(request:Request,env:Env):Promise<Response>{
   const url=new URL(request.url);

@@ -27,6 +27,8 @@ import {reviewedGitHubAction} from '../src/github-action-review.ts';
 import {generateKeyPair,SignJWT} from 'jose';
 import {verifyAndClaimPinnedGitHubAction} from '../src/github-action-oidc-claim.ts';
 import {recordSignedGitHubActionTaskResult} from '../src/github-action-task.ts';
+import {deliverPendingFailureNotifications} from '../src/failure-notification.ts';
+import {cloudflareActionManifest as failureBarkManifest} from '../src/cloudflare-action-contract.ts';
 
 // Only the Cloudflare orchestration shell and remote MCP peer are substituted.
 const hook=registerHooks({resolve(specifier,context,next){
@@ -3121,8 +3123,16 @@ test('signed Task result contract separates physical success from unusable outpu
  sqlite.exec(readFileSync(new URL('../migrations/0020_github_action_main_sha.sql',import.meta.url),'utf8'));
  sqlite.exec('COMMIT');
  sqlite.exec(readFileSync(new URL('../migrations/0007_session_executions.sql',import.meta.url),'utf8'));
+ for(const migration of ['0018_cloudflare_action_migration_fence.sql','0029_failure_notifications.sql'])
+  sqlite.exec(readFileSync(new URL('../migrations/'+migration,import.meta.url),'utf8'));
+ const bark=await failureBarkManifest('bark');
+ const deployment='33333333-3333-4333-8333-333333333333';
+ const notices:Array<{title:string;body:string}>=[];
+ env.ACTIONS={getContract:async()=>({deployment_id:deployment,contract_digest:bark.contract_digest}),execute:async(_action:string,input:unknown)=>{
+  const request=input as {input_digest:string;notification:{title:string;body:string}};notices.push(request.notification);return {status:'accepted',input_digest:request.input_digest};
+ }} as unknown as Env['ACTIONS'];
  const outputSchema={type:'object',additionalProperties:false,required:['count','verified'],
-  properties:{count:{type:'integer',minimum:0},verified:{type:'boolean'}}};
+  properties:{count:{type:'integer',minimum:0},verified:{type:'boolean'},summary:{type:'string',maxLength:300},backup_verified:{type:'boolean'}}};
  const contract={name:'Structured test task',type:'task' as const,inputs:{},
   outputKind:'structured' as const,outputSchema};
  const identity={repository:'lirtual/github-actions',repositoryId:123,
@@ -3143,7 +3153,8 @@ test('signed Task result contract separates physical success from unusable outpu
   {name:'failure before Claim',value:null,status:'failed',physical:'failure',shape:'direct',kind:'structured',code:'github_action_failed',unclaimed:true},
   {name:'cancellation before Claim',value:null,status:'failed',physical:'cancelled',shape:'direct',kind:'structured',code:'github_action_cancelled',unclaimed:true},
   {name:'physical failure',value:{count:1,verified:true},status:'failed',physical:'failure',shape:'direct',kind:'structured',code:'github_action_failed'},
-  {name:'physical failure invalid report',value:{count:1,verified:true,private:'no'},status:'failed',physical:'failure',shape:'direct',kind:'structured',code:'github_action_failed'},
+  {name:'verified backup retention failure',value:{count:1,verified:true,backup_verified:true,summary:'New backup verified; retention cleanup failed'},status:'failed',physical:'failure',shape:'direct',kind:'structured',code:'github_action_failed'},
+  {name:'physical failure invalid report',value:{count:1,verified:true,summary:'unverified private summary',private:'no'},status:'failed',physical:'failure',shape:'direct',kind:'structured',code:'github_action_failed'},
   {name:'physical failure missing report',value:null,status:'failed',physical:'failure',shape:'direct',kind:'structured',code:'github_action_failed'},
   {name:'physical failure no output',value:{private:'diagnostic only'},status:'failed',physical:'failure',shape:'direct',kind:'none',code:'github_action_failed'},
   {name:'physical unknown',value:{count:1,verified:true},status:'indeterminate',physical:'unknown',shape:'direct',kind:'structured',code:'github_action_native_sleep_unconfirmed'},
@@ -3204,6 +3215,8 @@ test('signed Task result contract separates physical success from unusable outpu
   plan.github_execution_approved=true;plan.github_action_approvals=[approved];
   plan.github_dynamic_input_contracts={[source.id]:taskContract};
   plan.output=cfg.kind==='none'?null:cfg.shape==='direct'?{step:'task',schema:outputSchema}:null;
+  const notify=cfg.name==='verified backup retention failure'||cfg.name==='physical failure invalid report';
+  if(notify){plan.failure_notification=true;plan.cloudflare_execution_approved=true;plan.cloudflare_action_approvals=[{executor:'cloudflare',provider:'bark',action:bark.action,contract_digest:bark.contract_digest,deployment_id:deployment}];}
   sqlite.prepare('UPDATE workflow_versions SET plan=? WHERE id=(SELECT version_id FROM runs WHERE id=?)').run(JSON.stringify(plan),start.run_id);
   const initial=posts;
   const native={do:async(_name:unknown,_opts:unknown,fn:()=>Promise<unknown>)=>fn(),
@@ -3240,10 +3253,20 @@ test('signed Task result contract separates physical success from unusable outpu
    assert.equal(result.steps.find(s=>s.step_id==='dependent')?.status,'succeeded');
    assert.deepEqual(result.result,cfg.kind==='none'?null:cfg.value);
   }
-  const expectedReport=cfg.name==='valid'||cfg.name==='physical failure'
+  const expectedReport=cfg.name==='valid'||cfg.name==='physical failure'||cfg.name==='verified backup retention failure'
    ?{step_id:'task',physical_state:cfg.physical==='success'?'succeeded':'failed',result:cfg.value}:undefined;
   assert.deepEqual((result as any).task_report,expectedReport,cfg.name+' report');
   assert.deepEqual((await service.status(start.run_id,true) as any).task_report,expectedReport,cfg.name+' status report');
+  if(notify){
+   const before=notices.length;
+   await deliverPendingFailureNotifications(env,1);
+   await deliverPendingFailureNotifications(env,1);
+   assert.equal(notices.length,before+1);
+   assert.match(notices.at(-1)!.body,/github_action_failed/);
+   if(cfg.name==='verified backup retention failure')assert.match(notices.at(-1)!.body,/New backup verified; retention cleanup failed/);
+   else assert.doesNotMatch(notices.at(-1)!.body,/unverified private summary/);
+   assert.equal((await service.result(start.run_id)).status,'failed');
+  }
   await new WorkflowOrchestrator({} as ExecutionContext,env).run(event,native);
   assert.equal(posts,initial+1,'terminal replay must not dispatch: '+cfg.name);
   if(cfg.name==='failure before Claim'){

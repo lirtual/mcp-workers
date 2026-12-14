@@ -8,9 +8,14 @@ export class ScheduledD1BudgetExceeded extends Error {
  * one query, matching the Free-plan accounting contract. */
 export class ScheduledD1QueryBudget {
  used=0;
- get remaining(){return Math.max(0,FREE_INVOCATION_QUERY_LIMIT-this.used);}
+ // Keep one batch available for the actual failed Cron admissions, even
+ // when the admission loop uses all of its remaining D1 query allowance.
+ private cronReceiptReserved=false;
+ reserveCronReceipt(){this.cronReceiptReserved=true;}
+ releaseCronReceipt(){this.cronReceiptReserved=false;}
+ get remaining(){return Math.max(0,FREE_INVOCATION_QUERY_LIMIT-this.used-Number(this.cronReceiptReserved));}
  private charge(){
-  if(this.used>=FREE_INVOCATION_QUERY_LIMIT)throw new ScheduledD1BudgetExceeded();
+  if(this.remaining===0)throw new ScheduledD1BudgetExceeded();
   this.used++;
  }
  wrap(db:D1Database):D1Database{
