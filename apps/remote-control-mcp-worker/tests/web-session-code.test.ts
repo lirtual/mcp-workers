@@ -108,18 +108,19 @@ test("redeem records dependency failure separately without disclosing request va
 });
 
 test("Chrome uses the existing one-time PKCE exchange without admitting other workflow names",async()=>{
+ const chromeUrl="https://chrome."+domain,chromeStart={...start,session_url:chromeUrl};
  const chrome=fixture();
- chrome.current.workflow_name="chrome";
- const issued=await chrome.issue();
+ Object.assign(chrome.current,{workflow_name:"chrome",session_url:chromeUrl});
+ const issued=await chrome.issue(chromeStart);
  assert.equal(issued.status,200);
  const code=(issued.body as {code:string}).code;
- const request={...target,state:start.state,code,verifier};
+ const request={...target,session_url:chromeUrl,state:start.state,code,verifier};
  assert.equal((await chrome.redeem(request)).status,200);
  const other=fixture();
  other.current.workflow_name="ubuntu";
  assert.equal((await other.issue()).status,403);
- other.current.workflow_name="chrome";
- const pending=await other.issue();
+ Object.assign(other.current,{workflow_name:"chrome",session_url:chromeUrl});
+ const pending=await other.issue(chromeStart);
  assert.equal(pending.status,200);
  other.current.workflow_name="openlist";
  assert.equal((await other.redeem({...request,code:(pending.body as {code:string}).code})).status,403);
@@ -127,23 +128,24 @@ test("Chrome uses the existing one-time PKCE exchange without admitting other wo
 
 
 test("Ubuntu code is bound to the RCA-authorized GUI generation even when the URL is reused",async()=>{
+ const url="https://ubuntu."+domain,input={...start,session_url:url};
  const f=fixture();
  const generation="3".repeat(32);
- Object.assign(f.current,{workflow_name:"ubuntu",gui_generation:generation});
- const issued=await f.issue();
+ Object.assign(f.current,{workflow_name:"ubuntu",session_url:url,gui_generation:generation});
+ const issued=await f.issue(input);
  assert.equal(issued.status,200);
- const request={...target,state:start.state,code:(issued.body as {code:string}).code,verifier};
+ const request={...target,session_url:url,state:start.state,code:(issued.body as {code:string}).code,verifier};
  Object.assign(f.current,{gui_generation:"4".repeat(32)});
  assert.equal((await f.redeem(request)).status,403);
  Object.assign(f.current,{gui_generation:generation,allowed:false});
  assert.equal((await f.redeem(request)).status,403);
  Object.assign(f.current,{allowed:true});
  assert.equal((await f.redeem(request)).status,200);
- const g=fixture();
- Object.assign(g.current,{workflow_name:"ubuntu",gui_generation:"invalid"});
- assert.equal((await g.issue()).status,403);
- Object.assign(g.current,{workflow_name:"chrome",gui_generation:generation});
- assert.equal((await g.issue()).status,403);
+ const g=fixture(),chromeUrl="https://chrome."+domain;
+ Object.assign(g.current,{workflow_name:"ubuntu",session_url:url,gui_generation:"invalid"});
+ assert.equal((await g.issue(input)).status,403);
+ Object.assign(g.current,{workflow_name:"chrome",session_url:chromeUrl,gui_generation:generation});
+ assert.equal((await g.issue({...start,session_url:chromeUrl})).status,403);
 });
 
 test('fixed URL is not authority: exact service, Attempt, Run and GUI generation remain bound',async()=>{
