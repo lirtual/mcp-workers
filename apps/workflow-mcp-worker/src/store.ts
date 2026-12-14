@@ -549,7 +549,7 @@ export class WorkflowService {
       approved.push(await reviewedGitHubAction(candidate));
     }
     await validateStaticOutputReferences(plan.steps,plan.cloudflare_action_contracts,
-      plan.github_dynamic_input_contracts);
+      plan.github_dynamic_input_contracts,plan.expressions==='extended');
     return approved;
   }
   private async checkedChildWorkflows(plan:Plan,parentId?:string){

@@ -67,7 +67,7 @@ export function prepareHttp(fields:Record<string,unknown>,secrets:string[]=[]):P
 
 /** Only syntax in the immutable definition may request a business Secret.
  * Caller data resembling a secret reference is just data. */
-export function resolveHttpFields(source:Record<string,unknown>,env:Env,evaluate:(v:unknown)=>unknown,staticBody=false){
+export function resolveHttpFields(source:Record<string,unknown>,env:Env,evaluate:(v:unknown)=>unknown,staticBody=false,extended=false){
  const secrets:string[]=[];
  function walk(v:unknown,literal=false,root=false):unknown{
   if(isHttpSecretRef(v)){
@@ -79,7 +79,7 @@ export function resolveHttpFields(source:Record<string,unknown>,env:Env,evaluate
   if(Array.isArray(v))return v.map(x=>walk(x,literal));
   if(record(v)){
    if(Object.keys(v).length===1&&Array.isArray(v.concat))return v.concat.map(x=>scalar(walk(x,literal))).join('');
-   if(!literal&&Object.keys(v).length===1&&['ref','eq','ne','gt','lt','and','or','not','matches','extract'].includes(Object.keys(v)[0]!)){
+   if(!literal&&Object.keys(v).length===1&&(['ref','eq','ne','gt','lt','and','or','not','matches','extract'].includes(Object.keys(v)[0]!)||extended&&Object.hasOwn(v,'calc'))){
     const result=evaluate(v);if(result===undefined)return invalid('http_unresolved_reference');return result;
    }
    return Object.fromEntries(Object.entries(v).map(([k,x])=>[k,walk(x,literal||(root&&staticBody&&k==='body'))]));

@@ -881,7 +881,8 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
       inputs.email={...inputs.email,received_at:new Date(row.created_at).toISOString()};
     let triggerContext:Record<string,unknown>|undefined;
     try{triggerContext=row.trigger_context?JSON.parse(row.trigger_context) as Record<string,unknown>:undefined;}catch{throw Error('trigger_context_invalid');}
-    const ctx={inputs,steps:{} as Record<string,Outcome>,
+    const ctx={inputs,steps:{} as Record<string,Outcome>,expressions:plan.expressions,
+      ...(plan.expressions==='extended'?{time:{run_created_at:row.created_at,...(scheduledAt===null?{}:{cron_scheduled_at:scheduledAt})}}:{}),
       trigger:{type:triggerType,...(scheduledAt===null?{}:{utc_date:new Date(scheduledAt).toISOString().slice(0,10)}),...triggerContext}};
     if(row.outcome==='queued'){
       // A native child create can become visible AFTER a cancellation request
@@ -1020,7 +1021,7 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
               if(s.uses==='http.request'){
                 try{
                   let request;
-                  try{request=resolveHttpFields(s.with,this.env,v=>evaluateArguments(v,ctx,true));}
+                  try{request=resolveHttpFields(s.with,this.env,v=>evaluateArguments(v,ctx,true),false,plan.expressions==='extended');}
                   catch(error){return {status:'failed',error_code:error instanceof HttpDispatchError?error.code:'http_invalid_request'};}
                   return await executeHttp(db,s,id,request);
                 }catch(error){

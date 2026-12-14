@@ -12,7 +12,7 @@ import {resolveHttpFields,HttpDispatchError} from './http-action.ts';
 import type {Env} from './store.ts';
 
 export type StepSample={
- step_id:string;inputs?:Record<string,unknown>;steps?:StepContext['steps'];trigger?:StepContext['trigger'];
+ step_id:string;inputs?:Record<string,unknown>;steps?:StepContext['steps'];trigger?:StepContext['trigger'];time?:StepContext['time'];
 };
 /** A sample is caller-owned data, never a Run, publication or effect receipt. */
 export async function evaluateStepSample(plan:Plan,sample:StepSample,limit:<T>(value:T)=>T){
@@ -35,7 +35,8 @@ export async function evaluateStepSample(plan:Plan,sample:StepSample,limit:<T>(v
    trigger.type==='email'?{...resolveWorkflowParameters(plan,{...business,...(github===undefined?{}:{github})}),...(email===undefined?{}:{email})}:
    trigger.source_type==='github_event'?{...resolveWorkflowParameters(plan,{...business,...(email===undefined?{}:{email})}),...(github===undefined?{}:{github})}:
    resolveWorkflowParameters(plan,provided);
-  const ctx={inputs,steps,trigger};
+  if(sample.time?.cron_scheduled_at!==undefined&&trigger.type!=='cron')return unverified('sample_cron_time_without_cron');
+  const ctx={inputs,steps,trigger,expressions:plan.expressions,time:sample.time};
   const skip=stepSkipReason(step,ctx,true);
   if(skip)return {...base,status:'skipped' as const,reason:skip};
   if(step.uses==='result.emit'){
@@ -68,7 +69,7 @@ export async function evaluateStepSample(plan:Plan,sample:StepSample,limit:<T>(v
    return limit({...base,status:'checked' as const,inputs:mapped});
   }
   // Never pass the runtime environment to a sample.
-  const request=resolveHttpFields(step.with,{} as Env,v=>evaluateArguments(v,ctx,true));
+  const request=resolveHttpFields(step.with,{} as Env,v=>evaluateArguments(v,ctx,true),false,plan.expressions==='extended');
   return limit({...base,status:'checked' as const,request:{url:request.url.href,method:request.method,
     headers:Object.fromEntries(request.headers),body:request.body,timeout_ms:request.timeout,redirect:request.redirect}});
  }catch(error){
