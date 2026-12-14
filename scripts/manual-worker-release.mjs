@@ -1194,12 +1194,22 @@ export function workflowDeployedSource(version){
     'Workflow deployed source provenance unavailable; independent maintenance required');
   return sha;
 }
+// The reviewed #1364 runtime change enables Temporal without changing the
+// compatibility date or adopting any other compatibility flags.
+function addsWorkflowTemporal(previous=[],requested=[]){
+  return Array.isArray(previous)&&previous.length===0&&
+    Array.isArray(requested)&&requested.length===1&&requested[0]==='temporal';
+}
 export function verifyWorkflowUnchangedDeclaration(sourceConfig,version,readSource=sha=>
   execFileSync('git',['show',sha+':apps/workflow-mcp-worker/wrangler.jsonc'],{encoding:'utf8',stdio:['ignore','pipe','ignore']})){
   // A previously published source may predate the reviewed Owner binding.
   // Read its historical declaration without imposing the CURRENT schema on it.
   const deployedConfig=JSON.parse(readSource(workflowDeployedSource(version)).replace(/^\s*\/\/.*$/gm,''));
   const same=(left,right)=>JSON.stringify(canonical(left))===JSON.stringify(canonical(right));
+  invariant(same(version.compatibility_flags??[],deployedConfig.compatibility_flags??[]),
+    'Workflow active compatibility flags differ from deployed source declaration');
+  if(addsWorkflowTemporal(deployedConfig.compatibility_flags,sourceConfig.compatibility_flags))
+    deployedConfig.compatibility_flags=sourceConfig.compatibility_flags;
   // The reviewed Named Tunnel credential is staged and read back by the
   // existing release. Allow its exact declaration addition, not resource drift.
   const required=REQUIRED_SECRETS['workflow-mcp-worker'];
@@ -1265,13 +1275,22 @@ export function workflowModulesDigest(modules){
 /** Use the *staged GitHub values* for the candidate; a previous active
  * Version supplies immutable resources, never stale GitHub-managed credentials.
  * Nothing is deployed by constructing this body. */
-export function pinnedWorkflowVersionBody(version,modules,sourceSha,staged,sourceConfig){
+export function pinnedWorkflowVersionBody(version,modules,sourceSha,staged,sourceConfig,{configurationSync=false}={}){
   invariant(/^[a-f0-9-]{36}$/i.test(version?.id??'')&&/^[a-f0-9]{40}$/.test(sourceSha),
     'Workflow exact active Version and reviewed source required');
   invariant(Array.isArray(modules)&&modules.some(m=>m.name==='index.js'&&
     m.content_type==='application/javascript+module'&&typeof m.content_base64==='string'),
     'Workflow built main module missing');
   const config=workflowVersionConfig(version);
+  // Only a reviewed code release may introduce the source-declared Temporal
+  // flag. Config sync copies active code and must retain its runtime flags.
+  if(sourceConfig&&!configurationSync){
+    const active=config.compatibility_flags??[];
+    const requested=sourceConfig.compatibility_flags??[];
+    invariant(JSON.stringify(active)===JSON.stringify(requested)||addsWorkflowTemporal(active,requested),
+      'Workflow compatibility flags changed; independent configuration maintenance required');
+    if(addsWorkflowTemporal(active,requested))config.compatibility_flags=requested;
+  }
   invariant(staged&&typeof staged==='object'&&
     staged.secrets&&typeof staged.secrets==='object'&&!Array.isArray(staged.secrets)&&
     staged.variables&&typeof staged.variables==='object'&&!Array.isArray(staged.variables),
@@ -1670,7 +1689,7 @@ async function main() {
       const variables=readWorkflowStagedVariables(await readFile(variablePath,'utf8'));
       const activeSource=workflowDeployedSource(version);
       const candidateSource=configurationSync?activeSource:sourceSha;
-      const body=pinnedWorkflowVersionBody(version,modules,candidateSource,{secrets,variables},sourceConfig);
+      const body=pinnedWorkflowVersionBody(version,modules,candidateSource,{secrets,variables},sourceConfig,{configurationSync});
       const desiredWorkflowConfigDigest=reviewedWorkflowConfigDigest(body);
       const desiredWorkflowModuleDigest=workflowModulesDigest(modules);
       // No live config or source activation until an exact candidate readback.
