@@ -195,6 +195,7 @@ test('opt-in request event preserves body, repeated fields, selected headers and
   ['application/json','{"hello":"world"}',{hello:'world'}],
   ['application/json','[1,false,null]',[1,false,null]],
   ['application/x-www-form-urlencoded','tag=one&tag=two&x=a+b',{tag:['one','two'],x:'a b'}],
+  ['application/x-www-form-urlencoded','?key=a',{'?key':'a'}],
   ['text/plain','hello','hello'],['application/xml','<hello/>','<hello/>'],
  ] as const;
  for(const [index,[type,body,expected]] of fixtures.entries()){
@@ -209,7 +210,7 @@ test('opt-in request event preserves body, repeated fields, selected headers and
   assert.equal((await invoke(type,body,id,'?tag=changed')).status,409);
  }
  for(const [type,body,status] of [
-  ['application/json','null',400],['application/json','{',400],['application/json','true',400],
+  ['application/json','null',400],['application/json','{',400],['application/json','true',400],['application/json','{"n":1e999}',400],
   ['application/x-www-form-urlencoded','a=%GG',400],['application/x-www-form-urlencoded','a=%FF',400],
   ['application/octet-stream','bytes',415],['text/plain','x'.repeat(8193),413],
  ] as const)assert.equal((await invoke(type,body,'invalid')).status,status);

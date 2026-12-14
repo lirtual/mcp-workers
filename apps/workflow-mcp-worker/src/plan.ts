@@ -385,7 +385,7 @@ export function evaluateExpression(v: unknown, ctx: EvaluationContext,requireRes
       return calculate(o.calc,(arg,allowMissing)=>{
         const directRef=arg!==null&&typeof arg==='object'&&!Array.isArray(arg)&&
           Object.keys(arg).length===1&&Object.hasOwn(arg,'ref');
-        return evaluateExpression(arg,ctx,allowMissing&&directRef?false:requireResolvedRefs);
+        return evaluateExpression(arg,ctx,!(allowMissing&&directRef));
       },ctx.time??{});
     }
     if('ref' in o) {let parts=String(o.ref).split('.');let value:any=parts[0]==='inputs'?ctx.inputs:parts[0]==='item'?ctx.item:parts[0]==='steps'?ctx.steps:parts[0]==='trigger'?ctx.trigger:undefined; for(const p of parts.slice(1)) {if(value===null||(typeof value!=='object'&&typeof value!=='function')||!Object.hasOwn(value,p)){if(requireResolvedRefs)throw new PlanError('unresolved_required_reference');return undefined;}value=value[p];}if(value===undefined&&requireResolvedRefs)throw new PlanError('unresolved_required_reference');return value;}

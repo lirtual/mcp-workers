@@ -3415,3 +3415,25 @@ test('pinned Step diagnostics distinguish new causal skips, historical unknown a
  sqlite.prepare("UPDATE run_steps SET error_code=NULL WHERE run_id=? AND step_id='condition'").run(started.run_id);
  assert.equal((await service.stepResult(started.run_id,'condition')).skip_reason,'unknown');
 });
+
+test('extended calculations use immutable Run/Cron facts instead of wall clock',async t=>{
+ const {service,run,sqlite,env}=setup(t);
+ const calc=(op:string,...args:unknown[])=>({calc:[op,...args]});
+ const wf=await service.create(JSON.stringify({version:1,name:'Pinned times',expressions:'extended',
+  triggers:[{type:'cron',schedule:'0 17 * * *'}],steps:[{id:'emit',uses:'result.emit',with:{data:{
+    run:calc('run_time'),cron:calc('cron_time'),local:calc('date',calc('cron_time'),'Asia/Shanghai')}}}]}));
+ await service.publish(wf.workflow_id,1);
+ const {admitScheduledCron}=await import('../src/scheduled.ts');
+ const scheduled=Date.UTC(2025,11,31,17,0),created=scheduled+60000;
+ assert.equal((await admitScheduledCron(env,scheduled)).started,1);
+ const row=sqlite.prepare('SELECT id FROM runs WHERE workflow_id=?').get(wf.workflow_id)!;
+ sqlite.prepare('UPDATE runs SET created_at=? WHERE id=?').run(created,String(row.id));
+ await run(String(row.id));
+ const expected={run:'2025-12-31T17:01:00Z',cron:'2025-12-31T17:00:00Z',local:'2026-01-01'};
+ assert.deepEqual((await service.result(String(row.id))).result,expected);
+ await run(String(row.id));
+ assert.deepEqual((await service.result(String(row.id))).result,expected);
+ const manual=await service.start(wf.workflow_id,{});
+ await run(manual.run_id);
+ assert.equal((await service.result(manual.run_id)).status,'failed');
+});

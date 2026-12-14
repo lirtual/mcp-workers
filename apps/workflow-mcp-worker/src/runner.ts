@@ -8,7 +8,7 @@ import {recordedCloudflareFileStep} from './cloudflare-selected-file-ingress.ts'
 import {watchPersistedSessions} from './github-action-session-watch.ts';
 import {compensateSession,sagaFailureRequired} from './saga.ts';
 import {awaitedChildRunId,transferAwaitedChildCapacity,admitDetachedChild,startReservedDetachedChild,startReservedAwaitedChild} from './child-capacity.ts';
-import {canonicalJsonString} from './plan.ts';
+import {canonicalJsonString,PlanError} from './plan.ts';
 import {eventTypeForStep,payloadDigest,EVENT_WAIT_UUID} from './event-wait.ts';
 import {waitForRuntimeApproval} from './runtime-approval.ts';
 import {reservePortalCall} from './portal-authorization.ts';
@@ -1022,7 +1022,7 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
                 try{
                   let request;
                   try{request=resolveHttpFields(s.with,this.env,v=>evaluateArguments(v,ctx,true),false,plan.expressions==='extended');}
-                  catch(error){return {status:'failed',error_code:error instanceof HttpDispatchError?error.code:'http_invalid_request'};}
+                  catch(error){return {status:'failed',error_code:error instanceof HttpDispatchError||plan.expressions==='extended'&&error instanceof PlanError?error.code:'http_invalid_request'};}
                   return await executeHttp(db,s,id,request);
                 }catch(error){
                   if(error instanceof HttpDispatchError)

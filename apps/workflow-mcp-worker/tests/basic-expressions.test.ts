@@ -54,3 +54,22 @@ test('only explicitly opted-in Plans interpret the new calculation grammar',asyn
  for(const invalid of [calc('unknown'),calc('trim'),calc('length',{ref:'steps.missing.output'})])
    await assert.rejects(()=>compilePlan({...definition,expressions:'extended',steps:[{id:'emit',uses:'result.emit',with:{data:invalid}}]}),PlanError);
 });
+
+test('sample validation and HTTP mapping share the opt-in grammar without effects',async()=>{
+ const {evaluateStepSample}=await import('../src/step-sample.ts');
+ const {limitResult}=await import('../src/store.ts');
+ const step={id:'call',uses:'http.request',with:{url:'https://example.org/',method:'POST',body_format:'json',body:{nested:calc('trim',' x '),date:calc('date',calc('cron_time'),'Asia/Shanghai')}}};
+ const {plan}=await compilePlan({version:1,name:'Preview',expressions:'extended',steps:[step]});
+ const sample=await evaluateStepSample(plan,{step_id:'call',trigger:{type:'cron'},time:ctx.time},limitResult);
+ assert.equal(sample.status,'checked');
+ assert.ok('request' in sample);
+ assert.deepEqual(JSON.parse(sample.request.body!),{nested:'x',date:'2026-01-01'});
+ assert.equal((await evaluateStepSample(plan,{step_id:'call'},limitResult)).status,'unverified');
+ assert.equal((await evaluateStepSample(plan,{step_id:'call',time:ctx.time},limitResult)).status,'unverified');
+ const old=await compilePlan({version:1,name:'Old HTTP',steps:[{...step,with:{...step.with,body:{nested:calc('trim',' x ')}}}]});
+ const literal=await evaluateStepSample(old.plan,{step_id:'call'},limitResult);
+ assert.ok('request' in literal);
+ assert.deepEqual(JSON.parse(literal.request.body!),{nested:calc('trim',' x ')});
+ const invalid=await compilePlan({version:1,name:'Invalid',expressions:'extended',steps:[{id:'emit',uses:'result.emit',with:{data:calc('to_number',false)}}]});
+ assert.equal((await evaluateStepSample(invalid.plan,{step_id:'emit'},limitResult)).status,'failed');
+});
