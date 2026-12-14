@@ -554,3 +554,21 @@ successful Run.
 ### Retired Litterbox Action
 
 Litterbox has no current Published Workflow consumer. The Consumer no longer admits, publishes or executes Litterbox uploads; historical Plan, Run, invocation and receipt records remain in D1 for audit, including unknown outcomes. GitHub Drop/encrypted-locator file admission and callbacks are retired along with Litterbox. Current selected-file input uses only the independently reviewed Cloudflare in-memory path; preserve historical Run/Attempt/receipt records. Do not replay historical retired actions. Production Provider retirement is tracked separately in Spec #1175 and requires exact deployment verification; this source change does not delete Cloudflare resources, credentials or persisted data.
+
+### Failure notifications
+
+Set the optional top-level definition field `failure_notification: true` to notify the
+configured Bark owner when a Run fails, its outcome is indeterminate, or an observed
+Cron admission cannot start. The default is disabled. Review the exact Bark grant in
+`workflow_validate.required_action_approvals` and explicitly approve it when publishing;
+existing published versions and ordinary business Steps are unchanged.
+
+Notification delivery is separate from the Run outcome. The existing minute Cron
+processes durable pending notifications within its query budget. A send with an
+unconfirmed acknowledgement is not replayed. `workflow_status` exposes a Run's
+notification receipt; `workflow_get` with `recent_runs_limit` also returns bounded
+`recent_failure_notifications`, including missed schedules without Runs. The receipt
+distinguishes pending, accepted, rejected, unknown and not_sent. An accepted receipt
+does not establish device delivery. Paused schedules and normal publication switches
+do not generate failure notices. This is not an external availability monitor: an
+undelivered Cloudflare Cron event cannot be detected by the Worker itself.

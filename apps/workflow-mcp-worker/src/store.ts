@@ -1,3 +1,4 @@
+import {readFailureNotification,recentFailureNotifications,recordUnconfirmedCronStart} from './failure-notification.ts';
 import {validateActionInputValues} from './action-input-schema.ts';
 import {resolvePersistedGitHubAction,type PersistedGitHubAttemptIdentity} from './github-action-attempt-inspection.ts';
 import {evaluateStepSample,type StepSample} from './step-sample.ts';
@@ -156,6 +157,8 @@ type RecentRunSnapshot={run_id:string;published_version_id:string;created_at:num
 type WorkflowGetResponse=ReturnType<typeof workflowView>&{
   published_run_interface:ReturnType<typeof publishedRunInterface>|null;
   recent_runs?:RecentRunSnapshot[];
+  recent_failure_notifications?:Awaited<ReturnType<typeof recentFailureNotifications>>;
+  failure_notification?:true;
   source_checks?:Array<{trigger_id:string;source_type:'http'|'mcp'|'feed';interval_minutes:number;last_checked_at:number|null;status:string;error_code:string|null}>;
 };
 // A bounded dynamic MCP child requires the same explicit Publish grant as an
@@ -232,7 +235,8 @@ export class WorkflowService {
       let plan:Plan;
       try{plan=JSON.parse(version.plan) as Plan;}catch{throw new StateError('published_plan_invalid');}
       response={...workflowView(row),
-        published_run_interface:publishedRunInterface(plan,row.active_version_id)};
+        published_run_interface:publishedRunInterface(plan,row.active_version_id),
+        ...(plan.failure_notification===true?{failure_notification:true as const}:{})};
       // Historical snapshots only; no source checks are scheduled or admitted.
       const polls=hasRetiredPollTrigger(plan)?(plan.triggers as unknown as Array<{type:string;id:string;source:{type:string};interval_minutes:number}>).filter(trigger=>trigger.type==='poll'):[];
       if(polls.length){
@@ -255,7 +259,8 @@ export class WorkflowService {
       .bind(workflow_id,recent_runs_limit)
       .all<{id:string;version_id:string;created_at:number;updated_at:number;
         start_state:string;outcome:string;error_code:string|null;admission_key:string|null;parent_run_id:string|null;triggers_json:string|null}>();
-    return {...response,recent_runs:recentRuns.results.map(run=>{
+    const notifications=await recentFailureNotifications(this.db,workflow_id,recent_runs_limit);
+    return {...response,...(notifications.length?{recent_failure_notifications:notifications}:{}),recent_runs:recentRuns.results.map(run=>{
       let triggerType:ReturnType<typeof admittedTriggerType>='other';
       try{
         const triggers=run.triggers_json?JSON.parse(run.triggers_json):undefined;
@@ -575,6 +580,32 @@ export class WorkflowService {
       throw new PlanError('child_external_action_unsupported','/steps');
     return [{workflow_id:id,version_id:version,digest:row.digest}];
   }
+  /** Review the actual Provider effects, including the opt-in lifecycle effect.
+   * Failure notification is not a DAG Step and never expands the ordinary
+   * Cloudflare Step combinations. A previously auto-granted Bark Step cannot
+   * implicitly authorize the additional lifecycle effect. */
+  private async reviewCloudflareEffects(plan:Plan,requireLive:boolean){
+    const provider=this.env.ACTIONS;
+    if(requireLive&&!provider)throw new StateError('cloudflare_provider_not_configured');
+    const manifests=await Promise.all(plan.steps.filter(s=>s.uses==='action.run').map(async s=>
+      (plan.cloudflare_action_contracts?.[s.id]??await cloudflareActionManifest(
+        s.with.action==='weixin.notify_download'?'download':s.with.provider==='bark'?'bark':
+        s.with.action==='litterbox.upload_file'?'litterbox':'unified-generic')) as Record<string,any>));
+    const failure=plan.failure_notification===true?await cloudflareActionManifest('bark'):null;
+    if(failure&&!manifests.some(m=>m.action===failure.action&&m.contract_digest===failure.contract_digest))
+      manifests.push(failure);
+    return Promise.all(manifests.map(async manifest=>{
+      let live=null;
+      try{live=provider?await provider.getContract(manifest.action,manifest.contract_digest):null;}
+      catch{if(requireLive)throw new StateError('cloudflare_provider_identity_unconfirmed');}
+      const deployment=reviewedActionDeployment(live,manifest.contract_digest);
+      if(requireLive&&!deployment)throw new StateError('cloudflare_provider_identity_mismatch');
+      return {explicit:Boolean(failure&&manifest.action===failure.action&&
+        manifest.contract_digest===failure.contract_digest)||needsExplicitCloudflareEffectGrant(manifest),
+        grant:{executor:'cloudflare' as const,provider:manifest.provider as string,action:manifest.action as string,
+          contract_digest:manifest.contract_digest as string,deployment_id:deployment}};
+    }));
+  }
   async validate(workflow_id:string,revision:number,sample?:StepSample){
     assertId(workflow_id);const row=await this.row(workflow_id);
     if(row.draft_revision!==revision)throw new StateError('revision_conflict');
@@ -588,20 +619,7 @@ export class WorkflowService {
       const {digest,plan}=await compilePublicPlan(resolved.definition,resolved.manifests);
       const reviewedGitHubActions=await this.checkedGitHubActions(plan);
       resolveWorkflowOutput(plan);
-      const reviewedCloudflare=await Promise.all(plan.steps.filter(s=>s.uses==='action.run')
-        .map(async s=>{
-          const bark=s.with.provider==='bark';
-          const manifest=(plan.cloudflare_action_contracts?.[s.id]??await cloudflareActionManifest(s.with.action==='weixin.notify_download'?'download':bark?'bark':s.with.action==='litterbox.upload_file'?'litterbox':'unified-generic')) as Record<string,any>;
-          // Validation is read-only: display the actual bound Provider version
-          // for approval, never a potentially stale Consumer deployment Pin.
-          let live=null;
-          try{live=this.env.ACTIONS?await this.env.ACTIONS.getContract(manifest.action,manifest.contract_digest):null;}
-          catch{/* Unavailable Provider must not become an approval. */}
-          return {explicit:needsExplicitCloudflareEffectGrant(manifest),grant:{
-            executor:'cloudflare' as const,provider:manifest.provider,action:manifest.action,
-            contract_digest:manifest.contract_digest,
-            deployment_id:reviewedActionDeployment(live,manifest.contract_digest)}};
-        }));
+      const reviewedCloudflare=await this.reviewCloudflareEffects(plan,false);
       const githubApprovals:GitHubActionApproval[]=reviewedGitHubActions.map(action=>({
         executor:'github',repository:action.repository,repository_id:action.repositoryId,
         workflow_id:action.workflowId,workflow_path:action.workflowPath,
@@ -623,6 +641,7 @@ export class WorkflowService {
       const hasHttp=plan.steps.some(s=>s.uses==='http.request');
       return {valid:true,digest,steps:plan.steps.length,issues:[],...workflowOutputInterface(plan),
         ...(sample===undefined?{}:{sample:await evaluateStepSample(plan,sample,limitResult)}),
+        ...(plan.failure_notification===true?{failure_notification:{provider:'bark',effect:'send_to_configured_owner_only'}}:{}),
         ...(required_children.length?{required_children}:{}),
         ...(plan.steps.some(s=>s.approval?.required)?{approval_gates:plan.steps.filter(s=>s.approval?.required).map(s=>({step_id:s.id,when:'before_dispatch',binding:['run_id','step_id','published_version_id'],timeout_seconds:600}))}:{}),
         contract_validation:hasHttp?'http_runtime_request_unverified':reviewedCloudflare.length?
@@ -759,31 +778,15 @@ if(required.length){
     const portalConnection=required.length?await portalAuthorization(this.db):null;
     if(portalConnection&&portalConnection.state!=='enabled')
       throw new StateError('portal_connection_revoked');
-    const cloudflareSteps=plan.steps.filter(s=>s.uses==='action.run');
-    const hasCloudflare=cloudflareSteps.length>0;
+    const hasCloudflare=plan.failure_notification===true||plan.steps.some(s=>s.uses==='action.run');
     let cloudflareGrants:typeof approved_cloudflare_actions=[];
-    if(cloudflareSteps.length){
-      const provider=this.env.ACTIONS;
-      if(!provider)throw new StateError('cloudflare_provider_not_configured');
-      const reviewedCloudflare=await Promise.all(cloudflareSteps.map(async step=>{
-        const bark=step.with.provider==='bark';
-        const contract=(plan.cloudflare_action_contracts?.[step.id]??await cloudflareActionManifest(step.with.action==='weixin.notify_download'?'download':bark?'bark':step.with.action==='litterbox.upload_file'?'litterbox':'unified-generic')) as Record<string,any>;
-        // Each business effect and the optional Bark has its own reviewed grant.
-        let live;
-        try{live=await provider.getContract(contract.action,contract.contract_digest);}
-        catch{throw new StateError('cloudflare_provider_identity_unconfirmed');}
-        const deployment=reviewedActionDeployment(live,contract.contract_digest);
-        if(!deployment)throw new StateError('cloudflare_provider_identity_mismatch');
-        return {explicit:needsExplicitCloudflareEffectGrant(contract),grant:{
-          executor:'cloudflare' as const,provider:contract.provider as string,
-          action:contract.action as string,contract_digest:contract.contract_digest as string,
-          deployment_id:deployment}};
-      }));
-      cloudflareGrants=reviewedCloudflare.map(x=>x.grant);
+    if(hasCloudflare){
+      const reviewedCloudflare=await this.reviewCloudflareEffects(plan,true);
+      cloudflareGrants=reviewedCloudflare.map(x=>({...x.grant,deployment_id:x.grant.deployment_id!}));
       if(selfApproved){
         // The caller supplies only independently approved new effects. Existing
         // reviewed effects still derive their grants from the live catalog.
-        const required=reviewedCloudflare.filter(x=>x.explicit).map(x=>x.grant);
+        const required=reviewedCloudflare.filter(x=>x.explicit).map(x=>({...x.grant,deployment_id:x.grant.deployment_id!}));
         const exact=(grants:typeof cloudflareGrants)=>grants.map(canonicalJsonString).sort();
         if(JSON.stringify(exact(required))!==JSON.stringify(exact(approved_cloudflare_actions)))
           throw new StateError('cloudflare_action_explicit_authorization_required');
@@ -1495,6 +1498,36 @@ throw new StateError('reserved_idempotency_key');
     }
     return (await this.db.prepare('SELECT * FROM runs WHERE id=?').bind(row.id).first<RunRow>())!;
   }
+  /** Recover only opted-in unsettled Runs with existing terminal evidence
+   * or stale Cron start reservations. Never poll ordinary running instances. */
+  async reconcileFailureNotificationRuns(limit:number){
+    if(limit<=0)return;
+    const t=now(),cutoff=t-START_RECONCILE_WINDOW_MS;
+    const {results}=await this.db.prepare(`SELECT r.* FROM runs r
+      JOIN workflow_versions v ON v.id=r.version_id AND v.workflow_id=r.workflow_id
+      WHERE r.outcome IN ('queued','running')
+        AND CASE WHEN json_valid(v.plan) THEN json_extract(v.plan,'$.failure_notification')=1 ELSE 0 END
+        AND ((r.start_state='started' AND r.execution_terminal_proof IS NOT NULL
+          AND (r.native_complete_seen_at IS NULL OR r.native_complete_seen_at<=?))
+          OR (r.parent_run_id IS NULL AND r.outcome='queued' AND r.start_state IN ('reserved','start_unknown')
+          AND r.created_at<=? AND substr(r.admission_key,1,5)='cron-'
+          AND NOT EXISTS(SELECT 1 FROM workflow_failure_notifications n WHERE n.run_id=r.id)))
+      ORDER BY r.updated_at,r.id LIMIT ?`)
+      .bind(t-OUTCOME_SETTLE_WINDOW_MS,cutoff,limit).all<RunRow>();
+    for(const row of results){
+      try{
+        if(row.start_state!=='started'){
+          await this.reconcileStart(row);
+          await recordUnconfirmedCronStart(this.db,row.id,cutoff,t);
+          continue;
+        }
+        const proof=JSON.parse(row.execution_terminal_proof??'null') as {instance_id?:string;status?:string;observed_at?:number}|null;
+        if(proof?.instance_id===row.instance_id&&['complete','errored','terminated'].includes(proof.status??'')&&
+          Number.isSafeInteger(proof.observed_at)&&Number(proof.observed_at)>0)
+          await this.settleNativeOutcome(row,proof.status!);
+      }catch{console.warn('workflow_failure_notification_recovery_unavailable',row.id);}
+    }
+  }
   async status(run_id:string,ownerUi=false){
     assertId(run_id);let row=await this.db.prepare('SELECT * FROM runs WHERE id=?').bind(run_id).first<RunRow>();
     if(!row)throw new StateError('run_not_found');
@@ -1664,7 +1697,8 @@ throw new StateError('reserved_idempotency_key');
       s.with.provider==='bark'&&s.with.action==='bark.send_notification'&&
       sessionIds.has((s.with.input as {session_step_id?:string})?.session_step_id??'')));
     const taskReport=terminal?await selectedTaskReport(this.db,publishedPlan,run_id):undefined;
-    return {run_id,workflow_id:row.workflow_id,published_version_id:row.version_id,start_state:row.start_state,status:['succeeded','failed','indeterminate','cancelled'].includes(row.outcome)?row.outcome:row.start_state!=='started'?'start_unknown':applyStatus(native,row.outcome),steps,...(hasSessions?{sessions}:{}),...(saga?{saga}:{}),...(taskReport?{task_report:taskReport}:{}),...(ownerUi?{has_business_result:hasBusinessResult}:{})};
+    const notification=publishedPlan.failure_notification===true?await readFailureNotification(this.db,run_id):null;
+    return {run_id,workflow_id:row.workflow_id,published_version_id:row.version_id,start_state:row.start_state,status:['succeeded','failed','indeterminate','cancelled'].includes(row.outcome)?row.outcome:row.start_state!=='started'?'start_unknown':applyStatus(native,row.outcome),steps,...(notification?{failure_notification:notification}:{}),...(hasSessions?{sessions}:{}),...(saga?{saga}:{}),...(taskReport?{task_report:taskReport}:{}),...(ownerUi?{has_business_result:hasBusinessResult}:{})};
   }
   /** Read the pinned Step and durable evidence without reconciliation. */
   async stepResult(run_id:string,step_id:string){

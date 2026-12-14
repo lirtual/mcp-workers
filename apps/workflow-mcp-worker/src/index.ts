@@ -1,3 +1,4 @@
+import {deliverPendingFailureNotifications} from './failure-notification.ts';
 import { createMcpHandler } from '@modelcontextprotocol/server';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import {decideSessionAdmission,type SessionAdmission,decideWebSessionAdmission,type WebSessionAdmission,decideUbuntuBrowserParent} from './session-device-authority.ts';
@@ -13,7 +14,7 @@ import {handleWaitEvent} from './wait-event-ingress.ts';
 import {handleGithubEvent} from './github-event.ts';
 import { handleGithubActionClaimRequest } from './github-action-ingress.ts';
 import {handleGithubActionPublicConfig} from './github-action-public-config.ts';
-import type { Env } from './store.ts';
+import {WorkflowService,type Env} from './store.ts';
 import { handleOwnerUi, isOwnerUiPath } from './owner-ui.ts';
 export { WorkflowOrchestrator };
 const error=(status:number,code:string)=>Response.json({error:code},{status,headers:{'cache-control':'no-store',...(status===401?{'www-authenticate':'Bearer'}:{})}});
@@ -35,6 +36,14 @@ export default {
     if(proof.unavailable||proof.conflicts)
       console.warn('workflow_terminal_proof_tick',JSON.stringify(proof));
   }catch{console.warn('workflow_terminal_proof_collection_unavailable');}
+  // The same minute tick, after ordinary admission and existing proof collection.
+  // Bound work by the remaining Free-plan D1 query budget.
+  try{
+    if(d1Budget.remaining>=12)
+      await new WorkflowService(scheduledEnv).reconcileFailureNotificationRuns(1);
+    if(d1Budget.remaining>=7)
+      await deliverPendingFailureNotifications(scheduledEnv,Math.min(2,Math.floor((d1Budget.remaining-1)/6)));
+  }catch{console.warn('workflow_failure_notification_tick_unavailable');}
  },
  async fetch(request:Request,env:Env):Promise<Response>{
   const url=new URL(request.url);
