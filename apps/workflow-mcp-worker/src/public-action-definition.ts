@@ -3,18 +3,28 @@ import YAML from 'yaml';
 import type {Env} from './store.ts';
 import {discoverCloudflareActionCatalog} from './action-catalog.ts';
 import {listAvailableGitHubActions} from './github-action-catalog.ts';
-import {PLAN_LIMITS,PlanError} from './plan.ts';
+import {PLAN_LIMITS,PlanError,validateFiniteNumbers} from './plan.ts';
 import {publicParameterName,publicInputReference,normalizeParameterContract,reviewedActionParameter,intersectParameterRule} from './workflow-parameters.ts';
 import {CLOUDFLARE_ACTION_ID,GITHUB_ACTION_ID} from './action-contract.ts';
 
 const record=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
+// Keep the existing transformed-definition JSON semantics (including alias
+// separation and explicit YAML tag normalization) without parsing YAML twice.
+function normalizedDefinition(parsed:Record<string,unknown>){
+ const json=JSON.stringify(parsed);
+ if(new TextEncoder().encode(json).byteLength>PLAN_LIMITS.definitionBytes)
+   throw new PlanError('definition_too_large');
+ return JSON.parse(json) as Record<string,unknown>;
+}
 export async function resolvePublicActionDefinition(definition:string,env:Pick<Env,
  'ACTIONS'|'WORKFLOW_GITHUB_ACTION_IDENTITY'|'WORKFLOW_GITHUB_DISPATCH_TOKEN'>){
+ if(new TextEncoder().encode(definition).byteLength>PLAN_LIMITS.definitionBytes)
+   throw new PlanError('definition_too_large');
  let parsed:unknown;
  try{const doc=YAML.parseDocument(definition,{uniqueKeys:true,strict:true});
    if(doc.errors.length)throw Error('invalid');parsed=doc.toJS({maxAliasCount:16});}
  catch{throw new PlanError('invalid_yaml_or_json');}
- if(!record(parsed)||!Array.isArray(parsed.steps))return {definition,manifests:{}};
+ if(!record(parsed)||!Array.isArray(parsed.steps))return {definition,manifests:{},cloudflareContracts:[]};
  // Foreach keeps its existing GitHub Task-only compiler restrictions.
  // Resolve the same public action_id in its child before normal compilation;
  // do not introduce a generic Cloudflare/Session foreach executor.
@@ -32,6 +42,8 @@ export async function resolvePublicActionDefinition(definition:string,env:Pick<E
    if(Array.isArray(raw.template.steps))
      for(const child of raw.template.steps)visit(child,true);
  }
+ // JSON normalization would silently turn nonfinite values into null.
+ if(generic.length||parsed.parameters!==undefined)validateFiniteNumbers(parsed);
  // A direct binding is authoring syntax only: the compiler emits the
  // existing inputs.<name> ref and freezes the reviewed field's effective rule.
  let parameters:Record<string,unknown>|undefined;
@@ -85,13 +97,9 @@ export async function resolvePublicActionDefinition(definition:string,env:Pick<E
  if(!generic.length){
    if(parameters){
      parsed.parameters=normalizeParameterContract(parameters);
-     return {definition:JSON.stringify(parsed),manifests:{}};
+     return {definition:normalizedDefinition(parsed),manifests:{},cloudflareContracts:[]};
    }
-   // The compiler accepts an already parsed definition. Preserve its original
-   // UTF-8 limit before reusing the document checked above instead of parsing twice.
-   if(new TextEncoder().encode(definition).byteLength>PLAN_LIMITS.definitionBytes)
-     throw new PlanError('definition_too_large');
-   return {definition:parsed,manifests:{}};
+   return {definition:parsed,manifests:{},cloudflareContracts:[]};
  }
  if(generic.length>128)throw new PlanError('too_many_action_steps','/steps');
  const manifests:Record<string,Record<string,unknown>>={};
@@ -132,5 +140,5 @@ export async function resolvePublicActionDefinition(definition:string,env:Pick<E
    if([...inherited].some(name=>!bound.has(name)))throw new PlanError('invalid_parameter_binding','/parameters');
    parsed.parameters=normalizeParameterContract(parameters);
  }
- return {definition:JSON.stringify(parsed),manifests};
+ return {definition:normalizedDefinition(parsed),manifests,cloudflareContracts:cloudflare?.actions??[]};
 }
