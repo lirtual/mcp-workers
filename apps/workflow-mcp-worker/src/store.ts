@@ -26,7 +26,8 @@ import {requiresFrozenForeachTaskInputs,validateForeachTaskInputTemplate,isSessi
 import { reviewedGitHubAction, assertReviewedGitHubAction, assertReviewedGitHubActionIdentity, type ReviewedGitHubAction } from './github-action-review.ts';
 import { currentExecutorRepository } from './github-action-catalog.ts';
 import {hasHistoricalTaggedGitHubAction,isDynamicMainAction} from './github-action-main.ts';
-import { hasRetiredPollTrigger, compilePublicPlan, assertPublicActionSyntax, PlanError, canonicalJsonString, validateStaticOutputReferences } from './plan.ts';
+import {hasRetiredPollTrigger, PlanError, canonicalJsonString} from './plan.ts';
+import {compilePublicPlan, assertPublicActionSyntax, validateStaticOutputReferences} from './plan-compiler.ts';
 import {settleVerifiedAuxiliaryBusiness} from './auxiliary-bark-recovery.ts';
 import {observeInstance, recordNativeTerminalObservation, type InstanceObservation, shouldExpireUnconfirmedOutcome, unresolvedNativeTerminalError, OUTCOME_SETTLE_WINDOW_MS} from './instance-observation.ts';
 import YAML from 'yaml';

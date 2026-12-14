@@ -7,7 +7,8 @@ import {createHash} from 'node:crypto';
 import {handleWaitEvent} from '../src/wait-event-ingress.ts';
 import { WorkflowService, type Env } from '../src/store.ts';
 import {awaitedChildRunId,transferAwaitedChildCapacity,startReservedAwaitedChild} from '../src/child-capacity.ts';
-import { compilePlan,toolSchemaDigest, type ReadonlyOperation } from '../src/plan.ts';
+import {compilePlan} from '../src/plan-compiler.ts';
+import {toolSchemaDigest, type ReadonlyOperation} from '../src/plan.ts';
 // Exact schema returned by the existing read-only echo MCP fixture.
 const PINNED_SCHEMA={type:'object',properties:{
   value:{type:'string',maxLength:4096},

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
-import {compilePlan} from '../src/plan.ts';
+import {compilePlan} from '../src/plan-compiler.ts';
 import {WorkflowService} from '../src/store.ts';
 import {portalAuthorization,changePortalAuthorization,reservePortalCall} from '../src/portal-authorization.ts';
 import type {Env} from '../src/store.ts';

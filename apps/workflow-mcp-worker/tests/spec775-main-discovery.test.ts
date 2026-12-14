@@ -56,7 +56,7 @@ test('public action_id resolves inside bounded GitHub Task foreach, not generic 
  globalThis.fetch=api([]) as typeof fetch;
  t.after(()=>{globalThis.fetch=previous;});
  const {resolvePublicActionDefinition}=await import('../src/public-action-definition.ts');
- const {compilePublicPlan}=await import('../src/plan.ts');
+ const {compilePublicPlan}=await import('../src/plan-compiler.ts');
  const env={WORKFLOW_GITHUB_DISPATCH_TOKEN:'token',
   WORKFLOW_GITHUB_ACTION_IDENTITY:JSON.stringify({repository:repo,repositoryId:repoId,ciWorkflowId:901})};
  const definition=JSON.stringify({version:1,name:'reports',inputs:{items:['a']},steps:[{

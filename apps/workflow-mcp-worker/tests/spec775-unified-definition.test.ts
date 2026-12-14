@@ -104,7 +104,7 @@ test('ordinary reviewed output is allowed as generic input, undeclared protected
 
 test('public Provider binding inherits the reviewed field and validates native JSON before admission',async()=>{
  const {resolvePublicActionDefinition}=await import('../src/public-action-definition.ts');
- const {compilePublicPlan}=await import('../src/plan.ts');
+ const {compilePublicPlan}=await import('../src/plan-compiler.ts');
  const {checkCloudflarePublicAdmission,materializeCloudflarePublicInput}=await import('../src/cloudflare-public-inputs.ts');
  const {resolveWorkflowParameters}=await import('../src/workflow-parameters.ts');
  const source={version:1,name:'report',parameters:{message:{bind:{step:'report',input:'message'},minLength:1}},
@@ -120,7 +120,7 @@ test('public Provider binding inherits the reviewed field and validates native J
 
 test('typed email content can bind but the reviewed recipient remains a literal',async()=>{
  const {resolvePublicActionDefinition}=await import('../src/public-action-definition.ts');
- const {compilePublicPlan}=await import('../src/plan.ts');
+ const {compilePublicPlan}=await import('../src/plan-compiler.ts');
  const {checkCloudflarePublicAdmission}=await import('../src/cloudflare-public-inputs.ts');
  const email={...manifest,action:'email.send',provider:'email',
   side_effect:'send_email_to_account_verified_recipient',max_input_bytes:80,
@@ -145,7 +145,7 @@ test('typed email content can bind but the reviewed recipient remains a literal'
 
 test('ordinary definitions reuse the already checked YAML/JSON document without changing compiled Plan or digest',async()=>{
  const {resolvePublicActionDefinition}=await import('../src/public-action-definition.ts');
- const {compilePublicPlan}=await import('../src/plan.ts');
+ const {compilePublicPlan}=await import('../src/plan-compiler.ts');
  const source={version:1,name:'sample',steps:[{id:'emit',uses:'result.emit',with:{data:{value:'Order 123'}}}]};
  for(const definition of [JSON.stringify(source),`version: 1\nname: sample\nsteps:\n  - id: emit\n    uses: result.emit\n    with:\n      data: { value: 'Order 123' }\n`]){
   const resolved=await resolvePublicActionDefinition(definition,{});
@@ -178,7 +178,7 @@ test('validating one public Action does not fetch unreferenced Provider contract
 
 test('transformed definitions preserve the prior JSON projection and compile with one YAML parse',async t=>{
  const {resolvePublicActionDefinition}=await import('../src/public-action-definition.ts');
- const {compilePublicPlan}=await import('../src/plan.ts');
+ const {compilePublicPlan}=await import('../src/plan-compiler.ts');
  const {normalizeParameterContract}=await import('../src/workflow-parameters.ts');
  const source=[
   'version: 1','name: normalized','parameters: {text: {type: string}}','steps:',

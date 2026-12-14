@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
-import {compilePlan,evaluateArguments} from '../src/plan.ts';
+import {compilePlan} from '../src/plan-compiler.ts';
+import {evaluateArguments} from '../src/basic-expressions.ts';
 import {prepareHttp,resolveHttpFields,executeHttp} from '../src/http-action.ts';
 import {WorkflowService,type Env} from '../src/store.ts';
 

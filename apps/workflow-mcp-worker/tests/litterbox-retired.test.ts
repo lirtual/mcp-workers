@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {compilePlan} from '../src/plan.ts';
+import {compilePlan} from '../src/plan-compiler.ts';
 import {cloudflareActionManifest} from '../src/cloudflare-action-contract.ts';
 import {runPublishedCloudflareAction} from '../src/cloudflare-action-executor.ts';
 import {publishedRunInterface} from '../src/published-run-interface.ts';

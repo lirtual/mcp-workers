@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compilePlan, evaluateExpression, evaluateArguments, evaluateCondition, canonicalJsonString, PlanError, toolSchemaDigest } from '../src/plan.ts';
+import {compilePlan} from '../src/plan-compiler.ts';
+import {evaluateExpression, evaluateArguments, evaluateCondition} from '../src/basic-expressions.ts';
+import {canonicalJsonString, PlanError, toolSchemaDigest} from '../src/plan.ts';
 
 const one = {
   version: 1, name: 'Inspect', steps: [

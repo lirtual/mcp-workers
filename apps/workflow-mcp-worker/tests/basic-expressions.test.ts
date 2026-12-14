@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {compilePlan,evaluateArguments,PlanError,type EvaluationContext} from '../src/plan.ts';
+import {compilePlan} from '../src/plan-compiler.ts';
+import {evaluateArguments, type EvaluationContext} from '../src/basic-expressions.ts';
+import {PlanError} from '../src/plan.ts';
 
 const calc=(op:string,...args:unknown[])=>({calc:[op,...args]});
 const ctx:EvaluationContext={inputs:{zero:0,no:false,empty:'',nil:null},steps:{},expressions:'extended',time:{run_created_at:1767200460000,cron_scheduled_at:1767200400000}};

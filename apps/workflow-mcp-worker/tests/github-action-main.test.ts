@@ -11,7 +11,7 @@ import {registerAndDispatchGitHubAction} from '../src/github-action-orchestratio
 import {verifyAndClaimPinnedGitHubAction} from '../src/github-action-oidc-claim.ts';
 import {inspectPersistedGitHubActionAttempt} from '../src/github-action-attempt-inspection.ts';
 import {reconcileGitHubPhysicalRun} from '../src/github-action-run-state.ts';
-import {compilePlan} from '../src/plan.ts';
+import {compilePlan} from '../src/plan-compiler.ts';
 
 const REPO='lirtual/github-actions',REPO_ID=1430925009;
 const PATH='.github/workflows/ubuntu.yml',WF_ID=395929968;
