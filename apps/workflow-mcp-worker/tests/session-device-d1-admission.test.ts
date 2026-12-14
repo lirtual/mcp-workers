@@ -58,7 +58,8 @@ function fixture(onRead?: (readCount:number)=>void){
   })})} as unknown as D1Database;
   const env={DB:adapter,WORKFLOW_GITHUB_ACTION_IDENTITY:JSON.stringify({repository:action.repository,repositoryId:action.repositoryId,ciWorkflowId:999}),
     WORKFLOW_GITHUB_DISPATCH_TOKEN:'test-token',
-    WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:'test-audience'} as Env;
+    WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:'test-audience',
+    SESSION_DOMAIN:'sessions.example.invalid'} as Env;
   const services={oidc:async()=>true,physical:async()=>({state:'running' as const}),
     jobStart:async()=>Date.now()-60_000};
   const admit=(overrides:object={})=>decideSessionAdmission(env,
@@ -190,28 +191,31 @@ test('dynamic main rejects an unreviewed branch ref', async () => {
   } finally {f.db.close();}
 });
 
-const origin='https://session-fixture.trycloudflare.com';
+const domain='sessions.example.invalid';
+const origin='https://code-server.'+domain;
 function webFixture(name:'code-server'|'chrome'='code-server'){
  const f=fixture();
+ const sessionOrigin='https://'+name+'.'+domain;
  const web={...action,workflowPath:'.github/workflows/'+name+'.yml'};
  const webPlan={...plan,github_action_approvals:[web],steps:[{id:'launch',uses:'github.run',
   with:{capability:'github.action',action:{...web,ref,inputs:{duration_mode:'explicit',duration_minutes:20}}}}]};
  f.db.prepare("UPDATE workflow_versions SET plan=? WHERE id='v'").run(JSON.stringify(webPlan));
  f.db.prepare("UPDATE step_attempts SET workflow_ref=? WHERE attempt_id=?").run(web.repository+'/'+web.workflowPath+'@'+ref,attemptId);
- f.db.prepare("UPDATE session_executions SET session_url=?,rca_duration_minutes=20 WHERE run_id=?").run(origin+'/',runId);
- return {...f,webAdmit:(url=origin,overrides={})=>decideWebSessionAdmission(f.env,{attempt_id:attemptId,session_url:url},{...f.services,...overrides})};
+ f.db.prepare("UPDATE session_executions SET session_url=?,rca_duration_minutes=20 WHERE run_id=?").run(sessionOrigin+'/',runId);
+ return {...f,origin:sessionOrigin,webAdmit:(url=sessionOrigin,overrides={})=>decideWebSessionAdmission(f.env,{attempt_id:attemptId,session_url:url},{...f.services,...overrides})};
 }
 test('web admission uses exact signed locator, physical deadline and never grants a device',async()=>{
  const f=webFixture();
  try{
   const result=await f.webAdmit();
   assert.equal(result.allowed,true);
-  if(result.allowed){assert.equal(result.workflow_name,'code-server');assert.equal(result.session_url,origin);assert.equal(result.github_run_id,123);assert.equal(result.github_run_attempt,2);}
+  if(result.allowed){assert.equal(result.workflow_name,'code-server');assert.equal(result.session_url,f.origin);assert.equal(result.github_run_id,123);assert.equal(result.github_run_attempt,2);}
   assert.deepEqual(await f.admit(),{allowed:false});
   f.db.prepare('UPDATE session_executions SET rca_duration_minutes=NULL').run();
   assert.deepEqual(await f.webAdmit(),{allowed:false});
   f.db.prepare('UPDATE session_executions SET rca_duration_minutes=20').run();
-  for(const invalid of [origin+'/',origin+'/path',origin+'?x=y','https://other.trycloudflare.com','https://session-fixture.trycloudflare.com.evil.test'])
+  for(const invalid of [f.origin+'/',f.origin+'/path',f.origin+'?x=y',
+    'https://chrome.sessions.example.invalid','https://session-fixture.trycloudflare.com.evil.test'])
    assert.deepEqual(await f.webAdmit(invalid),{allowed:false});
  }finally{f.db.close();}
 });
@@ -220,14 +224,14 @@ test('web admission rejects device-only Session and physical cancellation/locato
  try{assert.deepEqual(await decideWebSessionAdmission(device.env,{attempt_id:attemptId,session_url:origin},device.services),{allowed:false});}finally{device.db.close();}
  const f=webFixture();
  try{
-  assert.deepEqual(await f.webAdmit(origin,{physical:async()=>({state:'unknown'})}),{allowed:false});
-  assert.deepEqual(await f.webAdmit(origin,{jobStart:async()=>{
-   f.db.prepare("UPDATE session_executions SET session_url=? WHERE run_id=?").run('https://other.trycloudflare.com/',runId);
+  assert.deepEqual(await f.webAdmit(f.origin,{physical:async()=>({state:'unknown'})}),{allowed:false});
+  assert.deepEqual(await f.webAdmit(f.origin,{jobStart:async()=>{
+   f.db.prepare("UPDATE session_executions SET session_url=? WHERE run_id=?").run('https://chrome.sessions.example.invalid/',runId);
    return Date.now()-60_000;
   }}),{allowed:false});
  }finally{f.db.close();}
  const cancelled=webFixture();
- try{assert.deepEqual(await cancelled.webAdmit(origin,{jobStart:async()=>{cancelled.cancel();return Date.now()-60_000;}}),{allowed:false});}
+ try{assert.deepEqual(await cancelled.webAdmit(cancelled.origin,{jobStart:async()=>{cancelled.cancel();return Date.now()-60_000;}}),{allowed:false});}
  finally{cancelled.db.close();}
 });
 
@@ -237,9 +241,9 @@ test('Chrome uses exact reviewed physical web admission and is never a device gr
   const a=await f.webAdmit();
   assert.deepEqual(a,{allowed:true,attempt_id:attemptId,github_run_id:123,
    github_run_attempt:2,expires_at:(a as {expires_at:number}).expires_at,
-   session_url:origin,workflow_name:'chrome'});
+   session_url:f.origin,workflow_name:'chrome'});
   assert.deepEqual(await f.admit(),{allowed:false});
-  assert.deepEqual(await f.webAdmit(origin+'/'),{allowed:false});
+  assert.deepEqual(await f.webAdmit(f.origin+'/'),{allowed:false});
   assert.deepEqual(await f.webAdmit('https://different.trycloudflare.com'),{allowed:false});
   f.cancel();
   assert.deepEqual(await f.webAdmit(),{allowed:false});
@@ -296,12 +300,14 @@ test('typed Session bindings retain physical authorization across all four conne
     f.db.prepare("UPDATE runs SET inputs=? WHERE id=?").run(JSON.stringify({[key]:60}),runId);
     f.db.prepare("UPDATE step_attempts SET workflow_ref=? WHERE attempt_id=?")
       .run(grant.repository+'/'+grant.workflowPath+'@'+ref,attemptId);
+    const sessionOrigin='https://'+name+'.'+domain;
+    const sessionUrl=name==='ubuntu'||name==='windows'?null:sessionOrigin+'/';
     f.db.prepare("UPDATE session_executions SET fixed_key='fixed-session',rca_duration_minutes=60,session_url=? WHERE run_id=?")
-      .run(origin+'/',runId);
+      .run(sessionUrl,runId);
     const services={...f.services,jobStart:async()=>started};
     const invoke=()=>name==='ubuntu'||name==='windows'?
       decideSessionAdmission(f.env,{attempt_id:attemptId,oidc_jwt:'signed'},services):
-      decideWebSessionAdmission(f.env,{attempt_id:attemptId,session_url:origin},services);
+      decideWebSessionAdmission(f.env,{attempt_id:attemptId,session_url:sessionOrigin},services);
     const allowed=await invoke();
     assert.equal(allowed.allowed,true,name+'/'+key);
     if(allowed.allowed)assert.equal(allowed.expires_at,started+60*60_000);

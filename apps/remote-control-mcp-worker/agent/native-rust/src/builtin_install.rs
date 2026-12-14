@@ -1675,31 +1675,18 @@ pub(crate) fn session_access_url(directory: &Path) -> Option<String> {
     }
     let identity_parent = directory.parent()?;
     let helper = identity_parent.join("browser-gui-tools/session_tunnel.py");
-    if fs::symlink_metadata(&helper).is_ok() {
-        // New helpers use the exact signed, parent-private origin, never an
-        // arbitrary HTTPS URL from the GUI child. Retain old staged helpers
-        // only for the coordinated migration window.
-        private_path(&helper, false).ok()?;
-        let credentials = identity_parent.parent()?.join("session-tunnel-credentials");
-        private_path(&credentials, true).ok()?;
-        let expected = credentials.join("origin");
-        private_path(&expected, false).ok()?;
-        if fs::metadata(&expected).ok()?.len() > 181
-            || fs::read_to_string(expected).ok()?.strip_suffix('\n')? != value
-            || !host.starts_with("ubuntu.")
-            || host.ends_with(".trycloudflare.com")
-        {
-            return None;
-        }
-    } else {
-        let subdomain = host.strip_suffix(".trycloudflare.com")?;
-        if subdomain.is_empty()
-            || !subdomain
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        {
-            return None;
-        }
+    // Only the current fixed-Session helper and its private origin are valid.
+    private_path(&helper, false).ok()?;
+    let credentials = identity_parent.parent()?.join("session-tunnel-credentials");
+    private_path(&credentials, true).ok()?;
+    let expected = credentials.join("origin");
+    private_path(&expected, false).ok()?;
+    if fs::metadata(&expected).ok()?.len() > 181
+        || fs::read_to_string(expected).ok()?.strip_suffix('\n')? != value
+        || !host.starts_with("ubuntu.")
+        || host.ends_with(".trycloudflare.com")
+    {
+        return None;
     }
     Some(value.to_owned())
 }
@@ -2377,10 +2364,7 @@ mod tests {
         };
         let locator = access.join("session-tunnel-url");
         write(&locator, "https://legacy.trycloudflare.com\n");
-        assert_eq!(
-            session_access_url(&access).as_deref(),
-            Some("https://legacy.trycloudflare.com")
-        );
+        assert_eq!(session_access_url(&access), None);
         write(&tools.join("session_tunnel.py"), "# named helper");
         assert_eq!(session_access_url(&access), None);
         let credentials = root.join("session-tunnel-credentials");

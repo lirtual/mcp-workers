@@ -17,7 +17,7 @@ const config=${config},status=document.getElementById("status");
 const key="rca-web-session",pattern=/^[A-Za-z0-9_-]{43}$/;
 let pending,stopped=false,timer;
 function finish(message){stopped=true;clearTimeout(timer);status.textContent=message;try{sessionStorage.removeItem(key)}catch{}}
-function valid(p){return p&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(p.attempt_id)&& (config.origins.includes(p.session_url)||/^https:\\\/\\\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.trycloudflare\\.com$/.test(p.session_url))&&pattern.test(p.state)&&pattern.test(p.challenge)&&Number.isSafeInteger(p.expires)&&p.expires>Date.now();}
+function valid(p){return p&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(p.attempt_id)&&config.origins.includes(p.session_url)&&pattern.test(p.state)&&pattern.test(p.challenge)&&Number.isSafeInteger(p.expires)&&p.expires>Date.now();}
 try{
  const fragment=location.hash.slice(1);
  history.replaceState(null,"",location.pathname);

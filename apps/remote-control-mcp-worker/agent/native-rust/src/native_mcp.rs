@@ -1572,6 +1572,7 @@ mod tests {
             std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
         let named_helper = source.join("session_tunnel.py").is_file();
+        assert!(named_helper, "fixed Named Tunnel helper is required");
         if named_helper {
             let file = tools.join("session_tunnel.py");
             std::fs::copy(source.join("session_tunnel.py"), &file).unwrap();
@@ -1589,6 +1590,7 @@ mod tests {
             }
         }
         let current_helper = source.join("web_session_gate.py").is_file();
+        assert!(current_helper, "fixed Ubuntu GUI gate helper is required");
         if current_helper {
             let gate = tools.join("web_session_gate.py");
             std::fs::copy(source.join("web_session_gate.py"), &gate).unwrap();
@@ -1602,11 +1604,7 @@ mod tests {
 set -eu
 [[ -s "$(dirname "$RUNNER_TEMP")/browser-gui-tools/owner-email" ]] || exit 1
 umask 077
-if [[ -n "${SESSION_TUNNEL_CREDENTIALS:-}" ]]; then
-  cat "$SESSION_TUNNEL_CREDENTIALS/origin" > "$RUNNER_TEMP/session-tunnel-url"
-else
-  printf 'https://%s.trycloudflare.com\n' "${RUNNER_TEMP##*/}" > "$RUNNER_TEMP/session-tunnel-url"
-fi
+printf 'https://ubuntu.sessions.example.invalid\n' > "$RUNNER_TEMP/session-tunnel-url"
 exec sleep 600
 "#,
         )

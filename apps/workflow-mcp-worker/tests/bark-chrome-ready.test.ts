@@ -11,7 +11,7 @@ import type {Plan,Step} from '../src/plan.ts';
 const runId='11111111-1111-4111-8111-111111111111';
 const attemptId='22222222-2222-4222-8222-222222222222';
 const version='33333333-3333-4333-8333-333333333333';
-const rawUrl='https://safe.trycloudflare.com';
+const rawUrl='https://chrome.sessions.example.invalid';
 const url=rawUrl+'/';
 const sourceAction={repository:'lirtual/github-actions',repositoryId:123,
  workflowId:456,workflowPath:'.github/workflows/chrome.yml',
@@ -53,13 +53,15 @@ async function fixture(t:test.TestContext){
  const provider={getContract:async()=>({deployment_id:version,contract_digest:manifest.contract_digest}),
   execute:async(_action:string,input:any)=>{
    sends++;
-   assert.equal(input.notification.url,url);
+   const sessionUrl=(sql.prepare("SELECT session_url FROM session_executions WHERE run_id=? AND step_id='chrome_session'").get(runId) as {session_url:string}).session_url;
+   assert.equal(input.notification.url,new URL(sessionUrl).href);
    assert.equal(input.notification.body,'Open the temporary session');
    return {status:'accepted',input_digest:input.input_digest};
   }};
  const env={DB:{prepare},ACTIONS:provider,
   WORKFLOW_GITHUB_DISPATCH_TOKEN:'fixture-token',
-  WORKFLOW_GITHUB_ACTION_IDENTITY:JSON.stringify({repository:'lirtual/github-actions',repositoryId:123,ciWorkflowId:999})} as unknown as Env;
+  WORKFLOW_GITHUB_ACTION_IDENTITY:JSON.stringify({repository:'lirtual/github-actions',repositoryId:123,ciWorkflowId:999}),
+  SESSION_DOMAIN:'sessions.example.invalid'} as unknown as Env;
  const ctx={inputs:{duration_minutes:10},steps:{chrome_session:{status:'succeeded'}}};
  const inspect=async()=>({state:'running' as const});
  return {sql,plan,bark,manifest,env,ctx,inspect,sends:()=>sends};
@@ -187,6 +189,7 @@ test('OpenList signed live Session uses the same Bark admission as Chrome',async
  const f=await fixture(t);
  (f.plan.steps[0]!.with.action as {workflowPath:string}).workflowPath='.github/workflows/openlist.yml';
  f.sql.exec("UPDATE step_attempts SET workflow_ref='lirtual/github-actions/.github/workflows/openlist.yml@refs/tags/v1'");
+ f.sql.prepare('UPDATE session_executions SET session_url=?').run('https://openlist.sessions.example.invalid');
  const draft=structuredClone(f.plan);
  delete draft.cloudflare_execution_approved;
  delete draft.cloudflare_action_approvals;
@@ -242,11 +245,13 @@ test('reviewed code-server Ready only uses signed HTTPS locator',async t=>{
  (f.bark.with.input as any).notification={body:'Completed'};
  f.sql.prepare('UPDATE step_attempts SET workflow_ref=?').run(
    action.repository+'/'+action.workflowPath+'@refs/heads/main');
+ const codeServerUrl='https://code-server.sessions.example.invalid';
+ f.sql.prepare('UPDATE session_executions SET session_url=?').run(codeServerUrl);
  let notification:any;
  (f.env.ACTIONS as any).execute=async (_:string,input:any)=>{
   notification=input.notification;return {status:'accepted',input_digest:input.input_digest};
  };
  assert.equal((await runBarkAction(f.env,f.plan,f.bark,runId,f.ctx,f.inspect)).status,'succeeded');
- assert.equal(notification.url,url);
+ assert.equal(notification.url,new URL(codeServerUrl).href);
  assert.equal(notification.title,'Code-server ready');
 });

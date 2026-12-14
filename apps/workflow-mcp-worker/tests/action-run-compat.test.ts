@@ -13,7 +13,7 @@ test("new GitHub action.run compiles into unchanged reviewed internal GitHub exe
 });
 test("unreviewed Cloudflare executor, dynamic target and unpinned GitHub identity fail closed",async()=>{
  for(const withData of [
-  {executor:"cloudflare",action:"weixin.send_text",inputs:{session_url:"https://x.trycloudflare.com/"}},
+  {executor:"cloudflare",action:"weixin.send_text",inputs:{session_url:"https://x.example.invalid/"}},
   {executor:"https://attacker.example",capability:"github.action",action},
   {executor:"github",capability:"github.shell",action},
   {executor:"github",capability:"github.action",action:{...action,commitSha:"main"}},

@@ -132,7 +132,7 @@ test('Ubuntu web admission reads the current signed GUI only, and rejects stale 
     hostname:'fixture',os:'linux',os_version:'fixture',arch:'x64',environment:'native',
     wire_protocol:'bounded',builtin_mcp_protocol:'curated-managed',web_session_gui:true}};
   const rows=new Map<string,unknown>([[key,current],['session:epoch:'+device.device_id,epoch]]);
-  let generation='a'.repeat(32),url='https://gui.trycloudflare.com',ready=true,admitted=true,reads=0,replaceEpoch=false;
+  let generation='a'.repeat(32),url='https://ubuntu.lirtual.dpdns.org',ready=true,admitted=true,reads=0,replaceEpoch=false;
   let owner!:OwnerCoordinator;
   const socket={
     readyState:WebSocket.OPEN,
@@ -157,7 +157,7 @@ test('Ubuntu web admission reads the current signed GUI only, and rejects stale 
     transaction:async<T>(fn:(tx:Pick<DurableObjectStorage,"get"|"put"|"delete"|"list">)=>Promise<T>):Promise<T>=>fn(storage as unknown as DurableObjectStorage),
   };
   const state={storage,getWebSockets:(tag:string)=>tag===key?[socket]:[]} as unknown as DurableObjectState;
-  owner=new OwnerCoordinator(state,{WORKFLOW_SESSION_AUTHORIZATION:{
+  owner=new OwnerCoordinator(state,{SESSION_DOMAIN:'lirtual.dpdns.org',WORKFLOW_SESSION_AUTHORIZATION:{
     authorizeSessionAttempt:async()=>decision,
     authorizeWebSession:async()=>({allowed:false}),
     authorizeUbuntuBrowserParent:async()=>admitted?decision:{allowed:false},
@@ -185,7 +185,7 @@ test('Ubuntu web admission reads the current signed GUI only, and rejects stale 
   ready=false;
   assert.equal((await send('web-session/issue',start)).status,403);
   ready=true;
-  url='https://other.trycloudflare.com';
+  url='https://chrome.lirtual.dpdns.org';
   assert.equal((await send('web-session/issue',start)).status,403);
   url=target.session_url;
   replaceEpoch=true;
