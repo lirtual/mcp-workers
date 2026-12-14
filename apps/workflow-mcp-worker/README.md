@@ -57,7 +57,8 @@ The existing Trigger Context contains `trigger.event.body`, `.query` and
 form bodies and Query use maps with single values as strings and repeated
 values as ordered string arrays. Text and XML remain UTF-8 strings; XML
 is not parsed. Only explicitly named lowercase business headers are stored;
-authentication, Cookie and credential-like header names cannot be selected.
+authentication, Cookie, Cloudflare Access credentials and credential-like
+header names cannot be selected.
 No raw request copy is persisted. Map needed fields explicitly using
 references and expressions in Steps; the request does not populate
 Workflow inputs. Use optional/default parameters for this source, not required
@@ -389,8 +390,9 @@ A missing direct reference may fall through in coalesce; other missing
 required references fail (sample reports unverified when context is absent).
 For a sample requiring time, supply `sample.time.run_created_at` and/or
 `sample.time.cron_scheduled_at` as epoch milliseconds; supply
-`sample.trigger.type: cron` for simulated Cron time. Samples do not establish
-real admission facts.
+`sample.trigger.type: cron` for simulated Cron time. The UTC date is derived from the supplied scheduled
+instant; a conflicting explicit UTC date makes the sample unverified. Samples
+do not establish real admission facts.
 
 Use native protocol handling, orchestration and bounded deterministic
 calculations here. Reuse reviewed Actions for independent common operations,

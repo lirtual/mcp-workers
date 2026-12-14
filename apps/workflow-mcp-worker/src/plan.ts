@@ -130,7 +130,8 @@ export type ReadonlyOperation = { endpoint:string; tool:string; scope:'read'|'wr
 // common credential-bearing names cannot be selected.
 function isWebhookBusinessHeader(name:unknown):name is string{
   return typeof name==='string'&&/^[a-z][a-z0-9-]{0,63}$/.test(name)&&
-    !/authorization|cookie|token|secret|api-?key|credential|password/i.test(name);
+    !/authorization|cookie|token|secret|api-?key|credential|password/i.test(name)&&
+    name!=='cf-access-jwt-assertion'&&name!=='cf-access-client-id';
 }
 export type WebhookTrigger = {type:'webhook';id?:string;token_sha256:string;request?:{headers?:string[]}};
 export type GithubEventName='push'|'release'|'issues'|'pull_request'|'workflow_run'|'repository_dispatch';

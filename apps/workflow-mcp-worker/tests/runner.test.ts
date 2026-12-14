@@ -3437,3 +3437,40 @@ test('extended calculations use immutable Run/Cron facts instead of wall clock',
  await run(manual.run_id);
  assert.equal((await service.result(manual.run_id)).status,'failed');
 });
+
+test('deterministic condition failures precede all external dispatches and block dependents',async t=>{
+ const {service,admit,run,env,sqlite}=setup(t);
+ sqlite.exec(readFileSync(new URL('../migrations/0013_cloudflare_action_invocations.sql',import.meta.url),'utf8'));
+ const started=await admit([{id:'seed',uses:'result.emit',with:{data:'seed'}}]);
+ const condition={calc:['to_boolean','invalid']};
+ // Use the existing pinned-Plan fixture path: the reviewed external Action
+ // contracts are immaterial to an if failure that must precede their execution.
+ const identity={repository:'lirtual/github-actions',repositoryId:123,workflowId:456,
+  workflowPath:'.github/workflows/task.yml',commitSha:'a'.repeat(40),contractDigest:'b'.repeat(64),type:'task' as const};
+ const {plan}=await compilePlan({version:1,name:'Condition failures',expressions:'extended',steps:[
+  {id:'github',uses:'github.run',if:condition,with:{capability:'github.action',action:{...identity,ref:'refs/heads/main',inputs:{}}}},
+  {id:'http',uses:'http.request',if:condition,with:{url:'https://example.org/'}},
+  {...echoStep('mcp',{value:'test'}),if:condition},
+  {id:'emit',uses:'result.emit',if:condition,with:{data:'never'}},
+  {id:'after',uses:'result.emit',needs:['github','http','mcp','emit'],with:{data:'never'}},
+ ]});
+ plan.steps.push({id:'cloudflare',uses:'action.run',needs:[],if:condition,with:{executor:'cloudflare',provider:'bark',action:'bark.send_notification',input:{notification:{title:'test',body:'test'}}}});
+ plan.steps.find(s=>s.id==='after')!.needs.push('cloudflare');
+ plan.github_execution_approved=true;plan.github_action_approvals=[identity];
+ sqlite.prepare('UPDATE workflow_versions SET plan=? WHERE id=(SELECT version_id FROM runs WHERE id=?)').run(JSON.stringify(plan),started.run_id);
+ let calls=0;const before=globalThis.fetch;
+ globalThis.fetch=(async()=>{calls++;throw Error('unexpected external fetch');}) as typeof fetch;
+ t.after(()=>{globalThis.fetch=before;});
+ await run(started.run_id);
+ const result=await service.result(started.run_id);
+ assert.equal(calls,0);
+ assert.equal(sqlite.prepare('SELECT count(*) AS n FROM step_attempts').get()?.n,0);
+ assert.equal(sqlite.prepare('SELECT count(*) AS n FROM cloudflare_action_invocations').get()?.n,0);
+ assert.equal(result.status,'failed',JSON.stringify(result));
+ for(const id of ['github','cloudflare','http','mcp','emit']){
+  const step=await service.stepResult(started.run_id,id);
+  assert.equal(step.status,'failed',id);
+  assert.equal(step.error_code,'invalid_calc_operand',id);
+ }
+ assert.equal((await service.stepResult(started.run_id,'after')).skip_reason,'dependency_blocked');
+});

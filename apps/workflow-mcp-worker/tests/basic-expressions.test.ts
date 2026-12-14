@@ -73,3 +73,23 @@ test('sample validation and HTTP mapping share the opt-in grammar without effect
  const invalid=await compilePlan({version:1,name:'Invalid',expressions:'extended',steps:[{id:'emit',uses:'result.emit',with:{data:calc('to_number',false)}}]});
  assert.equal((await evaluateStepSample(invalid.plan,{step_id:'emit'},limitResult)).status,'failed');
 });
+
+test('Cron sample UTC date is derived from the same scheduled instant as cron_time',async()=>{
+ const {evaluateStepSample}=await import('../src/step-sample.ts');
+ const {limitResult}=await import('../src/store.ts');
+ const {plan}=await compilePlan({version:1,name:'Cron sample consistency',expressions:'extended',steps:[
+  {id:'emit',uses:'result.emit',if:{eq:[{ref:'trigger.utc_date'},'2025-12-31']},with:{data:calc('cron_time')}},
+ ]});
+ const time={cron_scheduled_at:Date.UTC(2025,11,31,23,59)};
+ const sample=(utc_date?:string)=>evaluateStepSample(plan,{step_id:'emit',trigger:{type:'cron',...(utc_date===undefined?{}:{utc_date})},time},limitResult);
+ assert.deepEqual(await sample(),{step_id:'emit',mode:'sample',status:'checked',output:'2025-12-31T23:59:00Z'});
+ assert.deepEqual(await sample('2025-12-31'),await sample());
+ assert.deepEqual(await sample('2026-01-01'),{step_id:'emit',mode:'sample',status:'unverified',reason:'sample_cron_date_mismatch'});
+ assert.deepEqual(await evaluateStepSample(plan,{step_id:'emit',trigger:{type:'cron'},time:{cron_scheduled_at:Number.MAX_SAFE_INTEGER}},limitResult),
+  {step_id:'emit',mode:'sample',status:'unverified',reason:'sample_cron_time_invalid'});
+ const old=await compilePlan({version:1,name:'Old Cron sample',steps:[
+  {id:'emit',uses:'result.emit',if:{eq:[{ref:'trigger.utc_date'},'2025-12-31']},with:{data:'legacy'}},
+ ]});
+ assert.deepEqual(await evaluateStepSample(old.plan,{step_id:'emit',trigger:{type:'cron',utc_date:'2025-12-31'}},limitResult),
+  {step_id:'emit',mode:'sample',status:'checked',output:'legacy'});
+});

@@ -29,13 +29,21 @@ export async function evaluateStepSample(plan:Plan,sample:StepSample,limit:<T>(v
  try{
   limit(sample);
   const provided=sample.inputs??{};
-  const trigger=sample.trigger??{type:'manual' as const};
+  let trigger=sample.trigger??{type:'manual' as const};
+  const scheduled=sample.time?.cron_scheduled_at;
+  if(scheduled!==undefined){
+   if(trigger.type!=='cron')return unverified('sample_cron_time_without_cron');
+   const instant=new Date(scheduled);
+   if(!Number.isSafeInteger(scheduled)||!Number.isFinite(instant.getTime()))return unverified('sample_cron_time_invalid');
+   const utc_date=instant.toISOString().slice(0,10);
+   if(trigger.utc_date!==undefined&&trigger.utc_date!==utc_date)return unverified('sample_cron_date_mismatch');
+   trigger={...trigger,utc_date};
+  }
   const {email,github,...business}=provided;
   const inputs=plan.parameters===undefined?provided:
    trigger.type==='email'?{...resolveWorkflowParameters(plan,{...business,...(github===undefined?{}:{github})}),...(email===undefined?{}:{email})}:
    trigger.source_type==='github_event'?{...resolveWorkflowParameters(plan,{...business,...(email===undefined?{}:{email})}),...(github===undefined?{}:{github})}:
    resolveWorkflowParameters(plan,provided);
-  if(sample.time?.cron_scheduled_at!==undefined&&trigger.type!=='cron')return unverified('sample_cron_time_without_cron');
   const ctx={inputs,steps,trigger,expressions:plan.expressions,time:sample.time};
   const skip=stepSkipReason(step,ctx,true);
   if(skip)return {...base,status:'skipped' as const,reason:skip};

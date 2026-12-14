@@ -30,6 +30,19 @@ import { scopedPublicMcpFetch, PRODUCTION_PORTAL_ENDPOINT, type PortalServiceTok
 
 import {dependenciesPermitRun,stepSkipReason,evaluateEmit,evaluateMcpArguments,hasUnresolvedArgument,type StepOutcome as Outcome} from './step-logic.ts';
 const now=()=>Date.now();
+// A condition error is deterministic and occurs before any dispatch fence.
+// Keep this catch local to evaluation; an exception after dispatch may still
+// mean an external effect occurred.
+function preDispatchOutcome(s:Step,ctx:Parameters<typeof stepSkipReason>[1]):Outcome|undefined{
+  try{
+    const skip=stepSkipReason(s,ctx);
+    if(skip)return {status:'skipped',error_code:skip};
+  }catch(error){
+    if(error instanceof PlanError)return {status:'failed',error_code:error.code};
+    throw error;
+  }
+}
+
 async function callApprovedMcp(env:Env,plan:Plan,step:Step,args:Record<string,unknown>,
   runId:string,stepId:string):Promise<unknown>{
   // Enforce the approved published contract before any remote call.
@@ -971,8 +984,8 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
                 try{
                   await db.prepare("INSERT INTO run_steps(run_id,step_id,status,updated_at) VALUES(?,?,'running',?) ON CONFLICT(run_id,step_id) DO NOTHING")
                     .bind(id,s.id,now()).run();
-                  const skip=stepSkipReason(s,ctx);
-                  if(skip)return {status:'skipped',error_code:skip};
+                  const preflight=preDispatchOutcome(s,ctx);
+                  if(preflight)return preflight;
                   return await runPublishedCloudflareAction(this.env,plan,s,id,undefined,ctx);
                 }catch{return {status:'indeterminate',error_code:'cloudflare_dispatch_unconfirmed'};}
               })
@@ -981,8 +994,8 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
               try{
                 await db.prepare("INSERT INTO run_steps(run_id,step_id,status,updated_at) VALUES(?,?,'running',?) ON CONFLICT(run_id,step_id) DO NOTHING")
                   .bind(id,s.id,now()).run();
-                const skip=stepSkipReason(s,ctx);
-                if(skip)return {status:'skipped',error_code:skip};
+                const preflight=preDispatchOutcome(s,ctx);
+                if(preflight)return preflight;
                 if(s.approval?.required){
                   // Native wake is only a hint; D1 holds the one-use decision.
                   // No GitHub Attempt or POST exists before this gate succeeds.
@@ -1012,8 +1025,8 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
               // must never replace a previously persisted terminal Step state.
               await db.prepare("INSERT INTO run_steps(run_id,step_id,status,updated_at) VALUES(?,?,'running',?) ON CONFLICT(run_id,step_id) DO NOTHING")
                 .bind(id,s.id,now()).run();
-              const skip=stepSkipReason(s,ctx);
-              if(skip)return {status:'skipped',error_code:skip};
+              const preflight=preDispatchOutcome(s,ctx);
+              if(preflight)return preflight;
               // Exhaustive runtime dispatch is required even for a pinned plan
               // read from D1. Never reinterpret a future/unknown capability as
               // a successful result.emit operation.

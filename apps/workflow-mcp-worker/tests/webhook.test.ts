@@ -190,7 +190,7 @@ test('opt-in request event preserves body, repeated fields, selected headers and
  const wf=await s.service.create(JSON.stringify(make));await s.service.publish(wf.workflow_id,1);
  const url=host+'/triggers/webhook/'+wf.workflow_id+'/source';
  const invoke=(type:string,body:string,id:string,query='?tag=a&tag=b&empty=')=>handleWorkflowWebhook(new Request(url+query,{method:'POST',headers:{
-  authorization:'Bearer '+TOKEN,'content-type':type,'x-workflow-event-id':id,'x-business-id':'123','cookie':'private','x-unselected':'private'},body}),s.env);
+  authorization:'Bearer '+TOKEN,'content-type':type,'x-workflow-event-id':id,'x-business-id':'123','cookie':'private','cf-access-jwt-assertion':'fixture-jwt','cf-access-client-id':'fixture-id','x-unselected':'private'},body}),s.env);
  const fixtures=[
   ['application/json','{"hello":"world"}',{hello:'world'}],
   ['application/json','[1,false,null]',[1,false,null]],
@@ -221,7 +221,7 @@ test('opt-in request event preserves body, repeated fields, selected headers and
 
 test('new webhook request contract is explicit and cannot select credential headers',async()=>{
  const base={type:'webhook',id:'source',token_sha256:digest(TOKEN)};
- for(const headers of [['authorization'],['cookie'],['x-api-key'],['x-token'],['X-Business'],['x-id','x-id']]){
+ for(const headers of [['authorization'],['cookie'],['cf-access-jwt-assertion'],['cf-access-client-id'],['cf-access-client-secret'],['x-api-key'],['x-token'],['X-Business'],['x-id','x-id']]){
   await assert.rejects(()=>compilePlan({...definition(),triggers:[{...base,request:{headers}}]}),PlanError);
  }
  await assert.rejects(()=>compilePlan({...definition(),triggers:[{...base,id:undefined,request:{}}]}),PlanError);
