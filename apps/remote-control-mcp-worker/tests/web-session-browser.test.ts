@@ -3,8 +3,8 @@ import test from "node:test";
 import vm from "node:vm";
 import {handleWebSessionBrowser} from "../src/web-session-browser.ts";
 const origin="https://rca.lirtual.dpdns.org";
-const config={CLERK_PUBLISHABLE_KEY:"pk_live_"+Buffer.from("clerk.lirtual.dpdns.org$").toString("base64"),CLERK_OWNER_USER_ID:"user_fixture"};
-const target="https://fixture.trycloudflare.com";
+const config={CLERK_PUBLISHABLE_KEY:"pk_live_"+Buffer.from("clerk.lirtual.dpdns.org$").toString("base64"),CLERK_OWNER_USER_ID:"user_fixture",SESSION_DOMAIN:"sessions.example.invalid"};
+const target="https://chrome.sessions.example.invalid";
 const state="s".repeat(43),challenge="c".repeat(43),code="a".repeat(43);
 const start={attempt_id:"123e4567-e89b-42d3-a456-426614174000",session_url:target,state,challenge};
 const read=async(r:Request,limit:number)=>{const s=await r.text();return s.length<=limit?s:null;};
@@ -29,6 +29,7 @@ test("only narrow server-side redemption is sent to the existing DO",async()=>{
  const h=(r:Request)=>handleWebSessionBrowser(r,config,owner,read);
  const req=(p:unknown)=>new Request(origin+"/web-session/redeem",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(p)});
  assert.equal((await h(req({...payload,extra:true}))).status,400);
+ assert.equal((await h(req({...payload,session_url:"https://fixture.trycloudflare.com"}))).status,400);
  assert.equal((await h(req(payload))).status,200);
  assert.equal(calls,1);
 });

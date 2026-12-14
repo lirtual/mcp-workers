@@ -11,7 +11,7 @@ import type {Plan,Step} from '../src/plan.ts';
 const runId='11111111-1111-4111-8111-111111111111';
 const attemptId='22222222-2222-4222-8222-222222222222';
 const version='33333333-3333-4333-8333-333333333333';
-const rawUrl='https://safe.trycloudflare.com';
+const rawUrl='https://chrome.sessions.example.invalid';
 const url=rawUrl+'/';
 const sourceAction={repository:'lirtual/github-actions',repositoryId:123,
  workflowId:456,workflowPath:'.github/workflows/chrome.yml',
@@ -59,7 +59,8 @@ async function fixture(t:test.TestContext){
   }};
  const env={DB:{prepare},ACTIONS:provider,
   WORKFLOW_GITHUB_DISPATCH_TOKEN:'fixture-token',
-  WORKFLOW_GITHUB_ACTION_IDENTITY:JSON.stringify({repository:'lirtual/github-actions',repositoryId:123,ciWorkflowId:999})} as unknown as Env;
+  WORKFLOW_GITHUB_ACTION_IDENTITY:JSON.stringify({repository:'lirtual/github-actions',repositoryId:123,ciWorkflowId:999}),
+  SESSION_DOMAIN:'sessions.example.invalid'} as unknown as Env;
  const ctx={inputs:{duration_minutes:10},steps:{chrome_session:{status:'succeeded'}}};
  const inspect=async()=>({state:'running' as const});
  return {sql,plan,bark,manifest,env,ctx,inspect,sends:()=>sends};

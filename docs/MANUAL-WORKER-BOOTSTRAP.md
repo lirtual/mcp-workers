@@ -69,4 +69,4 @@ Production 原绑定和 GitHub 来源 Secret 仍存在并受保护，
 
 Clerk 公共配置来源和旧版本恢复前置条件见 [运行时配置](./runtime-configuration.md)。
 
-Session 固定公网入口：Workflow 独占 Repository Secret `TUNNEL_API_TOKEN`（指定 Cloudflare 账户、Cloudflare Tunnel Write）；Workflow 与 Remote Control 共用 Repository Variable `SESSION_DOMAIN`，Workflow 复用 `CLOUDFLARE_ACCOUNT_ID`。通过现有 Release 同步，不向 Actions 执行仓复制管理凭据。迁移验收完成后退役 Quick Tunnel 兼容。
+Session 固定公网入口：Workflow 独占 Repository Secret `TUNNEL_API_TOKEN`（指定 Cloudflare 账户、Cloudflare Tunnel Write）；Workflow 与 Remote Control 共用 Repository Variable `SESSION_DOMAIN`，Workflow 复用 `CLOUDFLARE_ACCOUNT_ID`。通过现有 Release 同步，不向 Actions 执行仓复制管理凭据。生产 Session 只接受固定 Named Tunnel 入口；Quick Tunnel 启动及运行时兼容已退役。独立的非生产 Worker 预览测试示例不属于 Session 入口。

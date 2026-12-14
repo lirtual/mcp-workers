@@ -108,8 +108,9 @@ test('five approved Session types are individually singleton under the existing 
    f.claim(1,'claimed',true);
    f.db.prepare("UPDATE session_executions SET state='ready',session_url=?")
     .run(name==='chrome'||name==='code-server'||name==='openlist'
-     ?'https://test-example.trycloudflare.com':null);
+     ?'https://'+name+'.sessions.example.invalid':null);
    const service=new WorkflowService({DB:f.adapter,WORKFLOW:{},
+    SESSION_DOMAIN:'sessions.example.invalid',
     WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity} as Env);
    const ready=await service.status(run(1));
    assert.equal(ready.sessions?.[0]?.session_mode,'fixed',name);
@@ -118,7 +119,7 @@ test('five approved Session types are individually singleton under the existing 
    }else{
     assert.equal(ready.sessions?.[0]?.private_hostname,null,name);
     assert.equal(ready.sessions?.[0]?.session_url,
-      'https://test-example.trycloudflare.com',name);
+      'https://'+name+'.sessions.example.invalid',name);
    }
    for(const state of ['stopping','uncertain'] as const){
     f.db.prepare('UPDATE session_executions SET state=?').run(state);
@@ -346,7 +347,7 @@ test('status provides stable private Tailnet name only for signed Ready, never a
   const service=new WorkflowService({DB:f.adapter,WORKFLOW:{},WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity} as Env);
   const status=await service.status(run(1));
   assert.equal(status.sessions?.[0]?.private_hostname,'sa-42-a1');
-  // The same GitHub run ID is not a Tailnet host for Quick Tunnel sessions.
+  // A fixed Web Session origin is not a Tailnet host.
   const webPlan={...plan,steps:[{...plan.steps[0],with:{...plan.steps[0].with,
     action:{...plan.steps[0].with.action,workflowPath:'.github/workflows/chrome.yml'}}}]};
   f.db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?')
@@ -1520,9 +1521,10 @@ for(const web of ['chrome','code-server'])test('signed '+web+' Ready persists ex
    .run(webAction.repository+'/'+webAction.workflowPath+'@refs/tags/release-v1',run(1));
   const {jwt,publicKey}=await signedReady({workflow_ref:webAction.repository+'/'+webAction.workflowPath+'@refs/tags/release-v1'});
   const inspect=async()=>({state:'running' as const});
-  const url='https://example-test-session.trycloudflare.com';
+  const url='https://'+web+'.sessions.example.invalid';
   const env={DB:f.adapter,WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:audience,
-   WORKFLOW_GITHUB_DISPATCH_TOKEN:'token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,WORKFLOW:{}} as Env;
+   WORKFLOW_GITHUB_DISPATCH_TOKEN:'token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,
+   SESSION_DOMAIN:'sessions.example.invalid',WORKFLOW:{}} as Env;
   const request=(sessionUrl:string)=>new Request('https://worker.example/github/action/ready',{
    method:'POST',headers:{authorization:'Bearer '+jwt},
    body:JSON.stringify({attemptId:run(11),sessionUrl,durationMinutes:5}),
@@ -1540,7 +1542,7 @@ for(const web of ['chrome','code-server'])test('signed '+web+' Ready persists ex
   assert.equal(status.sessions?.[0]?.session_url,url);
   assert.equal(status.sessions?.[0]?.private_hostname,null);
   assert.equal((await handleGithubActionClaimRequest(request(url),env,publicKey,inspect)).status,200);
-  assert.deepEqual(await (await handleGithubActionClaimRequest(request('https://other.trycloudflare.com'),env,publicKey,inspect)).json(),{result:'ready_denied'});
+  assert.deepEqual(await (await handleGithubActionClaimRequest(request('https://code-server.sessions.example.invalid'),env,publicKey,inspect)).json(),{result:'ready_denied'});
   assert.equal(f.db.prepare('SELECT session_url FROM session_executions').get()?.session_url,url);
   for(const invalid of ['https://localhost/','http://example-test-session.trycloudflare.com',
    'https://example-test-session.trycloudflare.com.evil.org/',

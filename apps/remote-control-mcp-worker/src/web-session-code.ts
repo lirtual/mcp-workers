@@ -1,9 +1,7 @@
 /** Browser ingress admission only; never grants RCA device or MCP authority. */
-const LEGACY_ORIGIN=/^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.trycloudflare\.com$/;
-// Keep old live Sessions during the coordinated cutover only.
+// Only fixed Named Tunnel origins are valid for new authorization codes.
 export function validBrowserSessionOrigin(value:unknown,domain?:string,service?:string):value is string {
  if(typeof value!=="string")return false;
- if(LEGACY_ORIGIN.test(value))return true;
  if(!domain||! /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(domain))return false;
  const names=["code-server","chrome","ubuntu"];
  return names.some(name=>(service===undefined||service===name)&&value==="https://"+name+"."+domain);

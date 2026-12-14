@@ -15,7 +15,7 @@ function makeControl(){
     const body=JSON.parse(String(init?.body)) as Record<string,unknown>;
     calls.push(body);
     if(body.tool==='read_process_output')return Response.json({status:'completed',text:JSON.stringify({state:'completed',exit_code:0,
-      output:'ready {"session_url":"https://example.trycloudflare.com"}',eof:true})});
+      output:'ready {"session_url":"https://chrome.lirtual.dpdns.org"}',eof:true})});
     return Response.json({operation_id:body.operation_id,status:'completed',session_id:'123e4567-e89b-42d3-a456-426614174003'});
   }};
   const env={DEVICE_COORDINATOR:{idFromName:(name:string)=>name,get:()=>stub}} as any;
@@ -52,7 +52,7 @@ test('Owner read adapts the native process output envelope and verifies EOF and 
   const {control,calls}=makeControl();
   const result=await control.readSessionCommand({...target,session_id:'123e4567-e89b-42d3-a456-426614174003'}) as any;
   assert.deepEqual(result,{status:'completed',state:'completed',exit_code:0,eof:true,
-    text:'ready {"session_url":"https://example.trycloudflare.com"}'});
+    text:'ready {"session_url":"https://chrome.lirtual.dpdns.org"}'});
   assert.deepEqual(calls[0],{device_id:deviceId,tool:'read_process_output',
     arguments:{session_id:'123e4567-e89b-42d3-a456-426614174003',offset:0,length:4096}});
 });

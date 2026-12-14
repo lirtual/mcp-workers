@@ -16,13 +16,10 @@ export function sessionEntryOrigin(path:string,domain:unknown):string|null{
  return service&&validSessionDomain(domain)?'https://'+service+'.'+domain:null;
 }
 
-// Temporary migration compatibility: remove Quick Tunnel acceptance after
-// the executor cutover and physical termination of remaining old Sessions.
-const LEGACY_ORIGIN=/^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.trycloudflare\.com$/;
+// Only fixed Named Tunnel origins derived from the reviewed workflow are valid.
 export function validSessionLocator(value:unknown,domain:unknown,path?:string):value is string{
  if(typeof value!=='string'||value.length>180)return false;
  const origin=value.endsWith('/')?value.slice(0,-1):value;
- if(LEGACY_ORIGIN.test(origin))return true;
  if(path!==undefined)return origin===sessionEntryOrigin(path,domain);
  return [...WEB_SESSION_PATHS].some(p=>origin===sessionEntryOrigin(p,domain));
 }

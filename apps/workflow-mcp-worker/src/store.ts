@@ -1570,7 +1570,7 @@ throw new StateError('reserved_idempotency_key');
         }
       }
     }
-    // A web Quick Tunnel Session has no Tailnet hostname. Never advertise a
+    // A Web Session has no Tailnet hostname. Never advertise a
     // guessed MagicDNS host for it just because its GitHub job became Ready.
     const tailnetSteps=new Map<string,{name:string;fixedHostname:boolean}>(publishedPlan.steps.flatMap(step=>{
       if(step.uses!=='github.run'||step.with.capability!=='github.action')return [];
