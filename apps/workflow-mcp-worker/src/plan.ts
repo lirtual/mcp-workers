@@ -344,7 +344,7 @@ export async function validateStaticOutputReferences(steps:Step[],trustedManifes
 }
 // YAML accepts .nan/.inf, but JSON persistence silently changes them to null.
 // Reject these before computing an immutable Published Plan digest.
-function validateFiniteNumbers(v: unknown, depth=0): void {
+export function validateFiniteNumbers(v: unknown, depth=0): void {
   if(depth>32)throw new PlanError('definition_too_deep');
   if(typeof v==='number' && !Number.isFinite(v))throw new PlanError('non_finite_number');
   if(Array.isArray(v)) {for(const child of v)validateFiniteNumbers(child,depth+1);}

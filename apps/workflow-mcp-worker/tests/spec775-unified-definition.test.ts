@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import YAML from 'yaml';
 import {WorkflowService} from '../src/store.ts';
 import {canonical} from '../src/cloudflare-action-contract.ts';
 const deployment='11111111-1111-4111-8111-111111111111';
@@ -172,5 +173,72 @@ test('validating one public Action does not fetch unreferenced Provider contract
  }} as any;
  const result=await new WorkflowService(environment).validateDefinition(definition({message:'hello'}));
  assert.equal(result.valid,true,JSON.stringify(result));
- assert.deepEqual(reads,['json.report','json.report']);
+ assert.deepEqual(reads,['json.report']);
+});
+
+test('transformed definitions preserve the prior JSON projection and compile with one YAML parse',async t=>{
+ const {resolvePublicActionDefinition}=await import('../src/public-action-definition.ts');
+ const {compilePublicPlan}=await import('../src/plan.ts');
+ const {normalizeParameterContract}=await import('../src/workflow-parameters.ts');
+ const source=[
+  'version: 1','name: normalized','parameters: {text: {type: string}}','steps:',
+  '  - id: first','    uses: result.emit','    with:','      data: &data',
+  '        date: !!timestamp 2026-12-14','        bytes: !!binary aGk=',
+  '        set: !!set {a: null, b: null}','        zero: -0',
+  '  - id: second','    uses: result.emit','    with: {data: *data}',
+ ].join('\n');
+ const prior=YAML.parseDocument(source,{uniqueKeys:true,strict:true}).toJS({maxAliasCount:16});
+ prior.parameters=normalizeParameterContract(prior.parameters);
+ const baseline=await compilePublicPlan(JSON.stringify(prior));
+ const parse=t.mock.method(YAML,'parseDocument');
+ const resolved=await resolvePublicActionDefinition(source,{});
+ assert.equal(typeof resolved.definition,'object');
+ assert.deepEqual(await compilePublicPlan(resolved.definition,resolved.manifests),baseline);
+ assert.equal(parse.mock.callCount(),1);
+ const raw=resolved.definition as typeof prior;
+ assert.notEqual(raw.steps[0].with.data,raw.steps[1].with.data);
+ assert.equal(Object.is(raw.steps[0].with.data.zero,-0),false);
+ const action=await resolvePublicActionDefinition(definition({message:'hello'}),{ACTIONS:provider} as any);
+ assert.equal(typeof action.definition,'object');
+ await compilePublicPlan(action.definition,action.manifests);
+ assert.equal(parse.mock.callCount(),2);
+});
+
+test('transformed paths reject nonfinite numbers and preserve original and expanded UTF-8 limits',async()=>{
+ const {resolvePublicActionDefinition}=await import('../src/public-action-definition.ts');
+ for(const parameters of ['', 'parameters: {text: {type: string}}\n']){
+  const action=parameters?'':'  - id: report\n    uses: action.run\n    with: {action_id: json.report, input: {message: hello}}\n';
+  for(const invalid of ['.nan','.inf','-.inf']){
+   const source='version: 1\nname: invalid\n'+parameters+'steps:\n'+action+
+    '  - id: emit\n    uses: result.emit\n    with: {data: '+invalid+'}\n';
+   const result=await service.validateDefinition(source);
+   assert.equal(result.valid,false,JSON.stringify(result));
+   assert.equal(result.issues[0]?.code,'non_finite_number');
+  }
+ }
+ const padded='version: 1\nname: size\nparameters: {}\nsteps: [{id: emit, uses: result.emit, with: {data: ok}}]\n#'+'中'.repeat(11000);
+ await assert.rejects(()=>resolvePublicActionDefinition(padded,{}),/definition_too_large/);
+ const expanded='version: 1\nname: size\nparameters: {}\nsteps:\n'+
+  '  - {id: first, uses: result.emit, with: {data: &data "'+'中'.repeat(6000)+'"}}\n'+
+  '  - {id: second, uses: result.emit, with: {data: *data}}\n';
+ assert.ok(new TextEncoder().encode(expanded).byteLength<32768);
+ await assert.rejects(()=>resolvePublicActionDefinition(expanded,{}),/definition_too_large/);
+});
+
+test('Validate falls back to pinned lookup when inspected deployment identity is invalid and checks lifecycle separately',async()=>{
+ const reads:Array<[string,string|undefined]>=[];
+ const svc=new WorkflowService({ACTIONS:{...provider,getContract:async(id:string,pin?:string)=>{
+  reads.push([id,pin]);
+  if(id==='bark.send_notification')throw Error('unavailable');
+  return {manifest,contract_digest,deployment_id:pin?deployment:'11111111-1111-0111-0111-111111111111'};
+ }}} as any);
+ const source=JSON.stringify({...JSON.parse(definition({message:'hello'})),failure_notification:true});
+ const result=await svc.validateDefinition(source);
+ assert.equal(result.valid,true,JSON.stringify(result));
+ assert.deepEqual(reads.map(([id])=>id).sort(),['bark.send_notification','json.report','json.report']);
+ assert.ok(reads.some(([id,pin])=>id==='json.report'&&pin===contract_digest));
+ assert.ok(reads.some(([id,pin])=>id==='bark.send_notification'&&typeof pin==='string'));
+ const reviewed=(result as any).reviewed_actions;
+ assert.equal(reviewed.find((x:any)=>x.action_id==='json.report').deployment_id,deployment);
+ assert.equal(reviewed.find((x:any)=>x.action_id==='bark.send_notification').deployment_id,null);
 });
