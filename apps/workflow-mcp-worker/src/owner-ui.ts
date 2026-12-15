@@ -1,3 +1,4 @@
+import {ownerPortalNavigation,ownerPortalNavigationStyles} from './owner-portal-navigation.ts';
 import {configurationPage} from './configuration-page.ts';
 import {handleConfigurationAdmin} from './configuration-admin.ts';
 import {WorkflowInputError} from './workflow-parameters.ts';
@@ -925,6 +926,7 @@ document.head.appendChild(clerk);
   const html = renderPage({ title: 'Workflow Portal', label: 'Workflow Portal', heading: 'Workflows', width: 'wide',
     nonce, noReferrer: true,
     styles: `
+${ownerPortalNavigationStyles}
 body{padding-top:24px}.wide main{max-width:1000px}.page-label{display:none}
 body>main>header h1{font-size:28px;letter-spacing:-.025em;margin:0 0 24px}
 body>main>header{display:none}
@@ -1023,13 +1025,12 @@ dialog:not([open]){display:none}
 
 }
 `,
-    content: `<section id="signin-panel" hidden><a class="button primary" id="signin">Sign in with Clerk</a></section>
+    content: `${ownerPortalNavigation('workflows')}<section id="signin-panel" hidden><a class="button primary" id="signin">Sign in with Clerk</a></section>
 <p id="status" class="status" role="status" aria-live="polite">Loading workflows…</p>
 <button type="button" class="button" id="inventory-retry" data-action="retry-inventory" hidden>Retry</button>
 <p id="feedback" role="status" aria-live="polite" hidden></p>
 <div id="layout" hidden>
  <nav id="inventory" aria-label="Workflows">
-  <div class="toolbar"><a class="button" href="/configuration">Configuration</a></div>
   <div class="toolbar"><h2 id="inventory-title" tabindex="-1">Workflows</h2><form id="search-form" role="search" hidden><input id="search" type="search" aria-label="Search name or ID" placeholder="Search workflows" enterkeyhint="search"><button type="button" class="icon-button" data-action="close-search" aria-label="Close search">×</button></form><button type="button" class="icon-button" id="search-toggle" data-action="open-search" aria-label="Search workflows" aria-controls="search-form" title="Search workflows"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg></button></div>
   <div id="session-slots" role="img" aria-label="Session capacity"></div><p id="inventory-meta" class="subtle"></p><div id="workflow-list"></div><p id="inventory-empty" hidden>No matching workflows.</p>
  </nav>
