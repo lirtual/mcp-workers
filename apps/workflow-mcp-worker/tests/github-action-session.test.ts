@@ -11,6 +11,7 @@ import {verifyAndClaimPinnedGitHubAction} from '../src/github-action-oidc-claim.
 import type {WorkflowStep} from 'cloudflare:workers';
 import type {Plan} from '../src/plan.ts';
 import {WorkflowService} from '../src/store.ts';
+import {openListResourceAdmission,openListResourceBlocksRun} from '../src/github-action-openlist-resource.ts';
 import {requestGitHubActionCancellation,FORCE_CANCEL_DELAY_MS} from '../src/github-action-cancel.ts';
 import {watchPersistedSessions,sessionCancellationDue,SESSION_READY_GRACE_MS} from '../src/github-action-session-watch.ts';
 import {reconcilePersistedGitHubActionAttempt} from '../src/github-action-attempt-reconcile.ts';
@@ -1855,4 +1856,144 @@ test('cancellation after Session slot but before Attempt releases only an unspen
   assert.equal(f.db.prepare('SELECT COUNT(*) n FROM step_attempts').get()?.n,0);
   assert.equal(f.db.prepare('SELECT state FROM session_executions').get()?.state,'terminated');
  }finally{f.db.close();}
+});
+
+test('OpenList resource admission rejects existing running and waiting jobs before slot or dispatch',async()=>{
+ for(const status of ['pending','in_progress','unknown'] as const){
+  const f=fixture();
+  try{
+   const reviewed={...action,workflowPath:'.github/workflows/openlist.yml'};
+   const current={...plan,github_action_approvals:[reviewed],steps:[{...plan.steps[0],
+    with:{...plan.steps[0].with,action:{...plan.steps[0].with.action,...reviewed}}}]};
+   freezePlan(f,1,current);
+   const env={DB:f.adapter,WORKFLOW_GITHUB_DISPATCH_TOKEN:'token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,
+    WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:audience} as Env;
+   const workflow={do:async(_name:string,_opts:unknown,cb:()=>Promise<unknown>)=>cb()} as unknown as WorkflowStep;
+   let calls=0;
+   const result=await runPublishedGitHubActionSession(env,current as unknown as Plan,
+    (current as unknown as Plan).steps[0],run(1),workflow,async(req)=>{
+     calls++;
+     assert.equal(req.method,'GET');
+     assert.ok(req.url.endsWith('/actions/concurrency_groups/openlist-persistent-database'));
+     if(status==='unknown')return new Response(null,{status:403});
+     return Response.json({group_name:'openlist-persistent-database',total_count:1,
+      group_members:[{run_id:999,job_id:1000,status}]});
+    });
+   assert.deepEqual(result,status==='unknown'?
+    {status:'indeterminate',error_code:'github_session_resource_unconfirmed'}:
+    {status:'failed',error_code:'github_session_resource_busy'});
+   assert.equal(calls,1);
+   assert.equal(f.db.prepare('SELECT count(*) AS n FROM session_executions').get()?.n,0);
+   assert.equal(f.db.prepare('SELECT count(*) AS n FROM step_attempts').get()?.n,0);
+  }finally{f.db.close();}
+ }
+});
+
+test('resource rejection cancellation is atomic against signed Claim and never replays an uncertain POST',async()=>{
+ for(const claimWins of [true,false]){
+  const f=fixture();
+  try{
+   const {jwt,publicKey}=await signedReady();
+   assert.equal(await reservePublishedSessionSlot(f.adapter,run(1),'launch'),'reserved');
+   f.claim(1,'confirmed',false);
+   let posts=0;
+   const exact={attemptId:run(11),runId:42,runAttempt:1};
+   const invoke=()=>requestGitHubActionCancellation(f.adapter,run(1),'launch','token',false,
+    async(req)=>{
+     posts++;
+     assert.ok(req.url.endsWith('/repositories/123/actions/runs/42/cancel'));
+     assert.equal(await verifyAndClaimPinnedGitHubAction(f.adapter,run(11),jwt,audience,publicKey),false);
+     throw Error('lost ACK');
+    },async()=>{
+     if(claimWins&&posts===0&&f.db.prepare('SELECT state FROM step_attempts').get()?.state==='confirmed')
+      assert.equal(await verifyAndClaimPinnedGitHubAction(f.adapter,run(11),jwt,audience,publicKey),true);
+     return {state:'queued'};
+    },Date.now,exact);
+   assert.equal(await invoke(),claimWins?'physical_unconfirmed':'cancel_unknown');
+   assert.equal(posts,claimWins?0:1);
+   assert.equal(f.db.prepare('SELECT count(*) AS n FROM github_action_cancellations').get()?.n,claimWins?0:1);
+   if(!claimWins)assert.equal(await invoke(),'already_requested');
+   assert.equal(posts,claimWins?0:1);
+   assert.equal(await releaseVerifiedSessionSlot(f.adapter,run(1),'launch'),'held');
+  }finally{f.db.close();}
+ }
+});
+
+test('OpenList post-dispatch resource competition cancels only this attempt and waits for physical terminal',async()=>{
+ for(const blocked of [true,false]){
+  const f=fixture();
+  try{
+   const reviewed={...action,workflowPath:'.github/workflows/openlist.yml'};
+   const current={...plan,github_action_approvals:[reviewed],steps:[{...plan.steps[0],
+    with:{...plan.steps[0].with,action:{...plan.steps[0].with.action,...reviewed}}}]};
+   freezePlan(f,1,current);
+   const env={DB:f.adapter,WORKFLOW_GITHUB_DISPATCH_TOKEN:'token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,
+    WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:audience} as Env;
+   if(!blocked)assert.equal(await reservePublishedSessionSlot(f.adapter,run(1),'launch'),'reserved');
+   let dispatched=false,cancels=0,waits=0;
+   const workflow={do:async(_name:string,_opts:unknown,cb:()=>Promise<unknown>)=>cb(),
+    waitForEvent:async()=>{waits++;assert.equal(await releaseVerifiedSessionSlot(f.adapter,run(1),'launch'),'held');}
+   } as unknown as WorkflowStep;
+   const http=async(req:Request)=>{
+    const url=new URL(req.url);
+    if(url.pathname.endsWith('/concurrency_groups/openlist-persistent-database')){
+     const members=dispatched&&blocked?[{run_id:99,job_id:100,status:'in_progress'},
+      {run_id:42,job_id:101,status:'pending'}]:[];
+     return Response.json({group_name:'openlist-persistent-database',total_count:members.length,group_members:members});
+    }
+    if(url.pathname.endsWith('/git/ref/tags/release-v1'))
+     return Response.json({ref:'refs/tags/release-v1',object:{type:'commit',sha:reviewed.commitSha}});
+    if(req.method==='POST'){
+     if(url.pathname.endsWith('/cancel')){
+      assert.ok(url.pathname.endsWith('/runs/42/cancel')); cancels++;
+      throw Error('lost cancellation ACK');
+     }
+     assert.equal(dispatched,false);dispatched=true;
+     return Response.json({workflow_run_id:42});
+    }
+    assert.ok(url.pathname.endsWith('/runs/42'));
+    return Response.json({id:42,workflow_id:456,run_attempt:1,repository:{id:123,full_name:action.repository},
+     path:reviewed.workflowPath,head_branch:'release-v1',head_sha:reviewed.commitSha,
+     event:'workflow_dispatch',status:blocked&&waits>0?'completed':'queued',
+     conclusion:blocked&&waits>0?'cancelled':null});
+   };
+   const result=await runPublishedGitHubActionSession(env,current as unknown as Plan,
+    (current as unknown as Plan).steps[0],run(1),workflow,http);
+   assert.deepEqual(result,blocked?{status:'failed',error_code:'github_session_resource_busy'}:
+    {status:'indeterminate',error_code:'github_session_ready_unconfirmed'});
+   assert.equal(cancels,blocked?1:0);
+   assert.equal(f.db.prepare('SELECT state FROM session_executions').get()?.state,blocked?'terminated':'uncertain');
+  }finally{f.db.close();}
+ }
+});
+
+
+test('native group absence requires a complete readable list; active or incomplete lists never admit',async()=>{
+ const reviewed={...action,workflowPath:'.github/workflows/openlist.yml'} as unknown as Parameters<typeof openListResourceAdmission>[0];
+ const groupUrl='/actions/concurrency_groups/openlist-persistent-database';
+ const query=async(body:unknown,status=200)=>openListResourceAdmission(reviewed,'token',async req=>{
+  if(req.url.includes(groupUrl))return new Response(null,{status:404});
+  assert.ok(req.url.endsWith('/actions/concurrency_groups?per_page=100'));
+  return status===200?Response.json(body):new Response(null,{status});
+ });
+ assert.equal(await query({total_count:0,concurrency_groups:[]}), 'free');
+ assert.equal(await query({total_count:1,concurrency_groups:[{group_name:'openlist-persistent-database'}]}), 'busy');
+ assert.equal(await query({total_count:101,concurrency_groups:[{group_name:'openlist-persistent-database'}]}), 'busy');
+ assert.equal(await query({total_count:2,concurrency_groups:[{group_name:'other'}]}), 'unknown');
+ assert.equal(await query({total_count:0,concurrency_groups:[{group_name:'other'}]}), 'unknown');
+ assert.equal(await query({concurrency_groups:[]}), 'unknown');
+ assert.equal(await query({total_count:0,concurrency_groups:[]},403), 'unknown');
+ assert.equal(await query({total_count:0,concurrency_groups:[]},404), 'unknown');
+ assert.equal(await openListResourceBlocksRun(reviewed,42,'token',async req=>
+  req.url.includes(groupUrl)?new Response(null,{status:404}):
+   Response.json({total_count:1,concurrency_groups:[{group_name:'openlist-persistent-database'}]})),false);
+ const own={run_id:42,job_id:101,status:'pending'};
+ const predecessor={run_id:99,job_id:100,status:'pending'};
+ const response=(members:unknown[])=>Response.json({group_name:'openlist-persistent-database',
+  total_count:members.length,group_members:members});
+ for(const ahead of [[predecessor,own],[own],[own,predecessor]]){
+  const blocked=await openListResourceBlocksRun(reviewed,42,'token',async req=>
+   req.url.includes('?ahead_of_job=101')?response(ahead):response([predecessor,own]));
+  assert.equal(blocked,ahead.length===2&&ahead[1]===own);
+ }
 });

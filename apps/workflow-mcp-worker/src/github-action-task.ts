@@ -16,6 +16,9 @@ import {isDynamicMainAction} from './github-action-main.ts';
 import {hasRetiredGitHubFileAction} from './github-file-retirement.ts';
 import {readWorkflowGitHubExecutor,isCurrentWorkflowGitHubAction} from './workflow-github-executor.ts';
 import {isActiveGitHubActionSource} from './github-action-discovery.ts';
+import {openListTaskExecutionBudget,OPENLIST_TASK_QUEUE_MS,OPENLIST_TASK_QUEUE_POLL_MS,
+ OPENLIST_TASK_EXECUTION_POLL_MS,OPENLIST_TASK_TERMINAL_GRACE_MS} from './github-action-openlist-resource.ts';
+import {requestGitHubActionCancellation} from './github-action-cancel.ts';
 
 type Outcome={status:'succeeded'|'failed'|'indeterminate'|'skipped';error_code?:string;output?:unknown};
 type Http=(request:Request)=>Promise<Response>;
@@ -26,6 +29,7 @@ const MAX_TASK_POLLS=420;
 export async function runPublishedGitHubActionTask(
  env:Env,plan:Plan,stepPlan:Step,runId:string,step:WorkflowStep,
  http:Http=fetch,
+ now:()=>number=Date.now,
 ):Promise<Outcome>{
  const raw=stepPlan.with.action as (ReviewedGitHubAction & {
   ref?:unknown;inputs?:unknown;
@@ -90,40 +94,98 @@ export async function runPublishedGitHubActionTask(
   :{status:'failed',error_code:dispatched.error_code??'github_action_dispatch_rejected'};
  if(dispatched.status!=='confirmed')return {status:'indeterminate',error_code:'github_action_dispatch_unknown'};
  const attemptId=dispatched.attemptId;
- for(let i=0;i<MAX_TASK_POLLS;i++){
-  // Every poll has a distinct durable name, is read-only outside D1 CAS,
-  // and never triggers another GitHub dispatch or GitHub job retry.
-  // Preserve the confirmed Attempt and distinguish native poll failures from a lost dispatch.
-  let state:TerminalCasResult|'parent_terminal';
+ const executionBudget=openListTaskExecutionBudget(identity);
+ // A native retry repeats only observation of the original Attempt. It
+ // does not allocate a new Workflow Step or repeat dispatch.
+ const maxPolls=executionBudget===null?MAX_TASK_POLLS:
+  Math.ceil(OPENLIST_TASK_QUEUE_MS/OPENLIST_TASK_QUEUE_POLL_MS)+
+  Math.ceil((executionBudget+OPENLIST_TASK_TERMINAL_GRACE_MS)/OPENLIST_TASK_EXECUTION_POLL_MS)+4;
+ type Observation=TerminalCasResult|'parent_terminal'|'queue_deadline'|'execution_deadline'|'check_unknown';
+ const inspect=(database:Pick<D1Database,'prepare'>,id:string,credential:string)=>
+  inspectPersistedGitHubActionAttempt(database,id,credential,
+   (action,run,attempt,bearer,ref)=>inspectGitHubActionRun(action,run,attempt,bearer,ref,http));
+ // Durable phase result identifies an automatic cancellation without
+ // guessing its origin from a native cancelled conclusion or timestamp.
+ const observe=async(phase:'normal'|'after-queue'|'expiry')=>{
   try{
-   state=await step.do('github-action-check-'+stepPlan.id+'-'+i,{
+   return await step.do('github-action-observe-'+stepPlan.id+'-'+phase,{
+    retries:{limit:maxPolls-1,delay:({error})=>{
+     const match=/^github_action_wait:(\d+)$/.exec(error.message);
+     return match?Number(match[1]):60_000;
+    }},timeout:'45 seconds',
+   },async(ctx):Promise<Observation>=>{
+    const snapshot=await db.prepare(`SELECT r.outcome AS parent_outcome,
+      a.state AS attempt_state,a.created_at,a.updated_at
+      FROM runs r JOIN step_attempts a ON a.run_id=r.id
+      WHERE r.id=? AND a.attempt_id=? AND a.capability_id='github.action'`)
+     .bind(runId,attemptId).first<{parent_outcome:string;attempt_state:string;created_at:number;updated_at:number}>();
+    if(!snapshot)return 'conflict';
+    if(!['queued','running'].includes(snapshot.parent_outcome)&&
+       ['succeeded','failed','cancelled'].includes(snapshot.attempt_state))return 'parent_terminal';
+    const reconciled=await reconcilePersistedGitHubActionAttempt(db,attemptId,token,inspect);
+    if(reconciled!=='held')return reconciled;
+    let delay=60_000;
+    if(executionBudget!==null){
+     // Re-read ownership AFTER inspection: Claim may have won meanwhile.
+     const row=await db.prepare('SELECT state,created_at,updated_at FROM step_attempts WHERE attempt_id=?')
+      .bind(attemptId).first<{state:string;created_at:number;updated_at:number}>();
+     if(!row)return 'conflict';
+     const queued=row.state==='confirmed';
+     const deadline=queued?row.created_at+OPENLIST_TASK_QUEUE_MS:
+      row.state==='claimed'?row.updated_at+executionBudget:null;
+     if(deadline===null)return 'held';
+     const limit=deadline+(phase==='expiry'?OPENLIST_TASK_TERMINAL_GRACE_MS:0);
+     if(now()>=limit)return queued?'queue_deadline':'execution_deadline';
+     delay=Math.max(1,Math.min(queued&&phase!=='expiry'?OPENLIST_TASK_QUEUE_POLL_MS:
+      OPENLIST_TASK_EXECUTION_POLL_MS,limit-now()));
+    }
+    if(ctx.attempt>=maxPolls)return 'held';
+    throw Error('github_action_wait:'+delay);
+   });
+  }catch{return 'check_unknown' as const;}
+ };
+ let state=await observe('normal');
+ let queueExpired=false;
+ for(const phase of ['queue','execution'] as const){
+  if(state!==phase+'_deadline')continue;
+  const expired=state;
+  let cancellation;
+  try{
+   cancellation=await step.do('github-action-expire-'+stepPlan.id+'-'+phase,{
     retries:{limit:0,delay:'1 second'},timeout:'45 seconds',
    },async()=>{
-   // The parent may already be cancelled while the old native instance lives.
-   // End the poll ONLY if the physical Attempt is also durably terminal.
-   // Never assume a parent cancellation itself proves an external job ended.
-   const snapshot=await db.prepare(`SELECT r.outcome AS parent_outcome,
-     a.state AS attempt_state FROM runs r JOIN step_attempts a ON a.run_id=r.id
-     WHERE r.id=? AND a.attempt_id=? AND a.capability_id='github.action'`)
-    .bind(runId,attemptId).first<{parent_outcome:string;attempt_state:string}>();
-   if(!snapshot)return 'conflict' as const;
-   if(!['queued','running'].includes(snapshot.parent_outcome) &&
-      ['succeeded','failed','cancelled'].includes(snapshot.attempt_state))
-    return 'parent_terminal' as const;
-   return reconcilePersistedGitHubActionAttempt(db,attemptId,token,
-    (database,id,credential)=>inspectPersistedGitHubActionAttempt(database,id,credential,
-     (action,run,attempt,bearer,ref)=>inspectGitHubActionRun(action,run,attempt,bearer,ref,http)));
+    const row=await db.prepare('SELECT state,candidate_run_id,candidate_run_attempt FROM step_attempts WHERE attempt_id=?')
+     .bind(attemptId).first<{state:string;candidate_run_id:number|null;candidate_run_attempt:number|null}>();
+    if(!row)return {result:'physical_unconfirmed' as const,claimed:false};
+    const result=expired==='queue_deadline'?
+     row.candidate_run_id&&row.candidate_run_attempt?
+      await requestGitHubActionCancellation(db,runId,stepPlan.id,token,false,http,inspect,now,
+       {attemptId,runId:row.candidate_run_id,runAttempt:row.candidate_run_attempt}):
+      'physical_unconfirmed' as const:
+     await requestGitHubActionCancellation(db,runId,stepPlan.id,token,false,http,inspect,now);
+    const after=await db.prepare('SELECT state FROM step_attempts WHERE attempt_id=?')
+     .bind(attemptId).first<{state:string}>();
+    return {result,claimed:after?.state==='claimed'};
    });
-  }catch{
-   return {status:'indeterminate',error_code:'github_action_native_check_unconfirmed'};
-  }
+  }catch{return {status:'indeterminate',error_code:'github_action_native_check_unconfirmed'};}
+  queueExpired=queueExpired||(expired==='queue_deadline'&&
+   (cancellation.result==='cancel_requested'||cancellation.result==='cancel_unknown'));
+  if(cancellation.result==='terminal_confirmed')state='already_settled';
+  // A Claim that won before the queue fence retains its full execution
+  // window and an independent execution expiry action.
+  else state=await observe(phase==='queue'&&cancellation.claimed?'after-queue':'expiry');
+ }
+  if(state==='check_unknown')return {status:'indeterminate',error_code:'github_action_native_check_unconfirmed'};
+  if(state==='queue_deadline')return {status:'indeterminate',error_code:'github_action_queue_expiry_unconfirmed'};
+  if(state==='execution_deadline')return {status:'indeterminate',error_code:'github_action_execution_expiry_unconfirmed'};
   if(state==='parent_terminal')return {status:'indeterminate',error_code:'github_action_parent_not_active'};
   if(state==='conflict')return {status:'indeterminate',error_code:'github_action_identity_conflict'};
   if(state==='updated'||state==='already_settled'){
-   const settled=await db.prepare(`SELECT a.state,r.outcome AS parent_outcome
+   const settled=await db.prepare(`SELECT a.state,r.outcome AS parent_outcome,
+     EXISTS(SELECT 1 FROM github_action_cancellations c WHERE c.attempt_id=a.attempt_id) AS cancellation_requested
      FROM step_attempts a JOIN runs r ON r.id=a.run_id
      WHERE a.attempt_id=? AND a.capability_id='github.action'`)
-     .bind(attemptId).first<{state:string;parent_outcome:string}>();
+     .bind(attemptId).first<{state:string;parent_outcome:string;cancellation_requested:number}>();
    if(!settled||!['queued','running'].includes(settled.parent_outcome))
     return {status:'indeterminate',error_code:'github_action_parent_not_active'};
    if(settled.state==='succeeded'){
@@ -144,21 +206,18 @@ export async function runPublishedGitHubActionTask(
    }
    if(settled.state==='failed'||settled.state==='cancelled')
     return {status:'failed',error_code:settled.state==='cancelled'?
-     'github_action_cancelled':'github_action_failed'};
+     (queueExpired?'github_action_queue_expired':executionBudget!==null&&!settled.cancellation_requested?'github_action_cancelled_reason_unknown':'github_action_cancelled'):'github_action_failed'};
    return {status:'indeterminate',error_code:'github_action_terminal_unconfirmed'};
   }
-  if(i<MAX_TASK_POLLS-1){
-   try{await step.sleep('github-action-sleep-'+stepPlan.id+'-'+i,'1 minute');}
-   catch{return {status:'indeterminate',error_code:'github_action_native_sleep_unconfirmed'};}
-  }
- }
  return {status:'indeterminate',error_code:'github_action_terminal_unconfirmed'};
 }
 
 /** Store a small optional Task value, never a terminal conclusion. The
  * published source, exact physical Run, signed JWT and active Claim are all
- * revalidated before an immutable, bounded D1 receipt is inserted. Reuses
- * the existing authenticated callback storage; no new service or migration.
+ * revalidated before an immutable, bounded D1 receipt is inserted. A terminal
+ * parent permits only a report from an already-claimed exact Task owner; this
+ * records evidence without reviving the Run or authorizing further effects.
+ * Reuses the existing authenticated callback storage; no new service or migration.
  */
 export async function recordSignedGitHubActionTaskResult(
  db:Pick<D1Database,'prepare'>,attemptId:string,jwt:string,audience:string,
@@ -167,9 +226,12 @@ export async function recordSignedGitHubActionTaskResult(
  if(!result||typeof result!=='object'||Array.isArray(result))return 'denied';
  const incoming=JSON.stringify(result);
  if(new TextEncoder().encode(incoming).byteLength>4096)return 'denied';
- const verified=await verifyPinnedGitHubActionIdentity(db,attemptId,jwt,audience,keys);
+ const verified=await verifyPinnedGitHubActionIdentity(db,attemptId,jwt,audience,keys,{allowTerminalTaskReport:true});
  if(!verified||verified.action.type!=='task')return 'denied';
  const {row}=verified;
+ // A signed report from an already-owned OpenList Task is still business
+ // evidence during normal timeout cancellation, never a new Claim.
+ const retainOwnedReport=openListTaskExecutionBudget(verified.action)!==null;
  if(row.state!=='claimed'||row.owner_run_id!==row.candidate_run_id||
     row.owner_run_attempt!==row.candidate_run_attempt)return 'denied';
  // The retired encrypted-locator claim protocol cannot be revived by a
@@ -187,11 +249,12 @@ export async function recordSignedGitHubActionTaskResult(
       AND a.candidate_run_id=? AND a.candidate_run_attempt=?
       AND a.owner_run_id=a.candidate_run_id
       AND a.owner_run_attempt=a.candidate_run_attempt
-      AND r.outcome IN ('queued','running')
-      AND NOT EXISTS(SELECT 1 FROM github_action_cancellations c
-        WHERE c.attempt_id=a.attempt_id)
+      AND r.outcome IN ('queued','running','succeeded','failed','cancelled','indeterminate')
+      AND (r.outcome IN ('succeeded','failed','cancelled','indeterminate') OR ?=1
+        OR NOT EXISTS(SELECT 1 FROM github_action_cancellations c
+          WHERE c.attempt_id=a.attempt_id))
   )`).bind(crypto.randomUUID(),attemptId,serialized,Date.now(),attemptId,
-    row.candidate_run_id,row.candidate_run_attempt).run();
+    row.candidate_run_id,row.candidate_run_attempt,retainOwnedReport?1:0).run();
  const persisted=await db.prepare(`SELECT outcome,result_json FROM callback_receipts
    WHERE attempt_id=?`).bind(attemptId).first<{outcome:string;result_json:string}>();
  if(!persisted||persisted.outcome!=='succeeded'||persisted.result_json!==serialized)

@@ -3145,11 +3145,11 @@ test('signed Task result contract separates physical success from unusable outpu
  const {privateKey,publicKey}=await generateKeyPair('RS256');
  const cases=[
   {name:'valid',value:{count:0,verified:false},status:'succeeded',physical:'success',shape:'direct',kind:'structured'},
-  {name:'missing',value:null,status:'failed',physical:'success',shape:'direct',kind:'structured',code:'task_output_missing'},
+  {name:'missing',value:null,status:'indeterminate',physical:'success',shape:'direct',kind:'structured',code:'task_output_missing'},
   {name:'invalid',value:{count:0,verified:'false'},status:'failed',physical:'success',shape:'direct',kind:'structured',code:'task_output_invalid'},
   {name:'extra',value:{count:0,verified:true,private:'no'},status:'failed',physical:'success',shape:'direct',kind:'structured',code:'task_output_invalid'},
   {name:'late invalid foreach',value:{count:-1,verified:true},status:'failed',physical:'success',shape:'foreach',kind:'structured',code:'task_output_invalid'},
-  {name:'missing multi',value:null,status:'failed',physical:'success',shape:'multi',kind:'structured',code:'task_output_missing'},
+  {name:'missing multi',value:null,status:'indeterminate',physical:'success',shape:'multi',kind:'structured',code:'task_output_missing'},
   {name:'no output',value:{private:'diagnostic only'},status:'succeeded',physical:'success',shape:'direct',kind:'none'},
   {name:'failure before Claim',value:null,status:'failed',physical:'failure',shape:'direct',kind:'structured',code:'github_action_failed',unclaimed:true},
   {name:'cancellation before Claim',value:null,status:'failed',physical:'cancelled',shape:'direct',kind:'structured',code:'github_action_cancelled',unclaimed:true},
@@ -3158,7 +3158,7 @@ test('signed Task result contract separates physical success from unusable outpu
   {name:'physical failure invalid report',value:{count:1,verified:true,summary:'unverified private summary',private:'no'},status:'failed',physical:'failure',shape:'direct',kind:'structured',code:'github_action_failed'},
   {name:'physical failure missing report',value:null,status:'failed',physical:'failure',shape:'direct',kind:'structured',code:'github_action_failed'},
   {name:'physical failure no output',value:{private:'diagnostic only'},status:'failed',physical:'failure',shape:'direct',kind:'none',code:'github_action_failed'},
-  {name:'physical unknown',value:{count:1,verified:true},status:'indeterminate',physical:'unknown',shape:'direct',kind:'structured',code:'github_action_native_sleep_unconfirmed'},
+  {name:'physical unknown',value:{count:1,verified:true},status:'indeterminate',physical:'unknown',shape:'direct',kind:'structured',code:'github_action_native_check_unconfirmed'},
  ] as const;
  let selected:(typeof cases)[number]=cases[0];
  let posts=0,claimed=false;
@@ -3220,8 +3220,8 @@ test('signed Task result contract separates physical success from unusable outpu
   if(notify){plan.failure_notification=true;plan.cloudflare_execution_approved=true;plan.cloudflare_action_approvals=[{executor:'cloudflare',provider:'bark',action:bark.action,contract_digest:bark.contract_digest,deployment_id:deployment}];}
   sqlite.prepare('UPDATE workflow_versions SET plan=? WHERE id=(SELECT version_id FROM runs WHERE id=?)').run(JSON.stringify(plan),start.run_id);
   const initial=posts;
-  const native={do:async(_name:unknown,_opts:unknown,fn:()=>Promise<unknown>)=>fn(),
-   sleep:async()=>{throw Error('test ends uncertain poll');}} as unknown as WorkflowStep;
+  const native={do:async(_name:unknown,_opts:unknown,fn:(ctx:{attempt:number})=>Promise<unknown>)=>fn({attempt:1}),
+   sleep:async()=>{throw Error('unexpected Task sleep');}} as unknown as WorkflowStep;
   const event={payload:{run_id:start.run_id}} as WorkflowEvent<{run_id:string}>;
   await new WorkflowOrchestrator({} as ExecutionContext,env).run(event,native);
   const result=await service.result(start.run_id);
@@ -3248,14 +3248,18 @@ test('signed Task result contract separates physical success from unusable outpu
   if('code' in cfg){
    assert.equal(sourceStep?.error_code,cfg.code,cfg.name);
    assert.equal(result.steps.find(s=>s.step_id==='dependent')?.status,'skipped');
-   if(cfg.code.startsWith('task_output_'))assert.equal(result.error_code,cfg.code);
+   if(cfg.code.startsWith('task_output_')&&cfg.shape==='direct')assert.equal(result.error_code,cfg.code);
+   if(cfg.shape!=='direct'&&cfg.status==='indeterminate')
+    assert.equal(result.error_code,'foreach_child_indeterminate');
    assert.equal(result.result,null);
   }else{
    assert.equal(result.steps.find(s=>s.step_id==='dependent')?.status,'succeeded');
    assert.deepEqual(result.result,cfg.kind==='none'?null:cfg.value);
   }
-  const expectedReport=cfg.name==='valid'||cfg.name==='physical failure'||cfg.name==='verified backup retention failure'
-   ?{step_id:'task',physical_state:cfg.physical==='success'?'succeeded':'failed',result:cfg.value}:undefined;
+  const expectedReport=cfg.name==='valid'||cfg.name==='physical failure'||
+   cfg.name==='verified backup retention failure'||cfg.name==='physical unknown'
+   ?{step_id:'task',physical_state:cfg.physical==='success'?'succeeded':
+     cfg.physical==='unknown'?'unknown':'failed',result:cfg.value}:undefined;
   assert.deepEqual((result as any).task_report,expectedReport,cfg.name+' report');
   assert.deepEqual((await service.status(start.run_id,true) as any).task_report,expectedReport,cfg.name+' status report');
   if(notify){

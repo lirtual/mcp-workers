@@ -6,6 +6,33 @@ The compiler and immutable Published Plan determine valid steps, inputs, grants 
 
 For dynamic main dispatch, resolve current main and read only the approved, active GitHub workflow at that SHA. The reviewed contract, successful exact-main CI, final ref check and signed physical Claim remain mandatory. A definite preflight rejection carries a safe error code in the existing Run/Step result; an ambiguous POST is never replayed.
 
+OpenList's database is shared by its Session, Cloud Download, Cloud Transfer,
+and administrator recovery Actions. Before reserving a new OpenList Session,
+Workflow checks the native job concurrency group; an occupied group is a
+definite admission rejection, and unreadable occupancy is unconfirmed.
+If contention arises after dispatch, only the exact pending physical Attempt
+can be cancelled, with a durable cancellation intent mutually exclusive
+with its first signed Claim. A generic Runner queue is not contention;
+a cancellation acknowledgement alone never releases a Session slot.
+
+OpenList Task admission has a 24-hour wall-clock deadline from durable
+Attempt creation (five-minute polling). A signed Claim before expiry starts
+an independent execution window: the pinned Cloud Download/Transfer job timeout (330 minutes) plus
+15 minutes of terminal grace, with two-minute polling. Expiry requests
+only normal cancellation of the exact verified physical Attempt, then
+reconciles for at most 15 more minutes. Unknown physical outcomes remain
+unknown; late unclaimed work cannot acquire authority. A claimed Task's
+signed report can still be recorded while cancellation is pending or after
+the parent Run terminates; it remains evidence only and cannot revive the Run
+or authorize downstream effects. A physical Task success without its required
+structured receipt remains indeterminate; missing evidence is not a confirmed
+business failure, and dependent Steps remain skipped.
+Native observation retries reuse the same durable Step instead of allocating
+one Step per poll, including in multi-Task/Foreach Plans. A native cancellation
+without a recorded cancellation request has an unconfirmed reason; do not
+infer queue saturation from a cancelled conclusion. Administrator recovery
+remains a manual, independent GitHub entry. No automatic replay or force cancellation.
+
 **Operational boundaries**
 
 - Validate a definition before creating or updating a Draft. Publish and trigger changes require independent review of the actual effects and explicit authorization. Action approvals use one public contract: review `workflow_validate.reviewed_actions`, then submit only exact required candidates from `workflow_validate.required_action_approvals` as `workflow_publish.approved_actions`. This includes GitHub source approvals and only Cloudflare effects that need explicit Owner approval; automatically derived Cloudflare grants are not submitted. A missing/unconfirmed deployment or changed contract requires fresh review, not a guessed grant.
