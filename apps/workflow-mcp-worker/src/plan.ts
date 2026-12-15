@@ -38,8 +38,6 @@ export type Step = {
   with: Record<string, unknown>; if?: unknown; approval?: {required:true};
   compensate?: {kind:'github.session.cancel'};
 };
-/** The only permitted two-Cloudflare-Action Plan: a manual business effect followed
- * by one optional, source-bound owner notification. No generic action chaining. */
 /** Only the three new Ready notifications are auxiliary. Existing Chrome,
  * OpenList and download Plans retain their original result semantics. */
 export function isAuxiliarySessionBark(plan:Pick<Plan,'name'|'steps'|'triggers'|'saga'>):boolean{

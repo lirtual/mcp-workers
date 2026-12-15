@@ -778,10 +778,8 @@ if(!Array.isArray(spec.on)||spec.on.length<1||spec.on.length>2||
   },0);
   if(totalWaitSeconds>PLAN_LIMITS.maxWaitSeconds)
     throw new PlanError('wait_budget_exceeded','/steps');
-  // A Plan may contain only one Cloudflare Action.
-  if(expanded.filter(x=>(x as {uses?:unknown;with?:{executor?:unknown}}).uses==='action.run'&&
-      (x as {with?:{executor?:unknown}}).with?.executor==='cloudflare').length>1)
-    throw new PlanError('multiple_cloudflare_actions_unsupported','/steps');
+  const cloudflareStepCount=expanded.filter(x=>(x as {uses?:unknown;with?:{executor?:unknown}}).uses==='action.run'&&
+      (x as {with?:{executor?:unknown}}).with?.executor==='cloudflare').length;
   const steps:Step[]=[];
   const ids=new Set<string>();
   for(const s0 of expanded){
@@ -888,6 +886,11 @@ if(withData.executor!==manifest.executor||withData.provider!==manifest.provider|
           (typeof input.session_step_id!=='string'||!SAFE_ID.test(input.session_step_id)))
           throw new PlanError('invalid_trusted_session_reference',stepPath+'/with/input/session_step_id');
       }
+      // Only ordinary JSON effects gain composition. Keep the existing
+      // single-Action boundary for selected files and trusted notification sources.
+      if(cloudflareStepCount>1&&(manifest.selected_file!==undefined||
+         (manifest.provider==='bark'&&(input.session_step_id!==undefined||input.download_step_id!==undefined))))
+        throw new PlanError('unsupported_cloudflare_composition',stepPath+'/with');
       if(parameters!==undefined){
         const source=manifest.provider==='bark'?object(input.notification,'invalid_bark_notification'):input;
         if(manifest.action==='email.send'&&typeof source.to!=='string')

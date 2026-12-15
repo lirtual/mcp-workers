@@ -3475,3 +3475,65 @@ test('deterministic condition failures precede all external dispatches and block
  }
  assert.equal((await service.stepResult(started.run_id,'after')).skip_reason,'dependency_blocked');
 });
+
+// Exercise the actual Validate / Publish / Run / Result path with a bounded
+// Provider peer. The different Action contracts have distinct exact grants.
+test('ordinary Cloudflare Actions compose with independent receipts and declared output dependencies',async t=>{
+ const {service,env,sqlite,run}=setup(t);
+ for(const file of ['0013_cloudflare_action_invocations.sql','0018_cloudflare_action_migration_fence.sql'])
+  sqlite.exec(readFileSync(new URL('../migrations/'+file,import.meta.url),'utf8'));
+ const {canonical}=await import('../src/cloudflare-action-contract.ts');
+ const deployment='22222222-2222-4222-8222-222222222222';
+ const contracts=['json.report','json.mark'].map(action=>{
+  const manifest={executor:'cloudflare',provider:'json',action,version:1,source_repository:'lirtual/actions',
+   service:'cloudflare-actions',entrypoint:'ActionsEntrypoint',side_effect:'none',
+   input_schema:{type:'object',additionalProperties:false,required:['message'],properties:{message:{type:'string',maxLength:100}}},
+   output_schema:{type:'object',additionalProperties:false,required:['status','receipt'],properties:{status:{enum:['accepted']},receipt:{type:'string',maxLength:100}}}};
+  return {manifest,contract_digest:createHash('sha256').update(JSON.stringify(canonical(manifest))).digest('hex'),deployment_id:deployment};
+ });
+ const posts:Array<{action:string;payload:any}>=[];
+ const reads:Array<{action:string;pin?:string}>=[];
+ let disposition:'accepted'|'rejected'|'unknown'='accepted';
+ env.ACTIONS={listActions:async()=>contracts.map(c=>({action_id:c.manifest.action})),
+  getContract:async(action:string,pin?:string)=>{reads.push({action,pin});return contracts.find(c=>c.manifest.action===action) as any;},
+  execute:async(action:string,payload:any)=>{posts.push({action,payload});
+   if(payload.message==='initial'&&disposition==='unknown')throw Error('lost ACK');
+   if(payload.message==='initial'&&disposition==='rejected')return {status:'rejected',input_digest:payload.input_digest};
+   return {status:'accepted',receipt:payload.message+'-receipt',input_digest:payload.input_digest,invocation_id:payload.invocation_id,deployment_id:deployment};
+  }} as Env['ACTIONS'];
+ const action=(id:string,action_id:string,message:unknown,needs:string[]=[],when?:boolean)=>({
+  id,uses:'action.run',needs,...(when===undefined?{}:{if:when}),with:{action_id,input:{message}}});
+ const definition={version:1,name:'Composed ordinary Actions',steps:[
+  action('a','json.report','initial'),action('b','json.mark','parallel'),
+  action('c','json.report',{ref:'steps.a.output.receipt'},['a']),
+  action('d','json.report','never',['b'],false),
+  action('e','json.mark','dependent',['d']),
+ ]};
+ const created=await service.create(JSON.stringify(definition));
+ const validated=await service.validate(created.workflow_id,1);
+ assert.equal(validated.valid,true,JSON.stringify(validated));
+ assert.equal((validated as any).reviewed_actions.length,2);
+ assert.equal(reads.length,2);
+ const published=await service.publishReviewed(created.workflow_id,1);
+ assert.equal(reads.length,6,'one discovery and one independently pinned read per exact contract at Publish');
+ for(const mode of ['accepted','rejected','unknown'] as const){
+  disposition=mode;posts.length=0;
+  const start=await service.start(created.workflow_id,{},mode,published.published_version_id);
+  await run(start.run_id);
+  const result=await service.result(start.run_id);
+  assert.equal(result.status,mode==='accepted'?'succeeded':mode==='rejected'?'failed':'indeterminate');
+  const states=Object.fromEntries(result.steps.map(s=>[s.step_id,s.status]));
+  assert.deepEqual(states,{a:mode==='accepted'?'succeeded':mode==='rejected'?'failed':'indeterminate',b:'succeeded',c:mode==='accepted'?'succeeded':'skipped',d:'skipped',e:'skipped'});
+  assert.equal(posts.length,mode==='accepted'?3:2);
+  const identities=sqlite.prepare('SELECT step_id,invocation_id,input_digest FROM cloudflare_action_invocations WHERE run_id=? ORDER BY step_id').all(start.run_id);
+  assert.deepEqual(identities.map(x=>x.step_id),mode==='accepted'?['a','b','c']:['a','b']);
+  assert.equal(new Set(identities.map(x=>x.invocation_id)).size,posts.length);
+  assert.equal(new Set(identities.map(x=>x.input_digest)).size,posts.length);
+  if(mode==='accepted')assert.equal(posts.find(p=>p.payload.message==='initial-receipt')?.action,'json.report');
+  for(const identity of identities){
+   const detail=await service.stepResult(start.run_id,String(identity.step_id));
+   assert.equal(detail.cloudflare_invocation_id,identity.invocation_id);
+  }
+  const before=posts.length;await run(start.run_id);assert.equal(posts.length,before,'terminal replay must not re-dispatch');
+ }
+});

@@ -117,3 +117,30 @@ test('Validate reuses inspected identity but Publish rechecks live identity and 
  assert.equal(published.state,'active');
  assert.deepEqual(reads,[undefined,undefined,f.approval.contract_digest,undefined,f.approval.contract_digest,undefined,f.approval.contract_digest]);
 });
+
+// Different Step identities do not multiply an identical exact effect grant.
+test('repeated exact Cloudflare Actions review and pin one grant, retaining independent Steps',async t=>{
+ const f=await fixture(t,{});
+ const row=f.sqlite.prepare('SELECT draft FROM workflows WHERE id=?').get(workflowId) as {draft:string};
+ const draft=JSON.parse(row.draft);
+ draft.steps.push({...draft.steps[0],id:'mark_again',needs:['mark'],with:{action_id:'json.mark',input:{message:'again'}}});
+ f.sqlite.prepare('UPDATE workflows SET draft=? WHERE id=?').run(JSON.stringify(draft),workflowId);
+ const original=f.provider.getContract;
+ const reads:Array<string|undefined>=[];
+ f.provider.getContract=async (_id?:string,pin?:string)=>{reads.push(pin);return original();};
+ const validation=await f.service.validate(workflowId,1);
+ assert.equal(validation.valid,true,JSON.stringify(validation));
+ assert.deepEqual(reads,[undefined]);
+ const candidate={executor:'cloudflare',provider:'json',action_id:'json.mark',contract_digest:f.approval.contract_digest,deployment_id:deploymentId};
+ assert.deepEqual((validation as any).reviewed_actions,[candidate]);
+ assert.deepEqual((validation as any).required_action_approvals,[candidate]);
+ for(const approved_actions of [[],[candidate,candidate],[{...candidate,deployment_id:'33333333-3333-4333-8333-333333333333'}]])
+  await assert.rejects(f.service.publishReviewed(workflowId,1,{approved_actions} as any),/cloudflare_action_explicit_authorization_required/);
+ reads.length=0;
+ const published=await f.service.publishReviewed(workflowId,1,{approved_actions:[candidate]} as any);
+ assert.deepEqual(reads,[undefined,f.approval.contract_digest]);
+ const plan=JSON.parse((f.sqlite.prepare('SELECT plan FROM workflow_versions WHERE id=?').get(published.published_version_id) as {plan:string}).plan);
+ assert.deepEqual(plan.cloudflare_action_approvals,[f.approval]);
+ assert.deepEqual(plan.steps.map((s:any)=>[s.id,s.with.input.message]),[['mark','hello'],['mark_again','again']]);
+ assert.deepEqual(Object.keys(plan.cloudflare_action_contracts),['mark','mark_again']);
+});

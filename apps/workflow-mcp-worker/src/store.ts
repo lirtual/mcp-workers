@@ -594,9 +594,13 @@ export class WorkflowService {
         s.with.action==='weixin.notify_download'?'download':s.with.provider==='bark'?'bark':
         s.with.action==='litterbox.upload_file'?'litterbox':'unified-generic')) as Record<string,any>));
     const failure=plan.failure_notification===true?await cloudflareActionManifest('bark'):null;
-    if(failure&&!manifests.some(m=>m.action===failure.action&&m.contract_digest===failure.contract_digest))
-      manifests.push(failure);
-    return Promise.all(manifests.map(async manifest=>{
+    if(failure)manifests.push(failure);
+    // Each Step retains its sealed contract and independent invocation. Review
+    // an exact effect once per request; the live deployment is resolved below.
+    const uniqueManifests=[...new Map(manifests.map(manifest=>[
+      JSON.stringify([manifest.provider,manifest.action,manifest.contract_digest]),manifest,
+    ])).values()];
+    return Promise.all(uniqueManifests.map(async manifest=>{
       // Validate may reuse only the exact contract inspected by this request.
       // Publish always retains its independent live pinned lookup.
       const evidence=!requireLive?inspected.find(x=>x.action_id===manifest.action&&
