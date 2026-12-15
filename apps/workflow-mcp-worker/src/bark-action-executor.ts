@@ -1,3 +1,4 @@
+import {dispatchReviewedJsonAction} from './generic-action-executor.ts';
 import {validSessionLocator} from './session-entry.ts';
 import {evaluateCloudflareInput} from './cloudflare-public-inputs.ts';
 import type {Env} from './store.ts';
@@ -230,10 +231,6 @@ export async function runBarkAction(env:Env,plan:Plan,action:Step,runId:string,
   try{bound=await provider.getContract(manifest.action);}catch{return deny('cloudflare_provider_identity_unconfirmed');}
   const version=reviewedActionDeployment(bound,manifest.contract_digest);
   if(!version)return deny('cloudflare_provider_identity_mismatch');
-  const payload=JSON.stringify(canonical(notification));
-  const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(payload));
-  const inputDigest=Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('');
-  const id=crypto.randomUUID();
   // Reuse existing D1 fence. A signed Session URL may dispatch only while
   // that same immutable physical Attempt is still claimed and Ready.
   const sourceFence=ready?`AND EXISTS(
@@ -258,31 +255,21 @@ export async function runBarkAction(env:Env,plan:Plan,action:Step,runId:string,
       AND a.owner_run_id=a.candidate_run_id
       AND a.owner_run_attempt=a.candidate_run_attempt
       AND NOT EXISTS(SELECT 1 FROM github_action_cancellations c WHERE c.attempt_id=a.attempt_id))`:'';
-  const fence=await db.prepare(`INSERT OR IGNORE INTO cloudflare_action_invocations
-    (run_id,step_id,invocation_id,source_attempt_id,input_digest,
-     binding_generation,contract_digest,deployment_id,created_at)
-    SELECT ?,?,?,?,?,0,?,?,? WHERE EXISTS(
-      SELECT 1 FROM runs WHERE id=? AND outcome='running' AND COALESCE(error_code,'')!='cloudflare_action_cancel_requested')
-    ${sourceFence}
-    ${downloadFence}
-    AND EXISTS(SELECT 1 FROM cloudflare_action_gate WHERE id=1 AND state='open')
-    AND NOT EXISTS(SELECT 1 FROM cloudflare_action_cancellations c
-      WHERE c.run_id=? AND c.step_id=?)`)
-    .bind(runId,action.id,id,ready?.attempt_id??download?.attempt_id??id,inputDigest,manifest.contract_digest,version,
-      Date.now(),runId,...(ready?[runId,sourceId,...(tailnet?[]:[ready.session_url]),ready.attempt_id,ready.repository,trustedWorkflowRef]:[]),
-      ...(download?[downloadId,runId,download.child_id,download.attempt_id,download.repository,download.workflow_ref]:[]),
-      runId,action.id).run();
-  if(fence.meta.changes!==1){
-   return await existing()?unknown('bark_receipt_unavailable'):deny('cloudflare_dispatch_not_admitted');
+  // Source-specific proof and input normalization end here. Ordinary and
+  // trusted notifications share the JSON executor's reservation and RPC.
+  const source=ready?{attemptId:ready.attempt_id,predicate:sourceFence,
+    bindings:[runId,sourceId,...(tailnet?[]:[ready.session_url]),ready.attempt_id,ready.repository,trustedWorkflowRef]}:
+   download?{attemptId:download.attempt_id,predicate:downloadFence,
+    bindings:[downloadId,runId,download.child_id,download.attempt_id,download.repository,download.workflow_ref]}:undefined;
+  const result=await dispatchReviewedJsonAction(env,action,runId,manifest,notification,version,source);
+  // Preserve the established public Bark diagnostic codes for historical
+  // Plans and current consumers; no separate dispatch implementation.
+  switch(result.error_code){
+   case 'cloudflare_receipt_unavailable':return unknown('bark_receipt_unavailable');
+   case 'cloudflare_digest_conflict':return unknown('bark_digest_conflict');
+   case 'cloudflare_provider_rejected':return deny('bark_rejected');
+   case 'cloudflare_outcome_unknown':return unknown();
+   default:return result;
   }
-  try{
-   const result=await provider.execute(manifest.action,{invocation_id:id,
-    deployment_id:version,contract_digest:manifest.contract_digest,
-    input_digest:inputDigest,notification});
-   if(result.input_digest!==inputDigest)return unknown('bark_digest_conflict');
-   if(result.status==='accepted')return {status:'succeeded',output:{status:'accepted'}};
-   if(result.status==='rejected')return deny('bark_rejected');
-   return unknown();
-  }catch{return unknown();}
  }catch{return unknown('cloudflare_dispatch_unconfirmed');}
 }

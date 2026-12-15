@@ -62,8 +62,8 @@ async function fixture(t:test.TestContext){
  const provider={
   getContract:async(_action_id:string)=>({deployment_id:version,contract_digest:manifest.contract_digest}),
   execute:async(_action_id:string,input:any)=>{
-   sent++;assert.equal(input.notification.title,'Done');
-   assert.equal(input.notification.body,'{"id":42,"ok":true}');
+   sent++;assert.equal(input.title,'Done');
+   assert.equal(input.body,'{"id":42,"ok":true}');
    return {status:'accepted',input_digest:input.input_digest};
   },
  };

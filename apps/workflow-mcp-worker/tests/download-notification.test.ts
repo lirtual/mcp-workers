@@ -127,7 +127,7 @@ test('Bark Download admission binds physical Task and refuses replay, false proo
    action:'bark.send_notification',contract_digest:m.contract_digest,deployment_id:version}];
   let sends=0;
   (f.env as any).ACTIONS={getContract:async()=>({deployment_id:version,contract_digest:m.contract_digest}),
-   execute:async(_action:string,input:any)=>{sends++;assert.equal(input.notification.body,DOWNLOAD_COMPLETED_TEXT);
+   execute:async(_action:string,input:any)=>{sends++;assert.equal(input.body,DOWNLOAD_COMPLETED_TEXT);
     return {status:'accepted',input_digest:input.input_digest};}};
   if(invalid==='physical')f.sql.exec("UPDATE step_attempts SET state='failed'");
   if(invalid==='parent')f.sql.exec("UPDATE run_steps SET status='failed' WHERE step_id='download_task'");
@@ -193,7 +193,7 @@ async function dynamicMainBarkDownload(t:test.TestContext){
   getContract:async()=>({deployment_id:version,contract_digest:m.contract_digest}),
   execute:async(_action:string,input:any)=>{
    sends++;
-   assert.equal(input.notification.body,DOWNLOAD_COMPLETED_TEXT);
+   assert.equal(input.body,DOWNLOAD_COMPLETED_TEXT);
    return {status:'accepted',input_digest:input.input_digest};
   },
  };

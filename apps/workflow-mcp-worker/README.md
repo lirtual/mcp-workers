@@ -563,6 +563,8 @@ Artifact references and Session lifecycle remain separate verified facts.
 
 The current Cloudflare Action Provider source is maintained at [Actions](https://github.com/lirtual/actions/tree/main/apps/actions-worker). Workflow MCP remains the sole authority for the public Action Contract and execution authorization; the deployed Worker service remains `cloudflare-actions`; its source identity changes only through the coordinated Provider/Consumer release. When Workflow MCP changes, CI checks its actual discovery parser against the Actions Provider code from current `main` using only `listActions` and `getContract` with a synthetic version identity. This source check causes no external Action effect and does not establish production deployment state.
 
+Run-bound Bark notifications use the common JSON Action reservation, flat Provider RPC, and receipt handling. Existing immutable notification input envelopes are normalized without changing Plan digests. Trusted Session/legacy Download sources retain their source evidence and atomic reservation predicates; Failure Notification retains its independent lifecycle. The compatible Actions Provider must be live before deploying this Consumer; revert the Consumer first before reverting to an envelope-only Provider.
+
 Spec #1119: fixed Ubuntu alone owns the persistent browser Profile. Headless
 host Chrome runs on demand; manual access temporarily hands the Profile to a
 same-version Chrome container in the same Runner after verified normal close. Independent Chrome always uses a

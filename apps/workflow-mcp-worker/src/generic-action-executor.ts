@@ -44,6 +44,20 @@ export async function runGenericJsonAction(env:Env,plan:Plan,step:Step,runId:str
    const contracted=await provider.getContract(String(step.with.action),String(step.with.contract_digest));
    const deployment=reviewedActionDeployment(contracted,String(step.with.contract_digest));
    if(!deployment)return failed('cloudflare_provider_identity_mismatch');
+   return await dispatchReviewedJsonAction(env,step,runId,manifest,input,deployment);
+ }catch{return unknown('cloudflare_dispatch_unconfirmed');}
+}
+
+/** Shared one-shot reservation and Provider protocol. Callers supply reviewed
+ * input and deployment; a trusted-source adapter may add its existing atomic
+ * evidence predicate, never a caller-controlled SQL fragment. */
+export async function dispatchReviewedJsonAction(env:Env,step:Step,runId:string,
+ manifest:Record<string,unknown>,input:Record<string,unknown>,deployment:string,
+ source?:{attemptId:string;predicate:string;bindings:unknown[]}):Promise<Result>{
+ const db=env.DB,provider=env.ACTIONS!;
+ const current=()=>db.prepare('SELECT invocation_id FROM cloudflare_action_invocations WHERE run_id=? AND step_id=?')
+   .bind(runId,step.id).first<{invocation_id:string}>();
+ try{
    const input_digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',
      new TextEncoder().encode(JSON.stringify(canonical(input))))),b=>b.toString(16).padStart(2,'0')).join('');
    const invocation_id=crypto.randomUUID();
@@ -51,10 +65,11 @@ export async function runGenericJsonAction(env:Env,plan:Plan,step:Step,runId:str
     (run_id,step_id,invocation_id,source_attempt_id,input_digest,binding_generation,
      contract_digest,deployment_id,created_at)
     SELECT ?,?,?,?,?,0,?,?,? WHERE EXISTS(SELECT 1 FROM runs WHERE id=? AND outcome='running' AND COALESCE(error_code,'')!='cloudflare_action_cancel_requested')
+     ${source?.predicate??''}
      AND EXISTS(SELECT 1 FROM cloudflare_action_gate WHERE id=1 AND state='open')
      AND NOT EXISTS(SELECT 1 FROM cloudflare_action_cancellations WHERE run_id=? AND step_id=?)`)
-     .bind(runId,step.id,invocation_id,invocation_id,input_digest,
-       step.with.contract_digest,deployment,Date.now(),runId,runId,step.id).run();
+     .bind(runId,step.id,invocation_id,source?.attemptId??invocation_id,input_digest,
+       step.with.contract_digest,deployment,Date.now(),runId,...(source?.bindings??[]),runId,step.id).run();
    if(fence.meta.changes!==1)return await current()?unknown('cloudflare_receipt_unavailable'):
      failed('cloudflare_dispatch_not_admitted');
    try{
