@@ -99,3 +99,17 @@ test('revoke and reservation serialize: only reservation-first may proceed after
   assert.equal((await db.prepare('SELECT count(*) AS n FROM mcp_dispatch_fences').first<{n:number}>())?.n,1);
  }finally{sqlite.close();}
 });
+
+test('pending Run cancellation fences new MCP effects without revoking the connection or losing an existing fence',async()=>{
+ const {sqlite,db}=fixture();try{
+  sqlite.prepare(`INSERT INTO workflows(id,name,draft,draft_revision,state,created_at,updated_at) VALUES(?,?,?,1,'active',1,1)`).run(workflowId,'MCP',JSON.stringify(definition));
+  sqlite.prepare(`INSERT INTO workflow_versions(id,workflow_id,digest,plan,created_at) VALUES('v',?,?,'{}',1)`).run(workflowId,'digest');
+  sqlite.prepare(`INSERT INTO runs(id,workflow_id,version_id,instance_id,request_digest,inputs,outcome,created_at,updated_at) VALUES(?,?,'v',?,'input','{}','running',1,1)`).run(runId,workflowId,runId);
+  assert.equal(await reservePortalCall(db,runId,'first',0),'reserved');
+  sqlite.prepare("UPDATE runs SET error_code='cloudflare_action_cancel_requested' WHERE id=?").run(runId);
+  assert.equal(await reservePortalCall(db,runId,'second',0),'cancelled');
+  assert.equal(await reservePortalCall(db,runId,'first',0),'already_reserved');
+  assert.deepEqual(await portalAuthorization(db),{state:'enabled',generation:0});
+  assert.equal(sqlite.prepare('SELECT count(*) AS n FROM mcp_dispatch_fences').get()?.n,1);
+ }finally{sqlite.close();}
+});

@@ -1,3 +1,4 @@
+import {dispatchReviewedJsonAction} from './generic-action-executor.ts';
 import {validSessionLocator} from './session-entry.ts';
 import {evaluateCloudflareInput} from './cloudflare-public-inputs.ts';
 import type {Env} from './store.ts';
@@ -7,7 +8,6 @@ import {inspectPersistedGitHubActionAttempt} from './github-action-attempt-inspe
 import {isDynamicMainAction} from './github-action-main.ts';
 import {isWellFormedWorkflowGitHubRepository,isCurrentWorkflowGitHubAction,readWorkflowGitHubExecutor} from './workflow-github-executor.ts';
 import {isPublishedGitHubActionApproved,type ReviewedGitHubAction} from './github-action-review.ts';
-import {DOWNLOAD_COMPLETED_TEXT} from './download-notification-executor.ts';
 
 /** Stateless Bark: the existing D1 reservation is the only send admission.
  * A prior reservation can never trigger another RPC; without receipts it is unknown.
@@ -17,7 +17,6 @@ import {DOWNLOAD_COMPLETED_TEXT} from './download-notification-executor.ts';
 const NOTIFICATION_PATHS=new Set([
  '.github/workflows/chrome.yml',
  '.github/workflows/openlist.yml',
- '.github/workflows/download.yml',
  '.github/workflows/ubuntu.yml',
  '.github/workflows/windows.yml',
  '.github/workflows/code-server.yml',
@@ -85,46 +84,8 @@ export async function runBarkAction(env:Env,plan:Plan,action:Step,runId:string,
   // Optional reviewed Session: resolve its signed Ready URL from D1,
   // not from a caller-supplied URL or an undeclared Step output.
   const sourceId=(action.with.input as {session_step_id?:unknown}|undefined)?.session_step_id;
-  const downloadId=(action.with.input as {download_step_id?:unknown}|undefined)?.download_step_id;
-  if(sourceId!==undefined&&downloadId!==undefined)return deny('untrusted_download_reference');
-  let download:{attempt_id:string;workflow_ref:string;child_id:string;repository:string}|undefined;
-  if(downloadId!==undefined){
-   const upstream=plan.steps.find(x=>x.id===downloadId);
-   const template=upstream?.with.template as {id?:unknown;uses?:unknown;with?:{action?:unknown}}|undefined;
-   const pinned=template?.with?.action as {repository?:unknown;repositoryId?:unknown;workflowId?:unknown;workflowPath?:unknown;type?:unknown;ref?:unknown;commitSha?:unknown;inputs?:unknown}|undefined;
-   if(!isCurrentWorkflowGitHubAction(readWorkflowGitHubExecutor(env.WORKFLOW_GITHUB_ACTION_IDENTITY),pinned as {repository:unknown;repositoryId:unknown}|undefined))
-     return deny('github_action_executor_changed');
-   const dynamicMain=typeof pinned?.ref==='string'&&
-     isDynamicMainAction(pinned as Parameters<typeof isDynamicMainAction>[0],pinned.ref,plan.name);
-   if(typeof downloadId!=='string'||!action.needs.includes(downloadId)||
-      ctx?.steps[downloadId]?.status!=='succeeded'||upstream?.uses!=='flow.foreach'||
-      upstream.with.max_items!==1||template?.uses!=='github.run'||typeof template.id!=='string'||
-      !isWellFormedWorkflowGitHubRepository(pinned?.repository)||pinned.workflowPath!=='.github/workflows/download.yml'||
-      (dynamicMain&&(!trustedNotificationIdentity(pinned,plan)||!['download','offline-download'].includes(plan.name)))||
-      pinned.type!=='task'||typeof pinned.ref!=='string'||
-      (!/^refs\/tags\/[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(pinned.ref)&&!dynamicMain)||
-      typeof pinned.commitSha!=='string'||!/^[a-f0-9]{40}$/.test(pinned.commitSha))
-    return deny('untrusted_download_reference');
-   const childId=downloadId+'_0_'+template.id;
-   const workflowRef=pinned.repository+'/'+pinned.workflowPath+'@'+pinned.ref;
-   const proof=await db.prepare(`SELECT a.attempt_id FROM step_attempts a
-     JOIN run_steps child ON child.run_id=a.run_id AND child.step_id=a.step_id
-     JOIN run_steps parent ON parent.run_id=a.run_id AND parent.step_id=?
-     WHERE a.run_id=? AND a.step_id=? AND a.capability_id='github.action'
-      AND a.state='succeeded' AND child.status='succeeded' AND parent.status='succeeded'
-      AND a.repository=? AND a.workflow_ref=?
-      AND a.repository_id=? AND a.ref=?
-      AND ((?=1 AND length(a.resolved_sha)=40
-            AND a.resolved_sha NOT GLOB '*[^0-9a-f]*')
-        OR (?=0 AND a.resolved_sha IS NULL))
-      AND a.owner_run_id=a.candidate_run_id
-      AND a.owner_run_attempt=a.candidate_run_attempt
-      AND NOT EXISTS(SELECT 1 FROM github_action_cancellations c WHERE c.attempt_id=a.attempt_id)`)
-      .bind(downloadId,runId,childId,pinned.repository,workflowRef,String(pinned.repositoryId),
-        pinned.ref,dynamicMain?1:0,dynamicMain?1:0).first<{attempt_id:string}>();
-   if(!proof)return deny('download_completion_unverified');
-   download={attempt_id:proof.attempt_id,workflow_ref:workflowRef,child_id:childId,repository:pinned.repository};
-  }
+  // Historical Download notifications remain readable, not executable.
+  if(Object.hasOwn(action.with.input as object,'download_step_id'))return deny('download_notification_retired');
   let ready:{attempt_id:string;session_url:string|null;repository:string;workflow_ref:string;
     candidate_run_id:number|null;candidate_run_attempt:number|null}|undefined;
   let tailnet:{hostname:string;githubRunId:number}|undefined;
@@ -202,9 +163,7 @@ export async function runBarkAction(env:Env,plan:Plan,action:Step,runId:string,
   try{
    if(!ctx)throw Error('missing_context');
    const source=(action.with.input as {notification?:unknown}|undefined)?.notification;
-   const values=evaluateCloudflareInput(source,ctx,plan.parameters!==undefined&&!ready&&!download);
-   if(download&&(Object.keys(values).length!==1||values.body!==DOWNLOAD_COMPLETED_TEXT))
-    throw Error('untrusted_download_notification');
+   const values=evaluateCloudflareInput(source,ctx,plan.parameters!==undefined&&!ready);
    if(ready){
     if(Object.hasOwn(values,'url'))throw Error('untrusted_session_url');
     if(tailnet){
@@ -230,10 +189,6 @@ export async function runBarkAction(env:Env,plan:Plan,action:Step,runId:string,
   try{bound=await provider.getContract(manifest.action);}catch{return deny('cloudflare_provider_identity_unconfirmed');}
   const version=reviewedActionDeployment(bound,manifest.contract_digest);
   if(!version)return deny('cloudflare_provider_identity_mismatch');
-  const payload=JSON.stringify(canonical(notification));
-  const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(payload));
-  const inputDigest=Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('');
-  const id=crypto.randomUUID();
   // Reuse existing D1 fence. A signed Session URL may dispatch only while
   // that same immutable physical Attempt is still claimed and Ready.
   const sourceFence=ready?`AND EXISTS(
@@ -247,42 +202,19 @@ export async function runBarkAction(env:Env,plan:Plan,action:Step,runId:string,
        AND a.owner_run_attempt=a.candidate_run_attempt
        AND NOT EXISTS(SELECT 1 FROM github_action_cancellations c
         WHERE c.attempt_id=a.attempt_id))`:'';
-  const downloadFence=download?`AND EXISTS(
-    SELECT 1 FROM step_attempts a
-    JOIN run_steps child ON child.run_id=a.run_id AND child.step_id=a.step_id
-    JOIN run_steps parent ON parent.run_id=a.run_id AND parent.step_id=?
-    WHERE a.run_id=? AND a.step_id=? AND a.attempt_id=?
-      AND a.capability_id='github.action' AND a.state='succeeded'
-      AND child.status='succeeded' AND parent.status='succeeded'
-      AND a.repository=? AND a.workflow_ref=?
-      AND a.owner_run_id=a.candidate_run_id
-      AND a.owner_run_attempt=a.candidate_run_attempt
-      AND NOT EXISTS(SELECT 1 FROM github_action_cancellations c WHERE c.attempt_id=a.attempt_id))`:'';
-  const fence=await db.prepare(`INSERT OR IGNORE INTO cloudflare_action_invocations
-    (run_id,step_id,invocation_id,source_attempt_id,input_digest,
-     binding_generation,contract_digest,deployment_id,created_at)
-    SELECT ?,?,?,?,?,0,?,?,? WHERE EXISTS(
-      SELECT 1 FROM runs WHERE id=? AND outcome='running')
-    ${sourceFence}
-    ${downloadFence}
-    AND EXISTS(SELECT 1 FROM cloudflare_action_gate WHERE id=1 AND state='open')
-    AND NOT EXISTS(SELECT 1 FROM cloudflare_action_cancellations c
-      WHERE c.run_id=? AND c.step_id=?)`)
-    .bind(runId,action.id,id,ready?.attempt_id??download?.attempt_id??id,inputDigest,manifest.contract_digest,version,
-      Date.now(),runId,...(ready?[runId,sourceId,...(tailnet?[]:[ready.session_url]),ready.attempt_id,ready.repository,trustedWorkflowRef]:[]),
-      ...(download?[downloadId,runId,download.child_id,download.attempt_id,download.repository,download.workflow_ref]:[]),
-      runId,action.id).run();
-  if(fence.meta.changes!==1){
-   return await existing()?unknown('bark_receipt_unavailable'):deny('cloudflare_dispatch_not_admitted');
+  // Source-specific proof and input normalization end here. Ordinary and
+  // trusted notifications share the JSON executor's reservation and RPC.
+  const source=ready?{attemptId:ready.attempt_id,predicate:sourceFence,
+    bindings:[runId,sourceId,...(tailnet?[]:[ready.session_url]),ready.attempt_id,ready.repository,trustedWorkflowRef]}:undefined;
+  const result=await dispatchReviewedJsonAction(env,action,runId,manifest,notification,version,source);
+  // Preserve the established public Bark diagnostic codes for historical
+  // Plans and current consumers; no separate dispatch implementation.
+  switch(result.error_code){
+   case 'cloudflare_receipt_unavailable':return unknown('bark_receipt_unavailable');
+   case 'cloudflare_digest_conflict':return unknown('bark_digest_conflict');
+   case 'cloudflare_provider_rejected':return deny('bark_rejected');
+   case 'cloudflare_outcome_unknown':return unknown();
+   default:return result;
   }
-  try{
-   const result=await provider.execute(manifest.action,{invocation_id:id,
-    deployment_id:version,contract_digest:manifest.contract_digest,
-    input_digest:inputDigest,notification});
-   if(result.input_digest!==inputDigest)return unknown('bark_digest_conflict');
-   if(result.status==='accepted')return {status:'succeeded',output:{status:'accepted'}};
-   if(result.status==='rejected')return deny('bark_rejected');
-   return unknown();
-  }catch{return unknown();}
  }catch{return unknown('cloudflare_dispatch_unconfirmed');}
 }

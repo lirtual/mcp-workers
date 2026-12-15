@@ -112,7 +112,7 @@ export function parseRedactedHttpJson(text:string,secrets:string[]):unknown{
 }
 export async function executeHttp(db:Env['DB'],step:Step,runId:string,request:Prepared,outbound:typeof fetch=fetch):Promise<HttpOutcome>{
  const fence=await db.prepare(
-  "INSERT INTO mcp_dispatch_fences(run_id,step_id,generation,created_at) SELECT ?,?,0,? WHERE EXISTS (SELECT 1 FROM runs WHERE id=? AND outcome='running') ON CONFLICT(run_id,step_id) DO NOTHING"
+  "INSERT INTO mcp_dispatch_fences(run_id,step_id,generation,created_at) SELECT ?,?,0,? WHERE EXISTS (SELECT 1 FROM runs WHERE id=? AND outcome='running' AND COALESCE(error_code,'')!='cloudflare_action_cancel_requested') ON CONFLICT(run_id,step_id) DO NOTHING"
  ).bind(runId,step.id,Date.now(),runId).run();
  if(fence.meta.changes!==1){
   const prior=await db.prepare('SELECT 1 AS reserved FROM mcp_dispatch_fences WHERE run_id=? AND step_id=?').bind(runId,step.id).first();

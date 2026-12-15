@@ -46,7 +46,7 @@ test('compiler permits only explicit dependent result and reviewed Bark contract
 });
 async function fixture(t:test.TestContext){
  const sql=new DatabaseSync(':memory:');t.after(()=>sql.close());
- sql.exec("CREATE TABLE runs(id TEXT PRIMARY KEY,outcome TEXT NOT NULL);");
+ sql.exec("CREATE TABLE runs(id TEXT PRIMARY KEY,outcome TEXT NOT NULL,error_code TEXT);");
  sql.exec("INSERT INTO runs(id,outcome) VALUES('11111111-1111-4111-8111-111111111111','running')");
  sql.exec(readFileSync(new URL('../migrations/0013_cloudflare_action_invocations.sql',import.meta.url),'utf8'));
  sql.exec(readFileSync(new URL('../migrations/0018_cloudflare_action_migration_fence.sql',import.meta.url),'utf8'));
@@ -62,8 +62,8 @@ async function fixture(t:test.TestContext){
  const provider={
   getContract:async(_action_id:string)=>({deployment_id:version,contract_digest:manifest.contract_digest}),
   execute:async(_action_id:string,input:any)=>{
-   sent++;assert.equal(input.notification.title,'Done');
-   assert.equal(input.notification.body,'{"id":42,"ok":true}');
+   sent++;assert.equal(input.title,'Done');
+   assert.equal(input.body,'{"id":42,"ok":true}');
    return {status:'accepted',input_digest:input.input_digest};
   },
  };
@@ -216,4 +216,25 @@ test('Bark reservation before migration freeze retains uncertain receipt without
  f.sql.prepare("UPDATE cloudflare_action_gate SET state='frozen',changed_at=2 WHERE id=1").run();
  assert.equal((await runBarkAction(f.env,f.plan,f.action,runId,ctx)).status,'indeterminate');
  assert.equal(f.sent(),1);
+});
+
+test('retired Download-source notification denies new execution and preserves historical invocation evidence',async t=>{
+ const f=await fixture(t);
+ const input=f.action.with.input as Record<string,unknown>;
+ input.download_step_id='source';
+ const draft=structuredClone(f.plan);
+ delete draft.cloudflare_execution_approved;delete draft.cloudflare_action_approvals;
+ await assert.rejects(compilePlan(draft),/download_notification_retired/);
+ assert.deepEqual(await runBarkAction(f.env,f.plan,f.action,runId,ctx),{status:'failed',error_code:'download_notification_retired'});
+ assert.equal(f.sent(),0);
+ assert.equal(f.sql.prepare('SELECT count(*) AS n FROM cloudflare_action_invocations').get()?.n,0);
+ // A historical reservation is evidence, not permission to send again.
+ const oldId='44444444-4444-4444-8444-444444444444';
+ f.sql.prepare(`INSERT INTO cloudflare_action_invocations
+  (run_id,step_id,invocation_id,source_attempt_id,input_digest,binding_generation,contract_digest,deployment_id,created_at)
+  VALUES(?,?,?,?,?,0,?,?,1)`).run(runId,f.action.id,oldId,oldId,'a'.repeat(64),String(f.action.with.contract_digest),version);
+ const before=f.sql.prepare('SELECT * FROM cloudflare_action_invocations').get();
+ assert.deepEqual(await runBarkAction(f.env,f.plan,f.action,runId,ctx),{status:'indeterminate',error_code:'bark_receipt_unavailable'});
+ assert.deepEqual(f.sql.prepare('SELECT * FROM cloudflare_action_invocations').get(),before);
+ assert.equal(f.sent(),0);
 });

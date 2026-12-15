@@ -67,8 +67,10 @@ export async function handleWaitEvent(request:Request,env:Env):Promise<Response>
     const recorded=await env.DB.prepare(`INSERT OR IGNORE INTO wait_event_receipts
       (run_id,step_id,event_id,payload_digest,created_at)
       SELECT ?,?,?,?,? WHERE EXISTS (SELECT 1 FROM runs
-        WHERE id=? AND outcome IN ('queued','running') AND start_state='started')`)
-      .bind(parts[1],parts[2],eventId,digestOfPayload,Date.now(),parts[1]).run();
+        WHERE id=? AND outcome IN ('queued','running') AND start_state='started'
+          AND (COALESCE(error_code,'')!='cloudflare_action_cancel_requested' OR EXISTS(
+            SELECT 1 FROM run_steps s WHERE s.run_id=runs.id AND s.step_id=? AND s.status='waiting')))`)
+      .bind(parts[1],parts[2],eventId,digestOfPayload,Date.now(),parts[1],parts[2]).run();
     const receipt=await env.DB.prepare(`SELECT event_id,payload_digest,last_sent_at
       FROM wait_event_receipts WHERE run_id=? AND step_id=?`)
       .bind(parts[1],parts[2])
@@ -76,14 +78,15 @@ export async function handleWaitEvent(request:Request,env:Env):Promise<Response>
     if(!receipt)return fail(409,'run_not_active');
     if(receipt.event_id!==eventId||receipt.payload_digest!==digestOfPayload)
       return fail(409,'event_conflict');
-    const current=await env.DB.prepare(`SELECT r.outcome,s.status AS step_status FROM runs r
+    const current=await env.DB.prepare(`SELECT r.outcome,r.error_code,s.status AS step_status FROM runs r
       LEFT JOIN run_steps s ON s.run_id=r.id AND s.step_id=?
       WHERE r.id=?`).bind(parts[2],parts[1])
-      .first<{outcome:string;step_status:string|null}>();
+      .first<{outcome:string;error_code:string|null;step_status:string|null}>();
     if(current?.step_status==='succeeded'&&receipt.last_sent_at!==null)
       return Response.json({delivery:'completed',idempotent_replay:true},{status:200,headers:{'cache-control':'no-store'}});
     if(!current||!['queued','running'].includes(current.outcome)||
-      (current.step_status!==null&&current.step_status!=='waiting'))
+      (current.step_status!==null&&current.step_status!=='waiting')||
+      (current.error_code==='cloudflare_action_cancel_requested'&&current.step_status!=='waiting'))
       return fail(409,'run_not_active');
     if(receipt.last_sent_at!==null)
       return Response.json({delivery:'acknowledged',idempotent_replay:true},{status:200,headers:{'cache-control':'no-store'}});

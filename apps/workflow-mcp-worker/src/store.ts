@@ -594,9 +594,13 @@ export class WorkflowService {
         s.with.action==='weixin.notify_download'?'download':s.with.provider==='bark'?'bark':
         s.with.action==='litterbox.upload_file'?'litterbox':'unified-generic')) as Record<string,any>));
     const failure=plan.failure_notification===true?await cloudflareActionManifest('bark'):null;
-    if(failure&&!manifests.some(m=>m.action===failure.action&&m.contract_digest===failure.contract_digest))
-      manifests.push(failure);
-    return Promise.all(manifests.map(async manifest=>{
+    if(failure)manifests.push(failure);
+    // Each Step retains its sealed contract and independent invocation. Review
+    // an exact effect once per request; the live deployment is resolved below.
+    const uniqueManifests=[...new Map(manifests.map(manifest=>[
+      JSON.stringify([manifest.provider,manifest.action,manifest.contract_digest]),manifest,
+    ])).values()];
+    return Promise.all(uniqueManifests.map(async manifest=>{
       // Validate may reuse only the exact contract inspected by this request.
       // Publish always retains its independent live pinned lookup.
       const evidence=!requireLive?inspected.find(x=>x.action_id===manifest.action&&
@@ -860,11 +864,11 @@ if(required.length){
   async approve(run_id:string,step_id:string,published_version_id:string,decision:'approve'|'deny'){
     assertId(run_id);assertId(step_id);assertId(published_version_id);
     if(decision!=='approve'&&decision!=='deny')throw new StateError('invalid_approval_decision');
-    const run=await this.db.prepare('SELECT version_id,instance_id,outcome FROM runs WHERE id=?')
-      .bind(run_id).first<{version_id:string;instance_id:string;outcome:string}>();
+    const run=await this.db.prepare('SELECT version_id,instance_id,outcome,error_code FROM runs WHERE id=?')
+      .bind(run_id).first<{version_id:string;instance_id:string;outcome:string;error_code:string|null}>();
     if(!run)throw new StateError('run_not_found');
     if(run.version_id!==published_version_id)throw new StateError('approval_binding_mismatch');
-    if(run.outcome!=='running')throw new StateError('approval_run_not_active');
+    if(run.outcome!=='running'||run.error_code==='cloudflare_action_cancel_requested')throw new StateError('approval_run_not_active');
     const version=await this.db.prepare('SELECT plan FROM workflow_versions WHERE id=?')
       .bind(published_version_id).first<{plan:string}>();
     if(!version)throw new StateError('version_missing');
@@ -1023,23 +1027,44 @@ if(required.length){
       const cloudflare=published?.steps.find(s=>s.id===step_id&&s.uses==='action.run');
       if(cloudflare){
         if(force)throw new StateError('cloudflare_force_not_supported');
-        // Both cancellation and first dispatch compete on D1 durable rows.
-        // After reservation we cannot promise that an external send is revoked.
-        await this.db.prepare(`INSERT OR IGNORE INTO cloudflare_action_cancellations
-          (run_id,step_id,created_at) SELECT ?,?,? FROM runs
-          WHERE id=? AND outcome IN ('queued','running')`)
-          .bind(run_id,step_id,now(),run_id).run();
-        const reserved=await this.db.prepare(`SELECT 1 AS present FROM cloudflare_action_invocations
-          WHERE run_id=? AND step_id=?`).bind(run_id,step_id)
-          .first<{present:number}>();
-        if(!reserved){
-          await this.db.prepare(`UPDATE runs SET outcome='cancelled',
+        // The per-Step cancellation and the Run admission fence commit together.
+        // Once a reservation exists, its receipt remains authoritative. For a
+        // running multi-Step Plan defer terminal settlement until the runner
+        // has recorded the in-flight batch, including other executors.
+        const immediate=published!.steps.length===1||hasRetiredWeixinAction(published);
+        await this.db.batch([
+          this.db.prepare(`INSERT OR IGNORE INTO cloudflare_action_cancellations
+            (run_id,step_id,created_at) SELECT ?,?,? FROM runs
+            WHERE id=? AND outcome IN ('queued','running')
+            AND NOT EXISTS(SELECT 1 FROM run_steps s WHERE s.run_id=runs.id
+              AND s.step_id=? AND s.status IN ('succeeded','failed','skipped','indeterminate','cancelled'))`)
+            .bind(run_id,step_id,now(),run_id,step_id),
+          this.db.prepare(`UPDATE runs SET
+            outcome=CASE WHEN outcome='queued' OR ? THEN 'cancelled' ELSE outcome END,
             error_code='cloudflare_action_cancel_requested',updated_at=?
             WHERE id=? AND outcome IN ('queued','running')
-            AND NOT EXISTS(SELECT 1 FROM cloudflare_action_invocations
-              WHERE run_id=? AND step_id=?)`)
-            .bind(now(),run_id,run_id,step_id).run();
-        }
+            AND EXISTS(SELECT 1 FROM cloudflare_action_cancellations c
+              WHERE c.run_id=runs.id AND c.step_id=?)
+            AND NOT EXISTS(SELECT 1 FROM cloudflare_action_invocations i
+              WHERE i.run_id=runs.id AND i.step_id=?)`)
+            .bind(immediate?1:0,now(),run_id,step_id,step_id),
+          // A queued Run or a single, unreserved Action can settle at once.
+          // Record the unstarted Steps, without touching terminal history.
+          ...(!hasRetiredWeixinAction(published)?[this.db.prepare(`INSERT INTO run_steps
+            (run_id,step_id,status,error_code,updated_at)
+            SELECT ?,j.value,'skipped','run_cancelled',? FROM json_each(?) j
+            WHERE EXISTS(SELECT 1 FROM runs WHERE id=? AND outcome='cancelled'
+              AND error_code='cloudflare_action_cancel_requested')
+            ON CONFLICT(run_id,step_id) DO UPDATE SET status='skipped',output=NULL,
+              error_code=excluded.error_code,updated_at=excluded.updated_at
+              WHERE run_steps.status IN ('waiting','running','waiting_approval')`)
+            .bind(run_id,now(),JSON.stringify(published!.steps.map(s=>s.id)),run_id)]:[]),
+        ]);
+        const reserved=await this.db.prepare(`SELECT 1 AS present FROM cloudflare_action_invocations
+          WHERE run_id=? AND step_id=?`).bind(run_id,step_id).first<{present:number}>();
+        if(!reserved&&!await this.db.prepare(`SELECT 1 AS present FROM cloudflare_action_cancellations
+          WHERE run_id=? AND step_id=?`).bind(run_id,step_id).first())
+          throw new StateError('cloudflare_action_not_cancellable');
         return {run_id,step_id,cancellation:reserved?'dispatched_may_complete':'requested',
           physical_terminated:false};
       }

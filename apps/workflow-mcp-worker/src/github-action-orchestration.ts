@@ -127,13 +127,20 @@ export async function registerAndDispatchGitHubAction(
  (attempt_id,run_id,step_id,capability_id,dispatch_id,state,repository,
  repository_id,workflow_ref,ref,resolved_sha,created_at,updated_at)
  SELECT ?,?,?, 'github.action',?,'created',?,?,?,?,?,?,?
- WHERE EXISTS(SELECT 1 FROM runs WHERE id=? AND outcome IN ('queued','running'))`)
+ WHERE EXISTS(SELECT 1 FROM runs WHERE id=? AND outcome IN ('queued','running') AND COALESCE(error_code,'')!='cloudflare_action_cancel_requested')`)
   .bind(data.attemptId,data.runId,data.stepId,data.dispatchId,
    data.action.repository,String(data.action.repositoryId),
    data.action.repository+'/'+data.action.workflowPath+'@'+data.ref,
    data.ref,moving&&!preflightError?runtimeAction.commitSha:null,
    Date.now(),Date.now(),data.runId).run();
- if(saved.meta.changes!==1)throw Error('github_action_attempt_not_registered');
+ if(saved.meta.changes!==1){
+  const cancelled=await db.prepare(`SELECT 1 AS present FROM runs r WHERE r.id=?
+    AND r.error_code='cloudflare_action_cancel_requested'
+    AND NOT EXISTS(SELECT 1 FROM step_attempts a WHERE a.run_id=r.id AND a.step_id=?)`)
+   .bind(data.runId,data.stepId).first();
+  if(cancelled)return {status:'rejected',httpStatus:422,reason:'policy',error_code:'run_cancelled'};
+  throw Error('github_action_attempt_not_registered');
+ }
  let outcome:DispatchOutcome;
  if(preflightError){
   // This is definite pre-dispatch denial, not an Unknown POST outcome.

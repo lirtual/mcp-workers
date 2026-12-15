@@ -18,7 +18,7 @@ const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',
  new TextEncoder().encode(JSON.stringify(canonical(manifest))))),b=>b.toString(16).padStart(2,'0')).join('');
 async function setup(t:test.TestContext){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
- db.exec('CREATE TABLE runs(id TEXT PRIMARY KEY,outcome TEXT NOT NULL);');
+ db.exec('CREATE TABLE runs(id TEXT PRIMARY KEY,outcome TEXT NOT NULL,error_code TEXT);');
  db.exec("INSERT INTO runs(id,outcome) VALUES('"+runId+"','running')");
  db.exec(readFileSync(new URL('../migrations/0013_cloudflare_action_invocations.sql',import.meta.url),'utf8'));
  db.exec(readFileSync(new URL('../migrations/0018_cloudflare_action_migration_fence.sql',import.meta.url),'utf8'));

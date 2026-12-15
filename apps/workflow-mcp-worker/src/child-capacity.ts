@@ -78,7 +78,7 @@ export async function transferAwaitedChildCapacity(
       SELECT ?,c.id,v.id,?,?,?,?,'reserved','queued',?,?,1,p.id,?
       FROM runs p JOIN workflows c ON c.id=?
       JOIN workflow_versions v ON v.id=? AND v.workflow_id=c.id
-      WHERE p.id=? AND p.outcome='running' AND p.capacity_weight=2
+      WHERE p.id=? AND p.outcome='running' AND p.capacity_weight=2 AND COALESCE(p.error_code,'')!='cloudflare_action_cancel_requested'
         AND p.parent_run_id IS NULL
         AND p.workflow_id!=c.id
         AND c.state='active' AND c.active_version_id=v.id`)
@@ -99,8 +99,9 @@ export async function transferAwaitedChildCapacity(
     parent_step_id,admission_key,request_digest,inputs,capacity_weight
     FROM runs WHERE parent_run_id=? AND parent_step_id=?`)
     .bind(args.parentRunId,args.parentStepId).first<ChildRow>();
-  const parent=await db.prepare('SELECT outcome,capacity_weight FROM runs WHERE id=?')
-    .bind(args.parentRunId).first<{outcome:string;capacity_weight:number}>();
+  const parent=await db.prepare('SELECT outcome,capacity_weight,error_code FROM runs WHERE id=?')
+    .bind(args.parentRunId).first<{outcome:string;capacity_weight:number;error_code:string|null}>();
+  if(!child&&parent?.error_code==='cloudflare_action_cancel_requested')throw Error('run_cancelled');
   if(!child||!parent||parent.outcome!=='running'||parent.capacity_weight!==1||
      child.id!==args.childRunId||child.workflow_id!==args.childWorkflowId||
      child.version_id!==args.childVersionId||child.parent_run_id!==args.parentRunId||
@@ -130,7 +131,7 @@ export async function admitDetachedChild(
     SELECT ?,c.id,v.id,?,?,?,?,'reserved','queued',?,?,1,p.id,?
     FROM runs p JOIN workflows c ON c.id=?
     JOIN workflow_versions v ON v.id=? AND v.workflow_id=c.id
-    WHERE p.id=? AND p.outcome='running' AND p.capacity_weight=1
+    WHERE p.id=? AND p.outcome='running' AND p.capacity_weight=1 AND COALESCE(p.error_code,'')!='cloudflare_action_cancel_requested'
       AND p.parent_run_id IS NULL AND p.workflow_id!=c.id
       AND c.state='active' AND c.active_version_id=v.id
       AND ${capacityAdmissionPredicate(1)}`)
@@ -141,6 +142,11 @@ export async function admitDetachedChild(
     parent_step_id,admission_key,request_digest,inputs,capacity_weight
     FROM runs WHERE parent_run_id=? AND parent_step_id=?`)
     .bind(args.parentRunId,args.parentStepId).first<ChildRow>();
+  if(!child){
+    const parent=await db.prepare('SELECT error_code FROM runs WHERE id=?').bind(args.parentRunId)
+      .first<{error_code:string|null}>();
+    if(parent?.error_code==='cloudflare_action_cancel_requested')throw Error('run_cancelled');
+  }
   if(!child||child.id!==args.childRunId||child.workflow_id!==args.childWorkflowId||
      child.version_id!==args.childVersionId||child.parent_run_id!==args.parentRunId||
      child.parent_step_id!==args.parentStepId||child.admission_key!==args.admissionKey||

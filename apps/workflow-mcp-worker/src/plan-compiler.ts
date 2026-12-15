@@ -3,7 +3,6 @@ import {cloudflareBusinessInput} from './cloudflare-public-inputs.ts';
 import {normalizeParameterContract,normalizePublicOutputSchema,publicInputReference,type ParameterContract} from './workflow-parameters.ts';
 import {validateJsonActionInput} from './action-input-schema.ts';
 import YAML from 'yaml';
-import {DOWNLOAD_COMPLETED_TEXT} from './download-notification-executor.ts';
 import {HTTP_FIELDS,isHttpSecretRef,prepareHttp} from './http-action.ts';
 import {cloudflareActionManifest,TRUSTED_BARK_SESSION_WORKFLOW_PATHS,TRUSTED_WEIXIN_SESSION_WORKFLOW_PATHS,isRetiredWeixinAction} from './cloudflare-action-contract.ts';
 import {parseUtcCron, type CronTrigger} from './cron.ts';
@@ -778,10 +777,8 @@ if(!Array.isArray(spec.on)||spec.on.length<1||spec.on.length>2||
   },0);
   if(totalWaitSeconds>PLAN_LIMITS.maxWaitSeconds)
     throw new PlanError('wait_budget_exceeded','/steps');
-  // A Plan may contain only one Cloudflare Action.
-  if(expanded.filter(x=>(x as {uses?:unknown;with?:{executor?:unknown}}).uses==='action.run'&&
-      (x as {with?:{executor?:unknown}}).with?.executor==='cloudflare').length>1)
-    throw new PlanError('multiple_cloudflare_actions_unsupported','/steps');
+  const cloudflareStepCount=expanded.filter(x=>(x as {uses?:unknown;with?:{executor?:unknown}}).uses==='action.run'&&
+      (x as {with?:{executor?:unknown}}).with?.executor==='cloudflare').length;
   const steps:Step[]=[];
   const ids=new Set<string>();
   for(const s0 of expanded){
@@ -855,23 +852,17 @@ if(withData.executor!==manifest.executor||withData.provider!==manifest.provider|
       if(trustedManifests[String(s.id)] && manifest.provider!=='bark'){
         validateJsonActionInput(manifest.input_schema,input,stepPath+'/with/input',true,manifest.max_input_bytes);
       }else if(manifest.provider==='bark'){
-        keys(input,['notification','session_step_id','download_step_id'],stepPath+'/with/input');
+        if(Object.hasOwn(input,'download_step_id'))throw new PlanError('download_notification_retired',stepPath+'/with/input/download_step_id');
+        keys(input,['notification','session_step_id'],stepPath+'/with/input');
         if(input.session_step_id!==undefined&&
            (typeof input.session_step_id!=='string'||!SAFE_ID.test(input.session_step_id)))
           throw new PlanError('invalid_trusted_session_reference',stepPath+'/with/input/session_step_id');
-        if(input.download_step_id!==undefined&&
-           (typeof input.download_step_id!=='string'||!SAFE_ID.test(input.download_step_id)||
-            input.session_step_id!==undefined))
-          throw new PlanError('invalid_trusted_download_reference',stepPath+'/with/input/download_step_id');
         const notification=object(input.notification,'invalid_bark_notification');
         const allowed=Object.keys(manifest.input_schema.properties);
         keys(notification,allowed,stepPath+'/with/input/notification');
         if(!Object.hasOwn(notification,'body'))throw new PlanError('missing_bark_body',stepPath+'/with/input/notification');
         if(typeof notification.body==='string'&&notification.body.length>2400)
           throw new PlanError('bark_body_too_large',stepPath+'/with/input/notification');
-        if(input.download_step_id!==undefined&&
-           (Object.keys(notification).length!==1||notification.body!==DOWNLOAD_COMPLETED_TEXT))
-          throw new PlanError('invalid_verified_download_notification',stepPath+'/with/input/notification');
         // Signed Ready is the sole source of a transient Session URL.
         if(input.session_step_id!==undefined&&Object.hasOwn(notification,'url'))
           throw new PlanError('untrusted_session_url',stepPath+'/with/input/notification/url');
@@ -888,6 +879,11 @@ if(withData.executor!==manifest.executor||withData.provider!==manifest.provider|
           (typeof input.session_step_id!=='string'||!SAFE_ID.test(input.session_step_id)))
           throw new PlanError('invalid_trusted_session_reference',stepPath+'/with/input/session_step_id');
       }
+      // Only ordinary JSON effects gain composition. Keep the existing
+      // single-Action boundary for selected files and trusted notification sources.
+      if(cloudflareStepCount>1&&(manifest.selected_file!==undefined||
+         (manifest.provider==='bark'&&(input.session_step_id!==undefined))))
+        throw new PlanError('unsupported_cloudflare_composition',stepPath+'/with');
       if(parameters!==undefined){
         const source=manifest.provider==='bark'?object(input.notification,'invalid_bark_notification'):input;
         if(manifest.action==='email.send'&&typeof source.to!=='string')
@@ -895,7 +891,7 @@ if(withData.executor!==manifest.executor||withData.provider!==manifest.provider|
         for(const [key,value] of Object.entries(source)){
           if(publicInputReference(value)&&(!trustedManifests[String(s.id)]||
              !cloudflareBusinessInput(String(manifest.action),String(manifest.side_effect),key)||
-             (manifest.provider==='bark'&&(input.session_step_id!==undefined||input.download_step_id!==undefined))))
+             (manifest.provider==='bark'&&(input.session_step_id!==undefined))))
             throw new PlanError('unsupported_parameter_binding',stepPath+'/with/input/'+key);
         }
       }
@@ -961,18 +957,6 @@ if(withData.executor!==manifest.executor||withData.provider!==manifest.provider|
       const upstream=steps.find(x=>x.id===source);
       const template=upstream?.with.template as {uses?:unknown;action?:unknown;with?:{action?:unknown}}|undefined;
       const action=(template?.with?.action??template?.action) as {repository?:unknown;workflowPath?:unknown;type?:unknown}|undefined;
-      if(!s.needs.includes(source)||upstream?.uses!=='flow.foreach'||
-         upstream.with.max_items!==1||template?.uses!=='github.run'||
-         !isWellFormedWorkflowGitHubRepository(action?.repository)||
-         action?.workflowPath!=='.github/workflows/download.yml'||action?.type!=='task')
-        throw new PlanError('untrusted_download_reference','/steps/'+steps.indexOf(s)+'/with/input/download_step_id');
-    }
-if(s.uses==='action.run'&&s.with.provider==='bark'&&
-       (s.with.input as {download_step_id?:string}).download_step_id!==undefined){
-      const source=(s.with.input as {download_step_id:string}).download_step_id;
-      const upstream=steps.find(x=>x.id===source);
-      const template=upstream?.with.template as {uses?:unknown;with?:{action?:unknown}}|undefined;
-      const action=template?.with?.action as {repository?:unknown;workflowPath?:unknown;type?:unknown}|undefined;
       if(!s.needs.includes(source)||upstream?.uses!=='flow.foreach'||
          upstream.with.max_items!==1||template?.uses!=='github.run'||
          !isWellFormedWorkflowGitHubRepository(action?.repository)||

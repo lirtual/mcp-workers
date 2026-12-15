@@ -3475,3 +3475,188 @@ test('deterministic condition failures precede all external dispatches and block
  }
  assert.equal((await service.stepResult(started.run_id,'after')).skip_reason,'dependency_blocked');
 });
+
+// Exercise the actual Validate / Publish / Run / Result path with a bounded
+// Provider peer. The different Action contracts have distinct exact grants.
+test('ordinary Cloudflare Actions compose with independent receipts and declared output dependencies',async t=>{
+ const {service,env,sqlite,run}=setup(t);
+ for(const file of ['0013_cloudflare_action_invocations.sql','0018_cloudflare_action_migration_fence.sql'])
+  sqlite.exec(readFileSync(new URL('../migrations/'+file,import.meta.url),'utf8'));
+ const {canonical}=await import('../src/cloudflare-action-contract.ts');
+ const deployment='22222222-2222-4222-8222-222222222222';
+ const contracts=['json.report','json.mark'].map(action=>{
+  const manifest={executor:'cloudflare',provider:'json',action,version:1,source_repository:'lirtual/actions',
+   service:'cloudflare-actions',entrypoint:'ActionsEntrypoint',side_effect:'none',
+   input_schema:{type:'object',additionalProperties:false,required:['message'],properties:{message:{type:'string',maxLength:100}}},
+   output_schema:{type:'object',additionalProperties:false,required:['status','receipt'],properties:{status:{enum:['accepted']},receipt:{type:'string',maxLength:100}}}};
+  return {manifest,contract_digest:createHash('sha256').update(JSON.stringify(canonical(manifest))).digest('hex'),deployment_id:deployment};
+ });
+ const posts:Array<{action:string;payload:any}>=[];
+ const reads:Array<{action:string;pin?:string}>=[];
+ let disposition:'accepted'|'rejected'|'unknown'='accepted';
+ env.ACTIONS={listActions:async()=>contracts.map(c=>({action_id:c.manifest.action})),
+  getContract:async(action:string,pin?:string)=>{reads.push({action,pin});return contracts.find(c=>c.manifest.action===action) as any;},
+  execute:async(action:string,payload:any)=>{posts.push({action,payload});
+   if(payload.message==='initial'&&disposition==='unknown')throw Error('lost ACK');
+   if(payload.message==='initial'&&disposition==='rejected')return {status:'rejected',input_digest:payload.input_digest};
+   return {status:'accepted',receipt:payload.message+'-receipt',input_digest:payload.input_digest,invocation_id:payload.invocation_id,deployment_id:deployment};
+  }} as Env['ACTIONS'];
+ const action=(id:string,action_id:string,message:unknown,needs:string[]=[],when?:boolean)=>({
+  id,uses:'action.run',needs,...(when===undefined?{}:{if:when}),with:{action_id,input:{message}}});
+ const definition={version:1,name:'Composed ordinary Actions',steps:[
+  action('a','json.report','initial'),action('b','json.mark','parallel'),
+  action('c','json.report',{ref:'steps.a.output.receipt'},['a']),
+  action('d','json.report','never',['b'],false),
+  action('e','json.mark','dependent',['d']),
+ ]};
+ const created=await service.create(JSON.stringify(definition));
+ const validated=await service.validate(created.workflow_id,1);
+ assert.equal(validated.valid,true,JSON.stringify(validated));
+ assert.equal((validated as any).reviewed_actions.length,2);
+ assert.equal(reads.length,2);
+ const published=await service.publishReviewed(created.workflow_id,1);
+ assert.equal(reads.length,6,'one discovery and one independently pinned read per exact contract at Publish');
+ for(const mode of ['accepted','rejected','unknown'] as const){
+  disposition=mode;posts.length=0;
+  const start=await service.start(created.workflow_id,{},mode,published.published_version_id);
+  await run(start.run_id);
+  const result=await service.result(start.run_id);
+  assert.equal(result.status,mode==='accepted'?'succeeded':mode==='rejected'?'failed':'indeterminate');
+  const states=Object.fromEntries(result.steps.map(s=>[s.step_id,s.status]));
+  assert.deepEqual(states,{a:mode==='accepted'?'succeeded':mode==='rejected'?'failed':'indeterminate',b:'succeeded',c:mode==='accepted'?'succeeded':'skipped',d:'skipped',e:'skipped'});
+  assert.equal(posts.length,mode==='accepted'?3:2);
+  const identities=sqlite.prepare('SELECT step_id,invocation_id,input_digest FROM cloudflare_action_invocations WHERE run_id=? ORDER BY step_id').all(start.run_id);
+  assert.deepEqual(identities.map(x=>x.step_id),mode==='accepted'?['a','b','c']:['a','b']);
+  assert.equal(new Set(identities.map(x=>x.invocation_id)).size,posts.length);
+  assert.equal(new Set(identities.map(x=>x.input_digest)).size,posts.length);
+  if(mode==='accepted')assert.equal(posts.find(p=>p.payload.message==='initial-receipt')?.action,'json.report');
+  for(const identity of identities){
+   const detail=await service.stepResult(start.run_id,String(identity.step_id));
+   assert.equal(detail.cloudflare_invocation_id,identity.invocation_id);
+  }
+  const before=posts.length;await run(start.run_id);assert.equal(posts.length,before,'terminal replay must not re-dispatch');
+ }
+ // Pause A after reservation, B before reservation, then race cancellation.
+ const api=env.ACTIONS!;const execute=api.execute,contract=api.getContract;
+ for(const scenario of [{target:'b',disposition:'accepted',expected:'cancelled'},
+                        {target:'b',disposition:'unknown',expected:'indeterminate'},
+                        {target:'a',disposition:'accepted',expected:'succeeded'}] as const){
+  disposition=scenario.disposition;posts.length=0;
+  api.getContract=contract;api.execute=execute;
+  const start=await service.start(created.workflow_id,{},'cancel-'+scenario.target+'-'+disposition,published.published_version_id);
+  const first=deferred(),second=deferred(),release=deferred();
+  api.getContract=async(action:string,pin?:string)=>{
+   if(action==='json.mark'){second.resolve();await release.promise;}
+   return contract(action,pin);
+  };
+  api.execute=async(action:string,payload:any)=>{if(payload.message==='initial'){first.resolve();await release.promise;}return execute(action,payload);};
+  const running=run(start.run_id);
+  try{await Promise.all([first.promise,second.promise]);
+   const ack=await service.cancel(start.run_id,scenario.target);
+   assert.equal(ack.cancellation,scenario.target==='a'?'dispatched_may_complete':'requested');
+   assert.equal(ack.physical_terminated,false);
+   assert.equal(sqlite.prepare('SELECT outcome FROM runs WHERE id=?').get(start.run_id)?.outcome,'running');
+   assert.equal((await service.cancel(start.run_id,scenario.target)).cancellation,ack.cancellation);
+  }finally{release.resolve();await running;}
+  const result=await service.result(start.run_id);
+  assert.equal(result.status,scenario.expected);
+  assert.equal(result.steps.find(s=>s.step_id==='a')?.status,disposition==='unknown'?'indeterminate':'succeeded');
+  assert.equal(result.steps.find(s=>s.step_id==='c')?.status,scenario.target==='a'?'succeeded':'skipped');
+  assert.equal(posts.length,scenario.target==='a'?3:1);
+  const invocations=sqlite.prepare('SELECT step_id FROM cloudflare_action_invocations WHERE run_id=? ORDER BY step_id').all(start.run_id);
+  assert.deepEqual(invocations.map(r=>r.step_id),scenario.target==='a'?['a','b','c']:['a']);
+  const count=posts.length;await run(start.run_id);assert.equal(posts.length,count);
+ }
+ // Cancellation before native start records every unstarted Step without
+ // dispatch. The original Run remains the authoritative replay identity.
+ api.getContract=contract;api.execute=execute;posts.length=0;
+ const queued=await service.start(created.workflow_id,{},'queued-cancel',published.published_version_id);
+ assert.equal((await service.cancel(queued.run_id,'b')).cancellation,'requested');
+ await run(queued.run_id);
+ const queuedResult=await service.result(queued.run_id);
+ assert.equal(queuedResult.status,'cancelled');
+ assert.ok(queuedResult.steps.every(s=>s.status==='skipped'&&s.error_code==='run_cancelled'));
+ assert.equal(posts.length,0);
+ // Resume a running native instance after a durable success was recorded
+ // but the batch was not settled. The actual Action executor supplies A's
+ // receipt; the replay must not dispatch A, B or any later Step.
+ const resumed=await service.start(created.workflow_id,{},'cancel-resume',published.published_version_id);
+ sqlite.prepare("UPDATE runs SET outcome='running' WHERE id=?").run(resumed.run_id);
+ const plan=JSON.parse(String(sqlite.prepare('SELECT plan FROM workflow_versions WHERE id=?').get(published.published_version_id)?.plan));
+ const {runPublishedCloudflareAction}=await import('../src/cloudflare-action-executor.ts');
+ const prior=await runPublishedCloudflareAction(env,plan,plan.steps.find((s:any)=>s.id==='a'),resumed.run_id,undefined,{inputs:{},steps:{}});
+ assert.equal(prior.status,'succeeded');
+ sqlite.prepare("INSERT INTO run_steps(run_id,step_id,status,output,updated_at) VALUES(?,?,'succeeded',?,1)").run(resumed.run_id,'a',JSON.stringify(prior.output));
+ assert.equal(posts.length,1);
+ assert.equal((await service.cancel(resumed.run_id,'b')).cancellation,'requested');
+ await run(resumed.run_id);
+ const recovered=await service.result(resumed.run_id);
+ assert.equal(recovered.status,'cancelled');
+ assert.equal(recovered.steps.find(s=>s.step_id==='a')?.status,'succeeded');
+ assert.equal(posts.length,1);
+ // Cross-executor race: HTTP already has its durable fence, Cloudflare B
+ // has not reserved, and C must never start in a later wave.
+ api.getContract=contract;api.execute=execute;disposition='accepted';posts.length=0;
+ const mixed=await service.create(JSON.stringify({version:1,name:'Mixed cancel',steps:[
+  {id:'http',uses:'http.request',with:{url:'https://example.invalid/send',method:'POST'}},
+  action('b','json.mark','cancelled'),action('c','json.report','later',['http'])]}));
+ await service.publishReviewed(mixed.workflow_id,1);
+ const start=await service.start(mixed.workflow_id,{});
+ const entered=deferred(),preflight=deferred(),release=deferred();let httpCalls=0;
+ const originalFetch=globalThis.fetch;
+ globalThis.fetch=(async()=>{httpCalls++;entered.resolve();await release.promise;return new Response('accepted',{status:200});}) as typeof fetch;
+ t.after(()=>{globalThis.fetch=originalFetch;});
+ api.getContract=async(action:string,pin?:string)=>{if(action==='json.mark'){preflight.resolve();await release.promise;}return contract(action,pin);};
+ const mixedRun=run(start.run_id);
+ try{await Promise.all([entered.promise,preflight.promise]);
+  assert.equal((await service.cancel(start.run_id,'b')).cancellation,'requested');
+  assert.equal(sqlite.prepare('SELECT outcome FROM runs WHERE id=?').get(start.run_id)?.outcome,'running');
+ }finally{release.resolve();await mixedRun;}
+ const result=await service.result(start.run_id);
+ assert.equal(result.status,'cancelled');
+ assert.equal(result.steps.find(s=>s.step_id==='http')?.status,'succeeded');
+ assert.equal(result.steps.find(s=>s.step_id==='c')?.status,'skipped');
+ assert.equal(posts.length,0);assert.equal(httpCalls,1);
+ await run(start.run_id);assert.equal(httpCalls,1);
+});
+
+test('Cloudflare cancellation before native wait admission does not start a new wait',async t=>{
+ for(const wait of [{id:'hold',flow:'wait',duration_seconds:2},{id:'hold',flow:'wait_event',timeout_seconds:30,token_sha256:EVENT_SHA}])await t.test(wait.flow,async t=>{
+  const {service,env,sqlite}=setup(t);
+  for(const file of ['0013_cloudflare_action_invocations.sql','0018_cloudflare_action_migration_fence.sql'])
+   sqlite.exec(readFileSync(new URL('../migrations/'+file,import.meta.url),'utf8'));
+  const manifest=await failureBarkManifest('bark');
+  const deployment='22222222-2222-4222-8222-222222222222';
+  env.ACTIONS={listActions:async()=>[{action_id:manifest.action}],getContract:async()=>({manifest:Object.fromEntries(Object.entries(manifest).filter(([key])=>key!=='contract_digest')),contract_digest:manifest.contract_digest,deployment_id:deployment}),execute:async()=>{throw Error('unexpected notification');}} as any;
+  const created=await service.create(JSON.stringify({version:1,name:'Cancel before wait',steps:[wait,{id:'note',uses:'action.run',with:{action_id:manifest.action,input:{body:'never'}}}]}));
+  await service.publishReviewed(created.workflow_id,1);
+  const start=await service.start(created.workflow_id,{});
+  const released=deferred();let calls=0,intercepted=false;
+  const originalContract=env.ACTIONS!.getContract;
+  env.ACTIONS!.getContract=async(...args)=>{await released.promise;return originalContract(...args);};
+  const db=env.DB,prepare=db.prepare.bind(db);
+  env.DB={...db,prepare(sql:string){const stmt=prepare(sql);if(sql.includes("SELECT ?,?,'waiting',? WHERE EXISTS")){
+   const original=stmt.run.bind(stmt);stmt.run=async()=>{if(!intercepted){intercepted=true;await service.cancel(start.run_id,'note');released.resolve();}return original();};
+  }return stmt;}} as any;
+  await new WorkflowOrchestrator({} as ExecutionContext,env).run({payload:{run_id:start.run_id}} as WorkflowEvent<{run_id:string}>,{
+   do:async(_name:unknown,_options:unknown,cb:()=>Promise<unknown>)=>cb(),
+   sleep:async()=>{calls++;},waitForEvent:async()=>{calls++;throw Error('timeout');},
+  } as unknown as WorkflowStep);
+  assert.equal(intercepted,true);assert.equal(calls,0);
+  assert.equal((await service.result(start.run_id)).status,'cancelled');
+  assert.equal((await service.stepResult(start.run_id,'hold')).status,'skipped');
+ });
+});
+
+test('pending Cloudflare cancellation fences new event receipts but allows an admitted wait to settle',async t=>{
+ const {env,admit,sqlite}=setup(t);
+ const started=await admit(eventSteps());let calls=0;
+ (env as any).WORKFLOW={get:async()=>({sendEvent:async()=>{calls++;}})};
+ sqlite.prepare("UPDATE runs SET outcome='running',error_code='cloudflare_action_cancel_requested' WHERE id=?").run(started.run_id);
+ assert.equal((await handleWaitEvent(signalRequest(started.run_id),env)).status,409);
+ assert.equal(calls,0);assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM wait_event_receipts').get()?.n,0);
+ sqlite.prepare("INSERT INTO run_steps(run_id,step_id,status,updated_at) VALUES(?,'signal','waiting',1)").run(started.run_id);
+ assert.equal((await handleWaitEvent(signalRequest(started.run_id),env)).status,202);
+ assert.equal((await handleWaitEvent(signalRequest(started.run_id),env)).status,200);
+ assert.equal(calls,1);
+});

@@ -33,8 +33,8 @@ async function fixture(t:test.TestContext){
    action:'bark.send_notification',contract_digest:manifest.contract_digest,
    deployment_id:version}]};
  const sql=new DatabaseSync(':memory:');t.after(()=>sql.close());
- sql.exec("CREATE TABLE runs(id TEXT PRIMARY KEY,outcome TEXT);");
- sql.prepare('INSERT INTO runs VALUES(?,?)').run(runId,'running');
+ sql.exec("CREATE TABLE runs(id TEXT PRIMARY KEY,outcome TEXT,error_code TEXT);");
+ sql.prepare('INSERT INTO runs(id,outcome) VALUES(?,?)').run(runId,'running');
  for(const n of ['0013_cloudflare_action_invocations.sql','0018_cloudflare_action_migration_fence.sql'])
   sql.exec(readFileSync(new URL('../migrations/'+n,import.meta.url),'utf8'));
  sql.exec("CREATE TABLE session_executions(run_id TEXT,step_id TEXT,state TEXT,session_url TEXT);");
@@ -54,8 +54,8 @@ async function fixture(t:test.TestContext){
   execute:async(_action:string,input:any)=>{
    sends++;
    const sessionUrl=(sql.prepare("SELECT session_url FROM session_executions WHERE run_id=? AND step_id='chrome_session'").get(runId) as {session_url:string}).session_url;
-   assert.equal(input.notification.url,new URL(sessionUrl).href);
-   assert.equal(input.notification.body,'Open the temporary session');
+   assert.equal(input.url,new URL(sessionUrl).href);
+   assert.equal(input.body,'Open the temporary session');
    return {status:'accepted',input_digest:input.input_digest};
   }};
  const env={DB:{prepare},ACTIONS:provider,
@@ -223,7 +223,7 @@ test('reviewed Ubuntu/Windows physical Ready carries only proven private hostnam
      action.repository+'/'+action.workflowPath+'@refs/heads/main');
    let notification:any;
    (f.env.ACTIONS as any).execute=async (_:string,input:any)=>{
-    notification=input.notification;
+    notification=input;
     return {status:'accepted',input_digest:input.input_digest};
    };
    assert.equal((await runBarkAction(f.env,f.plan,f.bark,runId,f.ctx,f.inspect)).status,'succeeded');
@@ -249,9 +249,29 @@ test('reviewed code-server Ready only uses signed HTTPS locator',async t=>{
  f.sql.prepare('UPDATE session_executions SET session_url=?').run(codeServerUrl);
  let notification:any;
  (f.env.ACTIONS as any).execute=async (_:string,input:any)=>{
-  notification=input.notification;return {status:'accepted',input_digest:input.input_digest};
+  notification=input;return {status:'accepted',input_digest:input.input_digest};
  };
  assert.equal((await runBarkAction(f.env,f.plan,f.bark,runId,f.ctx,f.inspect)).status,'succeeded');
  assert.equal(notification.url,new URL(codeServerUrl).href);
  assert.equal(notification.title,'Code-server ready');
+});
+
+test('auxiliary Session recovery cannot overwrite a pending Run cancellation',async t=>{
+ const f=await fixture(t);useReviewedChromeMain(f);
+ f.plan.name='ubuntu';
+ (f.plan.steps[0]!.with.action as any).workflowPath='.github/workflows/ubuntu.yml';
+ f.plan.github_action_approvals![0]!.workflowPath='.github/workflows/ubuntu.yml';
+ (f.bark.with.input as any).notification={body:'Completed'};
+ f.sql.exec('ALTER TABLE runs ADD COLUMN result TEXT; ALTER TABLE runs ADD COLUMN updated_at INTEGER');
+ f.sql.exec('CREATE TABLE run_steps(run_id TEXT,step_id TEXT,status TEXT,output TEXT,error_code TEXT,updated_at INTEGER,PRIMARY KEY(run_id,step_id))');
+ f.sql.prepare("INSERT INTO run_steps VALUES(?,?,'succeeded',?,NULL,1)").run(runId,'chrome_session',JSON.stringify({session:{recorded_state:'ready'}}));
+ const {settleVerifiedAuxiliaryBusiness,verifiedAuxiliaryBusinessOutput}=await import('../src/auxiliary-bark-recovery.ts');
+ assert.deepEqual(await verifiedAuxiliaryBusinessOutput(f.env.DB,f.plan,runId),{session:{recorded_state:'ready'}});
+ f.sql.prepare("UPDATE runs SET error_code='cloudflare_action_cancel_requested'").run();
+ assert.equal(await settleVerifiedAuxiliaryBusiness(f.env.DB,f.plan,runId),false);
+ assert.deepEqual({...f.sql.prepare('SELECT outcome,error_code FROM runs WHERE id=?').get(runId)},{outcome:'running',error_code:'cloudflare_action_cancel_requested'});
+ assert.equal(f.sends(),0);
+ f.sql.prepare('UPDATE runs SET error_code=NULL').run();
+ assert.equal(await settleVerifiedAuxiliaryBusiness(f.env.DB,f.plan,runId),true);
+ assert.equal(f.sql.prepare('SELECT outcome FROM runs WHERE id=?').get(runId)?.outcome,'succeeded');
 });
