@@ -5,7 +5,7 @@ import type {Plan,Step} from './plan.ts';
 import {isRetiredWeixinAction} from './cloudflare-action-contract.ts';
 import {inspectPersistedGitHubActionAttempt} from './github-action-attempt-inspection.ts';
 
-type Result={status:'succeeded'|'failed'|'indeterminate';error_code?:string;output?:{status:string}};
+type Result={status:'succeeded'|'failed'|'indeterminate'|'skipped';error_code?:string;output?:{status:string}};
 // Bark retains its Session and download-specific checks. Other reviewed bounded JSON Actions
 // use the shared Provider contract and durable one-shot D1 fence.
 export async function runPublishedCloudflareAction(

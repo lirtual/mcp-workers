@@ -394,3 +394,20 @@ test('approved GitHub Attempt registered without physical ID remains cancellable
     AND r.outcome IN ('queued','running')`).get(attemptId),undefined);
  }finally{ctx.sqlite.close();}
 });
+
+test('native GitHub approval waiting under a cancelled Run is skipped, not failed',async()=>{
+ const ctx=fixture();try{
+  await ctx.setup(true);
+  const step={do:async(_name:string,_opts:unknown,cb:()=>Promise<unknown>)=>cb(),
+   waitForEvent:async()=>{
+    ctx.sqlite.prepare("UPDATE runs SET error_code='cloudflare_action_cancel_requested' WHERE id=?").run(runId);
+    return {};
+   }} as unknown as WorkflowStep;
+  await new WorkflowOrchestrator({} as ExecutionContext,ctx.env).run(
+   {payload:{run_id:runId}} as WorkflowEvent<{run_id:string}>,step);
+  assert.deepEqual({...ctx.sqlite.prepare('SELECT status,error_code FROM run_steps WHERE run_id=? AND step_id=?').get(runId,'run_task')},
+   {status:'skipped',error_code:'run_cancelled'});
+  assert.equal(ctx.sqlite.prepare('SELECT outcome FROM runs WHERE id=?').get(runId)?.outcome,'cancelled');
+  assert.equal(ctx.sqlite.prepare('SELECT COUNT(*) n FROM step_attempts').get()?.n,0);
+ }finally{ctx.sqlite.close();}
+});

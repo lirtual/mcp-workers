@@ -34,7 +34,7 @@ const trustedNotificationIdentity=(pinned:unknown,plan:Plan):boolean=>{
      commitSha:action.commitSha,type:action.type,contractDigest:action.contractDigest,
    });
 };
-type Result={status:'succeeded'|'failed'|'indeterminate';error_code?:string;output?:{status:string}};
+type Result={status:'succeeded'|'failed'|'indeterminate'|'skipped';error_code?:string;output?:{status:string}};
 const deny=(error_code:string):Result=>({status:'failed',error_code});
 const unknown=(error_code='bark_outcome_unknown'):Result=>({status:'indeterminate',error_code});
 function normalize(value:unknown){

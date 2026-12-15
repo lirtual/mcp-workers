@@ -3561,6 +3561,10 @@ test('ordinary Cloudflare Actions compose with independent receipts and declared
   const result=await service.result(start.run_id);
   assert.equal(result.status,scenario.expected);
   assert.equal(result.steps.find(s=>s.step_id==='a')?.status,disposition==='unknown'?'indeterminate':'succeeded');
+  if(scenario.target==='b'){
+   assert.equal(result.steps.find(s=>s.step_id==='b')?.status,'skipped');
+   assert.equal(result.steps.find(s=>s.step_id==='b')?.error_code,'run_cancelled');
+  }
   assert.equal(result.steps.find(s=>s.step_id==='c')?.status,scenario.target==='a'?'succeeded':'skipped');
   assert.equal(posts.length,scenario.target==='a'?3:1);
   const invocations=sqlite.prepare('SELECT step_id FROM cloudflare_action_invocations WHERE run_id=? ORDER BY step_id').all(start.run_id);
@@ -3615,6 +3619,8 @@ test('ordinary Cloudflare Actions compose with independent receipts and declared
  const result=await service.result(start.run_id);
  assert.equal(result.status,'cancelled');
  assert.equal(result.steps.find(s=>s.step_id==='http')?.status,'succeeded');
+ assert.equal(result.steps.find(s=>s.step_id==='b')?.status,'skipped');
+ assert.equal(result.steps.find(s=>s.step_id==='b')?.error_code,'run_cancelled');
  assert.equal(result.steps.find(s=>s.step_id==='c')?.status,'skipped');
  assert.equal(posts.length,0);assert.equal(httpCalls,1);
  await run(start.run_id);assert.equal(httpCalls,1);
