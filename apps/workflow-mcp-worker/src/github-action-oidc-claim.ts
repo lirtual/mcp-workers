@@ -194,7 +194,10 @@ export async function verifyAlreadyClaimedPinnedGitHubAction(
 ):Promise<boolean>{
  const verified=await verifyPinnedGitHubActionIdentity(db,attemptId,jwt,audience,keys);
  if(!verified)return false;
- const {row}=verified;
+ return isClaimedPinnedGitHubAction(db,attemptId,verified.row);
+}
+
+export async function isClaimedPinnedGitHubAction(db:Db,attemptId:string,row:PinnedActionRow):Promise<boolean>{
  if(row.state!=='claimed'||row.owner_run_id!==row.candidate_run_id||
     row.owner_run_attempt!==row.candidate_run_attempt)return false;
  const accepted=await db.prepare(`SELECT 1 AS present FROM step_attempts a
@@ -204,12 +207,13 @@ export async function verifyAlreadyClaimedPinnedGitHubAction(
      AND a.owner_run_id=? AND a.owner_run_attempt=?
      AND a.candidate_run_id=? AND a.candidate_run_attempt=?
      AND a.repository=? AND a.repository_id=? AND a.workflow_ref=? AND a.ref=?
+     AND a.resolved_sha IS ?
      AND r.outcome IN ('queued','running')
      AND NOT EXISTS(SELECT 1 FROM github_action_cancellations c
        WHERE c.attempt_id=a.attempt_id)`)
   .bind(attemptId,row.candidate_run_id,row.candidate_run_attempt,
    row.candidate_run_id,row.candidate_run_attempt,
-   row.repository,row.repository_id,row.workflow_ref,row.ref)
+   row.repository,row.repository_id,row.workflow_ref,row.ref,row.resolved_sha??null)
   .first<{present:number}>();
  return accepted?.present===1;
 }

@@ -62,3 +62,5 @@ SSH、Database、Workflow 旧 Secret 清理、UU 表/Secret 退役均已完成�
 ## GitHub Secret 来源命名统一（Spec #733 / #849）
 
 SSH 使用 Repository Secret `SSH_ENCRYPTION_KEY`，Workflow 使用 `WORKFLOW_MCP_PORTAL_CLIENT_SECRET`，与运行时绑定同名。旧来源已完成独立清理并回读；历史回执见 [#733](https://github.com/lirtual/mcp-workers/issues/733#issuecomment-6743276305)。当前不再使用 GitHub Environment。
+
+Spec #1396 separates migrated business configuration into private R2/age storage. The protected Release/Sync manages only the reviewed Configuration resource and platform identities; existing business bindings remain until authorized consumer cutover. See [runtime configuration](runtime-configuration.md).

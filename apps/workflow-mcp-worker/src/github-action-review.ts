@@ -52,6 +52,7 @@ export async function reviewedGitHubAction(source: GitHubActionSource): Promise<
     contractDigest: await hash(JSON.stringify(canonical({
       name:source.contract.name,type:source.contract.type,inputs,
       ...(source.contract.outputSchema?{output_schema:source.contract.outputSchema}:{}),
+      ...(source.contract.configuration?{configuration:source.contract.configuration}:{}),
       }))),
   };
 }

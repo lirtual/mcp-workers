@@ -199,6 +199,8 @@ export function verifyBindings(worker, settings, secrets, options = {}) {
     }
   }
   if (worker === "workflow-mcp-worker") {
+    if(configurationBindingGroup(bindings)&&options.mode!=='preflight')
+      invariant(secretNames.has(CONFIGURATION_SECRET),'Configuration runtime Secret missing');
     // These two nonsecret identities must not change across a pure rename.
     // The GitHub source is read inside the approved selected-Worker release.
     if (typeof options.expectedWorkflowPortalClientId === "string") {
@@ -392,7 +394,7 @@ export function verifyBindings(worker, settings, secrets, options = {}) {
     }
   }
   const allowed = new Set(worker === "workflow-mcp-worker"
-    ? (options.mode === "preflight" ? ["DB", "WORKFLOW", "WORKFLOW_LEGACY", "WEIXIN_ACTION_PROVIDER", "BARK_ACTION_PROVIDER", "ACTIONS", "REMOTE_CONTROL_OWNER"] : ["DB", "WORKFLOW", "ACTIONS", "REMOTE_CONTROL_OWNER"]) :
+    ? (options.mode === "preflight" ? ["DB", "WORKFLOW", "WORKFLOW_LEGACY", "WEIXIN_ACTION_PROVIDER", "BARK_ACTION_PROVIDER", "ACTIONS", "REMOTE_CONTROL_OWNER", CONFIGURATION_R2.name] : ["DB", "WORKFLOW", "ACTIONS", "REMOTE_CONTROL_OWNER", CONFIGURATION_R2.name]) :
     worker === "database-mcp-worker"
       ? ["RATE_LIMITER", ...(options.mode === "preflight" ? ["SETUP_RATE_LIMITER", "DB"] : []), ...((options.sourceConfig?.hyperdrive ?? []).map(x => x.binding))]
       : worker === "ssh-mcp-worker" ? (options.mode === "preflight" ? ["EDGE_SSH_BROKER", "EDGE_SSH_DB", "SSH_OPERATIONS"] : ["EDGE_SSH_DB", "SSH_OPERATIONS"])
@@ -422,7 +424,7 @@ export function verifyBindings(worker, settings, secrets, options = {}) {
     const allowedSecrets = new Set([...REQUIRED_SECRETS[worker],
       ...(worker === "database-mcp-worker" ? references.secrets : [])]);
     const allowedSecret=name=>allowedSecrets.has(name)||
-      (worker==='workflow-mcp-worker'&&workflowBusinessSecretName(name));
+      (worker==='workflow-mcp-worker'&&(name===CONFIGURATION_SECRET||workflowBusinessSecretName(name)));
     invariant(secrets.every(b => allowedSecret(b.name) && !!find(b.name, "secret_text")) &&
       bindings.filter(b => b.type === "secret_text").every(b => allowedSecret(b.name)) &&
       (worker!=='workflow-mcp-worker'||bindings.every(b=>!workflowBusinessSecretName(b.name)||b.type==='secret_text')),
@@ -1161,6 +1163,18 @@ export function verifyWorkflowActiveExecutorBaseline(settingsBindings,activeVers
 }
 
 // Native Version API: pin resources and code to the exact active version.
+const CONFIGURATION_R2={name:'CONFIGURATION_BUCKET',type:'r2_bucket',bucket_name:'mcp-workers-configuration'};
+const CONFIGURATION_SECRET='CONFIGURATION_AGE_IDENTITY';
+const CONFIGURATION_RECIPIENT='CONFIGURATION_RECOVERY_RECIPIENT';
+function configurationBindingGroup(bindings){
+ const group=bindings.filter(b=>[CONFIGURATION_R2.name,CONFIGURATION_SECRET,CONFIGURATION_RECIPIENT].includes(b.name));
+ if(!group.length)return false;
+ invariant(group.length===3&&group.some(b=>b.name===CONFIGURATION_R2.name&&b.type==='r2_bucket'&&b.bucket_name===CONFIGURATION_R2.bucket_name)&&
+  group.some(b=>b.name===CONFIGURATION_SECRET&&b.type==='secret_text')&&
+  group.some(b=>b.name===CONFIGURATION_RECIPIENT&&b.type==='plain_text'&&/^age1[a-z0-9]+$/.test(b.text??'')),
+  'Configuration runtime binding group incomplete or changed');
+ return true;
+}
 const VERSION_METADATA=new Set(['id','number','created_on','startup_time_ms','main_module',
   'annotations','urls','source','author_id','author_email','env','modules','package_dependencies']);
 const VERSION_CONFIG=new Set(['bindings','compatibility_date','compatibility_flags','usage_model',
@@ -1172,8 +1186,9 @@ function workflowVersionConfig(version){
     'Workflow Version has unsupported resource configuration; independent maintenance required');
   const {bindings}=version;
   invariant(bindings.every(b=>typeof b.name==='string'&&
-    ['secret_text','plain_text','d1','service','workflow'].includes(b.type))&&
+    (['secret_text','plain_text','d1','service','workflow'].includes(b.type)||(b.type==='r2_bucket'&&b.name===CONFIGURATION_R2.name&&b.bucket_name===CONFIGURATION_R2.bucket_name)))&&
     new Set(bindings.map(b=>b.name)).size===bindings.length,'Workflow binding inventory invalid');
+  configurationBindingGroup(bindings);
   const config=Object.fromEntries(Object.entries(version).filter(([k])=>VERSION_CONFIG.has(k)));
   config.bindings=bindings.map(b=>b.type==='secret_text'?{name:b.name,type:b.type}:b)
     .sort((a,b)=>a.name.localeCompare(b.name));
@@ -1217,6 +1232,8 @@ export function verifyWorkflowUnchangedDeclaration(sourceConfig,version,readSour
     same(deployedConfig.secrets?.required,required.filter(name=>name!=='TUNNEL_API_TOKEN'))){
     deployedConfig.secrets.required=required;
   }
+  const reviewedBucket=[{binding:CONFIGURATION_R2.name,bucket_name:CONFIGURATION_R2.bucket_name}];
+  if(!deployedConfig.r2_buckets&&same(sourceConfig.r2_buckets,reviewedBucket))deployedConfig.r2_buckets=reviewedBucket;
   const owner={binding:'REMOTE_CONTROL_OWNER',service:'remote-control-mcp-worker',
     entrypoint:'WorkflowOwnerControl'};
   const ownerBindings=sourceConfig.services?.filter(item=>item.binding==='REMOTE_CONTROL_OWNER');
@@ -1295,22 +1312,35 @@ export function pinnedWorkflowVersionBody(version,modules,sourceSha,staged,sourc
     staged.secrets&&typeof staged.secrets==='object'&&!Array.isArray(staged.secrets)&&
     staged.variables&&typeof staged.variables==='object'&&!Array.isArray(staged.variables),
     'Workflow GitHub configuration stage required');
+  const configured=Object.hasOwn(staged.secrets,CONFIGURATION_SECRET);
+  invariant(configured===Object.hasOwn(staged.variables,CONFIGURATION_RECIPIENT),
+    'Configuration runtime identity and recovery recipient must be staged together');
+  const activeConfiguration=configurationBindingGroup(version.bindings);
+  invariant(!activeConfiguration||configured,'Configuration runtime bindings cannot be silently removed');
+  if(configured){
+    invariant(/^AGE-SECRET-KEY-1[A-Z0-9]+$/.test(staged.secrets[CONFIGURATION_SECRET]??'')&&
+      /^age1[a-z0-9]+$/.test(staged.variables[CONFIGURATION_RECIPIENT]??''),'Configuration runtime identities invalid');
+    invariant(!configurationSync||activeConfiguration,'Configuration provisioning requires reviewed code release');
+    invariant(sourceConfig?.r2_buckets?.length===1&&sourceConfig.r2_buckets[0]?.binding===CONFIGURATION_R2.name&&
+      sourceConfig.r2_buckets[0]?.bucket_name===CONFIGURATION_R2.bucket_name,'Configuration R2 source declaration missing');
+  }
   const secretNames=Object.keys(staged.secrets).sort();
   const required=REQUIRED_SECRETS['workflow-mcp-worker'];
   invariant(required.every(name=>secretNames.includes(name))&&
-    secretNames.every(name=>required.includes(name)||workflowBusinessSecretName(name))&&
+    secretNames.every(name=>required.includes(name)||name===CONFIGURATION_SECRET||workflowBusinessSecretName(name))&&
     secretNames.every(k=>typeof staged.secrets[k]==='string'&&staged.secrets[k].trim().length>0),
     'Workflow GitHub Secrets missing, unexpected or empty');
   const variableNames=Object.keys(staged.variables).sort();
   const expectedNames=['CLERK_OWNER_USER_ID','WORKFLOW_MCP_PORTAL_CLIENT_ID','WORKFLOW_MCP_PORTAL_ENDPOINT',
     'WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE','WORKFLOW_GITHUB_ACTION_IDENTITY','SESSION_DOMAIN','CLOUDFLARE_ACCOUNT_ID'];
+  if(configured)expectedNames.push(CONFIGURATION_RECIPIENT);
   invariant(JSON.stringify(variableNames)===JSON.stringify(expectedNames.sort())&&
     variableNames.every(k=>typeof staged.variables[k]==='string'&&
       staged.variables[k].trim().length>0),
     'Workflow GitHub Variables missing, unexpected or empty');
   invariant(validSessionDomain(staged.variables.SESSION_DOMAIN)&&/^[a-f0-9]{32}$/.test(staged.variables.CLOUDFLARE_ACCOUNT_ID), 'Invalid Session domain or Cloudflare account');
   const previously=version.bindings.filter(b=>b.type==='secret_text').map(b=>b.name);
-  invariant(previously.every(k=>required.includes(k)||workflowBusinessSecretName(k))&&
+  invariant(previously.every(k=>required.includes(k)||k===CONFIGURATION_SECRET||workflowBusinessSecretName(k))&&
     version.bindings.every(b=>!workflowBusinessSecretName(b.name)||b.type==='secret_text'),
     'Workflow unexpected active Secret requires independent maintenance');
   const resourceBindings=version.bindings.filter(b=>!['secret_text','plain_text'].includes(b.type));
@@ -1338,6 +1368,7 @@ export function pinnedWorkflowVersionBody(version,modules,sourceSha,staged,sourc
       sourceConfig.services.some(service=>service.binding===b.name)),
       'Workflow active Service Binding is outside source declaration');
   }
+  if(configured&&!activeConfiguration)resourceBindings.push(CONFIGURATION_R2);
   const bindings=[
     ...resourceBindings,
     ...secretNames.map(name=>({name,type:'secret_text',text:staged.secrets[name]})),

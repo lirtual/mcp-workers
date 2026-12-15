@@ -55,7 +55,7 @@ export default {
   // Only approved GitHub Actions use the signed Action claim/result routes.
   // Retired fixed-executor callbacks fall through to 404.
   if(url.pathname==='/github/action/claim'||url.pathname==='/github/action/ready'||
-     url.pathname==='/github/action/result'||url.pathname==='/github/action/tunnel')
+     url.pathname==='/github/action/result'||url.pathname==='/github/action/tunnel'||url.pathname==='/github/action/configuration')
     return handleGithubActionClaimRequest(request,env);
   if(url.pathname==='/health'&&request.method==='GET')return Response.json({ok:true,service:'workflow-mcp-worker',scope:'workflow',execution_terminal_proof_schema:23}, {headers:{'cache-control':'no-store'}});
   if(isOwnerUiPath(url.pathname))return handleOwnerUi(request,env);

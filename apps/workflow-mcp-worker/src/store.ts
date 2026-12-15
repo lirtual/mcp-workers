@@ -52,6 +52,9 @@ import type { Plan, Step, ReadonlyOperation } from './plan.ts';
 
 export type Env = {
   DB: D1Database;
+  CONFIGURATION_BUCKET?: R2Bucket;
+  CONFIGURATION_AGE_IDENTITY?: string;
+  CONFIGURATION_RECOVERY_RECIPIENT?: string;
   MCP_ACCESS_TOKEN: string;
   WORKFLOW: {
     create(options:{id:string;params:{run_id:string}}):Promise<unknown>;
@@ -661,6 +664,7 @@ export class WorkflowService {
           'cloudflare_contract_pinned_provider_unverified':required_approvals.length?
           'mcp_schema_pinned_live_call_unverified':'compiler_and_github_revision_verified',
         ...(reviewed_actions.length?{reviewed_actions}:{}),
+        ...(Object.values(plan.github_dynamic_input_contracts??{}).some(x=>x.configuration)?{required_configuration:Object.fromEntries(Object.entries(plan.github_dynamic_input_contracts??{}).filter(([,x])=>x.configuration).map(([id,x])=>[id,x.configuration]))}:{}),
         ...(required_action_approvals.length?{required_action_approvals}:{}),
         ...(required_approvals.length?{required_approvals,
           ...(required_approvals.some(x=>x.scope==='write')?{requires_mcp_write_execution_approval:true}:{})}:{}),

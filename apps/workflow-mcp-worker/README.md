@@ -350,7 +350,23 @@ Request fields support ordinary expressions and previous dependency outputs:
 | timeout_ms | 1–25000, default 12000; inside the existing 30-second Step deadline |
 | redirect | manual (default; returns redirect status and headers), follow |
 
-Use literal `{secret: NAME}` only in HTTP fields to resolve a Worker
+A Step can explicitly select independent runtime Configuration:
+
+```yaml
+with:
+  configuration: {project: workflow, environment: Production}
+  url: {secret: FEISHU_WEBHOOK}
+  method: POST
+  body: {message: {variable: MESSAGE}}
+```
+
+The literal scope and references are frozen in the Published Plan. The executing
+Step reads one snapshot; it never falls back to another scope or a legacy
+Worker Secret. Configuration references cannot be used as executable
+expressions or supplied by callers. Without configuration, the existing
+legacy secret reference contract below remains valid during migration.
+
+Without a configuration scope, use literal `{secret: NAME}` only in HTTP fields to resolve a Worker
 Secret named `WORKFLOW_SECRET_NAME` at execution. Names are uppercase
 letters, digits and underscores, starting with a letter. Add, rotate or retire
 the corresponding GitHub Repository Secret with explicit configuration
@@ -569,6 +585,15 @@ order. Validation and the Published Run Interface expose the frozen schema;
 the existing workflow_result returns the selected value, or null. The selected
 emit is validated before dependent Steps. Legacy Plans without an explicit
 output retain their original result behavior during migration.
+
+GitHub Tasks may declare a literal JSON `WORKFLOW_ACTION_CONFIGURATION`
+with project, environment, and keys (each has name and kind: variable or
+secret). This declaration changes the reviewed Action digest; republish the
+Plan through the existing authorization path. The existing OIDC Claim must
+succeed before the exact live Attempt can read its approved keys. The request
+contains only the Attempt ID, and the response is a private configuration
+snapshot, not a dispatch parameter or Task output. See
+[Configuration operations](../../docs/runtime-configuration.md).
 
 GitHub Tasks can declare `WORKFLOW_ACTION_OUTPUT_KIND: structured` and a
 literal JSON `WORKFLOW_ACTION_OUTPUT_SCHEMA` using the same closed object

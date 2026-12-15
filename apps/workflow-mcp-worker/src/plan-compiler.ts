@@ -3,7 +3,7 @@ import {cloudflareBusinessInput} from './cloudflare-public-inputs.ts';
 import {normalizeParameterContract,normalizePublicOutputSchema,publicInputReference,type ParameterContract} from './workflow-parameters.ts';
 import {validateJsonActionInput} from './action-input-schema.ts';
 import YAML from 'yaml';
-import {HTTP_FIELDS,isHttpSecretRef,prepareHttp} from './http-action.ts';
+import {HTTP_FIELDS,isHttpSecretRef,isHttpVariableRef,isHttpConfigurationScope,prepareHttp} from './http-action.ts';
 import {cloudflareActionManifest,TRUSTED_BARK_SESSION_WORKFLOW_PATHS,TRUSTED_WEIXIN_SESSION_WORKFLOW_PATHS,isRetiredWeixinAction} from './cloudflare-action-contract.ts';
 import {parseUtcCron, type CronTrigger} from './cron.ts';
 import { publicMcpEndpoint } from './mcp-public-fetch.ts';
@@ -288,6 +288,8 @@ function checkGitHubActionWith(withData:Record<string,unknown>,path:string,param
 // references and string concatenation for URL/header composition.
 function httpExpression(value:unknown,step:Step,path:string,extended=false):void{
   let dynamic=false;
+  const scope=step.with.configuration;
+  if(scope!==undefined&&!isHttpConfigurationScope(scope))throw new PlanError('http_invalid_configuration_scope',path);
   const walk=(v:unknown,depth=0,inOperator=false):unknown=>{
     if(depth>15)throw new PlanError('expression_too_deep',path);
     if(Array.isArray(v))return v.map(x=>walk(x,depth+1,inOperator));
@@ -295,7 +297,11 @@ function httpExpression(value:unknown,step:Step,path:string,extended=false):void
     const o=v as Record<string,unknown>;
     const names=Object.keys(o);
     if(names.length===1&&names[0]==='secret'){
-      if(inOperator||!isHttpSecretRef(o))throw new PlanError('invalid_http_secret_reference',path);
+      if(inOperator||!isHttpSecretRef(o,scope!==undefined))throw new PlanError('invalid_http_secret_reference',path);
+      dynamic=true;return null;
+    }
+    if(scope!==undefined&&names.length===1&&names[0]==='variable'){
+      if(inOperator||!isHttpVariableRef(o))throw new PlanError('invalid_http_variable_reference',path);
       dynamic=true;return null;
     }
     if(names.length===1&&names[0]==='concat'){

@@ -1,3 +1,4 @@
+import {readGitHubTaskConfiguration} from './github-action-configuration.ts';
 import {validSessionLocator} from './session-entry.ts';
 import type {Env} from './store.ts';
 import {verifyAndClaimPinnedGitHubAction,verifySignedPendingGitHubActionClaim,verifyAlreadyClaimedPinnedGitHubAction} from './github-action-oidc-claim.ts';
@@ -25,7 +26,7 @@ export async function handleGithubActionClaimRequest(
 ):Promise<Response>{
  const route=new URL(request.url).pathname;
  if(route!=='/github/action/claim'&&route!=='/github/action/ready'&&
-    route!=='/github/action/result'&&route!=='/github/action/tunnel')return result(404,'not_found');
+    route!=='/github/action/result'&&route!=='/github/action/tunnel'&&route!=='/github/action/configuration')return result(404,'not_found');
  if(request.method!=='POST')return result(405,'method_not_allowed');
  if(!env.DB||!env.WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE||
     !/^workflow-github-[a-z0-9:-]{4,120}$/.test(env.WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE))
@@ -103,6 +104,10 @@ export async function handleGithubActionClaimRequest(
     (raw as {result:Record<string,unknown>}).result:undefined;
  }catch{return result(400,'invalid_request');}
  try{
+  if(route==='/github/action/configuration'){
+   const configuration=await readGitHubTaskConfiguration(env,attemptId,credential,keys,inspect);
+   return configuration.status===200?Response.json({result:'configuration',values:configuration.values},{headers:{'cache-control':'no-store'}}):result(configuration.status,configuration.code);
+  }
   if(route==='/github/action/tunnel'){
    const credentials=await readSessionTunnelCredentials(env,attemptId,credential,keys,inspect,undefined,sessionDurationMinutes);
    return credentials.status===200?Response.json({result:'tunnel_credentials',

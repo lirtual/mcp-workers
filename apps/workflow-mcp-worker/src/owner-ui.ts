@@ -1,3 +1,5 @@
+import {configurationPage} from './configuration-page.ts';
+import {handleConfigurationAdmin} from './configuration-admin.ts';
 import {WorkflowInputError} from './workflow-parameters.ts';
 import { CLERK_ACCOUNT_PORTAL, CLERK_BROWSER_SDK, CLERK_CONNECT_SOURCES,
   CLERK_FRAME_SOURCES, CLERK_PUBLISHABLE_KEY, CLERK_SCRIPT_SOURCES,
@@ -27,7 +29,7 @@ function json(status: number, error: string) {
   return Response.json({ error }, { status, headers });
 }
 
-async function boundedBody(request: Request): Promise<unknown | null> {
+async function boundedBody(request: Request,maxBytes=32768): Promise<unknown | null> {
   if (request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') return null;
   try {
     const reader = request.body?.getReader();
@@ -38,7 +40,7 @@ async function boundedBody(request: Request): Promise<unknown | null> {
       const { done, value } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > 32768) { await reader.cancel(); return null; }
+      if (size > maxBytes) { await reader.cancel(); return null; }
       chunks.push(value);
     }
     const bytes = new Uint8Array(size);
@@ -54,8 +56,8 @@ async function ownerRequest(request: Request, env: Env): Promise<boolean> {
   return verifyClerkOwner(request, env, WORKFLOW_OWNER_ORIGIN);
 }
 
-function signInUrl(): string {
-  return CLERK_ACCOUNT_PORTAL + '/sign-in?redirect_url=' + encodeURIComponent(WORKFLOW_OWNER_ORIGIN + '/');
+function signInUrl(path='/'): string {
+  return CLERK_ACCOUNT_PORTAL + '/sign-in?redirect_url=' + encodeURIComponent(WORKFLOW_OWNER_ORIGIN + path);
 }
 
 function page(): Response {
@@ -1027,6 +1029,7 @@ dialog:not([open]){display:none}
 <p id="feedback" role="status" aria-live="polite" hidden></p>
 <div id="layout" hidden>
  <nav id="inventory" aria-label="Workflows">
+  <div class="toolbar"><a class="button" href="/configuration">Configuration</a></div>
   <div class="toolbar"><h2 id="inventory-title" tabindex="-1">Workflows</h2><form id="search-form" role="search" hidden><input id="search" type="search" aria-label="Search name or ID" placeholder="Search workflows" enterkeyhint="search"><button type="button" class="icon-button" data-action="close-search" aria-label="Close search">×</button></form><button type="button" class="icon-button" id="search-toggle" data-action="open-search" aria-label="Search workflows" aria-controls="search-form" title="Search workflows"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg></button></div>
   <div id="session-slots" role="img" aria-label="Session capacity"></div><p id="inventory-meta" class="subtle"></p><div id="workflow-list"></div><p id="inventory-empty" hidden>No matching workflows.</p>
  </nav>
@@ -1046,6 +1049,10 @@ dialog:not([open]){display:none}
    <div class="operation-actions"><button id="check-run" type="button" class="button" data-action="check-workflow" hidden>Check</button><button id="retry-original" type="button" class="button" data-action="retry-original" hidden>Retry original Run</button><button id="additional-run" type="button" class="button" data-action="additional-run" hidden>Run another</button></div>
  </dialog>
 </div>`, script });
+  return ownerPageResponse(html,nonce);
+}
+
+function ownerPageResponse(html:string,nonce:string):Response {
   const csp = ["default-src 'none'", "base-uri 'none'", "object-src 'none'", "frame-ancestors 'none'", "form-action 'self'",
     "script-src 'self' 'nonce-" + nonce + "' " + CLERK_SCRIPT_SOURCES,
     "connect-src 'self' " + CLERK_CONNECT_SOURCES, "style-src 'self' 'nonce-" + nonce + "'",
@@ -1061,19 +1068,25 @@ function exactKeys(input:Record<string,unknown>,allowed:string[]):boolean {
   return Object.keys(input).every(key=>allowed.includes(key));
 }
 function isOwnerUiPath(path: string): boolean {
-  return path === '/' || path.startsWith(base + '/');
+  return path === '/' || path === '/configuration' || path.startsWith(base + '/');
 }
 export { isOwnerUiPath };
 
 export async function handleOwnerUi(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   if (url.pathname === '/' && request.method === 'GET' && url.origin === WORKFLOW_OWNER_ORIGIN) return page();
+  if (url.pathname === '/configuration' && request.method === 'GET' && url.origin === WORKFLOW_OWNER_ORIGIN) {
+    const nonce=crypto.randomUUID().replaceAll('-', '');
+    return ownerPageResponse(configurationPage(nonce,signInUrl('/configuration')),nonce);
+  }
   if (!url.pathname.startsWith(base + '/')) return json(404, 'not_found');
   if (request.method !== 'POST') return json(405, 'method_not_allowed');
   if (url.origin !== WORKFLOW_OWNER_ORIGIN || request.headers.get('origin') !== WORKFLOW_OWNER_ORIGIN) return json(403, 'invalid_origin');
   if (!await ownerRequest(request, env)) return json(401, 'unauthorized');
-  const input = await boundedBody(request);
+  const configuration=url.pathname.startsWith(base+'/configuration/');
+  const input = await boundedBody(request,configuration?256*1024:32768);
   if (!isObject(input)) return json(400, 'bad_request');
+  if(configuration)return handleConfigurationAdmin(url.pathname,input,env);
   const service = new WorkflowService(env);
   try {
     if(url.pathname===base+'/inventory'){
