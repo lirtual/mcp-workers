@@ -123,6 +123,15 @@ export async function verifyWorkflowGitHubDispatchPermission(repository, token,
      claimStep<0||capabilityGuard<claimStep||reject<0||oidc<0||
      capabilityGuard>reject||reject>oidc)
     throw Error('GitHub executor safe permission probe no longer rejects before OIDC');
+  // Read-only proof using the actual production-configured PAT; do not infer
+  // concurrency-group access from the separate GitHub App identity.
+  const groups=await request('/repos/'+name+
+    '/actions/concurrency_groups?per_page=1',token,http,'concurrency_group_list');
+  if(!Number.isSafeInteger(groups.total_count)||groups.total_count<0||
+     !Array.isArray(groups.concurrency_groups)||
+     groups.concurrency_groups.length>1||
+     (groups.total_count===0&&groups.concurrency_groups.length!==0))
+    throw Error('GitHub executor concurrency group list response invalid');
   const result=await request('/repos/'+name+
     '/actions/workflows/verify-action.yml/dispatches',token,http,
     'workflow_dispatch_permission_probe',{method:'POST',body:{ref:'main',inputs:{
