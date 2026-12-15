@@ -25,10 +25,11 @@ function releaseDispatchBindings(args:Record<string,unknown>):boolean{
      args.ref!==RELEASE_DISPATCH.ref||!args.inputs||typeof args.inputs!=='object'||
      Array.isArray(args.inputs))return false;
   const values=args.inputs as Record<string,unknown>;
-  return Object.keys(values).sort().join(',')=== [...RELEASE_KEYS].sort().join(',')&&
-    RELEASE_KEYS.every(key=>literalReleaseBinding(values[key],key));
+  return (Object.keys(values).sort().join(',')=== [...RELEASE_KEYS].sort().join(',')&&
+    RELEASE_KEYS.every(key=>literalReleaseBinding(values[key],key)))||
+    (Object.keys(values).join(',')==='bump'&&literalReleaseBinding(values.bump,'bump'));
 }
-/** The runtime may resolve only the exact three reviewed release bindings. */
+/** The runtime permits the legacy three-field binding or one bounded version level. */
 export function reviewedReleaseDispatchRuntimeArgs(pinned:unknown,actual:unknown):boolean{
   if(!pinned||typeof pinned!=='object'||Array.isArray(pinned)||
      !releaseDispatchBindings(pinned as Record<string,unknown>)||
@@ -38,6 +39,10 @@ export function reviewedReleaseDispatchRuntimeArgs(pinned:unknown,actual:unknown
      args.ref!==RELEASE_DISPATCH.ref||!args.inputs||typeof args.inputs!=='object'||
      Array.isArray(args.inputs)||Object.keys(args).sort().join(',')!=='inputs,ref,repo,workflow')return false;
   const values=args.inputs as Record<string,unknown>;
+  const pinnedValues=(pinned as {inputs:Record<string,unknown>}).inputs;
+  if(Object.keys(pinnedValues).join(',')==='bump')
+    return Object.keys(values).join(',')==='bump'&&
+      (values.bump==='patch'||values.bump==='minor'||values.bump==='major');
   return Object.keys(values).sort().join(',')=== [...RELEASE_KEYS].sort().join(',')&&
     typeof values.sha==='string'&&RELEASE_SHA.test(values.sha)&&
     typeof values.version==='string'&&values.version.length<=1000&&RELEASE_VERSION.test(values.version)&&
