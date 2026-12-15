@@ -187,13 +187,13 @@ for execution evidence, outcome and rollback boundary.
 
 Clerk 的固定域名、Issuer 与公开 Publishable Key 由 [portal-auth 的公共配置](../packages/portal-auth/src/clerk-public.ts) 管理。启用更新后的 Release 前，确认 Repository Variable `CLERK_OWNER_USER_ID` 与原 Owner 值一致；旧版本的恢复流程如仍依赖旧来源，先保留其 Settings，直至该路径已完成验证或不再使用。
 
-## Configuration 独立运行时配置（#1396，待上线验收）
+## Configuration 独立运行时配置（#1396，已上线，验收进行中）
 
 Configuration 是独立业务配置领域，由现有 Workflow Worker 承载管理入口和可信运行时访问。不改变执行授权。实际消费者切换前，既有生产配置契约仍有效。
 
 - 一个私有 R2 Bucket 与运行时 age 解密身份代表一个信任边界；Project / Environment 是逻辑范围，并非密码学隔离。当前对象为 `configuration/current.age`，标准 age 密文解密后为 JSON（schema: 1，projects 数组，每个 Project 含 name 与 environments，每个 Environment 含 name、variables 与 secrets 字符串键值对象）。同一范围不允许同名 Variable 与 Secret。Secret 非空，Variable 可空，换行原样保存。文档上限 256 KiB；实际线上 CPU/容量边界仍待验证。
 - 首次使用须明确初始化，仅创建空文档。先通过 R2 条件创建有效的当前密文，再记录永久的 `configuration/initialized` 标记；两者完成才确认初始化成功。首次密文写入失败且无已初始化证据时可重试；已写入空文档而标记或响应失败时，重试只补齐标记并返回现有 ETag，不覆盖密文。首次业务修改前必须补齐标记，后续修改复用它。当前对象缺失且标记或历史密文存在时，视为配置丢失，禁止自动初始化。未确认的首次初始化最多留下空文档，不会丢失已提交业务值。整个 Bucket 丢失时依靠独立备份与部署记录判断是否需恢复，不能凭空 Bucket 证明从未初始化。
-- 每次覆盖前备份上一份有效密文到 `configuration/previous/<etag>.age`，再以原生 ETag 条件更新当前对象；冲突不得自动重放。建议经授权设置 R2 原生生命周期规则，仅对 `configuration/previous/` 保留 30 天，当前对象与初始化标记不设置过期。无需定时清理 Worker。过期后依赖独立保存的加密导出；旧密文可能包含已轮换凭据，按恢复需要管理访问和保存期限。实际生命周期规则尚未设置。
+- 每次覆盖前备份上一份有效密文到 `configuration/previous/<etag>.age`，再以原生 ETag 条件更新当前对象；冲突不得自动重放。生产 R2 已启用原生生命周期规则，仅对 `configuration/previous/` 保留 30 天，当前对象与初始化标记不设置过期。无需定时清理 Worker。过期后依赖独立保存的加密导出；旧密文可能包含已轮换凭据，按恢复需要管理访问和保存期限。规则已于 2026-12-15 配置，后续发布后独立回读仍启用。
 - 同源 Owner Portal 的 /configuration 使用既有 Clerk 身份。列表不返回 Secret 明文；Secret 编辑明确替换，拒绝空值；批量导入限于选定范围。加密导出返回原始 age 密文，配置更新后应按恢复目标独立保存。
 - 独立恢复：至少将有效 age 加密导出与独立恢复私钥分别保存在无需原 Configuration 实例及其内部凭据即可访问的位置。恢复前暂停受影响消费者，核实原件来源及有效配置，不能恢复已撤销凭据。先恢复基础设施、认证与可用运行时身份。若原运行时私钥仍可用，验证其能解密原件后可恢复原密文；若丢失或需要更换，生成新的运行时 age 身份，仅将新的运行时身份按现有 Release/Sync 契约配置到 Worker，恢复私钥仍独立保管。用标准 age CLI 在可信私有临时目录重新加密（以下变量是本地私有文件路径或公开接收者，使用 Bash 的 pipefail；不可输出明文）：
 
