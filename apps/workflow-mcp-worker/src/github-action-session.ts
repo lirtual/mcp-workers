@@ -237,7 +237,7 @@ export async function recordSignedSessionReady(
  sessionUrl?:string,sessionDurationMinutes?:number,sessionDeadlineAt?:number,sessionDomain?:string,
 ):Promise<SessionReadyResult>{
  const verified=await verifyPinnedGitHubActionIdentity(
-   db,attemptId,jwt,audience,keys,true);
+   db,attemptId,jwt,audience,keys,{allowSettledReadyReplay:true});
  if(!verified||verified.action.type!=='session')return 'denied';
  if(sessionDurationMinutes!==undefined &&
     (!Number.isSafeInteger(sessionDurationMinutes)||sessionDurationMinutes<1||

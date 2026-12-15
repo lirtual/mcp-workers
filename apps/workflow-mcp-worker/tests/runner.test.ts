@@ -3254,8 +3254,10 @@ test('signed Task result contract separates physical success from unusable outpu
    assert.equal(result.steps.find(s=>s.step_id==='dependent')?.status,'succeeded');
    assert.deepEqual(result.result,cfg.kind==='none'?null:cfg.value);
   }
-  const expectedReport=cfg.name==='valid'||cfg.name==='physical failure'||cfg.name==='verified backup retention failure'
-   ?{step_id:'task',physical_state:cfg.physical==='success'?'succeeded':'failed',result:cfg.value}:undefined;
+  const expectedReport=cfg.name==='valid'||cfg.name==='physical failure'||
+   cfg.name==='verified backup retention failure'||cfg.name==='physical unknown'
+   ?{step_id:'task',physical_state:cfg.physical==='success'?'succeeded':
+     cfg.physical==='unknown'?'unknown':'failed',result:cfg.value}:undefined;
   assert.deepEqual((result as any).task_report,expectedReport,cfg.name+' report');
   assert.deepEqual((await service.status(start.run_id,true) as any).task_report,expectedReport,cfg.name+' status report');
   if(notify){

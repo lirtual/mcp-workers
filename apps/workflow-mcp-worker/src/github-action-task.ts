@@ -214,8 +214,10 @@ export async function runPublishedGitHubActionTask(
 
 /** Store a small optional Task value, never a terminal conclusion. The
  * published source, exact physical Run, signed JWT and active Claim are all
- * revalidated before an immutable, bounded D1 receipt is inserted. Reuses
- * the existing authenticated callback storage; no new service or migration.
+ * revalidated before an immutable, bounded D1 receipt is inserted. A terminal
+ * parent permits only a report from an already-claimed exact Task owner; this
+ * records evidence without reviving the Run or authorizing further effects.
+ * Reuses the existing authenticated callback storage; no new service or migration.
  */
 export async function recordSignedGitHubActionTaskResult(
  db:Pick<D1Database,'prepare'>,attemptId:string,jwt:string,audience:string,
@@ -224,7 +226,7 @@ export async function recordSignedGitHubActionTaskResult(
  if(!result||typeof result!=='object'||Array.isArray(result))return 'denied';
  const incoming=JSON.stringify(result);
  if(new TextEncoder().encode(incoming).byteLength>4096)return 'denied';
- const verified=await verifyPinnedGitHubActionIdentity(db,attemptId,jwt,audience,keys);
+ const verified=await verifyPinnedGitHubActionIdentity(db,attemptId,jwt,audience,keys,{allowTerminalTaskReport:true});
  if(!verified||verified.action.type!=='task')return 'denied';
  const {row}=verified;
  // A signed report from an already-owned OpenList Task is still business
@@ -247,9 +249,10 @@ export async function recordSignedGitHubActionTaskResult(
       AND a.candidate_run_id=? AND a.candidate_run_attempt=?
       AND a.owner_run_id=a.candidate_run_id
       AND a.owner_run_attempt=a.candidate_run_attempt
-      AND r.outcome IN ('queued','running')
-      AND (?=1 OR NOT EXISTS(SELECT 1 FROM github_action_cancellations c
-        WHERE c.attempt_id=a.attempt_id))
+      AND r.outcome IN ('queued','running','succeeded','failed','cancelled','indeterminate')
+      AND (r.outcome IN ('succeeded','failed','cancelled','indeterminate') OR ?=1
+        OR NOT EXISTS(SELECT 1 FROM github_action_cancellations c
+          WHERE c.attempt_id=a.attempt_id))
   )`).bind(crypto.randomUUID(),attemptId,serialized,Date.now(),attemptId,
     row.candidate_run_id,row.candidate_run_attempt,retainOwnedReport?1:0).run();
  const persisted=await db.prepare(`SELECT outcome,result_json FROM callback_receipts

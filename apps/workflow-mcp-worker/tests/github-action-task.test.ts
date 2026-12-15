@@ -8,6 +8,8 @@ import {registerAndDispatchGitHubAction} from '../src/github-action-orchestratio
 import {WorkflowService} from '../src/store.ts';
 import {verifyAndClaimPinnedGitHubAction} from '../src/github-action-oidc-claim.ts';
 import {publishedGitHubActionStep,type Plan} from '../src/plan.ts';
+import {reviewedGitHubAction} from '../src/github-action-review.ts';
+import {selectedTaskReport} from '../src/github-action-task-output.ts';
 import type {Env} from '../src/store.ts';
 import type {WorkflowStep} from 'cloudflare:workers';
 
@@ -190,6 +192,116 @@ test('signed Task result direct CAS distinguishes insert, identical replay and c
   assert.equal(fixture.db.prepare('SELECT state FROM step_attempts WHERE attempt_id=?')
    .get(attempt)?.state,'claimed'); // A callback is not physical GitHub success.
  }finally{fixture.db.close();}
+});
+
+test('an already-claimed Task can record and expose its signed report after parent termination',async()=>{
+ const f=setup();
+ const {privateKey,publicKey}=await generateKeyPair('RS256');
+ const contract={
+  name:'Artifact Task report',type:'task' as const,
+  inputs:{target:{type:'string' as const,required:true}},
+  outputKind:'structured' as const,
+  outputSchema:{type:'object',additionalProperties:false,
+   properties:{summary:{type:'string'}},required:['summary']},
+ };
+ const approved=await reviewedGitHubAction({
+  repository:repo,repositoryId:123,workflowId:456,
+  workflowPath:action.workflowPath,commitSha:sha,contract,
+ });
+ const published:Plan={...plan,github_action_approvals:[approved],
+  github_dynamic_input_contracts:{build:contract},
+  output:{step:'build',schema:contract.outputSchema},
+  steps:[{...plan.steps[0]!,with:{capability:'github.action',
+   action:{...approved,ref,inputs:{target:'test'}}}}]};
+ f.db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?')
+  .run(JSON.stringify(published),'v');
+ const attempt='77777777-7777-4777-8777-777777777777';
+ const signed=await new SignJWT({repository:repo,repository_id:'123',
+  workflow_ref:repo+'/'+action.workflowPath+'@'+ref,ref,sha,
+  run_id:'42',run_attempt:'1',event_name:'workflow_dispatch'})
+  .setProtectedHeader({alg:'RS256'}).setIssuer('https://token.actions.githubusercontent.com')
+  .setAudience(audience).setIssuedAt().setExpirationTime('5m').sign(privateKey);
+ try{
+  f.db.prepare(`INSERT INTO step_attempts(attempt_id,run_id,step_id,capability_id,
+   dispatch_id,state,repository,repository_id,workflow_ref,ref,
+   candidate_run_id,candidate_run_attempt,created_at,updated_at)
+   VALUES(?,?,'build','github.action',?,'confirmed',?,?,?,?,42,1,1,1)`)
+   .run(attempt,runId,'88888888-8888-4888-8888-888888888888',
+    repo,'123',repo+'/'+action.workflowPath+'@'+ref,ref);
+  assert.equal(await verifyAndClaimPinnedGitHubAction(f.adapter,attempt,
+   signed,audience,publicKey),true);
+  f.db.prepare("UPDATE runs SET outcome='failed',error_code='execution_interrupted' WHERE id=?")
+   .run(runId);
+  // A prior cancellation does not erase a report from the exact owner.
+  f.db.prepare(`INSERT INTO github_action_cancellations
+   (attempt_id,run_id,step_id,cancel_requested_at) VALUES(?,?,?,?)`)
+   .run(attempt,runId,'build',2);
+  const report={summary:'Uploaded one verified file'};
+  assert.equal(await recordSignedGitHubActionTaskResult(f.adapter,attempt,
+   signed,audience,report,publicKey),'recorded');
+  assert.equal(await recordSignedGitHubActionTaskResult(f.adapter,attempt,
+   signed,audience,report,publicKey),'already_recorded');
+  assert.equal(await recordSignedGitHubActionTaskResult(f.adapter,attempt,
+   signed,audience,{summary:'conflicting report'},publicKey),'denied');
+  assert.equal(f.db.prepare('SELECT outcome FROM runs WHERE id=?').get(runId)?.outcome,'failed');
+  assert.deepEqual(await selectedTaskReport(f.adapter,published,runId),{
+   step_id:'build',physical_state:'unknown',result:report,
+  });
+  f.db.prepare("UPDATE step_attempts SET state='failed' WHERE attempt_id=?").run(attempt);
+  assert.deepEqual(await selectedTaskReport(f.adapter,published,runId),{
+   step_id:'build',physical_state:'failed',result:report,
+  });
+ }finally{f.db.close();}
+});
+
+test('a terminal parent cannot grant a new Task Claim or accept an unclaimed report',async()=>{
+ const f=setup();
+ const {privateKey,publicKey}=await generateKeyPair('RS256');
+ const signed=await new SignJWT({repository:repo,repository_id:'123',
+  workflow_ref:workflowRef,ref,sha,run_id:'42',run_attempt:'1',event_name:'workflow_dispatch'})
+  .setProtectedHeader({alg:'RS256'}).setIssuer('https://token.actions.githubusercontent.com')
+  .setAudience(audience).setIssuedAt().setExpirationTime('5m').sign(privateKey);
+ const attempt='99999999-9999-4999-8999-999999999999';
+ try{
+  f.db.prepare(`INSERT INTO step_attempts(attempt_id,run_id,step_id,capability_id,
+   dispatch_id,state,repository,repository_id,workflow_ref,ref,
+   candidate_run_id,candidate_run_attempt,created_at,updated_at)
+   VALUES(?,?,'build','github.action',?,'confirmed',?,?,?,?,42,1,1,1)`)
+   .run(attempt,runId,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    repo,'123',workflowRef,ref);
+  f.db.prepare("UPDATE runs SET outcome='cancelled' WHERE id=?").run(runId);
+  assert.equal(await verifyAndClaimPinnedGitHubAction(f.adapter,attempt,
+   signed,audience,publicKey),false);
+  assert.equal(await recordSignedGitHubActionTaskResult(f.adapter,attempt,
+   signed,audience,{summary:'must not be accepted'},publicKey),'denied');
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM callback_receipts').get()?.n,0);
+ }finally{f.db.close();}
+});
+
+test('an active Run cancellation still fences a non-OpenList Task report',async()=>{
+ const f=setup();
+ const {privateKey,publicKey}=await generateKeyPair('RS256');
+ const signed=await new SignJWT({repository:repo,repository_id:'123',
+  workflow_ref:workflowRef,ref,sha,run_id:'42',run_attempt:'1',event_name:'workflow_dispatch'})
+  .setProtectedHeader({alg:'RS256'}).setIssuer('https://token.actions.githubusercontent.com')
+  .setAudience(audience).setIssuedAt().setExpirationTime('5m').sign(privateKey);
+ const attempt='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+ try{
+  f.db.prepare(`INSERT INTO step_attempts(attempt_id,run_id,step_id,capability_id,
+   dispatch_id,state,repository,repository_id,workflow_ref,ref,
+   candidate_run_id,candidate_run_attempt,created_at,updated_at)
+   VALUES(?,?,'build','github.action',?,'confirmed',?,?,?,?,42,1,1,1)`)
+   .run(attempt,runId,'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+    repo,'123',workflowRef,ref);
+  assert.equal(await verifyAndClaimPinnedGitHubAction(f.adapter,attempt,
+   signed,audience,publicKey),true);
+  f.db.prepare(`INSERT INTO github_action_cancellations
+   (attempt_id,run_id,step_id,cancel_requested_at) VALUES(?,?,?,?)`)
+   .run(attempt,runId,'build',2);
+  assert.equal(await recordSignedGitHubActionTaskResult(f.adapter,attempt,
+   signed,audience,{summary:'cancelled before report'},publicKey),'denied');
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM callback_receipts').get()?.n,0);
+ }finally{f.db.close();}
 });
 
 test('unsigned or misidentified Task results cannot be stored as terminal success',async()=>{

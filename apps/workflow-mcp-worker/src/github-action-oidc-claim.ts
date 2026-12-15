@@ -10,6 +10,7 @@ type Db=Pick<D1Database,'prepare'>;
 export type GithubActionKeys=Parameters<typeof jwtVerify>[1];
 const githubKeys=createRemoteJWKSet(new URL('https://token.actions.githubusercontent.com/.well-known/jwks'));
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+type PinnedIdentityOptions={allowSettledReadyReplay?:boolean;allowTerminalTaskReport?:boolean};
 export type PinnedActionRow={run_id:string;step_id:string;state:string;capability_id:string;repository:string;repository_id:string;workflow_ref:string;ref:string;resolved_sha:string|null;candidate_run_id:number|null;candidate_run_attempt:number|null;owner_run_id:number|null;owner_run_attempt:number|null;run_outcome:string;plan:string};
 
 /**
@@ -20,7 +21,7 @@ export type PinnedActionRow={run_id:string;step_id:string;state:string;capabilit
 export async function verifyPinnedGitHubActionIdentity(
  db:Db,attemptId:string,jwt:string,audience:string,
  keys:GithubActionKeys=githubKeys,
- allowSettledReadyReplay=false,
+ options:PinnedIdentityOptions={},
 ):Promise<{row:PinnedActionRow;action:ReviewedGitHubAction}|null>{
  if(!UUID.test(attemptId)||typeof jwt!=='string'||jwt.length>8192||
     !/^workflow-github-[a-z0-9:-]{4,120}$/.test(audience))return null;
@@ -47,15 +48,22 @@ export async function verifyPinnedGitHubActionIdentity(
  };
  // First Claim always requires an active parent. A Ready HTTP response
  // may be lost after D1 Ready was committed and the parent succeeded.
- // Permit only a *signed replay* of that exact already-Ready Session;
- // this exception cannot create a new Ready or revive a stopping job.
+ // A Task report may arrive later, but only from an already-claimed exact
+ // owner. Neither exception creates ownership or authorizes new effects.
  if(!['queued','running'].includes(row.run_outcome)){
-  if(!allowSettledReadyReplay || row.run_outcome!=='succeeded' ||
-     action.type!=='session' || row.state!=='claimed')return null;
-  const existing=await db.prepare(`SELECT state FROM session_executions
-    WHERE run_id=? AND step_id=?`)
-    .bind(row.run_id,row.step_id).first<{state:string}>();
-  if(existing?.state!=='ready')return null;
+  const settledTaskResult=options.allowTerminalTaskReport===true &&
+    ['succeeded','failed','cancelled','indeterminate'].includes(row.run_outcome) &&
+    action.type==='task' && row.state==='claimed' &&
+    row.owner_run_id===row.candidate_run_id &&
+    row.owner_run_attempt===row.candidate_run_attempt;
+  if(!settledTaskResult){
+   if(!options.allowSettledReadyReplay || row.run_outcome!=='succeeded' ||
+      action.type!=='session' || row.state!=='claimed')return null;
+   const existing=await db.prepare(`SELECT state FROM session_executions
+     WHERE run_id=? AND step_id=?`)
+     .bind(row.run_id,row.step_id).first<{state:string}>();
+   if(existing?.state!=='ready')return null;
+  }
  }
  if(!isPublishedGitHubActionApproved(plan.github_action_approvals,action)||
     row.repository!==action.repository||row.repository_id!==String(action.repositoryId)||

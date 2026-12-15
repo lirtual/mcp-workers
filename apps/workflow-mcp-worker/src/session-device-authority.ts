@@ -46,7 +46,7 @@ const services:AdmissionServices={
  oidc:async(env,attemptId,jwt)=>{
    if(!env.WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE)return false;
    const verified=await verifyPinnedGitHubActionIdentity(env.DB,attemptId,jwt,
-     env.WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE,undefined,true);
+     env.WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE,undefined,{allowSettledReadyReplay:true});
    return verified?.action.type==='session' && verified.row.state==='claimed';
  },
  physical:async(env,attemptId)=>{

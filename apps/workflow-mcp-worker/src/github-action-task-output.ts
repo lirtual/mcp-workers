@@ -38,8 +38,9 @@ export function checkedTaskOutput(contract:DiscoveredAction|undefined,receipt:st
 
 
 /** A report is evidence from the selected, published Task, not a successful
- * Workflow result. In particular a failed physical Task cannot authorize
- * dependent effects. No report is exposed for implicit/private outputs. */
+ * Workflow result. A terminal parent may expose a late report from an already
+ * claimed Attempt with physical_state='unknown'; it never authorizes dependent
+ * effects. No report is exposed for implicit/private outputs. */
 export async function selectedTaskReport(db:Pick<D1Database,'prepare'>,plan:Plan,runId:string){
  const selected=plan.output;
  if(!selected?.schema)return undefined;
@@ -51,13 +52,16 @@ export async function selectedTaskReport(db:Pick<D1Database,'prepare'>,plan:Plan
    if(contract?.outputKind!=='structured')return undefined;
    const row=await db.prepare(`SELECT a.*,c.result_json FROM step_attempts a
      JOIN callback_receipts c ON c.attempt_id=a.attempt_id
+     JOIN runs r ON r.id=a.run_id
      WHERE a.run_id=? AND a.step_id=? AND a.capability_id='github.action'
-       AND a.state IN ('succeeded','failed','cancelled') AND c.outcome='succeeded'
+       AND (a.state IN ('succeeded','failed','cancelled') OR
+         (a.state='claimed' AND r.outcome IN ('succeeded','failed','cancelled','indeterminate')))
+       AND c.outcome='succeeded'
        AND a.owner_run_id=a.candidate_run_id AND a.owner_run_attempt=a.candidate_run_attempt`)
      .bind(runId,source.id).first<PersistedGitHubAttemptIdentity&{result_json:string}>();
    if(!row||!row.owner_run_id||!row.owner_run_attempt||!resolvePersistedGitHubAction(plan,row))return undefined;
    const report=checkedTaskOutput(contract,row.result_json);
    if(report.status!=='succeeded'||validateActionInputValues(selected.schema,report.output))return undefined;
-   return {step_id:source.id,physical_state:row.state,result:report.output};
+   return {step_id:source.id,physical_state:row.state==='claimed'?'unknown':row.state,result:report.output};
  }catch{return undefined;}
 }

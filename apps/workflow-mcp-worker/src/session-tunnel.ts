@@ -95,7 +95,7 @@ export async function readSessionTunnelCredentials(env:Env,attemptId:string,jwt:
  const denied={status:403,code:'tunnel_access_denied'} as const;
  if(!env.WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE)return denied;
  const verified=await verifyPinnedGitHubActionIdentity(env.DB,attemptId,jwt,
-  env.WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE,keys,true);
+  env.WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE,keys,{allowSettledReadyReplay:true});
  if(!verified||verified.action.type!=='session'||
     !isCurrentWorkflowGitHubAction(readWorkflowGitHubExecutor(env.WORKFLOW_GITHUB_ACTION_IDENTITY),verified.action))return denied;
  const {row,action}=verified;

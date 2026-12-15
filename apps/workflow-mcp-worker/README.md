@@ -21,8 +21,10 @@ an independent execution window: the pinned Cloud Download/Transfer job timeout 
 15 minutes of terminal grace, with two-minute polling. Expiry requests
 only normal cancellation of the exact verified physical Attempt, then
 reconciles for at most 15 more minutes. Unknown physical outcomes remain
-unknown; late unclaimed work cannot acquire authority, and a claimed
-Task's signed report can still be recorded while cancellation is pending.
+unknown; late unclaimed work cannot acquire authority. A claimed Task's
+signed report can still be recorded while cancellation is pending or after
+the parent Run terminates; it remains evidence only and cannot revive the Run
+or authorize downstream effects.
 Native observation retries reuse the same durable Step instead of allocating
 one Step per poll, including in multi-Task/Foreach Plans. A native cancellation
 without a recorded cancellation request has an unconfirmed reason; do not
