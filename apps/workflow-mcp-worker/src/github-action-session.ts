@@ -351,7 +351,8 @@ export async function runPublishedGitHubActionSession(
    // group is busy or its read is temporarily unavailable.
    const keys=sessionKeys(identity.repositoryId,identity.workflowPath,inputs);
    const holder=await db.prepare(`SELECT 1 AS present FROM session_executions AS holder
-    WHERE ${SESSION_HOLDER} LIMIT 1`).bind(...keys).first();
+    WHERE ${SESSION_HOLDER} AND NOT (holder.run_id=? AND holder.step_id=?) LIMIT 1`)
+    .bind(...keys,runId,stepPlan.id).first();
    if(holder)return {status:'fixed_conflict'} as const;
    const admission=await openListResourceAdmission(identity,token,http);
    if(admission==='busy')return {status:'resource_busy'} as const;

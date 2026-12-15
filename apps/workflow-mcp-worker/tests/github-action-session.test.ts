@@ -1929,6 +1929,7 @@ test('OpenList post-dispatch resource competition cancels only this attempt and 
    freezePlan(f,1,current);
    const env={DB:f.adapter,WORKFLOW_GITHUB_DISPATCH_TOKEN:'token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,
     WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:audience} as Env;
+   if(!blocked)assert.equal(await reservePublishedSessionSlot(f.adapter,run(1),'launch'),'reserved');
    let dispatched=false,cancels=0,waits=0;
    const workflow={do:async(_name:string,_opts:unknown,cb:()=>Promise<unknown>)=>cb(),
     waitForEvent:async()=>{waits++;assert.equal(await releaseVerifiedSessionSlot(f.adapter,run(1),'launch'),'held');}
