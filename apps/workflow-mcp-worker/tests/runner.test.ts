@@ -3145,11 +3145,11 @@ test('signed Task result contract separates physical success from unusable outpu
  const {privateKey,publicKey}=await generateKeyPair('RS256');
  const cases=[
   {name:'valid',value:{count:0,verified:false},status:'succeeded',physical:'success',shape:'direct',kind:'structured'},
-  {name:'missing',value:null,status:'failed',physical:'success',shape:'direct',kind:'structured',code:'task_output_missing'},
+  {name:'missing',value:null,status:'indeterminate',physical:'success',shape:'direct',kind:'structured',code:'task_output_missing'},
   {name:'invalid',value:{count:0,verified:'false'},status:'failed',physical:'success',shape:'direct',kind:'structured',code:'task_output_invalid'},
   {name:'extra',value:{count:0,verified:true,private:'no'},status:'failed',physical:'success',shape:'direct',kind:'structured',code:'task_output_invalid'},
   {name:'late invalid foreach',value:{count:-1,verified:true},status:'failed',physical:'success',shape:'foreach',kind:'structured',code:'task_output_invalid'},
-  {name:'missing multi',value:null,status:'failed',physical:'success',shape:'multi',kind:'structured',code:'task_output_missing'},
+  {name:'missing multi',value:null,status:'indeterminate',physical:'success',shape:'multi',kind:'structured',code:'task_output_missing'},
   {name:'no output',value:{private:'diagnostic only'},status:'succeeded',physical:'success',shape:'direct',kind:'none'},
   {name:'failure before Claim',value:null,status:'failed',physical:'failure',shape:'direct',kind:'structured',code:'github_action_failed',unclaimed:true},
   {name:'cancellation before Claim',value:null,status:'failed',physical:'cancelled',shape:'direct',kind:'structured',code:'github_action_cancelled',unclaimed:true},
