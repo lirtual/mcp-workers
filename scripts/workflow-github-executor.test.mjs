@@ -163,6 +163,7 @@ jobs:
   const requests=[];
   let firstStatusRead=true;
   let dispatchRejection=false;
+  let groupsDenied=false;
   let laterConclusion='skipped';
   let extraSteps=[];
   let duplicateKnownStep=false;
@@ -175,6 +176,11 @@ jobs:
     else if(url.pathname.endsWith('/contents/.github/workflows/verify-action.yml'))
       body={type:'file',path:'.github/workflows/verify-action.yml',encoding:'base64',
         content:Buffer.from(source).toString('base64')};
+    else if(url.pathname.endsWith('/actions/concurrency_groups')) {
+      if(groupsDenied)return Response.json({message:'Forbidden'},
+        {status:403});
+      body={total_count:0,concurrency_groups:[]};
+    }
     else if(url.pathname.endsWith('/dispatches')) {
       if(dispatchRejection)return Response.json({message:'Actions has been disabled for this repository',errors:['private-token']},
         {status:422,headers:{'x-github-request-id':'AB12:CD34:EF56:1234'}});
@@ -216,6 +222,19 @@ jobs:
   assert.ok(requests.every(request=>request.headers.get('authorization')==='Bearer token'));
   assert.equal(requests.filter(request=>new URL(request.url).pathname.endsWith('/dispatches')).length,1);
   assert.deepEqual(pauses,[1000]);
+  const groupsCall=requests.find(request=>
+    new URL(request.url).pathname.endsWith('/actions/concurrency_groups'));
+  assert.ok(groupsCall,'the real PAT must read native concurrency groups');
+  assert.equal(new URL(groupsCall.url).searchParams.get('per_page'),'1');
+  groupsDenied=true;
+  const previousDispatches=requests.filter(request=>
+    new URL(request.url).pathname.endsWith('/dispatches')).length;
+  await assert.rejects(verifyWorkflowGitHubDispatchPermission(repository,'token',http),
+    /endpoint=concurrency_group_list; category=http_status; status=403/);
+  assert.equal(requests.filter(request=>
+    new URL(request.url).pathname.endsWith('/dispatches')).length,
+    previousDispatches,'failed read permission never dispatches the probe');
+  groupsDenied=false;
   dispatchRejection=true;
   await assert.rejects(verifyWorkflowGitHubDispatchPermission(repository,'token',http),error=>{
     assert.match(error.message,/status=422; reason=actions_disabled_repository; request_id=AB12:CD34:EF56:1234/);
