@@ -12,7 +12,7 @@ import {canonicalJsonString,PlanError} from './plan.ts';
 import {eventTypeForStep,payloadDigest,EVENT_WAIT_UUID} from './event-wait.ts';
 import {waitForRuntimeApproval} from './runtime-approval.ts';
 import {reservePortalCall} from './portal-authorization.ts';
-import {reviewedWriteTool,reviewedWriteArguments,reviewedDispatchCallback,reviewedDispatchReceipt} from './mcp-write-contract.ts';
+import {reviewedWriteTool,reviewedWriteArguments,reviewedDispatchCallback,reviewedDispatchReceipt,reviewedReleaseDispatchRuntimeArgs} from './mcp-write-contract.ts';
 import {resolveHttpFields,executeHttp,HttpDispatchError} from './http-action.ts';
 import { runPublishedGitHubActionTask } from './github-action-task.ts';
 import {usesFrozenForeachTaskInputs,reviewedForeachTaskContract,checkedFrozenTaskInputs,frozenTaskInputDigest} from './github-action-foreach-inputs.ts';
@@ -55,13 +55,16 @@ async function callApprovedMcp(env:Env,plan:Plan,step:Step,args:Record<string,un
   if(write&&(plan.mcp_write_execution_approved!==true||
      !plan.steps.some(x=>x.id===stepId&&x.uses==='mcp.call'&&x.with.scope==='write')||
      !reviewedWriteArguments(args,tool as string)||
-     !reviewedWriteArguments(step.with.arguments,tool as string)))
+     !reviewedWriteArguments(step.with.arguments,tool as string)||
+     (canonicalJsonString(args)!==canonicalJsonString(step.with.arguments)&&
+       !reviewedReleaseDispatchRuntimeArgs(step.with.arguments,args))))
     throw Error('mcp_write_approval_required');
   if(step.callback_step!==undefined){
     const pinned=plan.steps.find(x=>x.id===stepId);
     if(!write||!pinned||canonicalJsonString(pinned)!==canonicalJsonString(step)||
        !reviewedDispatchCallback(step,plan.steps)||!EVENT_WAIT_UUID.test(runId)||
-       canonicalJsonString(args)!==canonicalJsonString(step.with.arguments))
+       (canonicalJsonString(args)!==canonicalJsonString(step.with.arguments)&&
+         !reviewedReleaseDispatchRuntimeArgs(step.with.arguments,args)))
       throw Error('invalid_dispatch_callback');
     args={...args,inputs:{...(args.inputs as Record<string,string>|undefined),
       workflow_event_path:'/events/'+runId+'/'+step.callback_step}};
