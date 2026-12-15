@@ -67,7 +67,7 @@ export async function openListResourceBlocksRun(action:ReviewedGitHubAction,runI
  if(members.some(m=>m.run_id!==runId&&m.status==='in_progress'))return true;
  if(!members.some(m=>m.run_id!==runId))return false;
  const ahead=await group(action,token,http,job);
- if(ahead==='unknown'||ahead.length<2)return false;
+ if(ahead==='unknown'||ahead==='present'||ahead.length<2)return false;
  const last=ahead[ahead.length-1]!;
  return last.run_id===runId&&last.job_id===job&&last.status==='pending'&&
   ahead.slice(0,-1).some(m=>m.run_id!==runId);
