@@ -119,6 +119,74 @@ test('Task source-to-result: D1 reservation, dispatch ACK, signed OIDC claim and
   assert.equal(fixture.db.prepare('SELECT outcome FROM runs').get()?.outcome,'running');
  }finally{fixture.db.close();}
 });
+
+test('a D1 receipt read failure after physical Task success stays indeterminate',async()=>{
+ const f=setup();
+ const contract={
+  name:'Verified Task report',type:'task' as const,
+  inputs:{target:{type:'string' as const,required:true}},
+  outputKind:'structured' as const,
+  outputSchema:{type:'object',additionalProperties:false,
+   properties:{summary:{type:'string'}},required:['summary']},
+ };
+ const approved=await reviewedGitHubAction({...action,contract});
+ const published:Plan={...plan,github_action_approvals:[approved],
+  github_dynamic_input_contracts:{build:contract},
+  steps:[{...plan.steps[0]!,with:{capability:'github.action',
+   action:{...approved,ref,inputs:{target:'test'}}}}]};
+ f.db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?')
+  .run(JSON.stringify(published),'v');
+ const {privateKey,publicKey}=await generateKeyPair('RS256');
+ const signed=await new SignJWT({repository:repo,repository_id:'123',
+  workflow_ref:workflowRef,ref,sha,run_id:'42',run_attempt:'1',
+  event_name:'workflow_dispatch'})
+  .setProtectedHeader({alg:'RS256'}).setIssuer('https://token.actions.githubusercontent.com')
+  .setAudience(audience).setIssuedAt().setExpirationTime('5m').sign(privateKey);
+ let claimed=false,receiptReads=0;
+ const failingDb={prepare:(sql:string)=>{
+  if(sql.includes('SELECT c.result_json FROM callback_receipts'))
+   return {bind:()=>({first:async()=>{
+    receiptReads++;
+    throw Error('synthetic D1 receipt read failure');
+   }})};
+  return f.adapter.prepare(sql);
+ }} as unknown as D1Database;
+ const http=async(req:Request):Promise<Response>=>{
+  const path=new URL(req.url).pathname;
+  if(path.endsWith('/actions/workflows/456'))
+   return Response.json({id:456,path:action.workflowPath,state:'active'});
+  if(path.endsWith('/git/ref/tags/task-v1'))
+   return Response.json({ref,object:{type:'commit',sha}});
+  if(req.method==='POST'){
+   f.recordPost();
+   return Response.json({workflow_run_id:42});
+  }
+  const attempt=f.db.prepare('SELECT attempt_id FROM step_attempts').get() as {attempt_id:string};
+  if(!claimed){
+   claimed=await verifyAndClaimPinnedGitHubAction(
+    f.adapter,attempt.attempt_id,signed,audience,publicKey);
+   assert.equal(claimed,true);
+   assert.equal(await recordSignedGitHubActionTaskResult(
+    f.adapter,attempt.attempt_id,signed,audience,
+    {summary:'Verified delivery'},publicKey),'recorded');
+  }
+  return Response.json({id:42,workflow_id:456,run_attempt:1,
+   repository:{id:123,full_name:repo},path:action.workflowPath,
+   head_branch:'task-v1',head_sha:sha,event:'workflow_dispatch',
+   status:'completed',conclusion:'success'});
+ };
+ try{
+  const outcome=await runPublishedGitHubActionTask({...f.env,DB:failingDb},
+   published,published.steps[0]!,runId,f.step,http);
+  assert.deepEqual(outcome,{status:'indeterminate',error_code:'task_output_unconfirmed'});
+  assert.equal(receiptReads,1);
+  assert.equal(f.post(),1,'a receipt read error never re-dispatches the Task');
+  assert.equal(f.db.prepare('SELECT state FROM step_attempts').get()?.state,'succeeded');
+  assert.equal(f.db.prepare('SELECT outcome FROM runs').get()?.outcome,'running');
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM callback_receipts').get()?.n,1);
+ }finally{f.db.close();}
+});
+
 test('removed or inactive pinned Workflow rejects an old Plan before reserving or dispatching',async()=>{
  const f=setup();
  const requests:string[]=[];
