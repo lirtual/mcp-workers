@@ -30,6 +30,7 @@ export async function requestGitHubActionCancellation(
  force=false,http:Http=fetch,
  inspect:Inspector=inspectPersistedGitHubActionAttempt,
  now:()=>number=Date.now,
+ beforeClaim?:{attemptId:string;runId:number;runAttempt:number},
 ):Promise<ActionCancellationResult>{
  if(!UUID.test(runId)||!STEP.test(stepId)||!token?.trim())return 'not_found';
  const row=await db.prepare(`SELECT a.attempt_id,a.state,a.repository_id,
@@ -45,6 +46,11 @@ export async function requestGitHubActionCancellation(
     session_state:string|null;cancel_requested_at:number|null;force_requested_at:number|null;
   }>();
  if(!row)return 'not_found';
+ // Resource admission cancellation is an internal, exact-attempt operation.
+ // It must never cancel a Session which already won its signed Claim.
+ if(beforeClaim&&(force||row.attempt_id!==beforeClaim.attemptId||
+    row.candidate_run_id!==beforeClaim.runId||row.candidate_run_attempt!==beforeClaim.runAttempt||
+    row.state!=='confirmed'))return 'physical_unconfirmed';
  // D1 terminal states are written only after verified physical settlement.
  // Repeated cancellation after settlement should remain idempotent.
  if(row.session_state==='terminated'||
@@ -108,10 +114,11 @@ export async function requestGitHubActionCancellation(
     SELECT a.attempt_id,a.run_id,a.step_id,?,'unknown'
     FROM step_attempts a WHERE a.attempt_id=? AND a.run_id=? AND a.step_id=?
       AND a.capability_id='github.action' AND a.state IN ('confirmed','claimed')
-      AND a.candidate_run_id=? AND a.candidate_run_attempt=?`)
+      AND a.candidate_run_id=? AND a.candidate_run_attempt=?
+      AND (?=0 OR (a.state='confirmed' AND a.owner_run_id IS NULL AND a.owner_run_attempt IS NULL))`)
    .bind(time,row.attempt_id,runId,stepId,
-     row.candidate_run_id,row.candidate_run_attempt).run();
-  if(written.meta.changes!==1)return 'already_requested';
+     row.candidate_run_id,row.candidate_run_attempt,beforeClaim?1:0).run();
+  if(written.meta.changes!==1)return beforeClaim?'physical_unconfirmed':'already_requested';
   // Stop accepting new Ready immediately, but retain the physical slot.
   // The physical job may remain live after GitHub acknowledges cancellation.
   try{

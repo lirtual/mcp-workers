@@ -6,6 +6,15 @@ The compiler and immutable Published Plan determine valid steps, inputs, grants 
 
 For dynamic main dispatch, resolve current main and read only the approved, active GitHub workflow at that SHA. The reviewed contract, successful exact-main CI, final ref check and signed physical Claim remain mandatory. A definite preflight rejection carries a safe error code in the existing Run/Step result; an ambiguous POST is never replayed.
 
+OpenList's database is shared by its Session, Cloud Download, Cloud Transfer,
+and administrator recovery Actions. Before reserving a new OpenList Session,
+Workflow checks the native job concurrency group; an occupied group is a
+definite admission rejection, and unreadable occupancy is unconfirmed.
+If contention arises after dispatch, only the exact pending physical Attempt
+can be cancelled, with a durable cancellation intent mutually exclusive
+with its first signed Claim. A generic Runner queue is not contention;
+a cancellation acknowledgement alone never releases a Session slot.
+
 **Operational boundaries**
 
 - Validate a definition before creating or updating a Draft. Publish and trigger changes require independent review of the actual effects and explicit authorization. Action approvals use one public contract: review `workflow_validate.reviewed_actions`, then submit only exact required candidates from `workflow_validate.required_action_approvals` as `workflow_publish.approved_actions`. This includes GitHub source approvals and only Cloudflare effects that need explicit Owner approval; automatically derived Cloudflare grants are not submitted. A missing/unconfirmed deployment or changed contract requires fresh review, not a guessed grant.

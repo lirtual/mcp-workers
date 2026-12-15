@@ -1,0 +1,67 @@
+import type {ReviewedGitHubAction} from './github-action-review.ts';
+
+type Http=(request:Request)=>Promise<Response>;
+type Member={run_id:number;job_id?:number;status:'pending'|'in_progress'};
+type Group=Member[]|'unknown';
+const GROUP='openlist-persistent-database';
+
+export function isOpenListSession(action:ReviewedGitHubAction):boolean{
+ return action.type==='session'&&action.workflowPath==='.github/workflows/openlist.yml';
+}
+
+/** The four reviewed OpenList Actions share a native job concurrency group.
+ * A generic queued Workflow Run alone is not evidence of database contention.
+ */
+async function group(action:ReviewedGitHubAction,token:string,http:Http,job?:number):Promise<Group>{
+ const root='https://api.github.com/repos/'+action.repository+'/actions/concurrency_groups';
+ const headers={accept:'application/vnd.github+json',authorization:'Bearer '+token,
+  'x-github-api-version':'2026-03-10','user-agent':'workflow-openlist-admission'};
+ const get=(url:string)=>http(new Request(url,{headers,redirect:'manual'}));
+ try{
+  const response=await get(root+'/'+GROUP+(job===undefined?'':'?ahead_of_job='+job));
+  if(response.status===404&&job===undefined){
+   // A private repository can also return 404 for insufficient permissions.
+   // Prove list access before treating the absent group as unoccupied.
+   const list=await get(root+'?per_page=1');
+   if(list.status!==200)return 'unknown';
+   const body=await list.json() as {concurrency_groups?:unknown};
+   return Array.isArray(body.concurrency_groups)?[]:'unknown';
+  }
+  if(response.status!==200)return 'unknown';
+  const body=await response.json() as {group_name?:unknown;total_count?:unknown;group_members?:unknown};
+  if(body.group_name!==GROUP||!Array.isArray(body.group_members)||
+     body.total_count!==body.group_members.length||body.group_members.length>101)return 'unknown';
+  for(const m of body.group_members){
+   if(!m||!Number.isSafeInteger(m.run_id)||m.run_id<=0||
+      !['pending','in_progress'].includes(m.status)||
+      (m.job_id!==undefined&&(!Number.isSafeInteger(m.job_id)||m.job_id<=0)))return 'unknown';
+  }
+  return body.group_members as Member[];
+ }catch{return 'unknown';}
+}
+
+export async function openListResourceAdmission(action:ReviewedGitHubAction,token:string,http:Http):
+ Promise<'free'|'busy'|'unknown'>{
+ const members=await group(action,token,http);
+ return members==='unknown'?'unknown':members.length?'busy':'free';
+}
+
+/** Confirm that this exact run's job is pending behind another group member.
+ * GitHub's ahead_of_job response ends with the queried job. No position
+ * inference from a generic queue, no cancellation of the predecessor.
+ */
+export async function openListResourceBlocksRun(action:ReviewedGitHubAction,runId:number,token:string,http:Http):
+ Promise<boolean>{
+ const members=await group(action,token,http);
+ if(members==='unknown')return false;
+ const own=members.filter(m=>m.run_id===runId&&m.status==='pending'&&m.job_id!==undefined);
+ if(own.length!==1)return false;
+ const job=own[0]!.job_id!;
+ if(members.some(m=>m.run_id!==runId&&m.status==='in_progress'))return true;
+ if(!members.some(m=>m.run_id!==runId))return false;
+ const ahead=await group(action,token,http,job);
+ if(ahead==='unknown'||ahead.length<2)return false;
+ const last=ahead[ahead.length-1]!;
+ return last.run_id===runId&&last.job_id===job&&last.status==='pending'&&
+  ahead.slice(0,-1).some(m=>m.run_id!==runId);
+}

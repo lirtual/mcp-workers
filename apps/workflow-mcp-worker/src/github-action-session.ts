@@ -2,6 +2,8 @@ import {hasPublicGitHubInputs,resolvePublicGitHubInputs} from './github-action-p
 import type {WorkflowStep} from 'cloudflare:workers';
 import type {Env} from './store.ts';
 import type {Step} from './plan.ts';
+import {isOpenListSession,openListResourceAdmission,openListResourceBlocksRun} from './github-action-openlist-resource.ts';
+import {requestGitHubActionCancellation} from './github-action-cancel.ts';
 import {registerAndDispatchGitHubAction} from './github-action-orchestration.ts';
 import {reconcilePersistedGitHubActionAttempt} from './github-action-attempt-reconcile.ts';
 import {inspectGitHubActionRun} from './github-action-run-inspection.ts';
@@ -344,6 +346,17 @@ export async function runPublishedGitHubActionSession(
  const dispatched=await step.do('github-session-dispatch-'+stepPlan.id,{
   retries:{limit:0,delay:'1 second'},timeout:'45 seconds',
  },async()=>{
+  if(isOpenListSession(identity)){
+   // Preserve the existing local singleton response, even if the remote
+   // group is busy or its read is temporarily unavailable.
+   const keys=sessionKeys(identity.repositoryId,identity.workflowPath,inputs);
+   const holder=await db.prepare(`SELECT 1 AS present FROM session_executions AS holder
+    WHERE ${SESSION_HOLDER} LIMIT 1`).bind(...keys).first();
+   if(holder)return {status:'fixed_conflict'} as const;
+   const admission=await openListResourceAdmission(identity,token,http);
+   if(admission==='busy')return {status:'resource_busy'} as const;
+   if(admission==='unknown')return {status:'resource_unknown'} as const;
+  }
   const slot=await reservePublishedSessionSlot(db,runId,stepPlan.id);
   if(slot==='full')return {status:'quota_full'} as const;
   if(slot==='fixed_conflict')return {status:'fixed_conflict'} as const;
@@ -355,6 +368,10 @@ export async function runPublishedGitHubActionSession(
   },http);
   return {attemptId,...ack};
  });
+ if(dispatched.status==='resource_busy')
+  return {status:'failed',error_code:'github_session_resource_busy'};
+ if(dispatched.status==='resource_unknown')
+  return {status:'indeterminate',error_code:'github_session_resource_unconfirmed'};
  if(dispatched.status==='quota_full')
   return {status:'failed',error_code:'github_session_capacity_exceeded'};
  if(dispatched.status==='fixed_conflict'){
@@ -390,6 +407,7 @@ export async function runPublishedGitHubActionSession(
    WHERE run_id=? AND step_id=? AND state='queued'`)
   .bind(Date.now(),runId,stepPlan.id).run();
 
+ let resourceCancellation=false;
  for(let i=0;i<30;i++){
   const snapshot=await db.prepare(`SELECT s.state,s.session_url,a.state AS attempt_state,
       a.candidate_run_id,a.candidate_run_attempt
@@ -426,12 +444,28 @@ export async function runPublishedGitHubActionSession(
   // not an unknown outcome that would unnecessarily block future releases.
   if(snapshot&&['succeeded','failed','cancelled'].includes(snapshot.attempt_state)){
    await releaseVerifiedSessionSlot(db,runId,stepPlan.id);
-   return {status:'failed',error_code:'github_session_ended_before_ready'};
+   return {status:'failed',error_code:resourceCancellation?'github_session_resource_busy':'github_session_ended_before_ready'};
   }
   // Cancellation intent fences Ready, but is not physical termination. Keep
   // reconciling a stopping Session within the existing bounded Ready window.
   if(!snapshot||snapshot.state==='terminated')
    return {status:'indeterminate',error_code:'github_session_no_ready'};
+  if(isOpenListSession(identity)&&snapshot.attempt_state==='confirmed'&&
+     snapshot.state!=='stopping'&&snapshot.candidate_run_id&&snapshot.candidate_run_attempt&&
+     !resourceCancellation){
+   const physicalRunId=snapshot.candidate_run_id,physicalRunAttempt=snapshot.candidate_run_attempt;
+   const cancelled=await step.do('github-session-resource-check-'+stepPlan.id+'-'+i,{
+    retries:{limit:0,delay:'1 second'},timeout:'45 seconds',
+   },async()=>{
+    if(!await openListResourceBlocksRun(identity,physicalRunId,token,http))return false;
+    const result=await requestGitHubActionCancellation(db,runId,stepPlan.id,token,false,http,
+     (database,id,credential)=>inspectPersistedGitHubActionAttempt(database,id,credential,
+      (action,run,attempt,bearer,ref)=>inspectGitHubActionRun(action,run,attempt,bearer,ref,http)),
+     Date.now,{attemptId,runId:physicalRunId,runAttempt:physicalRunAttempt});
+    return result==='cancel_requested'||result==='cancel_unknown';
+   });
+   resourceCancellation=cancelled;
+  }
   const physical=await step.do('github-session-check-'+stepPlan.id+'-'+i,{
    retries:{limit:0,delay:'1 second'},timeout:'45 seconds',
   },()=>reconcilePersistedGitHubActionAttempt(db,attemptId,token,
@@ -442,7 +476,7 @@ export async function runPublishedGitHubActionSession(
    return {status:'indeterminate',error_code:'github_session_identity_conflict'};
   if(physical==='updated'||physical==='already_settled'){
    await releaseVerifiedSessionSlot(db,runId,stepPlan.id);
-   return {status:'failed',error_code:'github_session_ended_before_ready'};
+   return {status:'failed',error_code:resourceCancellation?'github_session_resource_busy':'github_session_ended_before_ready'};
   }
   try{
    await step.waitForEvent('github-session-wait-'+stepPlan.id+'-'+i,{
