@@ -217,3 +217,24 @@ test('Bark reservation before migration freeze retains uncertain receipt without
  assert.equal((await runBarkAction(f.env,f.plan,f.action,runId,ctx)).status,'indeterminate');
  assert.equal(f.sent(),1);
 });
+
+test('retired Download-source notification denies new execution and preserves historical invocation evidence',async t=>{
+ const f=await fixture(t);
+ const input=f.action.with.input as Record<string,unknown>;
+ input.download_step_id='source';
+ const draft=structuredClone(f.plan);
+ delete draft.cloudflare_execution_approved;delete draft.cloudflare_action_approvals;
+ await assert.rejects(compilePlan(draft),/download_notification_retired/);
+ assert.deepEqual(await runBarkAction(f.env,f.plan,f.action,runId,ctx),{status:'failed',error_code:'download_notification_retired'});
+ assert.equal(f.sent(),0);
+ assert.equal(f.sql.prepare('SELECT count(*) AS n FROM cloudflare_action_invocations').get()?.n,0);
+ // A historical reservation is evidence, not permission to send again.
+ const oldId='44444444-4444-4444-8444-444444444444';
+ f.sql.prepare(`INSERT INTO cloudflare_action_invocations
+  (run_id,step_id,invocation_id,source_attempt_id,input_digest,binding_generation,contract_digest,deployment_id,created_at)
+  VALUES(?,?,?,?,?,0,?,?,1)`).run(runId,f.action.id,oldId,oldId,'a'.repeat(64),String(f.action.with.contract_digest),version);
+ const before=f.sql.prepare('SELECT * FROM cloudflare_action_invocations').get();
+ assert.deepEqual(await runBarkAction(f.env,f.plan,f.action,runId,ctx),{status:'indeterminate',error_code:'bark_receipt_unavailable'});
+ assert.deepEqual(f.sql.prepare('SELECT * FROM cloudflare_action_invocations').get(),before);
+ assert.equal(f.sent(),0);
+});
