@@ -8,6 +8,7 @@ import {reviewedPortalWriteTools} from '../src/portal-discovery.ts';
 import {REVIEWED_DISPATCH_TOOL,reviewedWriteArguments,reviewedWriteTool,reviewedReleaseDispatchRuntimeArgs} from '../src/mcp-write-contract.ts';
 import {WorkflowService} from '../src/store.ts';
 import {evaluateMcpArguments,evaluateEmit} from '../src/step-logic.ts';
+import {resolveWorkflowParameters} from '../src/workflow-parameters.ts';
 import type {Env} from '../src/store.ts';
 
 const endpoint='https://mcp-portal.lirtual.dpdns.org/mcp';
@@ -195,6 +196,45 @@ test('only the fixed Scrape Relay release dispatch may bind the three explicit R
     {...actual,inputs:{...actual.inputs,message:'x'.repeat(1001)}},
     {...actual,inputs:{...actual.inputs,workflow_event_path:'/events/unexpected'}},
   ])assert.equal(reviewedReleaseDispatchRuntimeArgs(pinned,bad),false);
+});
+
+
+test('zero-parameter release can bind only one reviewed bump level with an internal patch default',async()=>{
+  const pinned={repo:'ray-workspace/scrape_relay',workflow:'release.yml',ref:'main',
+    inputs:{bump:{ref:'inputs.bump'}}};
+  const definition={...dispatchDefinition(pinned),parameters:{
+    bump:{type:'string',required:false,default:'patch',enum:['patch','minor','major']},
+  }};
+  const {plan}=await compilePlan(definition);
+  assert.deepEqual(plan.steps[0].with.arguments,pinned);
+  assert.equal(reviewedWriteArguments(pinned,REVIEWED_DISPATCH_TOOL),true);
+  const defaultInputs=resolveWorkflowParameters(plan,{});
+  assert.deepEqual(defaultInputs,{bump:'patch'});
+  for(const level of ['patch','minor','major']){
+    const inputs=resolveWorkflowParameters(plan,level==='patch'?{}:{bump:level});
+    const actual=evaluateMcpArguments(plan.steps[0],{inputs,steps:{}},true);
+    assert.deepEqual(actual,{repo:pinned.repo,workflow:pinned.workflow,ref:pinned.ref,inputs:{bump:level}});
+    assert.equal(reviewedReleaseDispatchRuntimeArgs(pinned,actual),true);
+  }
+  for(const bad of [
+    {...pinned,repo:'other/repo'},
+    {...pinned,inputs:{bump:{ref:'inputs.other'}}},
+    {...pinned,inputs:{bump:{ref:'steps.gate.output.bump'}}},
+    {...pinned,inputs:{bump:{ref:'inputs.bump'},sha:{ref:'inputs.sha'}}},
+    {...pinned,inputs:{bump:{calc:['concat','patch','']}}},
+  ]){
+    assert.equal(reviewedWriteArguments(bad,REVIEWED_DISPATCH_TOOL),false);
+    await assert.rejects(()=>compilePlan(dispatchDefinition(bad)),/unreviewed_write_operation/);
+  }
+  for(const bad of [
+    {bump:'PATCH'},{bump:'version'},{bump:''},{bump:'minor',sha:'a'.repeat(40)},
+  ]){
+    const actual={repo:pinned.repo,workflow:pinned.workflow,ref:pinned.ref,inputs:bad};
+    assert.equal(reviewedReleaseDispatchRuntimeArgs(pinned,actual),false);
+  }
+  for(const bad of ['PATCH','version','']){
+    assert.throws(()=>resolveWorkflowParameters(plan,{bump:bad}));
+  }
 });
 
 
