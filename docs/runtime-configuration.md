@@ -186,3 +186,14 @@ See [Spec #878](https://github.com/lirtual/mcp-workers/issues/878)
 for execution evidence, outcome and rollback boundary.
 
 Clerk 的固定域名、Issuer 与公开 Publishable Key 由 [portal-auth 的公共配置](../packages/portal-auth/src/clerk-public.ts) 管理。启用更新后的 Release 前，确认 Repository Variable `CLERK_OWNER_USER_ID` 与原 Owner 值一致；旧版本的恢复流程如仍依赖旧来源，先保留其 Settings，直至该路径已完成验证或不再使用。
+
+## Configuration 独立运行时配置（#1396，实施中）
+
+Configuration 是独立的业务配置领域，暂由现有 Workflow Worker 承载管理页面和可信运行时访问；不改变 Workflow 执行授权。当前开发分支只实现加密存储与 Owner 管理入口，尚未启用真实 R2 绑定或迁移任何业务配置。上面的生产配置契约在消费者实际切换前继续有效。
+
+- 一个 R2 Bucket 与运行时 age 解密身份代表一个实际信任边界。Project / Environment 是明确选择配置的逻辑范围，不是密码学隔离边界。
+- 当前对象为 `configuration/current.age`，标准 age 密文解密后为 JSON（`schema: 1`，`projects` 数组，每个 Project 含 `name` 与 `environments`，每个 Environment 含 `name`、`variables` 与 `secrets` 字符串键值对象）。同一范围不允许同名 Variable 与 Secret；换行按原值保存。文档上限 256 KiB，实际线上 CPU/容量边界仍须验证。
+- 每次覆盖前先保存上一份有效密文到 `configuration/previous/<etag>.age`，再以原生 R2 ETag 条件更新当前对象。冲突不得自动重放。备份保留策略及独立恢复验证属于上线前的必要工作，不能以对象写入成功代替恢复成功。
+- 可信服务绑定为 `CONFIGURATION_BUCKET`；`CONFIGURATION_AGE_IDENTITY` 为 Worker Secret，`CONFIGURATION_RECOVERY_RECIPIENT` 为独立恢复身份的公开接收者。恢复私钥不进入 Worker 或仓库。上述名称尚未加入生产发布映射，实际资源、身份和权限须单独授权。
+- 同源 Owner Portal 的 `/configuration` 使用既有 Clerk 身份。列表不返回 Secret 明文；编辑 Secret 是明确替换，批量导入在选定范围内完成，加密导出返回原始 age 密文。未配置或存储不可用不能当作空配置。
+- 后续接入 HTTP 与 GitHub Tasks 时，Published Plan 与已 Claim 的具体 Attempt 仍决定允许使用的配置范围，配置本身不授予执行权限；不启用隐式回退，也不在本阶段删除旧来源。

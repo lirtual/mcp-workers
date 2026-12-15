@@ -52,6 +52,9 @@ import type { Plan, Step, ReadonlyOperation } from './plan.ts';
 
 export type Env = {
   DB: D1Database;
+  CONFIGURATION_BUCKET?: R2Bucket;
+  CONFIGURATION_AGE_IDENTITY?: string;
+  CONFIGURATION_RECOVERY_RECIPIENT?: string;
   MCP_ACCESS_TOKEN: string;
   WORKFLOW: {
     create(options:{id:string;params:{run_id:string}}):Promise<unknown>;
