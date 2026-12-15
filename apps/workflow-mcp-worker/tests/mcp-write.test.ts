@@ -5,8 +5,9 @@ import {readFileSync} from 'node:fs';
 import {compilePlan} from '../src/plan-compiler.ts';
 import {toolSchemaDigest} from '../src/plan.ts';
 import {reviewedPortalWriteTools} from '../src/portal-discovery.ts';
-import {REVIEWED_DISPATCH_TOOL,reviewedWriteArguments,reviewedWriteTool} from '../src/mcp-write-contract.ts';
+import {REVIEWED_DISPATCH_TOOL,reviewedWriteArguments,reviewedWriteTool,reviewedReleaseDispatchRuntimeArgs} from '../src/mcp-write-contract.ts';
 import {WorkflowService} from '../src/store.ts';
+import {evaluateMcpArguments,evaluateEmit} from '../src/step-logic.ts';
 import type {Env} from '../src/store.ts';
 
 const endpoint='https://mcp-portal.lirtual.dpdns.org/mcp';
@@ -150,4 +151,80 @@ test('result requirements use only bounded trusted conditions without changing o
   }
   await assert.rejects(()=>compilePlan({...base,steps:[{...base.steps[0],with:{data:{ref:'trigger.utc_date'}}}]}),/invalid_step_reference/);
   await assert.rejects(()=>compilePlan({...base,steps:[{id:'loop',flow:'while',max_iterations:2,condition:true,template:{uses:'result.emit',with:{data:0,require:false}}}]}),/unsupported_field/);
+});
+
+
+test('only the fixed Scrape Relay release dispatch may bind the three explicit Run inputs',async()=>{
+  const pinned={repo:'ray-workspace/scrape_relay',workflow:'release.yml',ref:'main',inputs:{
+    sha:{ref:'inputs.sha'},version:{ref:'inputs.version'},message:{ref:'inputs.message'},
+  }};
+  const actual={repo:pinned.repo,workflow:pinned.workflow,ref:pinned.ref,inputs:{
+    sha:'a'.repeat(40),version:'2.1.0',message:'Agent 确认的发布摘要\n和说明',
+  }};
+  assert.equal(reviewedWriteArguments(pinned,REVIEWED_DISPATCH_TOOL),true);
+  assert.equal(reviewedWriteArguments(actual,REVIEWED_DISPATCH_TOOL),true);
+  assert.equal(reviewedReleaseDispatchRuntimeArgs(pinned,actual),true);
+  const {plan}=await compilePlan({...dispatchDefinition(pinned),parameters:{
+    sha:{type:'string',required:false,minLength:40,maxLength:40,pattern:'^[0-9a-f]{40}$'},
+    version:{type:'string',required:false,pattern:'^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$'},
+    message:{type:'string',required:false,minLength:1,maxLength:1000},
+  }});
+  assert.deepEqual(plan.steps[0].with.arguments,pinned);
+
+  const badPinned=[
+    {...pinned,repo:'other/repo'},
+    {...pinned,workflow:'other.yml'},
+    {...pinned,ref:'release'},
+    {...pinned,inputs:{...pinned.inputs,sha:{ref:'inputs.other'}}},
+    {...pinned,inputs:{...pinned.inputs,version:{ref:'inputs.sha'}}},
+    {...pinned,inputs:{...pinned.inputs,extra:{ref:'inputs.extra'}}},
+    {...pinned,inputs:{sha:pinned.inputs.sha,message:pinned.inputs.message}},
+    {...pinned,inputs:{...pinned.inputs,sha:{calc:['concat','a','b']}}},
+    {...pinned,inputs:{...pinned.inputs,sha:{ref:'steps.gate.output.sha'}}},
+  ];
+  for(const bad of badPinned){
+    assert.equal(reviewedWriteArguments(bad,REVIEWED_DISPATCH_TOOL),false);
+    await assert.rejects(()=>compilePlan(dispatchDefinition(bad)),/unreviewed_write_operation/);
+  }
+  for(const bad of [
+    {...actual,repo:'other/repo'},
+    {...actual,inputs:{...actual.inputs,sha:'not-a-sha'}},
+    {...actual,inputs:{...actual.inputs,version:'release-v2.1.0'}},
+    {...actual,inputs:{...actual.inputs,version:'02.1.0'}},
+    {...actual,inputs:{...actual.inputs,message:' '}},
+    {...actual,inputs:{...actual.inputs,message:'x'.repeat(1001)}},
+    {...actual,inputs:{...actual.inputs,workflow_event_path:'/events/unexpected'}},
+  ])assert.equal(reviewedReleaseDispatchRuntimeArgs(pinned,bad),false);
+});
+
+
+test('manual release parameters reach the reviewed dispatch and missing values fail before effects',async()=>{
+  const bindings={repo:'ray-workspace/scrape_relay',workflow:'release.yml',ref:'main',inputs:{
+    sha:{ref:'inputs.sha'},version:{ref:'inputs.version'},message:{ref:'inputs.message'},
+  }};
+  const sha='a'.repeat(40),message='已审查的功能与修复';
+  const required={and:[
+    {matches:[{ref:'inputs.sha'},'^[0-9a-f]{40}$']},
+    {matches:[{ref:'inputs.version'},'^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$']},
+    {matches:[{ref:'inputs.message'},'^[\\s\\S]{1,1000}$']},
+  ]};
+  const definition={version:1,name:'Agent-driven release',parameters:{
+    sha:{type:'string',required:false,minLength:40,maxLength:40,pattern:'^[0-9a-f]{40}$'},
+    version:{type:'string',required:false,pattern:'^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$'},
+    message:{type:'string',required:false,minLength:1,maxLength:1000},
+  },steps:[
+    {id:'gate',uses:'result.emit',with:{data:null,require:required}},
+    {id:'dispatch',uses:'mcp.call',needs:['gate'],callback_step:'result',with:{
+      endpoint,tool:REVIEWED_DISPATCH_TOOL,scope:'write',input_schema:dispatchSchema,arguments:bindings}},
+    {id:'result',flow:'wait_event',needs:['dispatch'],timeout_seconds:30,token_sha256:'a'.repeat(64)},
+  ]};
+  const {plan}=await compilePlan(definition);
+  const gate=plan.steps[0]!,dispatch=plan.steps[1]!;
+  const good={inputs:{sha,version:'2.1.0',message},steps:{}};
+  assert.equal(evaluateEmit(plan,gate,good,x=>x,true).status,'succeeded');
+  const args=evaluateMcpArguments(dispatch,{...good,steps:{gate:{status:'succeeded'}}},true);
+  assert.equal(reviewedReleaseDispatchRuntimeArgs(dispatch.with.arguments,args),true);
+  assert.deepEqual(args, {repo:bindings.repo,workflow:'release.yml',ref:'main',
+    inputs:{sha,version:'2.1.0',message}});
+  assert.equal(evaluateEmit(plan,gate,{inputs:{},steps:{}},x=>x).status,'failed');
 });

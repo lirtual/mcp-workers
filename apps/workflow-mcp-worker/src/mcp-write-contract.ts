@@ -1,14 +1,48 @@
 /**
  * Source-reviewed MCP write tools only. Upstream annotations never grant rights.
- * Portal namespacing identifies the reviewed upstream tool. Each write needs literal bounded arguments,
+ * Portal namespacing identifies the reviewed upstream tool. Each write needs bounded reviewed arguments,
  * an exact pinned schema grant, owner write approval and a one-shot D1 fence.
- * No arbitrary write tools, folder routing, dynamic refs or foreach writes.
+ * No arbitrary write tools, folder routing or foreach writes; only the fixed release input binding may be dynamic.
  */
 export const REVIEWED_DISPATCH_TOOL='github-actions_workflow_dispatch';
 export const REVIEWED_WRITE_TOOLS=[REVIEWED_DISPATCH_TOOL] as const;
 const REPO=/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const WORKFLOW=/^(?:[1-9][0-9]*|[A-Za-z0-9_.-]+\.ya?ml)$/;
 const REF=/^[A-Za-z0-9_./-]+$/;
+
+// The release Plan is the only reviewed dynamic GitHub dispatch: its identity
+// remains fixed, and each value may only reference its own typed Run input.
+const RELEASE_DISPATCH={repo:'ray-workspace/scrape_relay',workflow:'release.yml',ref:'main'} as const;
+const RELEASE_KEYS=['sha','version','message'] as const;
+const RELEASE_VERSION=/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
+const RELEASE_SHA=/^[0-9a-f]{40}$/;
+const literalReleaseBinding=(value:unknown,key:string):boolean=>
+  !!value&&typeof value==='object'&&!Array.isArray(value)&&
+  Object.keys(value).length===1&&
+  (value as {ref?:unknown}).ref==='inputs.'+key;
+function releaseDispatchBindings(args:Record<string,unknown>):boolean{
+  if(args.repo!==RELEASE_DISPATCH.repo||args.workflow!==RELEASE_DISPATCH.workflow||
+     args.ref!==RELEASE_DISPATCH.ref||!args.inputs||typeof args.inputs!=='object'||
+     Array.isArray(args.inputs))return false;
+  const values=args.inputs as Record<string,unknown>;
+  return Object.keys(values).sort().join(',')=== [...RELEASE_KEYS].sort().join(',')&&
+    RELEASE_KEYS.every(key=>literalReleaseBinding(values[key],key));
+}
+/** The runtime may resolve only the exact three reviewed release bindings. */
+export function reviewedReleaseDispatchRuntimeArgs(pinned:unknown,actual:unknown):boolean{
+  if(!pinned||typeof pinned!=='object'||Array.isArray(pinned)||
+     !releaseDispatchBindings(pinned as Record<string,unknown>)||
+     !actual||typeof actual!=='object'||Array.isArray(actual))return false;
+  const args=actual as Record<string,unknown>;
+  if(args.repo!==RELEASE_DISPATCH.repo||args.workflow!==RELEASE_DISPATCH.workflow||
+     args.ref!==RELEASE_DISPATCH.ref||!args.inputs||typeof args.inputs!=='object'||
+     Array.isArray(args.inputs)||Object.keys(args).sort().join(',')!=='inputs,ref,repo,workflow')return false;
+  const values=args.inputs as Record<string,unknown>;
+  return Object.keys(values).sort().join(',')=== [...RELEASE_KEYS].sort().join(',')&&
+    typeof values.sha==='string'&&RELEASE_SHA.test(values.sha)&&
+    typeof values.version==='string'&&values.version.length<=1000&&RELEASE_VERSION.test(values.version)&&
+    typeof values.message==='string'&&!!values.message.trim()&&values.message.length<=1000;
+}
 
 // Mirror the existing GitHub Actions MCP's bounded dispatch inputs.
 // Reject expression-shaped inputs rather than interpreting them as runtime values.
@@ -22,6 +56,7 @@ function reviewedDispatchArguments(args:Record<string,unknown>):boolean {
   if(!inputs||typeof inputs!=='object'||Array.isArray(inputs))return false;
   const entries=Object.entries(inputs);
   if(entries.length===1&&['ref','eq','ne','gt','lt','and','or','not','matches','extract','concat'].includes(entries[0][0]))return false;
+  if(releaseDispatchBindings(args))return true;
   return entries.length<=25&&entries.every(([key,value])=>
     key.length<=100&&!['__proto__','prototype','constructor'].includes(key)&&
     typeof value==='string'&&value.length<=1000);
