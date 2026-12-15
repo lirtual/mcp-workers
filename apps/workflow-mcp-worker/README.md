@@ -24,7 +24,9 @@ reconciles for at most 15 more minutes. Unknown physical outcomes remain
 unknown; late unclaimed work cannot acquire authority. A claimed Task's
 signed report can still be recorded while cancellation is pending or after
 the parent Run terminates; it remains evidence only and cannot revive the Run
-or authorize downstream effects.
+or authorize downstream effects. A physical Task success without its required
+structured receipt remains indeterminate; missing evidence is not a confirmed
+business failure, and dependent Steps remain skipped.
 Native observation retries reuse the same durable Step instead of allocating
 one Step per poll, including in multi-Task/Foreach Plans. A native cancellation
 without a recorded cancellation request has an unconfirmed reason; do not
