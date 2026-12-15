@@ -3248,7 +3248,9 @@ test('signed Task result contract separates physical success from unusable outpu
   if('code' in cfg){
    assert.equal(sourceStep?.error_code,cfg.code,cfg.name);
    assert.equal(result.steps.find(s=>s.step_id==='dependent')?.status,'skipped');
-   if(cfg.code.startsWith('task_output_'))assert.equal(result.error_code,cfg.code);
+   if(cfg.code.startsWith('task_output_')&&cfg.shape==='direct')assert.equal(result.error_code,cfg.code);
+   if(cfg.shape!=='direct'&&cfg.status==='indeterminate')
+    assert.equal(result.error_code,'foreach_child_indeterminate');
    assert.equal(result.result,null);
   }else{
    assert.equal(result.steps.find(s=>s.step_id==='dependent')?.status,'succeeded');
