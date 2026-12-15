@@ -3619,3 +3619,44 @@ test('ordinary Cloudflare Actions compose with independent receipts and declared
  assert.equal(posts.length,0);assert.equal(httpCalls,1);
  await run(start.run_id);assert.equal(httpCalls,1);
 });
+
+test('Cloudflare cancellation before native wait admission does not start a new wait',async t=>{
+ for(const wait of [{id:'hold',flow:'wait',duration_seconds:2},{id:'hold',flow:'wait_event',timeout_seconds:30,token_sha256:EVENT_SHA}])await t.test(wait.flow,async t=>{
+  const {service,env,sqlite}=setup(t);
+  for(const file of ['0013_cloudflare_action_invocations.sql','0018_cloudflare_action_migration_fence.sql'])
+   sqlite.exec(readFileSync(new URL('../migrations/'+file,import.meta.url),'utf8'));
+  const manifest=await failureBarkManifest('bark');
+  const deployment='22222222-2222-4222-8222-222222222222';
+  env.ACTIONS={listActions:async()=>[{action_id:manifest.action}],getContract:async()=>({manifest:Object.fromEntries(Object.entries(manifest).filter(([key])=>key!=='contract_digest')),contract_digest:manifest.contract_digest,deployment_id:deployment}),execute:async()=>{throw Error('unexpected notification');}} as any;
+  const created=await service.create(JSON.stringify({version:1,name:'Cancel before wait',steps:[wait,{id:'note',uses:'action.run',with:{action_id:manifest.action,input:{body:'never'}}}]}));
+  await service.publishReviewed(created.workflow_id,1);
+  const start=await service.start(created.workflow_id,{});
+  const released=deferred();let calls=0,intercepted=false;
+  const originalContract=env.ACTIONS!.getContract;
+  env.ACTIONS!.getContract=async(...args)=>{await released.promise;return originalContract(...args);};
+  const db=env.DB,prepare=db.prepare.bind(db);
+  env.DB={...db,prepare(sql:string){const stmt=prepare(sql);if(sql.includes("SELECT ?,?,'waiting',? WHERE EXISTS")){
+   const original=stmt.run.bind(stmt);stmt.run=async()=>{if(!intercepted){intercepted=true;await service.cancel(start.run_id,'note');released.resolve();}return original();};
+  }return stmt;}} as any;
+  await new WorkflowOrchestrator({} as ExecutionContext,env).run({payload:{run_id:start.run_id}} as WorkflowEvent<{run_id:string}>,{
+   do:async(_name:unknown,_options:unknown,cb:()=>Promise<unknown>)=>cb(),
+   sleep:async()=>{calls++;},waitForEvent:async()=>{calls++;throw Error('timeout');},
+  } as unknown as WorkflowStep);
+  assert.equal(intercepted,true);assert.equal(calls,0);
+  assert.equal((await service.result(start.run_id)).status,'cancelled');
+  assert.equal((await service.stepResult(start.run_id,'hold')).status,'skipped');
+ });
+});
+
+test('pending Cloudflare cancellation fences new event receipts but allows an admitted wait to settle',async t=>{
+ const {env,admit,sqlite}=setup(t);
+ const started=await admit(eventSteps());let calls=0;
+ (env as any).WORKFLOW={get:async()=>({sendEvent:async()=>{calls++;}})};
+ sqlite.prepare("UPDATE runs SET outcome='running',error_code='cloudflare_action_cancel_requested' WHERE id=?").run(started.run_id);
+ assert.equal((await handleWaitEvent(signalRequest(started.run_id),env)).status,409);
+ assert.equal(calls,0);assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM wait_event_receipts').get()?.n,0);
+ sqlite.prepare("INSERT INTO run_steps(run_id,step_id,status,updated_at) VALUES(?,'signal','waiting',1)").run(started.run_id);
+ assert.equal((await handleWaitEvent(signalRequest(started.run_id),env)).status,202);
+ assert.equal((await handleWaitEvent(signalRequest(started.run_id),env)).status,200);
+ assert.equal(calls,1);
+});

@@ -255,3 +255,23 @@ test('reviewed code-server Ready only uses signed HTTPS locator',async t=>{
  assert.equal(notification.url,new URL(codeServerUrl).href);
  assert.equal(notification.title,'Code-server ready');
 });
+
+test('auxiliary Session recovery cannot overwrite a pending Run cancellation',async t=>{
+ const f=await fixture(t);useReviewedChromeMain(f);
+ f.plan.name='ubuntu';
+ (f.plan.steps[0]!.with.action as any).workflowPath='.github/workflows/ubuntu.yml';
+ f.plan.github_action_approvals![0]!.workflowPath='.github/workflows/ubuntu.yml';
+ (f.bark.with.input as any).notification={body:'Completed'};
+ f.sql.exec('ALTER TABLE runs ADD COLUMN result TEXT; ALTER TABLE runs ADD COLUMN updated_at INTEGER');
+ f.sql.exec('CREATE TABLE run_steps(run_id TEXT,step_id TEXT,status TEXT,output TEXT,error_code TEXT,updated_at INTEGER,PRIMARY KEY(run_id,step_id))');
+ f.sql.prepare("INSERT INTO run_steps VALUES(?,?,'succeeded',?,NULL,1)").run(runId,'chrome_session',JSON.stringify({session:{recorded_state:'ready'}}));
+ const {settleVerifiedAuxiliaryBusiness,verifiedAuxiliaryBusinessOutput}=await import('../src/auxiliary-bark-recovery.ts');
+ assert.deepEqual(await verifiedAuxiliaryBusinessOutput(f.env.DB,f.plan,runId),{session:{recorded_state:'ready'}});
+ f.sql.prepare("UPDATE runs SET error_code='cloudflare_action_cancel_requested'").run();
+ assert.equal(await settleVerifiedAuxiliaryBusiness(f.env.DB,f.plan,runId),false);
+ assert.deepEqual({...f.sql.prepare('SELECT outcome,error_code FROM runs WHERE id=?').get(runId)},{outcome:'running',error_code:'cloudflare_action_cancel_requested'});
+ assert.equal(f.sends(),0);
+ f.sql.prepare('UPDATE runs SET error_code=NULL').run();
+ assert.equal(await settleVerifiedAuxiliaryBusiness(f.env.DB,f.plan,runId),true);
+ assert.equal(f.sql.prepare('SELECT outcome FROM runs WHERE id=?').get(runId)?.outcome,'succeeded');
+});

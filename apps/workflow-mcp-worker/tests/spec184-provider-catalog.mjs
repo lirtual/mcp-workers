@@ -115,6 +115,105 @@ for(const action of discovered.actions){
  cloudflareActionsCompiled.push(action.action_id);
 }
 
+// Actual Provider implementations and Runner, with only the external destinations
+// and platform bindings isolated. Count boundary calls, not simulated latency.
+async function verifyComposedProviderActions(){
+ const {DatabaseSync}=await import('node:sqlite');
+ const {registerHooks}=await import('node:module');
+ const hook=registerHooks({resolve(specifier,context,next){
+  if(specifier==='cloudflare:workers')return {url:'data:text/javascript,export class WorkflowEntrypoint { constructor(ctx,env){this.env=env;} }',shortCircuit:true};
+  return next(specifier,context);
+ }});
+ const {WorkflowOrchestrator}=await import('../src/runner.ts').finally(()=>hook.deregister());
+ const sqlite=new DatabaseSync(':memory:');
+ const priorFetch=globalThis.fetch;
+ let mode='accepted',emailCalls=0,barkCalls=0;
+ const notes=[];
+ const counters={list:0,contracts:0,execute:0,reads:0,writes:0,batches:0};
+ const measure=async(fn)=>{for(const key of Object.keys(counters))counters[key]=0;const cpu=process.cpuUsage();const value=await fn();const used=process.cpuUsage(cpu);return {value,cost:{...counters,node_cpu_ms:Math.round((used.user+used.system)/100)/10}};};
+ const deployment='11111111-1111-4111-8111-111111111111';
+ const testKey='12345678901234567890123456789012';
+ const dispatcher=createActionDispatcher({CF_VERSION_METADATA:{id:deployment},
+  BARK_DEVICE_KEY:'12345678901234567890',BARK_ENCRYPTION_KEY:testKey,
+  EMAIL_SENDER:'actions@notify.example.invalid',EMAIL:{async send(value){
+   emailCalls++;assert.equal(value.to,'recipient@example.invalid');
+   if(mode==='rejected')throw Object.assign(Error('fixture rejection'),{code:'E_RECIPIENT_NOT_ALLOWED'});
+   if(mode==='unknown')throw Object.assign(Error('fixture uncertainty'),{code:'E_DELIVERY_FAILED'});
+   return {messageId:'fixture-message-'+emailCalls};
+  }}});
+ globalThis.fetch=async (url,init)=>{
+  assert.equal(String(url),'https://api.day.app/push');barkCalls++;
+  const outer=JSON.parse(String(init.body));
+  const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(testKey),{name:'AES-GCM'},false,['decrypt']);
+  const clear=await crypto.subtle.decrypt({name:'AES-GCM',iv:new TextEncoder().encode(outer.iv)},key,Uint8Array.from(atob(outer.ciphertext),c=>c.charCodeAt(0)));
+  notes.push(JSON.parse(new TextDecoder().decode(clear)));return Response.json({code:200});
+ };
+ try{
+  for(const file of ['0001_s1.sql','0014_workflow_deletion.sql','0016_portal_connection_revocation.sql','0002_native_complete_seen.sql','0023_execution_terminal_proof.sql','0003_s3_attempt_claim.sql','0004_s3_callback_receipts.sql','0005_github_workflow_check.sql','0011_awaited_child_capacity.sql','0012_event_wait_receipts.sql','0025_trigger_context.sql','0013_cloudflare_action_invocations.sql','0018_cloudflare_action_migration_fence.sql'])
+   sqlite.exec(readFileSync(new URL('../migrations/'+file,import.meta.url),'utf8'));
+  const DB={prepare(sql){let args=[];return {bind(...values){args=values;return this;},
+   async first(){counters.reads++;return sqlite.prepare(sql).get(...args)??null;},
+   async all(){counters.reads++;return {results:sqlite.prepare(sql).all(...args)};},
+   async run(){counters.writes++;return {meta:{changes:Number(sqlite.prepare(sql).run(...args).changes)}};}};},
+   async batch(stmts){counters.batches++;sqlite.exec('BEGIN IMMEDIATE');try{const result=[];for(const stmt of stmts)result.push(await stmt.run());sqlite.exec('COMMIT');return result;}catch(e){sqlite.exec('ROLLBACK');throw e;}}};
+  const env={DB,WORKFLOW:{async create(){},async get(){return {async status(){return {status:'running'};}};}},ACTIONS:{
+   async listActions(){counters.list++;return dispatcher.listActions();},
+   async getContract(...args){counters.contracts++;return dispatcher.getContract(...args);},
+   async execute(...args){counters.execute++;return dispatcher.execute(...args);}}};
+  const service=new WorkflowService(env);
+  const run=run_id=>new WorkflowOrchestrator({},env).run({payload:{run_id}},{do:async(_name,_opts,callback)=>callback()});
+  const bark=(id,body,needs=[],condition)=>({id,uses:'action.run',needs,...(condition===undefined?{}:{if:condition}),with:{action_id:'bark.send_notification',input:{body}}});
+  const mail=(id,needs=[])=>({id,uses:'action.run',needs,with:{action_id:'email.send',input:providerContractInputs['email.send']}});
+  const create=steps=>service.create(JSON.stringify({version:1,name:'Provider composition fixture',steps}));
+  const cost=[];
+  for(const n of [1,2]){
+   const wf=await create(Array.from({length:n},(_,i)=>bark('note_'+i,'note '+i)));
+   const validated=await measure(()=>service.validate(wf.workflow_id,1));
+   assert.equal(validated.value.valid,true,JSON.stringify(validated.value));
+   assert.equal(validated.value.reviewed_actions.length,1);assert.equal(validated.cost.contracts,1);
+   const published=await measure(()=>service.publishReviewed(wf.workflow_id,1));
+   assert.equal(published.cost.contracts,2);
+   const start=await service.start(wf.workflow_id,{});
+   const executed=await measure(()=>run(start.run_id));
+   assert.equal((await service.result(start.run_id)).status,'succeeded');
+   assert.equal(executed.cost.execute,n);assert.equal(executed.cost.contracts,n);
+   cost.push({steps:n,validate:validated.cost,publish:published.cost,run:executed.cost});
+  }
+  const wf=await create([mail('email_a'),bark('parallel','Independent'),
+   bark('after_mail',{ref:'steps.email_a.output.message_id'},['email_a']),
+   mail('email_b',['after_mail']),bark('never','Never',['parallel'],false),bark('blocked','Blocked',['never'])]);
+  const validated=await measure(()=>service.validate(wf.workflow_id,1));
+  assert.equal(validated.value.valid,true,JSON.stringify(validated.value));
+  assert.equal(validated.value.reviewed_actions.length,2);assert.equal(validated.cost.contracts,2);
+  const grants=validated.value.required_action_approvals;
+  assert.equal(grants.length,1);assert.equal(grants[0].action_id,'email.send');
+  const barkGrant=validated.value.reviewed_actions.find(g=>g.action_id==='bark.send_notification');
+  for(const invalid of [[],[...grants,...grants],[...grants,barkGrant],[{...grants[0],deployment_id:'22222222-2222-4222-8222-222222222222'}],[{...grants[0],action_id:'email.other'}]])
+   await assert.rejects(service.publishReviewed(wf.workflow_id,1,{approved_actions:invalid}),/cloudflare_action_explicit_authorization_required/);
+  const published=await measure(()=>service.publishReviewed(wf.workflow_id,1,{approved_actions:grants}));
+  assert.equal(published.cost.contracts,4);
+  const plan=JSON.parse(sqlite.prepare('SELECT plan FROM workflow_versions WHERE id=?').get(published.value.published_version_id).plan);
+  assert.equal(plan.cloudflare_action_approvals.length,2);
+  for(mode of ['accepted','rejected','unknown']){
+   const start=await service.start(wf.workflow_id,{},mode);const before=emailCalls+barkCalls;
+   const executed=await measure(()=>run(start.run_id));
+   const result=await service.result(start.run_id);
+   assert.equal(result.status,mode==='accepted'?'succeeded':mode==='rejected'?'failed':'indeterminate',JSON.stringify(result));
+   const statuses=Object.fromEntries(result.steps.map(s=>[s.step_id,s.status]));
+   assert.equal(statuses.parallel,'succeeded');assert.equal(statuses.never,'skipped');assert.equal(statuses.blocked,'skipped');
+   assert.equal(statuses.after_mail,mode==='accepted'?'succeeded':'skipped');assert.equal(statuses.email_b,mode==='accepted'?'succeeded':'skipped');
+   const expected=mode==='accepted'?4:2;
+   assert.equal(emailCalls+barkCalls-before,expected);assert.equal(executed.cost.execute,expected);
+   const ids=sqlite.prepare('SELECT invocation_id FROM cloudflare_action_invocations WHERE run_id=?').all(start.run_id);
+   assert.equal(new Set(ids.map(x=>x.invocation_id)).size,expected);
+   if(mode==='accepted')assert.ok(notes.some(n=>/^fixture-message-/.test(n.body)));
+   const replay=await measure(()=>run(start.run_id));assert.equal(replay.cost.execute,0);
+  }
+  console.log(JSON.stringify({real_provider_composition:'pass',cost,mixed_validate:validated.cost,mixed_publish:published.cost}));
+ }finally{globalThis.fetch=priorFetch;sqlite.close();}
+}
+await verifyComposedProviderActions();
+
 // A generic required-URL Action with no output schema proves that Consumer
 // discovery follows the public contract rather than a list of business IDs
 // or per-Action example payloads.

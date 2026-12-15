@@ -608,14 +608,20 @@ async function runDurableWait(
     await env.DB.prepare(`INSERT INTO run_steps(run_id,step_id,status,updated_at)
       SELECT ?,?,'waiting',? WHERE EXISTS (
         SELECT 1 FROM runs WHERE id=? AND outcome='running'
+          AND COALESCE(error_code,'')!='cloudflare_action_cancel_requested'
       ) ON CONFLICT(run_id,step_id) DO NOTHING`)
       .bind(runId,s.id,now(),runId).run();
     const recorded=await env.DB.prepare(
       'SELECT status FROM run_steps WHERE run_id=? AND step_id=?')
       .bind(runId,s.id).first<{status:string}>();
     if(recorded?.status==='succeeded')return {status:'succeeded',output:null};
-    if(recorded?.status!=='waiting')
+    if(recorded?.status!=='waiting'){
+      const owner=await env.DB.prepare('SELECT error_code FROM runs WHERE id=?')
+        .bind(runId).first<{error_code:string|null}>();
+      if(!recorded&&owner?.error_code==='cloudflare_action_cancel_requested')
+        return {status:'skipped',error_code:'run_cancelled'};
       return {status:'indeterminate',error_code:'wait_admission_unconfirmed'};
+    }
     // The stable name and literal duration are pinned to this Published Plan.
     // A replay resumes the existing native sleep rather than restarting a timer.
     await step.sleep('workflow-'+s.id+'-wait',duration*1000);
@@ -644,6 +650,7 @@ async function runWaitForEvent(
     await env.DB.prepare(`INSERT INTO run_steps(run_id,step_id,status,updated_at)
       SELECT ?,?,'waiting',? WHERE EXISTS (
         SELECT 1 FROM runs WHERE id=? AND outcome='running'
+          AND COALESCE(error_code,'')!='cloudflare_action_cancel_requested'
       ) ON CONFLICT(run_id,step_id) DO NOTHING`)
       .bind(runId,s.id,now(),runId).run();
     const recorded=await env.DB.prepare(
@@ -651,8 +658,13 @@ async function runWaitForEvent(
       .bind(runId,s.id).first<{status:string;output:string|null}>();
     if(recorded?.status==='succeeded')
       return {status:'succeeded',output:recorded.output?JSON.parse(recorded.output):null};
-    if(recorded?.status!=='waiting')
+    if(recorded?.status!=='waiting'){
+      const owner=await env.DB.prepare('SELECT error_code FROM runs WHERE id=?')
+        .bind(runId).first<{error_code:string|null}>();
+      if(!recorded&&owner?.error_code==='cloudflare_action_cancel_requested')
+        return {status:'skipped',error_code:'run_cancelled'};
       return {status:'indeterminate',error_code:'event_wait_admission_unconfirmed'};
+    }
     const event=await step.waitForEvent(
       'workflow-'+s.id+'-event',{type:eventTypeForStep(s.id),timeout:`${timeout} seconds`});
     const payload=event.payload as {event_id?:unknown;data?:unknown}|null;

@@ -46,7 +46,8 @@ export async function settleVerifiedAuxiliaryBusiness(
  const result=await verifiedAuxiliaryBusinessOutput(db,plan,runId);
  if(result===null)return false;
  const updated=await db.prepare(`UPDATE runs SET outcome='succeeded',result=?,
-   error_code=NULL,updated_at=? WHERE id=? AND outcome='running'`)
+   error_code=NULL,updated_at=? WHERE id=? AND outcome='running'
+     AND COALESCE(error_code,'')!='cloudflare_action_cancel_requested'`)
   .bind(JSON.stringify(plan.output===null?null:result),Date.now(),runId).run();
  if(updated.meta.changes!==1){
   const prior=await db.prepare('SELECT outcome FROM runs WHERE id=?')
