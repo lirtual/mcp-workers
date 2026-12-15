@@ -9,7 +9,7 @@ const initial:ConfigurationDocument={schema:1,projects:[{name:'personal',environ
 ]}]};
 class MemoryBucket {
  objects=new Map<string,{etag:string;bytes:Uint8Array}>();
- sequence=0; failRead=false; failBackup=false; failCurrent=false;
+ sequence=0; failRead=false; failBackup=false; failCurrent=false; failMarker=false; loseCurrentAck=false;
  async head(key:string){if(this.failRead)throw Error('private storage exception');return this.objects.get(key)??null;}
  async list(options:{prefix:string;limit:number}){if(this.failRead)throw Error('private storage exception');return {objects:[...this.objects.keys()].filter(k=>k.startsWith(options.prefix)).slice(0,options.limit)};}
  async get(key:string){
@@ -18,13 +18,16 @@ class MemoryBucket {
   return item?{etag:item.etag,size:item.bytes.length,arrayBuffer:async()=>item.bytes.slice().buffer}:null;
  }
  async put(key:string,bytes:Uint8Array,options?:{onlyIf?:{etagMatches?:string;etagDoesNotMatch?:string}}){
+  if(this.failMarker&&key.endsWith('/initialized'))throw Error('marker unavailable');
   if(this.failBackup&&key.includes('/previous/'))throw Error('private backup exception');
   if(this.failCurrent&&key.endsWith('/current.age'))throw Error('private current exception');
   const current=this.objects.get(key), condition=options?.onlyIf;
   if(condition?.etagMatches!==undefined&&current?.etag!==condition.etagMatches)return null;
   if(condition?.etagDoesNotMatch==='*'&&current)return null;
   const etag=(++this.sequence).toString(16).padStart(32,'0');
-  this.objects.set(key,{etag,bytes:bytes.slice()});return {etag};
+  this.objects.set(key,{etag,bytes:bytes.slice()});
+  if(this.loseCurrentAck&&key.endsWith('/current.age'))throw Error('write acknowledgement lost');
+  return {etag};
  }
 }
 async function setup(){
@@ -33,10 +36,14 @@ async function setup(){
  const store=new ConfigurationStore(bucket as unknown as R2Bucket,runtime,recipient);
  return {store,bucket,runtime,recovery,recipient};
 }
+async function seed(store:ConfigurationStore,document:ConfigurationDocument=initial){
+ const {etag}=await store.initialize();
+ return store.save(document,etag);
+}
 const code=(expected:string)=>(error:unknown)=>error instanceof Error&&error.message===expected;
 test('encrypted data round trips with independent recovery identity; inventory hides secrets',async()=>{
  const {store,bucket,recovery}=await setup();
- const first=await store.initialize(initial);
+ const first=await seed(store);
  const current=await store.read();assert.equal(current.etag,first.etag);assert.deepEqual(current.document,initial);
  const encrypted=bucket.objects.get("configuration/current.age")!.bytes;
  assert.match(new TextDecoder().decode(encrypted.subarray(0,21)),/^age-encryption.org\/v1/);
@@ -53,21 +60,22 @@ test('environment and kind explicit, only selected values; missing does not fall
  assert.throws(()=>selectConfiguration(initial,{project:'personal',environment:'Development'},[{kind:'variable',name:'WEBHOOK'}]),code('configuration_key_missing'));
 });
 test('conditional writes preserve previous exact ciphertext and reject stale writers',async()=>{
- const {store,bucket}=await setup();const first=await store.initialize(initial);
+ const {store,bucket}=await setup();const first=await seed(store);
  const original=bucket.objects.get("configuration/current.age")!.bytes.slice();
  const update=structuredClone(initial);update.projects[0]!.environments[0]!.variables.REGION='new';
  const second=await store.save(update,first.etag);assert.notEqual(second.etag,first.etag);
  assert.deepEqual((await store.read()).document,update);
- assert.deepEqual([...bucket.objects.entries()].find(([key])=>key.includes('/previous/'))?.[1].bytes,original);
+ assert.deepEqual(bucket.objects.get('configuration/previous/'+first.etag+'.age')?.bytes,original);
  await assert.rejects(store.save(initial,first.etag),code('configuration_conflict'));
- await assert.rejects(store.initialize(initial),code('configuration_conflict'));
+ await assert.rejects(store.initialize(),code('configuration_conflict'));
 });
 test('storage, missing, wrong identity, corrupt ciphertext and invalid document fail separately',async()=>{
  const {store,bucket,recipient}=await setup();
  await assert.rejects(store.read(),code('configuration_missing'));
  bucket.failRead=true;await assert.rejects(store.read(),code('configuration_storage_unavailable'));bucket.failRead=false;
- await assert.rejects(store.initialize({...initial,projects:[...initial.projects,...initial.projects]}),code('configuration_invalid'));
- const {etag}=await store.initialize(initial);
+ const empty=await store.initialize();
+ await assert.rejects(store.save({...initial,projects:[...initial.projects,...initial.projects]},empty.etag),code('configuration_invalid'));
+ const {etag}=await store.save(initial,empty.etag);
  bucket.failBackup=true;await assert.rejects(store.save(initial,etag),code('configuration_backup_failed'));bucket.failBackup=false;
  assert.equal((await store.read()).etag,etag);
  const wrong=new ConfigurationStore(bucket as unknown as R2Bucket,await generateX25519Identity(),recipient);
@@ -77,14 +85,19 @@ test('storage, missing, wrong identity, corrupt ciphertext and invalid document 
 });
 test('invalid duplicate names across variables and secrets cannot be written',async()=>{
  const {store}=await setup();const duplicate=structuredClone(initial);duplicate.projects[0]!.environments[0]!.variables.WEBHOOK='not secret';
- await assert.rejects(store.initialize(duplicate),code('configuration_invalid'));
+ const {etag}=await store.initialize();
+ await assert.rejects(store.save(duplicate,etag),code('configuration_invalid'));
 });
 test('concurrent initialization and updates have only one winner',async()=>{
  const {store,bucket}=await setup();
- const initialized=await Promise.allSettled([store.initialize(initial),store.initialize(initial)]);
- assert.equal(initialized.filter(r=>r.status==='fulfilled').length,1);
- assert.equal(initialized.filter(r=>r.status==='rejected'&&['configuration_conflict','configuration_lost'].includes(r.reason.message)).length,1);
- const first=await store.read();
+ const initialized=await Promise.allSettled([store.initialize(),store.initialize()]);
+ const empty=await store.read();
+ assert.ok(initialized.some(r=>r.status==='fulfilled'));
+ for(const result of initialized){
+  if(result.status==='fulfilled')assert.equal(result.value.etag,empty.etag);
+  else assert.ok(code('configuration_conflict')(result.reason));
+ }
+ const first=await store.save(initial,empty.etag);
  const a=structuredClone(initial),b=structuredClone(initial);
  a.projects[0]!.environments[0]!.variables.REGION='a';
  b.projects[0]!.environments[0]!.variables.REGION='b';
@@ -92,10 +105,10 @@ test('concurrent initialization and updates have only one winner',async()=>{
  assert.equal(updated.filter(r=>r.status==='fulfilled').length,1);
  assert.equal(updated.filter(r=>r.status==='rejected'&&code('configuration_conflict')(r.reason)).length,1);
  const current=await store.read();assert.ok(['a','b'].includes(current.document.projects[0]!.environments[0]!.variables.REGION!));
- assert.equal([...bucket.objects.keys()].filter(k=>k.includes('/previous/')).length,1);
+ assert.equal([...bucket.objects.keys()].filter(k=>k.includes('/previous/')).length,2);
 });
 test('failed current write keeps prior encrypted document; export is exact ciphertext',async()=>{
- const {store,bucket}=await setup();const first=await store.initialize(initial);
+ const {store,bucket}=await setup();const first=await seed(store);
  const encrypted=await store.exportEncrypted();
  bucket.failCurrent=true;await assert.rejects(store.save(initial,first.etag),code('configuration_storage_unavailable'));bucket.failCurrent=false;
  assert.deepEqual(await store.exportEncrypted(),encrypted);assert.equal((await store.read()).etag,first.etag);
@@ -103,7 +116,7 @@ test('failed current write keeps prior encrypted document; export is exact ciphe
 test('same recovery and runtime recipient cannot be used to claim independent recovery',async()=>{
  const {bucket,runtime}=await setup();
  const store=new ConfigurationStore(bucket as unknown as R2Bucket,runtime,await identityToRecipient(runtime));
- await assert.rejects(store.initialize(initial),code('configuration_identity_invalid'));
+ await assert.rejects(store.initialize(),code('configuration_identity_invalid'));
  assert.equal(bucket.objects.size,0);
 });
 
@@ -187,15 +200,48 @@ test('historical backup detects missing current even without marker; empty confi
  bucket.objects.delete('configuration/current.age');bucket.objects.delete('configuration/initialized');
  await assert.rejects(store.initialize(),code('configuration_lost'));
 });
-test('initialization write failure is recoverable only explicitly, never mistaken for fresh state',async()=>{
+test('failed first current write leaves no false initialization evidence and can retry',async()=>{
  const {store,bucket}=await setup();bucket.failCurrent=true;
  await assert.rejects(store.initialize(),code('configuration_storage_unavailable'));
+ assert.equal(bucket.objects.size,0);
+ await assert.rejects(store.read(),code('configuration_missing'));
  bucket.failCurrent=false;
+ const created=await store.initialize();
+ assert.deepEqual((await store.read()).document.projects,[]);
+ assert.equal((await store.initialize()).etag,created.etag);
+ assert.equal(bucket.objects.size,2);
+});
+test('lost initial acknowledgement and marker failure can recover without rewriting ciphertext',async()=>{
+ const {store,bucket}=await setup();bucket.loseCurrentAck=true;
+ await assert.rejects(store.initialize(),code('configuration_storage_unavailable'));
+ const original=await store.exportEncrypted(),etag=(await store.read()).etag;
+ assert.equal(bucket.objects.has('configuration/initialized'),false);
+ bucket.loseCurrentAck=false;bucket.failMarker=true;
+ await assert.rejects(store.initialize(),code('configuration_storage_unavailable'));
+ await assert.rejects(store.save(initial,etag),code('configuration_storage_unavailable'));
+ assert.deepEqual(await store.exportEncrypted(),original);
+ bucket.failMarker=false;
+ assert.equal((await store.initialize()).etag,etag);
+ assert.deepEqual(await store.exportEncrypted(),original);
+ await store.save(initial,etag);
+ bucket.objects.delete('configuration/current.age');
+ await assert.rejects(store.initialize(),code('configuration_lost'));
+});
+test('first edit repairs interrupted initialization marker before admitting business data',async()=>{
+ const {store,bucket}=await setup();bucket.failMarker=true;
+ await assert.rejects(store.initialize(),code('configuration_storage_unavailable'));
+ const {etag}=await store.read();
+ assert.equal(bucket.objects.has('configuration/initialized'),false);
+ bucket.failMarker=false;
+ await store.save(initial,etag);
+ assert.equal(bucket.objects.has('configuration/initialized'),true);
+ await assert.rejects(store.initialize(),code('configuration_conflict'));
+ bucket.objects.delete('configuration/current.age');
  await assert.rejects(store.initialize(),code('configuration_lost'));
 });
 test('Owner API rejects empty secret replacement and import atomically, but accepts empty variables',async()=>{
  const {handleConfigurationAdmin}=await import('../src/configuration-admin.ts');
- const {store,bucket,runtime,recipient}=await setup();const {etag}=await store.initialize(initial);
+ const {store,bucket,runtime,recipient}=await setup();const {etag}=await seed(store);
  const env={CONFIGURATION_BUCKET:bucket,CONFIGURATION_AGE_IDENTITY:runtime,CONFIGURATION_RECOVERY_RECIPIENT:recipient} as unknown as import('../src/store.ts').Env;
  const mutate=(change:unknown)=>handleConfigurationAdmin('/owner-api/configuration/mutate',{etag,change},env);
  const scope={project:'personal',environment:'Production'};
@@ -213,7 +259,7 @@ test('Owner API rejects empty secret replacement and import atomically, but acce
 test('scoped HTTP resolves a single current configuration snapshot without legacy fallback',async()=>{
  const {resolveRuntimeHttpFields}=await import('../src/http-action.ts');
  const {store,bucket,runtime,recipient}=await setup();
- const {etag}=await store.initialize(initial);
+ const {etag}=await seed(store);
  const env={CONFIGURATION_BUCKET:bucket,CONFIGURATION_AGE_IDENTITY:runtime,CONFIGURATION_RECOVERY_RECIPIENT:recipient,
   WORKFLOW_SECRET_WEBHOOK:'legacy-value',MCP_ACCESS_TOKEN:'platform-value'} as unknown as import('../src/store.ts').Env;
  const scope={project:'personal',environment:'Production'};
@@ -261,7 +307,7 @@ test('signed claimed Task gets only reviewed configuration; cancellation and cha
  const {handleGithubActionClaimRequest}=await import('../src/github-action-ingress.ts');
  const {store,bucket,runtime,recipient}=await setup();
  const doc=structuredClone(initial);doc.projects[0]!.environments[1]!.secrets.RCLONE='[remote]\ntype=webdav\n中文';
- const {etag}=await store.initialize(doc);
+ const {etag}=await seed(store,doc);
  const repository='lirtual/actions',repositoryId=123,workflowId=45,commitSha='a'.repeat(40),
   workflowPath='.github/workflows/notion-backup.yml',ref='refs/heads/main',workflowRef=repository+'/'+workflowPath+'@'+ref,
   attemptId='11111111-1111-4111-8111-111111111111',audience='workflow-github-action-claim';

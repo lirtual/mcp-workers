@@ -76,9 +76,12 @@ export class ConfigurationStore{
   try{
    object=await this.bucket.get(CURRENT);
    if(!object){
-    if(await this.bucket.head(INITIALIZED)||(await this.bucket.list({prefix:PREVIOUS,limit:1})).objects.length)
-     return fail('configuration_lost');
-    return null;
+    if(!await this.bucket.head(INITIALIZED)&&!(await this.bucket.list({prefix:PREVIOUS,limit:1})).objects.length)
+     return null;
+    // A concurrent initializer may have committed current before its marker
+    // became visible. Recheck only on the exceptional missing-current path.
+    object=await this.bucket.get(CURRENT);
+    if(!object)return fail('configuration_lost');
    }
    if(object.size>MAX_DOCUMENT_BYTES+65536)return fail('configuration_invalid');
    ciphertext=new Uint8Array(await object.arrayBuffer());
@@ -105,10 +108,19 @@ export class ConfigurationStore{
   if(!current)return fail('configuration_missing');
   return current.ciphertext;
  }
- async initialize(value:unknown={schema:1,projects:[]}){
-  const document=parseDocument(value);
-  if(await this.readCurrent())return fail('configuration_conflict');
-  return this.write(document,null);
+ async initialize(){
+  const document:ConfigurationDocument={schema:1,projects:[]};
+  const current=await this.readCurrent();
+  if(current){
+   // The Owner initializes only an empty document. A lost acknowledgement
+   // can be retried without overwriting any existing configuration.
+   if(current.document.projects.length)return fail('configuration_conflict');
+   await this.markInitialized();
+   return {etag:current.etag};
+  }
+  const saved=await this.write(document,null);
+  await this.markInitialized();
+  return saved;
  }
  async save(value:unknown,expectedEtag:string|null){
   const document=parseDocument(value);
@@ -119,7 +131,18 @@ export class ConfigurationStore{
   if((current?.etag??null)!==expectedEtag)return fail('configuration_conflict');
   if(!current)return fail('configuration_not_initialized');
   const document=parseDocument(update(current.document));
+  // An interrupted initial acknowledgement may have left valid current
+  // ciphertext but no marker. Never admit a business edit in that state.
+  await this.markInitialized();
   return this.write(document,current);
+ }
+ private async markInitialized(){
+  try{
+   // Read the marker on edits; avoid issuing a redundant Class A write.
+   if(await this.bucket.head(INITIALIZED))return;
+   // A concurrent conditional miss means another initializer created it.
+   await this.bucket.put(INITIALIZED,new Uint8Array([1]),{onlyIf:{etagDoesNotMatch:'*'}});
+  }catch{return fail('configuration_storage_unavailable');}
  }
  private async write(document:ConfigurationDocument,current:Stored|null){
   let recipient:string;
@@ -134,17 +157,6 @@ export class ConfigurationStore{
   // Preserve the exact last valid ciphertext before the compare-and-swap.
   // A key per source ETag prevents a delayed writer overwriting a newer backup.
   // Retention is an R2 lifecycle concern, not a second application database.
-  if(!current){
-   // This non-expiring, non-secret marker prevents reinitialization after loss,
-   // including loss before the first ordinary edit or after backups expire.
-   try{
-    const marker=await this.bucket.put(INITIALIZED,new Uint8Array([1]),{onlyIf:{etagDoesNotMatch:'*'}});
-    if(!marker)return fail('configuration_conflict');
-   }catch(error){
-    if(error instanceof ConfigurationError)throw error;
-    return fail('configuration_storage_unavailable');
-   }
-  }
   if(current){
    try{
     const backup=await this.bucket.put(PREVIOUS+current.etag+'.age',current.ciphertext);
