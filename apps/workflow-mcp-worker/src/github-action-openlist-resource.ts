@@ -2,7 +2,7 @@ import type {ReviewedGitHubAction} from './github-action-review.ts';
 
 type Http=(request:Request)=>Promise<Response>;
 type Member={run_id:number;job_id?:number;status:'pending'|'in_progress'};
-type Group=Member[]|'unknown';
+type Group=Member[]|'present'|'unknown';
 const GROUP='openlist-persistent-database';
 
 export function isOpenListSession(action:ReviewedGitHubAction):boolean{
@@ -22,10 +22,17 @@ async function group(action:ReviewedGitHubAction,token:string,http:Http,job?:num
   if(response.status===404&&job===undefined){
    // A private repository can also return 404 for insufficient permissions.
    // Prove list access before treating the absent group as unoccupied.
-   const list=await get(root+'?per_page=1');
+   const list=await get(root+'?per_page=100');
    if(list.status!==200)return 'unknown';
-   const body=await list.json() as {concurrency_groups?:unknown};
-   return Array.isArray(body.concurrency_groups)?[]:'unknown';
+   const body=await list.json() as {total_count?:unknown;concurrency_groups?:unknown};
+   if(!Array.isArray(body.concurrency_groups)||typeof body.total_count!=='number'||
+      !Number.isSafeInteger(body.total_count)||body.total_count<body.concurrency_groups.length)return 'unknown';
+   const groups=body.concurrency_groups as unknown[];
+   if(groups.some(item=>!item||typeof item!=='object'||
+      typeof (item as {group_name?:unknown}).group_name!=='string'))return 'unknown';
+   if(groups.some(item=>(item as {group_name:string}).group_name===GROUP))return 'present';
+   // A partial first page cannot prove that the target group is absent.
+   return body.total_count===groups.length?[]:'unknown';
   }
   if(response.status!==200)return 'unknown';
   const body=await response.json() as {group_name?:unknown;total_count?:unknown;group_members?:unknown};
@@ -43,7 +50,7 @@ async function group(action:ReviewedGitHubAction,token:string,http:Http,job?:num
 export async function openListResourceAdmission(action:ReviewedGitHubAction,token:string,http:Http):
  Promise<'free'|'busy'|'unknown'>{
  const members=await group(action,token,http);
- return members==='unknown'?'unknown':members.length?'busy':'free';
+ return members==='unknown'?'unknown':members==='present'||members.length?'busy':'free';
 }
 
 /** Confirm that this exact run's job is pending behind another group member.
@@ -53,7 +60,7 @@ export async function openListResourceAdmission(action:ReviewedGitHubAction,toke
 export async function openListResourceBlocksRun(action:ReviewedGitHubAction,runId:number,token:string,http:Http):
  Promise<boolean>{
  const members=await group(action,token,http);
- if(members==='unknown')return false;
+ if(members==='unknown'||members==='present')return false;
  const own=members.filter(m=>m.run_id===runId&&m.status==='pending'&&m.job_id!==undefined);
  if(own.length!==1)return false;
  const job=own[0]!.job_id!;

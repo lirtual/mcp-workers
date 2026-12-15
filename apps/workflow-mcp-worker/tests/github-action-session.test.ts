@@ -1968,22 +1968,32 @@ test('OpenList post-dispatch resource competition cancels only this attempt and 
 });
 
 
-test('native group absence requires readable list; pending members ahead are distinguished from those behind',async()=>{
+test('native group absence requires a complete readable list; active or incomplete lists never admit',async()=>{
  const reviewed={...action,workflowPath:'.github/workflows/openlist.yml'} as unknown as Parameters<typeof openListResourceAdmission>[0];
- for(const status of [200,403,404]){
-  const result=await openListResourceAdmission(reviewed,'token',async req=>
-   req.url.includes('?per_page=1')?
-    (status===200?Response.json({concurrency_groups:[]}):new Response(null,{status})):
-    new Response(null,{status:404}));
-  assert.equal(result,status===200?'free':'unknown');
- }
+ const groupUrl='/actions/concurrency_groups/openlist-persistent-database';
+ const query=async(body:unknown,status=200)=>openListResourceAdmission(reviewed,'token',async req=>{
+  if(req.url.includes(groupUrl))return new Response(null,{status:404});
+  assert.ok(req.url.endsWith('/actions/concurrency_groups?per_page=100'));
+  return status===200?Response.json(body):new Response(null,{status});
+ });
+ assert.equal(await query({total_count:0,concurrency_groups:[]}), 'free');
+ assert.equal(await query({total_count:1,concurrency_groups:[{group_name:'openlist-persistent-database'}]}), 'busy');
+ assert.equal(await query({total_count:101,concurrency_groups:[{group_name:'openlist-persistent-database'}]}), 'busy');
+ assert.equal(await query({total_count:2,concurrency_groups:[{group_name:'other'}]}), 'unknown');
+ assert.equal(await query({total_count:0,concurrency_groups:[{group_name:'other'}]}), 'unknown');
+ assert.equal(await query({concurrency_groups:[]}), 'unknown');
+ assert.equal(await query({total_count:0,concurrency_groups:[]},403), 'unknown');
+ assert.equal(await query({total_count:0,concurrency_groups:[]},404), 'unknown');
+ assert.equal(await openListResourceBlocksRun(reviewed,42,'token',async req=>
+  req.url.includes(groupUrl)?new Response(null,{status:404}):
+   Response.json({total_count:1,concurrency_groups:[{group_name:'openlist-persistent-database'}]})),false);
  const own={run_id:42,job_id:101,status:'pending'};
- const other={run_id:99,job_id:100,status:'pending'};
+ const predecessor={run_id:99,job_id:100,status:'pending'};
  const response=(members:unknown[])=>Response.json({group_name:'openlist-persistent-database',
   total_count:members.length,group_members:members});
- for(const ahead of [[other,own],[own],[own,other]]){
+ for(const ahead of [[predecessor,own],[own],[own,predecessor]]){
   const blocked=await openListResourceBlocksRun(reviewed,42,'token',async req=>
-   req.url.includes('?ahead_of_job=101')?response(ahead):response([other,own]));
+   req.url.includes('?ahead_of_job=101')?response(ahead):response([predecessor,own]));
   assert.equal(blocked,ahead.length===2&&ahead[1]===own);
  }
 });
