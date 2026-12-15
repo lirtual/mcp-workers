@@ -26,7 +26,8 @@ export function checkedTaskOutput(contract:DiscoveredAction|undefined,receipt:st
    catch{return {status:'indeterminate',error_code:'github_action_task_result_invalid'};}
  }
  if(contract.outputKind!=='structured')return {status:'succeeded',output:null};
- if(receipt===null)return {status:'failed',error_code:'task_output_missing'};
+ // Missing evidence does not prove the physical Task failed; its side effect may already have completed.
+ if(receipt===null)return {status:'indeterminate',error_code:'task_output_missing'};
  try{
    const output:unknown=JSON.parse(receipt);
    if(new TextEncoder().encode(receipt).byteLength>4096||
