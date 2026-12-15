@@ -200,7 +200,8 @@ export async function runPublishedGitHubActionTask(
       .bind(attemptId).first<{result_json:string}>();
      return checkedTaskOutput(contract,receipt?.result_json??null);
     }catch(error){
-     if(contract)return {status:'failed',error_code:'task_output_unconfirmed'};
+     // A failed D1 read cannot turn a physically successful Task into a proven business failure.
+     if(contract)return {status:'indeterminate',error_code:'task_output_unconfirmed'};
      throw error;
     }
    }
