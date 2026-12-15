@@ -4,6 +4,7 @@ import {matchPinnedActionRunIdentity} from './github-dispatch.ts';
 import {isPublishedGitHubActionApproved,type ReviewedGitHubAction} from './github-action-review.ts';
 import {publishedGitHubActionStep,type Plan} from './plan.ts';
 import {actionForAttempt} from './github-action-main.ts';
+import {openListTaskExecutionBudget,OPENLIST_TASK_QUEUE_MS} from './github-action-openlist-resource.ts';
 
 type Db=Pick<D1Database,'prepare'>;
 export type GithubActionKeys=Parameters<typeof jwtVerify>[1];
@@ -88,18 +89,21 @@ export async function verifyAndClaimPinnedGitHubAction(
  const valid=await verifyPinnedGitHubActionIdentity(db,attemptId,jwt,audience,keys);
  if(!valid)return false;
  const {row}=valid;
+ const time=Date.now();
+ const queueDeadline=openListTaskExecutionBudget(valid.action)!==null?time-OPENLIST_TASK_QUEUE_MS:null;
  if(row.state!=='confirmed'||row.owner_run_id!==null||row.owner_run_attempt!==null)return false;
  const written=await db.prepare(`UPDATE step_attempts
    SET state='claimed',owner_run_id=?,owner_run_attempt=?,updated_at=?
    WHERE attempt_id=? AND capability_id='github.action' AND state='confirmed'
     AND owner_run_id IS NULL AND owner_run_attempt IS NULL
+    AND (? IS NULL OR created_at>?)
     AND candidate_run_id=? AND candidate_run_attempt=?
     AND repository=? AND repository_id=? AND workflow_ref=? AND ref=?
     AND NOT EXISTS(SELECT 1 FROM github_action_cancellations c
       WHERE c.attempt_id=step_attempts.attempt_id)
     AND EXISTS(SELECT 1 FROM runs WHERE id=step_attempts.run_id
       AND outcome IN ('queued','running'))`)
-  .bind(row.candidate_run_id,row.candidate_run_attempt,Date.now(),attemptId,
+  .bind(row.candidate_run_id,row.candidate_run_attempt,time,attemptId,queueDeadline,queueDeadline,
    row.candidate_run_id,row.candidate_run_attempt,row.repository,row.repository_id,
    row.workflow_ref,row.ref).run();
  return written.meta.changes===1;

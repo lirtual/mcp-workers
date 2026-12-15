@@ -52,7 +52,7 @@ export async function selectedTaskReport(db:Pick<D1Database,'prepare'>,plan:Plan
    const row=await db.prepare(`SELECT a.*,c.result_json FROM step_attempts a
      JOIN callback_receipts c ON c.attempt_id=a.attempt_id
      WHERE a.run_id=? AND a.step_id=? AND a.capability_id='github.action'
-       AND a.state IN ('succeeded','failed') AND c.outcome='succeeded'
+       AND a.state IN ('succeeded','failed','cancelled') AND c.outcome='succeeded'
        AND a.owner_run_id=a.candidate_run_id AND a.owner_run_attempt=a.candidate_run_attempt`)
      .bind(runId,source.id).first<PersistedGitHubAttemptIdentity&{result_json:string}>();
    if(!row||!row.owner_run_id||!row.owner_run_attempt||!resolvePersistedGitHubAction(plan,row))return undefined;

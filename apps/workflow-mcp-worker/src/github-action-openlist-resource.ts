@@ -65,3 +65,20 @@ export async function openListResourceBlocksRun(action:ReviewedGitHubAction,runI
  return last.run_id===runId&&last.job_id===job&&last.status==='pending'&&
   ahead.slice(0,-1).some(m=>m.run_id!==runId);
 }
+
+// A day of native admission wait allows several maximum-length jobs without
+// promising that all 100 pending jobs will execute. Claim starts a separate
+// business execution budget, bounded by the pinned YAML job timeout + grace.
+export const OPENLIST_TASK_QUEUE_MS=24*60*60_000;
+export const OPENLIST_TASK_QUEUE_POLL_MS=5*60_000;
+export const OPENLIST_TASK_EXECUTION_POLL_MS=2*60_000;
+export const OPENLIST_TASK_TERMINAL_GRACE_MS=15*60_000;
+export function openListTaskExecutionBudget(action:ReviewedGitHubAction):number|null{
+ if(action.type!=='task')return null;
+ switch(action.workflowPath){
+  case '.github/workflows/cloud-download.yml':
+  case '.github/workflows/cloud-transfer.yml':return 330*60_000+OPENLIST_TASK_TERMINAL_GRACE_MS;
+  case '.github/workflows/openlist-admin-reset.yml':return 10*60_000+OPENLIST_TASK_TERMINAL_GRACE_MS;
+  default:return null;
+ }
+}

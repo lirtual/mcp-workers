@@ -435,3 +435,88 @@ test('cancellation before GitHub Task Attempt is skipped without dispatch',async
   assert.equal(f.db.prepare('SELECT COUNT(*) n FROM step_attempts').get()?.n,0);
  }finally{f.db.close();}
 });
+
+import {OPENLIST_TASK_QUEUE_MS,OPENLIST_TASK_QUEUE_POLL_MS,OPENLIST_TASK_EXECUTION_POLL_MS,
+ openListTaskExecutionBudget} from '../src/github-action-openlist-resource.ts';
+
+test('OpenList task uses independent queue and Claim deadlines; expired unclaimed work cannot start',async()=>{
+ for(const scenario of ['long_queue','queue_expiry','queue_unknown','execution_expiry'] as const){
+  const f=setup();
+  try{
+   const reviewed={...action,workflowPath:'.github/workflows/cloud-transfer.yml'};
+   const current={...plan,github_action_approvals:[reviewed],steps:[{...plan.steps[0]!,
+    with:{...plan.steps[0]!.with,action:{...reviewed,ref,inputs:{target:'test'}}}}]};
+   f.db.prepare('UPDATE workflow_versions SET plan=?').run(JSON.stringify(current));
+   const {privateKey,publicKey}=await generateKeyPair('RS256');
+   const signed=await new SignJWT({repository:repo,repository_id:'123',
+    workflow_ref:repo+'/'+reviewed.workflowPath+'@'+ref,ref,sha,run_id:'42',run_attempt:'1',event_name:'workflow_dispatch'})
+    .setProtectedHeader({alg:'RS256'}).setIssuer('https://token.actions.githubusercontent.com')
+    .setAudience(audience).setIssuedAt().setExpirationTime('5m').sign(privateKey);
+   const budget=openListTaskExecutionBudget(reviewed)!;
+   let clock=Date.now(),start=clock,checks=0,cancels=0,claimed=false,sleeps:number[]=[];
+   const workflow={do:async(_name:string,_opts:unknown,cb:()=>Promise<unknown>)=>cb(),
+    sleep:async(_name:string,delay:number)=>{sleeps.push(delay);clock+=delay;}
+   } as unknown as WorkflowStep;
+   const http=async(req:Request)=>{
+    const path=new URL(req.url).pathname;
+    if(path.endsWith('/actions/workflows/456'))
+     return Response.json({id:456,path:reviewed.workflowPath,state:'active'});
+    if(path.endsWith('/git/ref/tags/task-v1'))return Response.json({ref,object:{type:'commit',sha}});
+    if(req.method==='POST'){
+     if(path.endsWith('/cancel')){
+      assert.ok(path.endsWith('/runs/42/cancel'));cancels++;
+      throw Error('lost ACK');
+     }
+     f.recordPost();
+     f.db.prepare('UPDATE step_attempts SET created_at=?').run(start);
+     return Response.json({workflow_run_id:42});
+    }
+    checks++;
+    const registered=f.db.prepare('SELECT attempt_id FROM step_attempts').get() as {attempt_id:string};
+    if((scenario==='long_queue'||scenario==='execution_expiry')&&!claimed&&checks===2){
+     clock=start+OPENLIST_TASK_QUEUE_MS-OPENLIST_TASK_QUEUE_POLL_MS;
+     assert.equal(await verifyAndClaimPinnedGitHubAction(f.adapter,registered.attempt_id,signed,audience,publicKey),true);
+     f.db.prepare('UPDATE step_attempts SET updated_at=?').run(clock);
+     claimed=true;
+    }
+    if(scenario==='queue_expiry'||scenario==='queue_unknown'){
+     if(checks===1){
+      const created=Date.now()-OPENLIST_TASK_QUEUE_MS-1;
+      clock=created+OPENLIST_TASK_QUEUE_MS;
+      f.db.prepare('UPDATE step_attempts SET created_at=?').run(created);
+      assert.equal(await verifyAndClaimPinnedGitHubAction(f.adapter,registered.attempt_id,signed,audience,publicKey),false);
+     }
+     if(scenario==='queue_unknown')return new Response(null,{status:503});
+    }
+    if(scenario==='execution_expiry'&&checks===3)
+     clock=start+OPENLIST_TASK_QUEUE_MS-OPENLIST_TASK_QUEUE_POLL_MS+budget;
+    if(scenario==='execution_expiry'&&cancels===1)
+     assert.equal(await recordSignedGitHubActionTaskResult(f.adapter,registered.attempt_id,signed,audience,
+      {partial:true},publicKey),'recorded');
+    const terminal=scenario==='long_queue'?checks>=3:
+     scenario==='queue_expiry'||scenario==='execution_expiry'?cancels>0:false;
+    if(terminal&&scenario==='long_queue')
+     assert.equal(await recordSignedGitHubActionTaskResult(f.adapter,registered.attempt_id,signed,audience,
+      {completed:true},publicKey),'recorded');
+    return Response.json({id:42,workflow_id:456,run_attempt:1,repository:{id:123,full_name:repo},
+     path:reviewed.workflowPath,head_branch:'task-v1',head_sha:sha,event:'workflow_dispatch',
+     status:terminal?'completed':claimed?'in_progress':'queued',
+     conclusion:terminal?(scenario==='long_queue'?'success':'cancelled'):null});
+   };
+   const result=await runPublishedGitHubActionTask(f.env,current, current.steps[0]!,runId,workflow,http,()=>clock);
+   assert.equal(f.post(),1);
+   if(scenario==='long_queue'){
+    assert.deepEqual(result,{status:'succeeded',output:{completed:true}});
+    assert.equal(cancels,0);assert.deepEqual(sleeps,[OPENLIST_TASK_QUEUE_POLL_MS,OPENLIST_TASK_EXECUTION_POLL_MS]);
+   }else if(scenario==='queue_expiry'){
+    assert.deepEqual(result,{status:'failed',error_code:'github_action_queue_expired'});assert.equal(cancels,1);
+   }else if(scenario==='queue_unknown'){
+    assert.deepEqual(result,{status:'indeterminate',error_code:'github_action_queue_expiry_unconfirmed'});
+    assert.equal(cancels,0);
+   }else{
+    assert.equal(result.status,'failed');assert.equal(cancels,1);
+    assert.equal(f.db.prepare('SELECT result_json FROM callback_receipts').get()?.result_json,JSON.stringify({partial:true}));
+   }
+  }finally{f.db.close();}
+ }
+});

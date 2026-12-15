@@ -15,6 +15,17 @@ can be cancelled, with a durable cancellation intent mutually exclusive
 with its first signed Claim. A generic Runner queue is not contention;
 a cancellation acknowledgement alone never releases a Session slot.
 
+OpenList Task admission has a 24-hour wall-clock deadline from durable
+Attempt creation (five-minute polling). A signed Claim before expiry starts
+an independent execution window: the pinned job timeout (330 minutes for
+Cloud Download/Transfer, 10 minutes for administrator recovery) plus
+15 minutes of terminal grace, with two-minute polling. Expiry requests
+only normal cancellation of the exact verified physical Attempt, then
+reconciles for at most 15 more minutes. Unknown physical outcomes remain
+unknown; late unclaimed work cannot acquire authority, and a claimed
+Task's signed report can still be recorded while cancellation is pending.
+No automatic replay or force cancellation.
+
 **Operational boundaries**
 
 - Validate a definition before creating or updating a Draft. Publish and trigger changes require independent review of the actual effects and explicit authorization. Action approvals use one public contract: review `workflow_validate.reviewed_actions`, then submit only exact required candidates from `workflow_validate.required_action_approvals` as `workflow_publish.approved_actions`. This includes GitHub source approvals and only Cloudflare effects that need explicit Owner approval; automatically derived Cloudflare grants are not submitted. A missing/unconfirmed deployment or changed contract requires fresh review, not a guessed grant.
