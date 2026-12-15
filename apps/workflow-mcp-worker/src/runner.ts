@@ -107,7 +107,7 @@ async function callApprovedMcp(env:Env,plan:Plan,step:Step,args:Record<string,un
     if(await toolSchemaDigest(candidate.inputSchema,candidate.outputSchema)!==schema_digest)
       throw Error('tool_schema_drift');
     const reservation=await reservePortalCall(env.DB,runId,stepId,plan.mcp_connection_generation??0);
-    if(reservation!=='reserved')throw Error(reservation==='revoked'?
+    if(reservation!=='reserved')throw Error(reservation==='cancelled'?'run_cancelled':reservation==='revoked'?
       'portal_connection_revoked':'mcp_dispatch_already_reserved');
     // Once tools/call is attempted, a thrown error, remote error, or unreadable
     // result does not prove the external tool had no side effects.
@@ -290,6 +290,7 @@ async function runMultiForeach(
                   return {status:'succeeded',
                     output:await callApprovedMcp(env,plan,childStep,args,runId,childId)};
                 }catch(error){
+                  if(error instanceof Error&&error.message==='run_cancelled')return {status:'skipped',error_code:'run_cancelled'};
                   return error instanceof Error&&error.message==='portal_connection_revoked'
                     ?{status:'failed',error_code:'portal_connection_revoked'}
                     :error instanceof Error&&['external_outcome_unknown','mcp_dispatch_already_reserved'].includes(error.message)
@@ -458,6 +459,7 @@ async function runForeachStep(
             const args=entry.output as Record<string,unknown>;
             return {status:'succeeded',output:await callApprovedMcp(env,plan,child,args,runId,entry.id)};
           }catch(error){
+            if(error instanceof Error&&error.message==='run_cancelled')return {status:'skipped',error_code:'run_cancelled'};
             return error instanceof Error&&error.message==='portal_connection_revoked'
               ?{status:'failed',error_code:'portal_connection_revoked'}
               :error instanceof Error&&['external_outcome_unknown','mcp_dispatch_already_reserved'].includes(error.message)
@@ -547,6 +549,7 @@ async function runBoundedLoop(env:Env,plan:Plan,s:Step,runId:string,step:Workflo
               return {status:'succeeded',output:await callApprovedMcp(
                 env,plan,child,args as Record<string,unknown>,runId,childId)};
             }catch(error){
+              if(error instanceof Error&&error.message==='run_cancelled')return {status:'skipped',error_code:'run_cancelled'};
               return error instanceof Error&&error.message==='portal_connection_revoked'
                 ?{status:'failed',error_code:'portal_connection_revoked'}
                 :error instanceof Error&&
@@ -748,6 +751,7 @@ async function runAwaitedChild(
    if(detached)await admitDetachedChild(env.DB,reservation);
    else await transferAwaitedChildCapacity(env.DB,reservation);
  }catch(error){
+   if(error instanceof Error&&error.message==='run_cancelled')return {status:'skipped',error_code:'run_cancelled'};
    if(detached&&error instanceof Error&&error.message==='detached_child_admission_rejected')
      return {status:'failed',error_code:'detached_child_admission_rejected'};
    return {status:'indeterminate',error_code:'child_admission_unconfirmed'};
@@ -930,12 +934,14 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
     const hasEventWait=plan.steps.some(s=>s.uses==='flow.wait_event'||s.uses==='action.run'||s.approval?.required===true);
     try{
       while(pending.size){
+        let cancellationPending=false;
         // Cancellation can commit after the native event was received but
         // before its dependent wave begins. Recheck the durable Run fence.
         // Existing plans without external event waits retain their flow.
         if(hasEventWait){
-          const owner=await db.prepare('SELECT outcome FROM runs WHERE id=?')
-            .bind(id).first<{outcome:string}>();
+          const owner=await db.prepare('SELECT outcome,error_code FROM runs WHERE id=?')
+            .bind(id).first<{outcome:string;error_code:string|null}>();
+          cancellationPending=owner?.error_code==='cloudflare_action_cancel_requested';
           if(owner?.outcome==='cancelled'){
             // Do not execute another wave after the cancellation fence.
             // Persist pending Steps as skipped, not an unexplained unknown
@@ -963,10 +969,22 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
         }
         const ready=[...pending.values()].filter(s=>s.needs.every(n=>ctx.steps[n])).slice(0,plan.saga?1:8);
         if(!ready.length)throw Error('invalid_execution_graph');
-        const outcomes=await Promise.all(ready.map(async (s:Step):Promise<Outcome>=>{
+        // On native replay, preserve durable Step facts and resume only
+        // previously admitted Steps. A new wave after cancellation must not
+        // start previously absent work; the executor fences cover mid-wave races.
+        const recorded=cancellationPending?new Map((await db.prepare(
+          'SELECT step_id,status,output,error_code FROM run_steps WHERE run_id=?')
+          .bind(id).all<{step_id:string;status:string;output:string|null;error_code:string|null}>()).results
+          .map(row=>[row.step_id,row])):null;
+        const settled=await Promise.allSettled(ready.map(async (s:Step):Promise<Outcome>=>{
           let result:Outcome;
           try{
-          result=(s.uses==='flow.wait'
+          const prior=recorded?.get(s.id);
+          if(recorded&&!prior)result={status:'skipped',error_code:'run_cancelled'};
+          else if(prior?.status==='cancelled')result={status:'skipped',error_code:prior.error_code??'run_cancelled'};
+          else if(prior&&['succeeded','failed','skipped','indeterminate'].includes(prior.status))
+            result={status:prior.status as Outcome['status'],...(prior.output===null?{}:{output:JSON.parse(prior.output)}),...(prior.error_code?{error_code:prior.error_code}:{})};
+          else result=(s.uses==='flow.wait'
 ? await runDurableWait(this.env,s,id,step,ctx.steps)
 : s.uses==='flow.wait_event'
             ? await runWaitForEvent(this.env,s,id,step,ctx.steps)
@@ -1002,9 +1020,12 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
                   // No GitHub Attempt or POST exists before this gate succeeds.
                   const approval=await waitForRuntimeApproval(db,step,id,s.id,row.version_id,
                     async()=>{
-                      const state=await db.prepare('SELECT outcome FROM runs WHERE id=?')
-                        .bind(id).first<{outcome:string}>();
-                      return state?.outcome!=='running';
+                      const state=await db.prepare(`SELECT outcome,error_code,
+                        EXISTS(SELECT 1 FROM step_attempts a WHERE a.run_id=runs.id AND a.step_id=?) AS admitted
+                        FROM runs WHERE id=?`)
+                        .bind(s.id,id).first<{outcome:string;error_code:string|null;admitted:number}>();
+                      // A previously admitted Attempt still owns its receipt.
+                      return state?.outcome!=='running'||(state.error_code==='cloudflare_action_cancel_requested'&&!state.admitted);
                     });
                   if(!approval.ok)return {status:'failed',error_code:approval.error_code};
                   await db.prepare(`UPDATE run_steps SET status='running',updated_at=?
@@ -1051,6 +1072,7 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
                 try{
                   return {status:'succeeded',output:await callApprovedMcp(this.env,plan,s,a as Record<string,unknown>,id,s.id)};
                 }catch(error){
+                  if(error instanceof Error&&error.message==='run_cancelled')return {status:'skipped',error_code:'run_cancelled'};
                   if(error instanceof Error&&error.message==='portal_connection_revoked')
                     return {status:'failed',error_code:'portal_connection_revoked'};
                   if(error instanceof Error&&['external_outcome_unknown','mcp_dispatch_already_reserved'].includes(error.message))
@@ -1101,6 +1123,10 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
           .bind(id,s.id,result.status,result.output===undefined?null:JSON.stringify(result.output),result.error_code??null,now()).run();
           return result;
         }));
+        // Even a D1 write rejection must not settle the Run before its siblings
+        // return. Failed persistence is not a confirmed business outcome.
+        if(settled.some(x=>x.status==='rejected'))throw Error('step_unconfirmed');
+        const outcomes=settled.map(x=>(x as PromiseFulfilledResult<Outcome>).value);
         ready.forEach((s,i)=>{ctx.steps[s.id]=outcomes[i];pending.delete(s.id);
           // An auxiliary Owner notification never changes the original effect.
           if(s.id===auxiliaryNotificationId)return;
@@ -1122,8 +1148,19 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
         if(projected.error_code){failed=true;outputFailure??=projected.error_code;}
       }else output=hasEmitted?emitted:ctx.steps[businessResultStep]?.output??null;
       output=limitResult(output);
-      await db.prepare("UPDATE runs SET outcome=?,result=?,error_code=?,updated_at=? WHERE id=? AND outcome='running'")
-        .bind(uncertain?'indeterminate':failed?'failed':'succeeded',JSON.stringify(output),uncertain?uncertainCode:ordinaryFailure?null:outputFailure,now(),id).run();
+      // Read the cancellation intent in the final CAS itself, not a stale
+      // snapshot taken before the final batch. Unknown evidence wins over
+      // cancellation; confirmed Step receipts remain independently readable.
+      await db.prepare(`UPDATE runs SET
+        outcome=CASE WHEN ?='indeterminate' THEN 'indeterminate'
+          WHEN error_code='cloudflare_action_cancel_requested' THEN 'cancelled' ELSE ? END,
+        result=CASE WHEN error_code='cloudflare_action_cancel_requested' THEN NULL ELSE ? END,
+        error_code=CASE WHEN ?='indeterminate' THEN ?
+          WHEN error_code='cloudflare_action_cancel_requested' THEN error_code ELSE ? END,
+        updated_at=? WHERE id=? AND outcome='running'`)
+        .bind(uncertain?'indeterminate':failed?'failed':'succeeded',uncertain?'indeterminate':failed?'failed':'succeeded',
+          JSON.stringify(output),uncertain?'indeterminate':failed?'failed':'succeeded',uncertainCode,
+          ordinaryFailure?null:outputFailure,now(),id).run();
     }catch{
       let recovered=false;
       try{recovered=await settleVerifiedAuxiliaryBusiness(db,plan,id);}catch{}

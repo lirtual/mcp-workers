@@ -36,7 +36,7 @@ export async function recordRuntimeApproval(
   const inserted=await db.prepare(
     `INSERT INTO runtime_approvals(run_id,step_id,version_id,decision,created_at)
      SELECT ?,?,?,?,? FROM runs r WHERE r.id=? AND r.version_id=?
-       AND r.outcome='running'
+       AND r.outcome='running' AND COALESCE(r.error_code,'')!='cloudflare_action_cancel_requested'
        AND EXISTS(SELECT 1 FROM run_steps s WHERE s.run_id=r.id
          AND s.step_id=? AND s.status='waiting_approval')
        AND EXISTS(SELECT 1 FROM runtime_approval_gates g WHERE g.run_id=r.id

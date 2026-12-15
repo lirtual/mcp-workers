@@ -46,7 +46,7 @@ test('compiler permits only explicit dependent result and reviewed Bark contract
 });
 async function fixture(t:test.TestContext){
  const sql=new DatabaseSync(':memory:');t.after(()=>sql.close());
- sql.exec("CREATE TABLE runs(id TEXT PRIMARY KEY,outcome TEXT NOT NULL);");
+ sql.exec("CREATE TABLE runs(id TEXT PRIMARY KEY,outcome TEXT NOT NULL,error_code TEXT);");
  sql.exec("INSERT INTO runs(id,outcome) VALUES('11111111-1111-4111-8111-111111111111','running')");
  sql.exec(readFileSync(new URL('../migrations/0013_cloudflare_action_invocations.sql',import.meta.url),'utf8'));
  sql.exec(readFileSync(new URL('../migrations/0018_cloudflare_action_migration_fence.sql',import.meta.url),'utf8'));

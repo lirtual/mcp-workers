@@ -33,8 +33,8 @@ async function fixture(t:test.TestContext){
    action:'bark.send_notification',contract_digest:manifest.contract_digest,
    deployment_id:version}]};
  const sql=new DatabaseSync(':memory:');t.after(()=>sql.close());
- sql.exec("CREATE TABLE runs(id TEXT PRIMARY KEY,outcome TEXT);");
- sql.prepare('INSERT INTO runs VALUES(?,?)').run(runId,'running');
+ sql.exec("CREATE TABLE runs(id TEXT PRIMARY KEY,outcome TEXT,error_code TEXT);");
+ sql.prepare('INSERT INTO runs(id,outcome) VALUES(?,?)').run(runId,'running');
  for(const n of ['0013_cloudflare_action_invocations.sql','0018_cloudflare_action_migration_fence.sql'])
   sql.exec(readFileSync(new URL('../migrations/'+n,import.meta.url),'utf8'));
  sql.exec("CREATE TABLE session_executions(run_id TEXT,step_id TEXT,state TEXT,session_url TEXT);");

@@ -3536,4 +3536,86 @@ test('ordinary Cloudflare Actions compose with independent receipts and declared
   }
   const before=posts.length;await run(start.run_id);assert.equal(posts.length,before,'terminal replay must not re-dispatch');
  }
+ // Pause A after reservation, B before reservation, then race cancellation.
+ const api=env.ACTIONS!;const execute=api.execute,contract=api.getContract;
+ for(const scenario of [{target:'b',disposition:'accepted',expected:'cancelled'},
+                        {target:'b',disposition:'unknown',expected:'indeterminate'},
+                        {target:'a',disposition:'accepted',expected:'succeeded'}] as const){
+  disposition=scenario.disposition;posts.length=0;
+  api.getContract=contract;api.execute=execute;
+  const start=await service.start(created.workflow_id,{},'cancel-'+scenario.target+'-'+disposition,published.published_version_id);
+  const first=deferred(),second=deferred(),release=deferred();
+  api.getContract=async(action:string,pin?:string)=>{
+   if(action==='json.mark'){second.resolve();await release.promise;}
+   return contract(action,pin);
+  };
+  api.execute=async(action:string,payload:any)=>{if(payload.message==='initial'){first.resolve();await release.promise;}return execute(action,payload);};
+  const running=run(start.run_id);
+  try{await Promise.all([first.promise,second.promise]);
+   const ack=await service.cancel(start.run_id,scenario.target);
+   assert.equal(ack.cancellation,scenario.target==='a'?'dispatched_may_complete':'requested');
+   assert.equal(ack.physical_terminated,false);
+   assert.equal(sqlite.prepare('SELECT outcome FROM runs WHERE id=?').get(start.run_id)?.outcome,'running');
+   assert.equal((await service.cancel(start.run_id,scenario.target)).cancellation,ack.cancellation);
+  }finally{release.resolve();await running;}
+  const result=await service.result(start.run_id);
+  assert.equal(result.status,scenario.expected);
+  assert.equal(result.steps.find(s=>s.step_id==='a')?.status,disposition==='unknown'?'indeterminate':'succeeded');
+  assert.equal(result.steps.find(s=>s.step_id==='c')?.status,scenario.target==='a'?'succeeded':'skipped');
+  assert.equal(posts.length,scenario.target==='a'?3:1);
+  const invocations=sqlite.prepare('SELECT step_id FROM cloudflare_action_invocations WHERE run_id=? ORDER BY step_id').all(start.run_id);
+  assert.deepEqual(invocations.map(r=>r.step_id),scenario.target==='a'?['a','b','c']:['a']);
+  const count=posts.length;await run(start.run_id);assert.equal(posts.length,count);
+ }
+ // Cancellation before native start records every unstarted Step without
+ // dispatch. The original Run remains the authoritative replay identity.
+ api.getContract=contract;api.execute=execute;posts.length=0;
+ const queued=await service.start(created.workflow_id,{},'queued-cancel',published.published_version_id);
+ assert.equal((await service.cancel(queued.run_id,'b')).cancellation,'requested');
+ await run(queued.run_id);
+ const queuedResult=await service.result(queued.run_id);
+ assert.equal(queuedResult.status,'cancelled');
+ assert.ok(queuedResult.steps.every(s=>s.status==='skipped'&&s.error_code==='run_cancelled'));
+ assert.equal(posts.length,0);
+ // Resume a running native instance after a durable success was recorded
+ // but the batch was not settled. The actual Action executor supplies A's
+ // receipt; the replay must not dispatch A, B or any later Step.
+ const resumed=await service.start(created.workflow_id,{},'cancel-resume',published.published_version_id);
+ sqlite.prepare("UPDATE runs SET outcome='running' WHERE id=?").run(resumed.run_id);
+ const plan=JSON.parse(String(sqlite.prepare('SELECT plan FROM workflow_versions WHERE id=?').get(published.published_version_id)?.plan));
+ const {runPublishedCloudflareAction}=await import('../src/cloudflare-action-executor.ts');
+ const prior=await runPublishedCloudflareAction(env,plan,plan.steps.find((s:any)=>s.id==='a'),resumed.run_id,undefined,{inputs:{},steps:{}});
+ assert.equal(prior.status,'succeeded');
+ sqlite.prepare("INSERT INTO run_steps(run_id,step_id,status,output,updated_at) VALUES(?,?,'succeeded',?,1)").run(resumed.run_id,'a',JSON.stringify(prior.output));
+ assert.equal(posts.length,1);
+ assert.equal((await service.cancel(resumed.run_id,'b')).cancellation,'requested');
+ await run(resumed.run_id);
+ const recovered=await service.result(resumed.run_id);
+ assert.equal(recovered.status,'cancelled');
+ assert.equal(recovered.steps.find(s=>s.step_id==='a')?.status,'succeeded');
+ assert.equal(posts.length,1);
+ // Cross-executor race: HTTP already has its durable fence, Cloudflare B
+ // has not reserved, and C must never start in a later wave.
+ api.getContract=contract;api.execute=execute;disposition='accepted';posts.length=0;
+ const mixed=await service.create(JSON.stringify({version:1,name:'Mixed cancel',steps:[
+  {id:'http',uses:'http.request',with:{url:'https://example.invalid/send',method:'POST'}},
+  action('b','json.mark','cancelled'),action('c','json.report','later',['http'])]}));
+ await service.publishReviewed(mixed.workflow_id,1);
+ const start=await service.start(mixed.workflow_id,{});
+ const entered=deferred(),preflight=deferred(),release=deferred();let httpCalls=0;
+ const originalFetch=globalThis.fetch;
+ globalThis.fetch=(async()=>{httpCalls++;entered.resolve();await release.promise;return new Response('accepted',{status:200});}) as typeof fetch;
+ t.after(()=>{globalThis.fetch=originalFetch;});
+ api.getContract=async(action:string,pin?:string)=>{if(action==='json.mark'){preflight.resolve();await release.promise;}return contract(action,pin);};
+ const mixedRun=run(start.run_id);
+ try{await Promise.all([entered.promise,preflight.promise]);
+  assert.equal((await service.cancel(start.run_id,'b')).cancellation,'requested');
+  assert.equal(sqlite.prepare('SELECT outcome FROM runs WHERE id=?').get(start.run_id)?.outcome,'running');
+ }finally{release.resolve();await mixedRun;}
+ const result=await service.result(start.run_id);
+ assert.equal(result.status,'cancelled');
+ assert.equal(result.steps.find(s=>s.step_id==='http')?.status,'succeeded');
+ assert.equal(result.steps.find(s=>s.step_id==='c')?.status,'skipped');
+ assert.equal(posts.length,0);assert.equal(httpCalls,1);
+ await run(start.run_id);assert.equal(httpCalls,1);
 });

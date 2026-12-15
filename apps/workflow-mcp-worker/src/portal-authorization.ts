@@ -32,16 +32,19 @@ export async function changePortalAuthorization(db:DB,action:'revoke'|'enable'){
  */
 export async function reservePortalCall(
  db:DB,runId:string,stepId:string,generation:number,
-):Promise<'reserved'|'revoked'|'already_reserved'>{
+):Promise<'reserved'|'revoked'|'already_reserved'|'cancelled'>{
  if(!Number.isSafeInteger(generation)||generation<0)throw Error('portal_generation_invalid');
  const written=await db.prepare(`INSERT INTO mcp_dispatch_fences(run_id,step_id,generation,created_at)
   SELECT ?,?,?,? WHERE EXISTS (SELECT 1 FROM portal_connection_auth
      WHERE id='portal' AND state='enabled' AND generation=?)
-   AND EXISTS (SELECT 1 FROM runs WHERE id=? AND outcome='running')
+   AND EXISTS (SELECT 1 FROM runs WHERE id=? AND outcome='running' AND COALESCE(error_code,'')!='cloudflare_action_cancel_requested')
   ON CONFLICT(run_id,step_id) DO NOTHING`)
   .bind(runId,stepId,generation,now(),generation,runId).run();
  if(written.meta.changes===1)return 'reserved';
  const previous=await db.prepare('SELECT 1 AS present FROM mcp_dispatch_fences WHERE run_id=? AND step_id=?')
   .bind(runId,stepId).first<{present:number}>();
- return previous?'already_reserved':'revoked';
+ if(previous)return 'already_reserved';
+ const owner=await db.prepare("SELECT error_code FROM runs WHERE id=?")
+  .bind(runId).first<{error_code:string|null}>();
+ return owner?.error_code==='cloudflare_action_cancel_requested'?'cancelled':'revoked';
 }

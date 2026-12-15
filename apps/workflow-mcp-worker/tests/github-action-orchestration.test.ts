@@ -266,3 +266,25 @@ test('old Chrome Profile Plan cannot dispatch a new physical Run',async()=>{
   assert.equal(posts,0);
  }finally{db.close();}
 });
+
+test('pending Cloudflare cancellation fences new GitHub Attempts without reclassifying admitted attempts',async()=>{
+ const {db,adapter}=setup();
+ try{
+  db.exec("UPDATE runs SET error_code='cloudflare_action_cancel_requested'");
+  let calls=0;
+  const rejected=await registerAndDispatchGitHubAction(adapter,data,async()=>{calls++;throw Error('unexpected network');});
+  assert.equal(rejected.status,'rejected');
+  assert.equal(rejected.status==='rejected'?rejected.error_code:null,'run_cancelled');
+  assert.equal(calls,0);assert.equal(db.prepare('SELECT COUNT(*) n FROM step_attempts').get()?.n,0);
+  db.exec("UPDATE runs SET error_code=NULL");
+  const admitted=await registerAndDispatchGitHubAction(adapter,data,async req=>{
+   if(req.method==='GET')return gitRef();
+   calls++;db.exec("UPDATE runs SET error_code='cloudflare_action_cancel_requested'");
+   return Response.json({workflow_run_id:88});
+  });
+  assert.deepEqual(admitted,{status:'confirmed',runId:88,runAttempt:1});
+  assert.equal(db.prepare('SELECT state FROM step_attempts').get()?.state,'confirmed');
+  await assert.rejects(registerAndDispatchGitHubAction(adapter,data,async()=>{throw Error('duplicate');}),/not_registered/);
+  assert.equal(calls,1);
+ }finally{db.close();}
+});

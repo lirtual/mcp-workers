@@ -115,7 +115,7 @@ export async function reservePublishedSessionSlot(
    )
    AND NOT EXISTS (SELECT 1 FROM session_executions AS holder
     WHERE ${SESSION_HOLDER})
-   AND EXISTS (SELECT 1 FROM runs WHERE id=? AND outcome IN ('queued','running'))
+   AND EXISTS (SELECT 1 FROM runs WHERE id=? AND outcome IN ('queued','running') AND COALESCE(error_code,'')!='cloudflare_action_cancel_requested')
    ORDER BY free.slot LIMIT 1`)
   .bind(runId,stepId,fixedKey,Date.now(),Date.now(),...keys,runId).run();
  if(created.meta.changes===1)return 'reserved';
@@ -125,6 +125,8 @@ export async function reservePublishedSessionSlot(
  // Duplicate admission must never reserve a second slot; the original
  // reservation remains authoritative even when a transport reply is lost.
  if(prior)return prior.state==='terminated'?'denied':'existing';
+ const owner=await db.prepare('SELECT error_code FROM runs WHERE id=?').bind(runId).first<{error_code:string|null}>();
+ if(owner?.error_code==='cloudflare_action_cancel_requested')return 'denied';
  // The DB unique index, not this read, closes concurrent admissions.
  if(fixedKey!==null){
   const holder=await db.prepare(`SELECT 1 AS present FROM session_executions AS holder
@@ -213,7 +215,8 @@ export async function releaseNeverDispatchedSessionSlot(
      )
      AND EXISTS(
        SELECT 1 FROM runs r WHERE r.id=session_executions.run_id
-         AND r.outcome IN ('succeeded','failed','indeterminate','cancelled')
+         AND (r.outcome IN ('succeeded','failed','indeterminate','cancelled')
+           OR r.error_code='cloudflare_action_cancel_requested')
      )`).bind(Date.now(),runId,stepId,expiredBefore).run();
  return written.meta.changes===1;
 }
@@ -366,7 +369,8 @@ export async function runPublishedGitHubActionSession(
  if(dispatched.status==='denied')
   return {status:'failed',error_code:'github_session_admission_denied'};
  if(dispatched.status==='rejected'){
-  await releaseRejectedSessionSlot(db,runId,stepPlan.id);
+  if(dispatched.error_code==='run_cancelled')await releaseNeverDispatchedSessionSlot(db,runId,stepPlan.id,Date.now());
+  else await releaseRejectedSessionSlot(db,runId,stepPlan.id);
   return {status:'failed',error_code:dispatched.error_code??'github_session_dispatch_rejected'};
  }
  if(dispatched.status!=='confirmed')

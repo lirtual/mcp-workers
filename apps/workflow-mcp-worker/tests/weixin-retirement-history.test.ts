@@ -42,6 +42,10 @@ async function fixture(t:test.TestContext,state='active',outcome='succeeded',sta
    async first<T>(){return (sqlite.prepare(sql).get(...binds as any[])??null) as T|null;},
    async all<T>(){return {results:sqlite.prepare(sql).all(...binds as any[]) as T[]};},
    async run(){counters.write++;return {meta:{changes:Number(sqlite.prepare(sql).run(...binds as any[]).changes)}};}};
+ },async batch(statements:{run:()=>Promise<unknown>}[]){
+  sqlite.exec('BEGIN IMMEDIATE');
+  try{const results=[];for(const stmt of statements)results.push(await stmt.run());sqlite.exec('COMMIT');return results;}
+  catch(error){sqlite.exec('ROLLBACK');throw error;}
  }} as unknown as Env['DB'];
  const service=new WorkflowService({DB:db,WORKFLOW:{
   create(){counters.create++;return {};},

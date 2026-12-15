@@ -1799,3 +1799,18 @@ test('repository watcher uses signed Ready duration, never the ignored placehold
   }finally{globalThis.fetch=originalFetch;f.db.close();}
  }
 });
+
+test('pending Run cancellation denies new Session quota and releases only a never-dispatched reservation',async()=>{
+ const f=fixture();try{
+  useGenericTemporarySession(f);
+  assert.equal(await reservePublishedSessionSlot(f.adapter,run(1),'launch'),'reserved');
+  assert.equal(await reservePublishedSessionSlot(f.adapter,run(2),'launch'),'reserved');
+  f.claim(2,'claimed',true);
+  f.db.prepare("UPDATE runs SET error_code='cloudflare_action_cancel_requested'").run();
+  assert.equal(await reservePublishedSessionSlot(f.adapter,run(3),'launch'),'denied');
+  assert.equal(await releaseNeverDispatchedSessionSlot(f.adapter,run(1),'launch',Date.now()),true);
+  assert.equal(await releaseNeverDispatchedSessionSlot(f.adapter,run(2),'launch',Date.now()),false);
+  assert.equal(f.db.prepare('SELECT state FROM session_executions WHERE run_id=?').get(run(1))?.state,'terminated');
+  assert.notEqual(f.db.prepare('SELECT state FROM session_executions WHERE run_id=?').get(run(2))?.state,'terminated');
+ }finally{f.db.close();}
+});
