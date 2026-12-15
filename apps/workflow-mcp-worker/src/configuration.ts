@@ -6,19 +6,28 @@ import {z} from 'zod';
 
 const MAX_DOCUMENT_BYTES=256*1024;
 const CURRENT='configuration/current.age';
+const INITIALIZED='configuration/initialized';
+const PREVIOUS='configuration/previous/';
 export const configurationScopeName=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/);
 export const configurationEntryName=z.string().regex(/^[A-Z_][A-Z0-9_]{0,127}$/);
 const entries=z.record(configurationEntryName,z.string());
-const environment=z.strictObject({name:configurationScopeName,variables:entries,secrets:entries});
+const secrets=z.record(configurationEntryName,z.string().min(1));
+const environment=z.strictObject({name:configurationScopeName,variables:entries,secrets});
 const project=z.strictObject({name:configurationScopeName,environments:z.array(environment)});
 const documentSchema=z.strictObject({schema:z.literal(1),projects:z.array(project)});
 export type ConfigurationDocument=z.infer<typeof documentSchema>;
 export type ConfigurationScope={project:string;environment:string};
 export type ConfigurationKey={kind:'variable'|'secret';name:string};
+export const taskConfigurationSchema=z.strictObject({
+ project:configurationScopeName,environment:configurationScopeName,
+ keys:z.array(z.strictObject({kind:z.enum(['variable','secret']),name:configurationEntryName})).min(1).max(32),
+}).refine(value=>new Set(value.keys.map(key=>key.name)).size===value.keys.length);
+export type TaskConfiguration=z.infer<typeof taskConfigurationSchema>;
+
 type ErrorCode='configuration_invalid'|'configuration_missing'|'configuration_scope_missing'|
  'configuration_key_missing'|'configuration_conflict'|'configuration_storage_unavailable'|
  'configuration_decrypt_failed'|'configuration_encrypt_failed'|'configuration_backup_failed'|
- 'configuration_identity_invalid'|'configuration_name_conflict';
+ 'configuration_identity_invalid'|'configuration_name_conflict'|'configuration_lost'|'configuration_not_initialized';
 export class ConfigurationError extends Error {
  readonly code:ErrorCode;
  constructor(code:ErrorCode){super(code);this.code=code;this.name='ConfigurationError';}
@@ -66,7 +75,11 @@ export class ConfigurationStore{
   let object:R2ObjectBody|null;let ciphertext:Uint8Array;
   try{
    object=await this.bucket.get(CURRENT);
-   if(!object)return null;
+   if(!object){
+    if(await this.bucket.head(INITIALIZED)||(await this.bucket.list({prefix:PREVIOUS,limit:1})).objects.length)
+     return fail('configuration_lost');
+    return null;
+   }
    if(object.size>MAX_DOCUMENT_BYTES+65536)return fail('configuration_invalid');
    ciphertext=new Uint8Array(await object.arrayBuffer());
   }catch(error){
@@ -92,6 +105,11 @@ export class ConfigurationStore{
   if(!current)return fail('configuration_missing');
   return current.ciphertext;
  }
+ async initialize(value:unknown={schema:1,projects:[]}){
+  const document=parseDocument(value);
+  if(await this.readCurrent())return fail('configuration_conflict');
+  return this.write(document,null);
+ }
  async save(value:unknown,expectedEtag:string|null){
   const document=parseDocument(value);
   return this.modify(expectedEtag,()=>document);
@@ -99,7 +117,11 @@ export class ConfigurationStore{
  async modify(expectedEtag:string|null,update:(document:ConfigurationDocument)=>ConfigurationDocument){
   const current=await this.readCurrent();
   if((current?.etag??null)!==expectedEtag)return fail('configuration_conflict');
-  const document=parseDocument(update(current?.document??{schema:1,projects:[]}));
+  if(!current)return fail('configuration_not_initialized');
+  const document=parseDocument(update(current.document));
+  return this.write(document,current);
+ }
+ private async write(document:ConfigurationDocument,current:Stored|null){
   let recipient:string;
   try{recipient=await identityToRecipient(this.identity);}catch{return fail('configuration_identity_invalid');}
   if(!this.recoveryRecipient||recipient===this.recoveryRecipient)return fail('configuration_identity_invalid');
@@ -112,9 +134,20 @@ export class ConfigurationStore{
   // Preserve the exact last valid ciphertext before the compare-and-swap.
   // A key per source ETag prevents a delayed writer overwriting a newer backup.
   // Retention is an R2 lifecycle concern, not a second application database.
+  if(!current){
+   // This non-expiring, non-secret marker prevents reinitialization after loss,
+   // including loss before the first ordinary edit or after backups expire.
+   try{
+    const marker=await this.bucket.put(INITIALIZED,new Uint8Array([1]),{onlyIf:{etagDoesNotMatch:'*'}});
+    if(!marker)return fail('configuration_conflict');
+   }catch(error){
+    if(error instanceof ConfigurationError)throw error;
+    return fail('configuration_storage_unavailable');
+   }
+  }
   if(current){
    try{
-    const backup=await this.bucket.put('configuration/previous/'+current.etag+'.age',current.ciphertext);
+    const backup=await this.bucket.put(PREVIOUS+current.etag+'.age',current.ciphertext);
     if(!backup)return fail('configuration_backup_failed');
    }catch{return fail('configuration_backup_failed');}
   }

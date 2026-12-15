@@ -83,7 +83,7 @@ export async function evaluateStepSample(plan:Plan,sample:StepSample,limit:<T>(v
     headers:Object.fromEntries(request.headers),body:request.body,timeout_ms:request.timeout,redirect:request.redirect}});
  }catch(error){
   if(error instanceof HttpDispatchError)
-   return error.code==='http_secret_unavailable'?unverified('runtime_secret_not_resolved'):failed(error.code);
+   return ['http_secret_unavailable','http_configuration_unavailable'].includes(error.code)?unverified('runtime_secret_not_resolved'):failed(error.code);
   if(error instanceof PlanError)return error.code==='unresolved_required_reference'?unverified(error.code):failed(error.code);
   if(error instanceof WorkflowInputError)return failed(error.code);
   return failed('sample_evaluation_failed');

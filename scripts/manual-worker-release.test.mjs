@@ -423,6 +423,20 @@ test("Workflow release stages GitHub credentials, while config sync copies activ
    {binding:'REMOTE_CONTROL_OWNER',service:'remote-control-mcp-worker',entrypoint:'WorkflowOwnerControl'},
  ]};
  const body=pinnedWorkflowVersionBody(version,modules,sha,{secrets,variables},sourceConfig);
+ const configuredSource={...sourceConfig,r2_buckets:[{binding:'CONFIGURATION_BUCKET',bucket_name:'mcp-workers-configuration'}]};
+ const configuredSecrets={...secrets,CONFIGURATION_AGE_IDENTITY:'AGE-SECRET-KEY-1FIXTURE'};
+ const configuredVariables={...variables,CONFIGURATION_RECOVERY_RECIPIENT:'age1fixture'};
+ const stage={secrets:configuredSecrets,variables:configuredVariables};
+ const provisioned=pinnedWorkflowVersionBody(version,modules,sha,stage,configuredSource);
+ assert.deepEqual(provisioned.bindings.find(b=>b.name==='CONFIGURATION_BUCKET'),
+   {name:'CONFIGURATION_BUCKET',type:'r2_bucket',bucket_name:'mcp-workers-configuration'});
+ assert.throws(()=>pinnedWorkflowVersionBody(version,modules,sha,stage,configuredSource,{configurationSync:true}),/reviewed code release/);
+ assert.throws(()=>pinnedWorkflowVersionBody(version,modules,sha,{secrets:configuredSecrets,variables},configuredSource),/staged together/);
+ const configuredVersion={...version,bindings:provisioned.bindings.map(b=>b.type==='secret_text'?{name:b.name,type:b.type}:b)};
+ const synced=pinnedWorkflowVersionBody(configuredVersion,modules,sha,stage,configuredSource,{configurationSync:true});
+ assert.deepEqual(synced.bindings,provisioned.bindings);
+ assert.throws(()=>pinnedWorkflowVersionBody(configuredVersion,modules,sha,{secrets,variables},configuredSource),/silently removed/);
+ assert.throws(()=>pinnedWorkflowVersionBody({...configuredVersion,bindings:configuredVersion.bindings.map(b=>b.name==='CONFIGURATION_BUCKET'?{...b,bucket_name:'wrong'}:b)},modules,sha,stage,configuredSource),/binding inventory invalid/);
  assert.equal(body.bindings.find(b=>b.name==='WORKFLOW_GITHUB_DISPATCH_TOKEN').text,
    secrets.WORKFLOW_GITHUB_DISPATCH_TOKEN);
  assert.deepEqual(body.bindings.find(b=>b.name==='DB'),version.bindings.find(b=>b.name==='DB'));
@@ -918,6 +932,16 @@ test("Workflow readback verifies one integrated runtime, GitHub Action audience 
   const check=(list=bindings,ss=secrets)=>
     verifyBindings("workflow-mcp-worker",{...settings,bindings:list},ss,{mode:"readback",expectedWorkflowIdentity:executorIdentity});
   assert.equal(check(),true);
+  const configBindings=[
+    {name:'CONFIGURATION_BUCKET',type:'r2_bucket',bucket_name:'mcp-workers-configuration'},
+    {name:'CONFIGURATION_AGE_IDENTITY',type:'secret_text'},
+    {name:'CONFIGURATION_RECOVERY_RECIPIENT',type:'plain_text',text:'age1fixture'},
+  ];
+  const configSecrets=[...secrets,{name:'CONFIGURATION_AGE_IDENTITY'}];
+  assert.equal(check([...bindings,...configBindings],configSecrets),true);
+  assert.throws(()=>check([...bindings,...configBindings],secrets),/Configuration runtime Secret missing/);
+  assert.throws(()=>check([...bindings,...configBindings.slice(0,2)],configSecrets),/binding group incomplete/);
+  assert.throws(()=>check([...bindings,...configBindings.map(b=>b.type==='r2_bucket'?{...b,bucket_name:'wrong'}:b)],configSecrets),/binding group incomplete/);
   const name='WORKFLOW_SECRET_WEBHOOK';
   assert.equal(check([...bindings,{name,type:'secret_text'}],[...secrets,{name}]),true);
   assert.throws(()=>check([...bindings,{name,type:'plain_text',text:'fixture'}]),/Unexpected runtime Secret/);

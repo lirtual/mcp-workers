@@ -1,15 +1,22 @@
 import type {Step} from './plan.ts';
 import type {Env} from './store.ts';
+import {configuredStore,ConfigurationError,configurationScopeName,configurationEntryName,selectConfiguration,type ConfigurationDocument,type ConfigurationScope} from './configuration.ts';
 
-export const HTTP_FIELDS=['url','method','headers','query','body','body_format','timeout_ms','redirect'] as const;
+export const HTTP_FIELDS=['url','method','headers','query','body','body_format','timeout_ms','redirect','configuration'] as const;
 const METHODS=new Set(['GET','HEAD','POST','PUT','PATCH','DELETE','OPTIONS']);
 const FORMATS=new Set(['json','text','form']);
 const SECRET_NAME=/^[A-Z][A-Z0-9_]{0,79}$/;
 const BUDGET=48*1024; // Existing serialized Run/Step result budget.
 const bytes=(s:string)=>new TextEncoder().encode(s).byteLength;
 const record=(v:unknown):v is Record<string,unknown>=>v!==null&&typeof v==='object'&&!Array.isArray(v);
-export function isHttpSecretRef(value:unknown):value is {secret:string}{
- return record(value)&&Object.keys(value).length===1&&typeof value.secret==='string'&&SECRET_NAME.test(value.secret);
+export function isHttpSecretRef(value:unknown,scoped=false):value is {secret:string}{
+ return record(value)&&Object.keys(value).length===1&&typeof value.secret==='string'&&(scoped?configurationEntryName.safeParse(value.secret).success:SECRET_NAME.test(value.secret));
+}
+export function isHttpVariableRef(value:unknown):value is {variable:string}{
+ return record(value)&&Object.keys(value).length===1&&typeof value.variable==='string'&&configurationEntryName.safeParse(value.variable).success;
+}
+export function isHttpConfigurationScope(value:unknown):value is ConfigurationScope{
+ return record(value)&&Object.keys(value).length===2&&configurationScopeName.safeParse(value.project).success&&configurationScopeName.safeParse(value.environment).success;
 }
 export class HttpDispatchError extends Error{
  readonly code:string; readonly uncertain:boolean;
@@ -67,10 +74,20 @@ export function prepareHttp(fields:Record<string,unknown>,secrets:string[]=[]):P
 
 /** Only syntax in the immutable definition may request a business Secret.
  * Caller data resembling a secret reference is just data. */
-export function resolveHttpFields(source:Record<string,unknown>,env:Env,evaluate:(v:unknown)=>unknown,staticBody=false,extended=false){
+export function resolveHttpFields(source:Record<string,unknown>,env:Env,evaluate:(v:unknown)=>unknown,staticBody=false,extended=false,document?:ConfigurationDocument){
  const secrets:string[]=[];
+ const scope=source.configuration;
+ if(scope!==undefined&&!isHttpConfigurationScope(scope))return invalid('http_invalid_configuration_scope');
+ if(scope!==undefined&&!document)return invalid('http_configuration_unavailable');
+ function configured(kind:'secret'|'variable',name:string):string{
+  if(!scope||!document)return invalid('http_configuration_unavailable');
+  try{return selectConfiguration(document,scope as ConfigurationScope,[{kind,name}])[name]!;}
+  catch(error){if(error instanceof ConfigurationError)return invalid(error.code);throw error;}
+ }
  function walk(v:unknown,literal=false,root=false):unknown{
-  if(isHttpSecretRef(v)){
+  if(scope!==undefined&&isHttpVariableRef(v))return configured('variable',v.variable);
+  if(isHttpSecretRef(v,scope!==undefined)){
+   if(scope!==undefined){const value=configured('secret',v.secret);secrets.push(value);return value;}
    const binding='WORKFLOW_SECRET_'+v.secret;
    const value=(env as unknown as Record<string,unknown>)[binding];
    if(!Object.hasOwn(env,binding)||typeof value!=='string'||!value)return invalid('http_secret_unavailable');
@@ -86,7 +103,19 @@ export function resolveHttpFields(source:Record<string,unknown>,env:Env,evaluate
   }
   return v;
  }
- return prepareHttp(walk(source,false,true) as Record<string,unknown>,secrets);
+ const {configuration:_,...requestFields}=source;
+ return prepareHttp(walk(requestFields,false,true) as Record<string,unknown>,secrets);
+}
+
+/** Resolve one scoped snapshot per executing HTTP step. Samples and caller
+ * data never reach the store; a declared scope never falls back to bindings. */
+export async function resolveRuntimeHttpFields(source:Record<string,unknown>,env:Env,evaluate:(v:unknown)=>unknown,staticBody=false,extended=false){
+ if(source.configuration===undefined)return resolveHttpFields(source,env,evaluate,staticBody,extended);
+ if(!isHttpConfigurationScope(source.configuration))return invalid('http_invalid_configuration_scope');
+ try{
+  const {document}=await configuredStore(env).read();
+  return resolveHttpFields(source,env,evaluate,staticBody,extended,document);
+ }catch(error){if(error instanceof ConfigurationError)return invalid(error.code);throw error;}
 }
 
 export type HttpResult={status:number;ok:boolean;headers:Record<string,string>;body:string;json?:unknown;

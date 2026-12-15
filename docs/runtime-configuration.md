@@ -187,13 +187,16 @@ for execution evidence, outcome and rollback boundary.
 
 Clerk 的固定域名、Issuer 与公开 Publishable Key 由 [portal-auth 的公共配置](../packages/portal-auth/src/clerk-public.ts) 管理。启用更新后的 Release 前，确认 Repository Variable `CLERK_OWNER_USER_ID` 与原 Owner 值一致；旧版本的恢复流程如仍依赖旧来源，先保留其 Settings，直至该路径已完成验证或不再使用。
 
-## Configuration 独立运行时配置（#1396，实施中）
+## Configuration 独立运行时配置（#1396，待上线验收）
 
-Configuration 是独立的业务配置领域，暂由现有 Workflow Worker 承载管理页面和可信运行时访问；不改变 Workflow 执行授权。当前开发分支只实现加密存储与 Owner 管理入口，尚未启用真实 R2 绑定或迁移任何业务配置。上面的生产配置契约在消费者实际切换前继续有效。
+Configuration 是独立业务配置领域，由现有 Workflow Worker 承载管理入口和可信运行时访问。不改变执行授权。实际消费者切换前，既有生产配置契约仍有效。
 
-- 一个 R2 Bucket 与运行时 age 解密身份代表一个实际信任边界。Project / Environment 是明确选择配置的逻辑范围，不是密码学隔离边界。
-- 当前对象为 `configuration/current.age`，标准 age 密文解密后为 JSON（`schema: 1`，`projects` 数组，每个 Project 含 `name` 与 `environments`，每个 Environment 含 `name`、`variables` 与 `secrets` 字符串键值对象）。同一范围不允许同名 Variable 与 Secret；换行按原值保存。文档上限 256 KiB，实际线上 CPU/容量边界仍须验证。
-- 每次覆盖前先保存上一份有效密文到 `configuration/previous/<etag>.age`，再以原生 R2 ETag 条件更新当前对象。冲突不得自动重放。备份保留策略及独立恢复验证属于上线前的必要工作，不能以对象写入成功代替恢复成功。
-- 可信服务绑定为 `CONFIGURATION_BUCKET`；`CONFIGURATION_AGE_IDENTITY` 为 Worker Secret，`CONFIGURATION_RECOVERY_RECIPIENT` 为独立恢复身份的公开接收者。恢复私钥不进入 Worker 或仓库。上述名称尚未加入生产发布映射，实际资源、身份和权限须单独授权。
-- 同源 Owner Portal 的 `/configuration` 使用既有 Clerk 身份。列表不返回 Secret 明文；编辑 Secret 是明确替换，批量导入在选定范围内完成，加密导出返回原始 age 密文。未配置或存储不可用不能当作空配置。
-- 后续接入 HTTP 与 GitHub Tasks 时，Published Plan 与已 Claim 的具体 Attempt 仍决定允许使用的配置范围，配置本身不授予执行权限；不启用隐式回退，也不在本阶段删除旧来源。
+- 一个私有 R2 Bucket 与运行时 age 解密身份代表一个信任边界；Project / Environment 是逻辑范围，并非密码学隔离。当前对象为 `configuration/current.age`，标准 age 密文解密后为 JSON（schema: 1，projects 数组，每个 Project 含 name 与 environments，每个 Environment 含 name、variables 与 secrets 字符串键值对象）。同一范围不允许同名 Variable 与 Secret。Secret 非空，Variable 可空，换行原样保存。文档上限 256 KiB；实际线上 CPU/容量边界仍待验证。
+- 首次使用须明确初始化。永久保留 `configuration/initialized` 标记；当前对象缺失且标记或历史密文存在时，视为配置丢失，禁止自动初始化。标记创建成功但首次密文写入失败，同样进入显式恢复路径。整个 Bucket 丢失时须依靠独立备份和外部部署记录确认，不能凭空 Bucket 证明从未初始化。
+- 每次覆盖前备份上一份有效密文到 `configuration/previous/<etag>.age`，再以原生 ETag 条件更新当前对象；冲突不得自动重放。建议经授权设置 R2 原生生命周期规则，仅对 `configuration/previous/` 保留 30 天，当前对象与初始化标记不设置过期。无需定时清理 Worker。过期后依赖独立保存的加密导出；旧密文可能包含已轮换凭据，按恢复需要管理访问和保存期限。实际生命周期规则尚未设置。
+- 同源 Owner Portal 的 /configuration 使用既有 Clerk 身份。列表不返回 Secret 明文；Secret 编辑明确替换，拒绝空值；批量导入限于选定范围。加密导出返回原始 age 密文，配置更新后应按恢复目标独立保存。
+- 恢复：从独立加密导出或仍保留的 previous 对象取得已知有效密文，用独立恢复身份通过标准 age CLI（age --decrypt -i recovery.key configuration.age）在可信环境解密，核对 JSON 和所需 Project / Environment；不要把明文输出到共享日志。经独立授权按当前对象实际状态进行条件写入恢复（缺失时仅条件创建，存在时匹配 ETag），保留可用的旧密文及初始化标记；若缺少标记，先条件创建标记。恢复后独立读回、解密、比对并验证实际消费。恢复身份私钥不进入 Worker 或仓库，单独保存；不可用时先解决恢复条件，不重新初始化覆盖。
+- Release/Sync 仅管理平台身份与资源：CONFIGURATION_BUCKET（私有 mcp-workers-configuration）、CONFIGURATION_AGE_IDENTITY（Repository Secret，运行时身份）、CONFIGURATION_RECOVERY_RECIPIENT（Repository Variable，独立恢复身份的公开接收者）。两项身份须一起配置；首次启用必须通过 reviewed code release，后续 sync 保留实际活动代码与绑定，拒绝静默移除配置绑定。业务配置不进入 Release/Sync。真实 Bucket、身份、生命周期与生产变更须另行授权。
+- HTTP Step 的 with.configuration 明确指定 project 与 environment；该范围内使用 {secret: NAME} 和 {variable: NAME}。执行时读取一次快照，不回退旧 Worker Secret；未声明 configuration 的历史 HTTP Step 保持原语义。GitHub Task 通过 WORKFLOW_ACTION_CONFIGURATION 静态声明 project、environment、keys（kind 为 variable 或 secret）；声明纳入 Action 审查摘要。已 Claim 的实际物理 Attempt 通过已有 OIDC 身份领取仅含获准键的快照，不接受任意调用方范围。Task 使用一次读取的本地临时快照，结束清理。
+- Notion Backup 候选消费者使用 notion-backup / Production 下的 NOTION_BACKUP_CONFIG（Variable）与 NOTION_BACKUP_PASSWORD（Secret）。共享 RCLONE_CONFIG 仍以现有 Repository Secret 为唯一权威，待其全部实际消费者迁移时再切换，不复制双写。历史 FEISHU Worker Secret 与 Notion Repository 配置在消费者实际切换、验证和退役授权前保留。
+- 跨仓发布需先具备兼容 Worker 与经验证的配置，再协调 Actions main 与 Published Plan 更新；Action 声明改变审查摘要，旧 Plan 不会自动获得新配置授权。真实 R2、线上 CPU、实际 GitHub-hosted 消费、Owner 页面与独立恢复验收未完成前，不宣称生产交付完成。

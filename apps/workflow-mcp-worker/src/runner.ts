@@ -13,7 +13,7 @@ import {eventTypeForStep,payloadDigest,EVENT_WAIT_UUID} from './event-wait.ts';
 import {waitForRuntimeApproval} from './runtime-approval.ts';
 import {reservePortalCall} from './portal-authorization.ts';
 import {reviewedWriteTool,reviewedWriteArguments,reviewedDispatchCallback,reviewedDispatchReceipt,reviewedReleaseDispatchRuntimeArgs} from './mcp-write-contract.ts';
-import {resolveHttpFields,executeHttp,HttpDispatchError} from './http-action.ts';
+import {resolveRuntimeHttpFields,executeHttp,HttpDispatchError} from './http-action.ts';
 import { runPublishedGitHubActionTask } from './github-action-task.ts';
 import {usesFrozenForeachTaskInputs,reviewedForeachTaskContract,checkedFrozenTaskInputs,frozenTaskInputDigest} from './github-action-foreach-inputs.ts';
 import { runPublishedGitHubActionSession } from './github-action-session.ts';
@@ -1081,7 +1081,7 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
               if(s.uses==='http.request'){
                 try{
                   let request;
-                  try{request=resolveHttpFields(s.with,this.env,v=>evaluateArguments(v,ctx,true),false,plan.expressions==='extended');}
+                  try{request=await resolveRuntimeHttpFields(s.with,this.env,v=>evaluateArguments(v,ctx,true),false,plan.expressions==='extended');}
                   catch(error){return {status:'failed',error_code:error instanceof HttpDispatchError||plan.expressions==='extended'&&error instanceof PlanError?error.code:'http_invalid_request'};}
                   return await executeHttp(db,s,id,request);
                 }catch(error){

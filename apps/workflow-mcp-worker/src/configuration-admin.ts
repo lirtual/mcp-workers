@@ -4,7 +4,7 @@ import type {Env} from './store.ts';
 
 const entryKind=z.enum(['variable','secret']);
 const scope={project:scopeName,environment:scopeName};
-const entry=z.strictObject({kind:entryKind,name:entryName,value:z.string()});
+const entry=z.strictObject({kind:entryKind,name:entryName,value:z.string()}).refine(e=>e.kind==='variable'||e.value.length>0);
 const change=z.discriminatedUnion('operation',[
  z.strictObject({operation:z.literal('create_project'),project:scopeName}),
  z.strictObject({operation:z.literal('rename_project'),project:scopeName,name:scopeName}),
@@ -79,12 +79,16 @@ export async function handleConfigurationAdmin(path:string,input:unknown,env:Env
    if(!empty.safeParse(input).success)return failure(400,'configuration_invalid');
    try{
     const snapshot=await store.read();
-    return Response.json({etag:snapshot.etag,...configurationInventory(snapshot.document)},{headers});
+    return Response.json({state:'ready',etag:snapshot.etag,...configurationInventory(snapshot.document)},{headers});
    }catch(error){
     if(error instanceof ConfigurationError&&error.code==='configuration_missing')
-     return Response.json({etag:null,projects:[]},{headers});
+     return Response.json({state:'uninitialized',etag:null,projects:[]},{headers});
     throw error;
    }
+  }
+  if(path==='/owner-api/configuration/initialize'){
+   if(!empty.safeParse(input).success)return failure(400,'configuration_invalid');
+   return Response.json(await store.initialize(),{headers});
   }
   if(path==='/owner-api/configuration/mutate'){
    const parsed=mutation.safeParse(input);
@@ -101,7 +105,7 @@ export async function handleConfigurationAdmin(path:string,input:unknown,env:Env
   return failure(404,'not_found');
  }catch(error){
   if(error instanceof ConfigurationError){
-   const status=error.code==='configuration_conflict'||error.code==='configuration_name_conflict'?409:
+   const status=error.code==='configuration_conflict'||error.code==='configuration_name_conflict'||error.code==='configuration_lost'||error.code==='configuration_not_initialized'?409:
     ['configuration_missing','configuration_key_missing','configuration_scope_missing'].includes(error.code)?404:
     error.code==='configuration_invalid'?400:503;
    return failure(status,error.code);

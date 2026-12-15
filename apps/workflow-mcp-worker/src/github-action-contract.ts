@@ -1,3 +1,4 @@
+import {taskConfigurationSchema,type TaskConfiguration} from './configuration.ts';
 import { parseDocument, isMap } from 'yaml';
 import {validateActionFieldValue} from './action-input-schema.ts';
 import {normalizePublicOutputSchema} from './workflow-parameters.ts';
@@ -18,6 +19,7 @@ export type DiscoveredAction = {
   publicMain?: boolean;
   outputKind?: 'tailnet'|'web'|'none'|'structured';
   outputSchema?: Record<string,unknown>;
+  configuration?:TaskConfiguration;
 };
 
 /** The pre-declaration Session contract. Retain this only for older native
@@ -71,6 +73,7 @@ function fail(reason: string): never { throw Error('github_action_' + reason); }
 
 const RULES_ENV='WORKFLOW_ACTION_INPUT_RULES';
 const OUTPUT_SCHEMA_ENV='WORKFLOW_ACTION_OUTPUT_SCHEMA';
+const CONFIGURATION_ENV='WORKFLOW_ACTION_CONFIGURATION';
 /** Closed JSON object of reviewed scalar/string-array business fields. */
 function taskOutputSchema(value:unknown):Record<string,unknown>{
  if(!literal(value)||new TextEncoder().encode(value).byteLength>4096)fail('invalid_output_declaration');
@@ -158,6 +161,13 @@ export function parseGitHubAction(yaml: string): DiscoveredAction {
     fail('invalid_output_declaration');
   if((kind==='structured')!==(env[OUTPUT_SCHEMA_ENV]!==undefined))fail('invalid_output_declaration');
   const structured=kind==='structured'?taskOutputSchema(env[OUTPUT_SCHEMA_ENV]):undefined;
+  let configuration:TaskConfiguration|undefined;
+  if(env[CONFIGURATION_ENV]!==undefined){
+    const raw=env[CONFIGURATION_ENV];
+    if(env.WORKFLOW_ACTION_TYPE!=='task'||!literal(raw)||raw.length>8192)fail('invalid_configuration_declaration');
+    try{configuration=taskConfigurationSchema.parse(JSON.parse(raw));}
+    catch{fail('invalid_configuration_declaration');}
+  }
   if (env.WORKFLOW_ACTION_PUBLIC !== undefined && env.WORKFLOW_ACTION_PUBLIC !== 'true')
     fail('invalid_public_declaration');
   if (!record(root.on) || !record(root.on.workflow_dispatch)) fail('missing_dispatch');
@@ -167,7 +177,7 @@ export function parseGitHubAction(yaml: string): DiscoveredAction {
   if (!record(root.jobs) || Object.keys(root.jobs).length === 0) fail('missing_jobs');
   for (const job of Object.values(root.jobs)) {
     if (!record(job)) fail('invalid_job');
-    if (own(job.env,RULES_ENV)!==undefined || own(job.env,OUTPUT_SCHEMA_ENV)!==undefined ||
+    if (own(job.env,RULES_ENV)!==undefined || own(job.env,OUTPUT_SCHEMA_ENV)!==undefined || own(job.env,CONFIGURATION_ENV)!==undefined ||
         own(job.env, 'WORKFLOW_ACTION_SELECTED_FILE') !== undefined ||
         own(job.env, 'WORKFLOW_ACTION_OUTPUT_KIND') !== undefined ||
         own(job.env, 'WORKFLOW_ACTION_PUBLIC') !== undefined ||
@@ -175,7 +185,7 @@ export function parseGitHubAction(yaml: string): DiscoveredAction {
         (record(job.steps) && own(job.steps, 'WORKFLOW_ACTION_TYPE') !== undefined)) fail('shadowed_type');
     if (Array.isArray(job.steps)) {
       for (const step of job.steps) {
-        if (own(own(step,'env'),RULES_ENV)!==undefined || own(own(step,'env'),OUTPUT_SCHEMA_ENV)!==undefined ||
+        if (own(own(step,'env'),RULES_ENV)!==undefined || own(own(step,'env'),OUTPUT_SCHEMA_ENV)!==undefined || own(own(step,'env'),CONFIGURATION_ENV)!==undefined ||
             own(own(step, 'env'), 'WORKFLOW_ACTION_SELECTED_FILE') !== undefined ||
             own(own(step, 'env'), 'WORKFLOW_ACTION_TYPE') !== undefined ||
             own(own(step, 'env'), 'WORKFLOW_ACTION_PUBLIC') !== undefined ||
@@ -254,6 +264,7 @@ export function parseGitHubAction(yaml: string): DiscoveredAction {
   if(env.WORKFLOW_ACTION_SELECTED_FILE!==undefined)fail('retired_selected_file');
   return { name: root.name, type: env.WORKFLOW_ACTION_TYPE as 'task' | 'session', inputs,
     publicMain: env.WORKFLOW_ACTION_PUBLIC === 'true',
+    ...(configuration?{configuration}:{}),
     ...(kind===undefined?{}:{outputKind:kind as 'tailnet'|'web'|'none'|'structured'}),
     ...(kind==='tailnet'||kind==='web'?{outputSchema:REVIEWED_OUTPUTS[kind]}:structured?{outputSchema:structured}:{}),
 };

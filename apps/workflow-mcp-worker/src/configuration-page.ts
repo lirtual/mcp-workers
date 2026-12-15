@@ -18,6 +18,7 @@ export function configurationPage(nonce:string,signIn:string){
  <nav class="nav" aria-label="Portal"><a href="/">Workflows</a><a href="/configuration" aria-current="page">Configuration</a></nav>
  <p id="status" class="status" role="status" aria-live="polite">Loading configuration…</p>
  <a id="signin" class="button primary" hidden>Sign in with Clerk</a>
+ <button class="button primary" id="initialize" hidden>Initialize configuration</button>
  <section id="manager" hidden>
  <div class="scope"><label>Project<select id="project" class="field"></select></label><label>Environment<select id="environment" class="field"></select></label></div>
  <details><summary>Manage projects and environments</summary><div class="scope-actions">
@@ -56,7 +57,7 @@ export function configurationPage(nonce:string,signIn:string){
   for(const e of $('manager').querySelectorAll('button,input,select,textarea'))e.disabled=locked;
   for(const id of ['rename-project','remove-project','create-environment'])$(id).disabled=locked||!s.project;
   for(const id of ['rename-environment','remove-environment','add','import','search'])$(id).disabled=locked||!s.environment;
-  $('export').disabled=locked||snapshot.etag===null;$('reload').disabled=busy;
+  $('export').disabled=locked||snapshot.etag===null;$('reload').disabled=busy;$('initialize').disabled=busy;
   if(editing){$('kind').disabled=true;$('name').disabled=true;}
  }
  function clearEditor(){$('editor').hidden=true;$('value').value='';$('name').value='';editing=null;controls();}
@@ -85,8 +86,12 @@ export function configurationPage(nonce:string,signIn:string){
   return res;
  }
  async function load(preferred=scope(),message=''){
-  busy=true;controls();try{snapshot=await (await request('inventory')).json();available=true;render(preferred);say(message);}
-  catch{available=false;say(message?message+' Reload to verify.':'Configuration unavailable. Reload to try again.');}
+  busy=true;controls();try{
+   snapshot=await (await request('inventory')).json();available=snapshot.state==='ready';
+   $('initialize').hidden=snapshot.state!=='uninitialized';$('manager').hidden=!available;
+   if(available){render(preferred);say(message);}else say('No configuration has been initialized.');
+  }catch(error){available=false;$('initialize').hidden=true;$('manager').hidden=false;
+   say(error.message==='configuration_lost'?'Configuration is missing. Restore the encrypted backup before making changes.':message?message+' Reload to verify.':'Configuration unavailable. Reload to try again.');}
   finally{busy=false;controls();}
  }
  async function mutate(change,preferred=scope()){
@@ -102,7 +107,7 @@ export function configurationPage(nonce:string,signIn:string){
   editing=item||null;$('editor-title').textContent=item?'Edit '+item.name:'Add entry';
   $('editor-scope').textContent=scope().project+' / '+scope().environment;
   $('kind').value=item?.kind||'variable';$('name').value=item?.name||'';
-  $('value').value=item?.kind==='variable'?item.value:'';$('secret-hint').hidden=$('kind').value!=='secret';
+  $('value').value=item?.kind==='variable'?item.value:'';valueRequirement();
   $('editor').hidden=false;controls();(item?$('value'):$('name')).focus();
  }
  function clearInputs(){clearEditor();$('import-value').value='';}
@@ -110,8 +115,9 @@ export function configurationPage(nonce:string,signIn:string){
  $('environment').addEventListener('change',()=>{clearInputs();renderEntries();});
  $('search').addEventListener('input',renderEntries);
  $('add').addEventListener('click',()=>openEditor(null));$('cancel').addEventListener('click',clearEditor);
- $('kind').addEventListener('change',()=>{$('secret-hint').hidden=$('kind').value!=='secret';});
- $('editor').addEventListener('submit',e=>{e.preventDefault();mutate({operation:'set_entry',...scope(),mode:editing?'replace':'create',entry:{kind:$('kind').value,name:$('name').value,value:$('value').value}});});
+ function valueRequirement(){$('secret-hint').hidden=$('kind').value!=='secret';$('value').required=$('kind').value==='secret';}
+ $('kind').addEventListener('change',valueRequirement);
+ $('editor').addEventListener('submit',e=>{e.preventDefault();if($('kind').value==='secret'&&!$('value').value){say('Enter a new secret value.');return;}mutate({operation:'set_entry',...scope(),mode:editing?'replace':'create',entry:{kind:$('kind').value,name:$('name').value,value:$('value').value}});});
  function askName(label,current=''){
   const name=prompt(label,current)?.trim();
   if(!name)return null;
@@ -132,6 +138,7 @@ export function configurationPage(nonce:string,signIn:string){
   const blob=await (await request('export')).blob(),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='configuration.age';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);say('Encrypted file exported.');
  }catch{say('Export failed.');}finally{busy=false;controls();}};
  $('reload').onclick=()=>{clearInputs();load();};
+ $('initialize').onclick=async()=>{if(busy)return;busy=true;controls();try{await request('initialize');await load(scope(),'Initialized.');}catch{say('Initialization not confirmed. Reload and check configuration.');$('initialize').hidden=true;$('manager').hidden=false;}finally{busy=false;controls();}};
  $('signin').href=config.signIn;
  const clerk=document.createElement('script');clerk.src=config.sdk;clerk.crossOrigin='anonymous';clerk.setAttribute('data-clerk-publishable-key',config.key);
  clerk.onerror=()=>say('Clerk is unavailable.');

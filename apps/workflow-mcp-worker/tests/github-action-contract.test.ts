@@ -324,3 +324,16 @@ test('explicit Session duration rules use the ordinary declaration and validatio
  assert.notEqual((await reviewedGitHubAction({...source,contract:declared})).contractDigest,
   (await reviewedGitHubAction({...source,contract:legacy})).contractDigest);
 });
+
+test('Task configuration declaration is literal, scoped, part of review digest, and cannot be shadowed',async()=>{
+ const task=valid.replace('WORKFLOW_ACTION_TYPE: session','WORKFLOW_ACTION_TYPE: task');
+ const declaration={project:'notion-backup',environment:'Production',keys:[{kind:'secret',name:'PASSWORD'}]};
+ const withConfig=task.replace('WORKFLOW_ACTION_TYPE: task','WORKFLOW_ACTION_TYPE: task\n  WORKFLOW_ACTION_CONFIGURATION: '+JSON.stringify(JSON.stringify(declaration)));
+ const contract=parseGitHubAction(withConfig);
+ assert.deepEqual(contract.configuration,declaration);
+ const source={repository:'lirtual/actions',repositoryId:123,workflowId:12,workflowPath:'.github/workflows/backup.yml',commitSha:'a'.repeat(40)};
+ assert.notEqual((await reviewedGitHubAction({...source,contract})).contractDigest,(await reviewedGitHubAction({...source,contract:parseGitHubAction(task)})).contractDigest);
+ assert.throws(()=>parseGitHubAction(withConfig.replace('WORKFLOW_ACTION_TYPE: task','WORKFLOW_ACTION_TYPE: session')),/invalid_configuration_declaration/);
+ assert.throws(()=>parseGitHubAction(withConfig.replace('Production','\x24{{ inputs.environment }}')),/invalid_configuration_declaration/);
+ assert.throws(()=>parseGitHubAction(withConfig.replace('- run: echo hello','- run: echo hello\n        env:\n          WORKFLOW_ACTION_CONFIGURATION: other')),/shadowed_type/);
+});

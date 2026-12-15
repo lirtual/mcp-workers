@@ -25,6 +25,7 @@ async function describeSource(source:GitHubActionSource){
   return {...reviewed,name,inputs:source.contract.inputs,
     action_id,executor:'github' as const,type:source.contract.type,
     input_schema:githubActionInputSchema(source.contract),
+    ...(source.contract.configuration?{configuration:source.contract.configuration}:{}),
     output_schema_status:source.contract.outputSchema?'declared' as const:
       source.contract.outputKind==='none'?'none' as const:'not_declared' as const,
     ...(source.contract.outputSchema?{output_schema:source.contract.outputSchema}:{}),
