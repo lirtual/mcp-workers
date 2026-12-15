@@ -1814,3 +1814,45 @@ test('pending Run cancellation denies new Session quota and releases only a neve
   assert.notEqual(f.db.prepare('SELECT state FROM session_executions WHERE run_id=?').get(run(2))?.state,'terminated');
  }finally{f.db.close();}
 });
+
+test('cancellation before Session slot and Attempt admission is skipped',async()=>{
+ const f=fixture();let posts=0;
+ try{
+  f.db.prepare("UPDATE runs SET error_code='cloudflare_action_cancel_requested' WHERE id=?").run(run(1));
+  const env={DB:f.adapter,WORKFLOW_GITHUB_DISPATCH_TOKEN:'token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,
+   WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:audience} as Env;
+  const step={do:async(_name:string,_opts:unknown,cb:()=>Promise<unknown>)=>cb()} as unknown as WorkflowStep;
+  const result=await runPublishedGitHubActionSession(env,plan as unknown as Plan,
+   (plan as unknown as Plan).steps[0]!,run(1),step,async()=>{posts++;throw Error('unexpected Session dispatch');});
+  assert.deepEqual(result,{status:'skipped',error_code:'run_cancelled'});
+  assert.equal(posts,0);
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM session_executions').get()?.n,0);
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM step_attempts').get()?.n,0);
+ }finally{f.db.close();}
+});
+
+test('cancellation after Session slot but before Attempt releases only an unspent slot',async()=>{
+ const f=fixture();let posts=0;
+ try{
+  const base=f.adapter,prepare=base.prepare.bind(base);
+  const db={prepare(sql:string){const statement=prepare(sql);
+   if(!sql.includes('INSERT OR IGNORE INTO step_attempts'))return statement;
+   return {bind(...args:unknown[]){const bound=statement.bind(...args);
+    return {run:async()=>{
+     assert.equal(f.db.prepare('SELECT state FROM session_executions').get()?.state,'queued');
+     f.db.prepare("UPDATE runs SET error_code='cloudflare_action_cancel_requested' WHERE id=?").run(run(1));
+     return bound.run();
+    }};
+   }};
+  }} as unknown as Env['DB'];
+  const env={DB:db,WORKFLOW_GITHUB_DISPATCH_TOKEN:'token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,
+   WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:audience} as Env;
+  const step={do:async(_name:string,_opts:unknown,cb:()=>Promise<unknown>)=>cb()} as unknown as WorkflowStep;
+  const result=await runPublishedGitHubActionSession(env,plan as unknown as Plan,
+   (plan as unknown as Plan).steps[0]!,run(1),step,async()=>{posts++;throw Error('unexpected GitHub POST');});
+  assert.deepEqual(result,{status:'skipped',error_code:'run_cancelled'});
+  assert.equal(posts,0);
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM step_attempts').get()?.n,0);
+  assert.equal(f.db.prepare('SELECT state FROM session_executions').get()?.state,'terminated');
+ }finally{f.db.close();}
+});

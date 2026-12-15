@@ -17,7 +17,7 @@ import {hasRetiredGitHubFileAction} from './github-file-retirement.ts';
 import {readWorkflowGitHubExecutor,isCurrentWorkflowGitHubAction} from './workflow-github-executor.ts';
 import {isActiveGitHubActionSource} from './github-action-discovery.ts';
 
-type Outcome={status:'succeeded'|'failed'|'indeterminate';error_code?:string;output?:unknown};
+type Outcome={status:'succeeded'|'failed'|'indeterminate'|'skipped';error_code?:string;output?:unknown};
 type Http=(request:Request)=>Promise<Response>;
 // Bounded wait includes GitHub queueing. A missing GitHub observation is NEVER
 // a reason to re-dispatch, declare success, or issue an implicit cancellation.
@@ -85,7 +85,9 @@ export async function runPublishedGitHubActionTask(
  });
  if(dispatched.status==='source_missing')
   return {status:'failed',error_code:'github_action_source_not_available'};
- if(dispatched.status==='rejected')return {status:'failed',error_code:dispatched.error_code??'github_action_dispatch_rejected'};
+ if(dispatched.status==='rejected')return dispatched.error_code==='run_cancelled'
+  ?{status:'skipped',error_code:'run_cancelled'}
+  :{status:'failed',error_code:dispatched.error_code??'github_action_dispatch_rejected'};
  if(dispatched.status!=='confirmed')return {status:'indeterminate',error_code:'github_action_dispatch_unknown'};
  const attemptId=dispatched.attemptId;
  for(let i=0;i<MAX_TASK_POLLS;i++){

@@ -91,7 +91,7 @@ export function resolveHttpFields(source:Record<string,unknown>,env:Env,evaluate
 
 export type HttpResult={status:number;ok:boolean;headers:Record<string,string>;body:string;json?:unknown;
  headers_state:'complete'|'truncated';body_state:'complete'|'truncated'|'read_failed'|'redacted';json_state:'parsed'|'invalid'|'not_json'|'unavailable'};
-type HttpOutcome={status:'succeeded'|'failed'|'indeterminate';output?:HttpResult;error_code?:string};
+type HttpOutcome={status:'succeeded'|'failed'|'indeterminate'|'skipped';output?:HttpResult;error_code?:string};
 function redact(value:string,secrets:string[]):string{
  for(const secret of secrets){
   for(const variant of new Set([secret,encodeURIComponent(new TextDecoder().decode(new TextEncoder().encode(secret))),new URLSearchParams({v:secret}).toString().slice(2),JSON.stringify(secret).slice(1,-1)]))
@@ -115,8 +115,13 @@ export async function executeHttp(db:Env['DB'],step:Step,runId:string,request:Pr
   "INSERT INTO mcp_dispatch_fences(run_id,step_id,generation,created_at) SELECT ?,?,0,? WHERE EXISTS (SELECT 1 FROM runs WHERE id=? AND outcome='running' AND COALESCE(error_code,'')!='cloudflare_action_cancel_requested') ON CONFLICT(run_id,step_id) DO NOTHING"
  ).bind(runId,step.id,Date.now(),runId).run();
  if(fence.meta.changes!==1){
-  const prior=await db.prepare('SELECT 1 AS reserved FROM mcp_dispatch_fences WHERE run_id=? AND step_id=?').bind(runId,step.id).first();
-  return {status:prior?'indeterminate':'failed',error_code:prior?'http_dispatch_unconfirmed':'http_dispatch_not_authorized'};
+  const state=await db.prepare(`SELECT
+    EXISTS(SELECT 1 FROM mcp_dispatch_fences WHERE run_id=? AND step_id=?) AS reserved,
+    EXISTS(SELECT 1 FROM runs WHERE id=? AND error_code='cloudflare_action_cancel_requested') AS cancelled`)
+    .bind(runId,step.id,runId).first<{reserved:number;cancelled:number}>();
+  if(state?.reserved)return {status:'indeterminate',error_code:'http_dispatch_unconfirmed'};
+  if(state?.cancelled)return {status:'skipped',error_code:'run_cancelled'};
+  return {status:'failed',error_code:'http_dispatch_not_authorized'};
  }
  const controller=new AbortController();
  const timer=setTimeout(()=>controller.abort(),request.timeout);

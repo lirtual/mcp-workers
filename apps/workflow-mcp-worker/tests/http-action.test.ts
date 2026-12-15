@@ -138,3 +138,19 @@ test('HTTP text expressions share matching, extraction and concatenation semanti
  assert.deepEqual(JSON.parse(req.body!),{id:'你好',accepted:true,title:'告警：你好'});
  await assert.rejects(()=>compilePlan(definition({url,method:'POST',body:{extract:[{concat:['id=',{secret:'TEST'}]},'^id=(.+)$']}})));
 });
+
+test('cancellation before HTTP fence records skipped, not a false dispatch failure',async t=>{
+ const f=await running(t);let posts=0;
+ f.sqlite.prepare("UPDATE runs SET error_code='cloudflare_action_cancel_requested' WHERE id=?").run(f.runId);
+ const blocked=await executeHttp(f.env.DB,step,f.runId,prepareHttp({url}),async()=>{posts++;throw Error('unexpected HTTP request');});
+ assert.deepEqual(blocked,{status:'skipped',error_code:'run_cancelled'});
+ assert.equal(posts,0);
+ assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM mcp_dispatch_fences').get()?.n,0);
+ f.sqlite.prepare('UPDATE runs SET error_code=NULL WHERE id=?').run(f.runId);
+ const admitted=await executeHttp(f.env.DB,step,f.runId,prepareHttp({url}),async()=>{posts++;return new Response('ok');});
+ assert.equal(admitted.status,'succeeded');assert.equal(posts,1);
+ f.sqlite.prepare("UPDATE runs SET error_code='cloudflare_action_cancel_requested' WHERE id=?").run(f.runId);
+ const replay=await executeHttp(f.env.DB,step,f.runId,prepareHttp({url}),async()=>{posts++;throw Error('unexpected HTTP replay');});
+ assert.deepEqual(replay,{status:'indeterminate',error_code:'http_dispatch_unconfirmed'});
+ assert.equal(posts,1);
+});

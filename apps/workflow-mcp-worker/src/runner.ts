@@ -1039,7 +1039,17 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
                       // A previously admitted Attempt still owns its receipt.
                       return state?.outcome!=='running'||(state.error_code==='cloudflare_action_cancel_requested'&&!state.admitted);
                     });
-                  if(!approval.ok)return {status:'failed',error_code:approval.error_code};
+                  if(!approval.ok){
+                    if(approval.error_code==='approval_run_not_active'){
+                      const cancelled=await db.prepare(`SELECT 1 AS present FROM runs r
+                        WHERE r.id=? AND r.error_code='cloudflare_action_cancel_requested'
+                        AND NOT EXISTS(SELECT 1 FROM step_attempts a
+                          WHERE a.run_id=r.id AND a.step_id=?)`)
+                        .bind(id,s.id).first();
+                      if(cancelled)return {status:'skipped',error_code:'run_cancelled'};
+                    }
+                    return {status:'failed',error_code:approval.error_code};
+                  }
                   await db.prepare(`UPDATE run_steps SET status='running',updated_at=?
                     WHERE run_id=? AND step_id=? AND status='waiting_approval'`)
                     .bind(now(),id,s.id).run();

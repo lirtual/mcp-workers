@@ -5,7 +5,7 @@ import {canonical,reviewedActionDeployment} from './cloudflare-action-contract.t
 import {validateJsonActionInput} from './action-input-schema.ts';
 import {evaluateArguments} from './basic-expressions.ts';
 
-type Result={status:'succeeded'|'failed'|'indeterminate';error_code?:string;output?:{status:string;[key:string]:unknown}};
+type Result={status:'succeeded'|'failed'|'indeterminate'|'skipped';error_code?:string;output?:{status:string;[key:string]:unknown}};
 const failed=(error_code:string):Result=>({status:'failed',error_code});
 const unknown=(error_code='cloudflare_outcome_unknown'):Result=>({status:'indeterminate',error_code});
 export function evaluateGenericActionInput(plan:Plan,step:Step,ctx?:Parameters<typeof evaluateArguments>[1],strict=false){
@@ -70,8 +70,17 @@ export async function dispatchReviewedJsonAction(env:Env,step:Step,runId:string,
      AND NOT EXISTS(SELECT 1 FROM cloudflare_action_cancellations WHERE run_id=? AND step_id=?)`)
      .bind(runId,step.id,invocation_id,source?.attemptId??invocation_id,input_digest,
        step.with.contract_digest,deployment,Date.now(),runId,...(source?.bindings??[]),runId,step.id).run();
-   if(fence.meta.changes!==1)return await current()?unknown('cloudflare_receipt_unavailable'):
-     failed('cloudflare_dispatch_not_admitted');
+   if(fence.meta.changes!==1){
+     // A cancelled, never-reserved Step did not execute. A persisted
+     // Invocation still owns an unknown receipt, regardless of cancellation.
+     const state=await db.prepare(`SELECT
+       EXISTS(SELECT 1 FROM cloudflare_action_invocations WHERE run_id=? AND step_id=?) AS reserved,
+       EXISTS(SELECT 1 FROM runs WHERE id=? AND error_code='cloudflare_action_cancel_requested') AS cancelled`)
+       .bind(runId,step.id,runId).first<{reserved:number;cancelled:number}>();
+     if(state?.reserved)return unknown('cloudflare_receipt_unavailable');
+     if(state?.cancelled)return {status:'skipped',error_code:'run_cancelled'};
+     return failed('cloudflare_dispatch_not_admitted');
+   }
    try{
      const output=await provider.execute(String(step.with.action),{...input,invocation_id,
        deployment_id:deployment,contract_digest:step.with.contract_digest,input_digest});

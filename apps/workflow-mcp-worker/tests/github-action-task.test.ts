@@ -420,3 +420,18 @@ test('retired GitHub Drop claim callbacks are rejected; ordinary signed task res
   assert.equal(await send({status:'ok'}),'already_recorded');
  }finally{f.db.close();}
 });
+
+test('cancellation before GitHub Task Attempt is skipped without dispatch',async()=>{
+ const f=setup();let posts=0;
+ try{
+  f.db.prepare("UPDATE runs SET error_code='cloudflare_action_cancel_requested' WHERE id=?").run(runId);
+  const http=async(req:Request):Promise<Response>=>{
+   if(req.method==='POST'){posts++;throw Error('unexpected physical Task');}
+   return Response.json({id:456,path:action.workflowPath,state:'active'});
+  };
+  const result=await runPublishedGitHubActionTask(f.env,plan,plan.steps[0]!,runId,f.step,http);
+  assert.deepEqual(result,{status:'skipped',error_code:'run_cancelled'});
+  assert.equal(posts,0);
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM step_attempts').get()?.n,0);
+ }finally{f.db.close();}
+});

@@ -287,7 +287,7 @@ export async function recordSignedSessionReady(
  return cancelling?'denied':'already_ready';
 }
 
-type SessionOutcome={status:'succeeded'|'failed'|'indeterminate';error_code?:string;output?:unknown};
+type SessionOutcome={status:'succeeded'|'failed'|'indeterminate'|'skipped';error_code?:string;output?:unknown};
 type Http=(request:Request)=>Promise<Response>;
 
 /**
@@ -366,11 +366,21 @@ export async function runPublishedGitHubActionSession(
   return {status:'failed',error_code:'github_session_fixed_already_active',
    output:{existing_session:holder??null}};
  }
- if(dispatched.status==='denied')
-  return {status:'failed',error_code:'github_session_admission_denied'};
+ if(dispatched.status==='denied'){
+  const cancelled=await db.prepare(`SELECT 1 AS present FROM runs r
+    WHERE r.id=? AND r.error_code='cloudflare_action_cancel_requested'
+    AND NOT EXISTS(SELECT 1 FROM session_executions s WHERE s.run_id=r.id AND s.step_id=?)
+    AND NOT EXISTS(SELECT 1 FROM step_attempts a WHERE a.run_id=r.id AND a.step_id=?)`)
+    .bind(runId,stepPlan.id,stepPlan.id).first();
+  return cancelled?{status:'skipped',error_code:'run_cancelled'}:
+    {status:'failed',error_code:'github_session_admission_denied'};
+ }
  if(dispatched.status==='rejected'){
-  if(dispatched.error_code==='run_cancelled')await releaseNeverDispatchedSessionSlot(db,runId,stepPlan.id,Date.now());
-  else await releaseRejectedSessionSlot(db,runId,stepPlan.id);
+  if(dispatched.error_code==='run_cancelled'){
+   await releaseNeverDispatchedSessionSlot(db,runId,stepPlan.id,Date.now());
+   return {status:'skipped',error_code:'run_cancelled'};
+  }
+  await releaseRejectedSessionSlot(db,runId,stepPlan.id);
   return {status:'failed',error_code:dispatched.error_code??'github_session_dispatch_rejected'};
  }
  if(dispatched.status!=='confirmed')
