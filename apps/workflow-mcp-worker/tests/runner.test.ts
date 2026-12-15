@@ -3158,7 +3158,7 @@ test('signed Task result contract separates physical success from unusable outpu
   {name:'physical failure invalid report',value:{count:1,verified:true,summary:'unverified private summary',private:'no'},status:'failed',physical:'failure',shape:'direct',kind:'structured',code:'github_action_failed'},
   {name:'physical failure missing report',value:null,status:'failed',physical:'failure',shape:'direct',kind:'structured',code:'github_action_failed'},
   {name:'physical failure no output',value:{private:'diagnostic only'},status:'failed',physical:'failure',shape:'direct',kind:'none',code:'github_action_failed'},
-  {name:'physical unknown',value:{count:1,verified:true},status:'indeterminate',physical:'unknown',shape:'direct',kind:'structured',code:'github_action_native_sleep_unconfirmed'},
+  {name:'physical unknown',value:{count:1,verified:true},status:'indeterminate',physical:'unknown',shape:'direct',kind:'structured',code:'github_action_native_check_unconfirmed'},
  ] as const;
  let selected:(typeof cases)[number]=cases[0];
  let posts=0,claimed=false;
@@ -3220,8 +3220,8 @@ test('signed Task result contract separates physical success from unusable outpu
   if(notify){plan.failure_notification=true;plan.cloudflare_execution_approved=true;plan.cloudflare_action_approvals=[{executor:'cloudflare',provider:'bark',action:bark.action,contract_digest:bark.contract_digest,deployment_id:deployment}];}
   sqlite.prepare('UPDATE workflow_versions SET plan=? WHERE id=(SELECT version_id FROM runs WHERE id=?)').run(JSON.stringify(plan),start.run_id);
   const initial=posts;
-  const native={do:async(_name:unknown,_opts:unknown,fn:()=>Promise<unknown>)=>fn(),
-   sleep:async()=>{throw Error('test ends uncertain poll');}} as unknown as WorkflowStep;
+  const native={do:async(_name:unknown,_opts:unknown,fn:(ctx:{attempt:number})=>Promise<unknown>)=>fn({attempt:1}),
+   sleep:async()=>{throw Error('unexpected Task sleep');}} as unknown as WorkflowStep;
   const event={payload:{run_id:start.run_id}} as WorkflowEvent<{run_id:string}>;
   await new WorkflowOrchestrator({} as ExecutionContext,env).run(event,native);
   const result=await service.result(start.run_id);

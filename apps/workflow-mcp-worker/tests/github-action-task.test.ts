@@ -22,6 +22,21 @@ const plan:Plan={version:1,name:'Approved Task',
  steps:[{id:'build',uses:'github.run',needs:[],
   with:{capability:'github.action',action:{...action,ref,inputs:{target:'test'}}}}]};
 const workflowRef=repo+'/'+action.workflowPath+'@'+ref;
+// Model the native retry boundary, not a new Step per observation.
+type TestRetry={retries?:{limit:number;delay:number|string|((ctx:{error:Error})=>number)}};
+function retryStep(onDelay:(delay:number)=>void=()=>{},onStep:(name:string)=>void=()=>{}){
+ return {do:async(name:string,opts:TestRetry,cb:(ctx:{attempt:number})=>Promise<unknown>)=>{
+  onStep(name);
+  for(let attempt=1;;attempt++){
+   try{return await cb({attempt});}
+   catch(e){
+    if(attempt>(opts.retries?.limit??0))throw e;
+    const delay=opts.retries?.delay;
+    onDelay(typeof delay==='function'?delay({error:e as Error}):Number(delay));
+   }
+  }
+ },sleep:async()=>{throw Error('unexpected Task sleep');}} as unknown as WorkflowStep;
+}
 function setup(){
  const db=new DatabaseSync(':memory:');
  db.exec('PRAGMA foreign_keys=ON');
@@ -49,8 +64,7 @@ function setup(){
  WORKFLOW_GITHUB_DISPATCH_TOKEN:'test-token',
   WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:audience} as Env;
  let sleeps=0,postCount=0;
- const step={do:async(_name:string,_opts:unknown,callback:()=>Promise<unknown>)=>callback(),
-  sleep:async()=>{sleeps++;}} as unknown as WorkflowStep;
+ const step=retryStep(()=>{sleeps++;});
  return {db,adapter,env,step,post:()=>postCount,recordPost:()=>{postCount++;},sleeps:()=>sleeps};
 }
 test('Task source-to-result: D1 reservation, dispatch ACK, signed OIDC claim and physical terminal',async()=>{
@@ -121,40 +135,25 @@ test('removed or inactive pinned Workflow rejects an old Plan before reserving o
   assert.equal(f.db.prepare('SELECT count(*) AS n FROM step_attempts').get()?.n,0);
  }finally{f.db.close();}
 });
-test('native Task sleep and resumed-check errors preserve one external dispatch',async t=>{
- for(const stage of ['sleep','check'] as const){
-  await t.test(stage,async()=>{
-   const f=setup();
-   let checks=0,sleeps=0;
-   const http=async(req:Request):Promise<Response>=>{
-    if(new URL(req.url).pathname.endsWith('/actions/workflows/456'))return Response.json({id:456,path:action.workflowPath,state:'active'});
-    if(req.url.includes('/git/ref/'))return Response.json({ref,object:{type:'commit',sha}});
-    if(req.method==='POST'){f.recordPost();return Response.json({workflow_run_id:42});}
-    checks++;
-    return Response.json({id:42,workflow_id:456,run_attempt:1,
-     repository:{id:123,full_name:repo},path:action.workflowPath,head_branch:'task-v1',
-     head_sha:sha,event:'workflow_dispatch',status:'in_progress',conclusion:null});
-   };
-   const step={do:async(name:string,_opts:unknown,fn:()=>Promise<unknown>)=>{
-     if(stage==='check'&&name==='github-action-check-build-1')
-      throw Error('opaque native check failure');
-     return fn();
-    },sleep:async()=>{
-     sleeps++;
-     if(stage==='sleep')throw Error('opaque native sleep failure');
-    }} as unknown as WorkflowStep;
-   try{
-    const outcome=await runPublishedGitHubActionTask(f.env,plan,plan.steps[0],runId,step,http);
-    assert.deepEqual(outcome,{status:'indeterminate',error_code:stage==='sleep'
-     ?'github_action_native_sleep_unconfirmed':'github_action_native_check_unconfirmed'});
-    assert.equal(f.post(),1,'unknown native state must not redispatch');
-    assert.equal(checks,1);
-    assert.equal(sleeps,1);
-    assert.equal(f.db.prepare('SELECT state FROM step_attempts').get()?.state,'confirmed');
-    assert.equal(f.db.prepare('SELECT outcome FROM runs').get()?.outcome,'running');
-   }finally{f.db.close();}
-  });
- }
+test('native Task retry interruption preserves one external dispatch',async()=>{
+ const f=setup();
+ let checks=0,waits=0;
+ const http=async(req:Request):Promise<Response>=>{
+  if(new URL(req.url).pathname.endsWith('/actions/workflows/456'))return Response.json({id:456,path:action.workflowPath,state:'active'});
+  if(req.url.includes('/git/ref/'))return Response.json({ref,object:{type:'commit',sha}});
+  if(req.method==='POST'){f.recordPost();return Response.json({workflow_run_id:42});}
+  checks++;
+  return Response.json({id:42,workflow_id:456,run_attempt:1,
+   repository:{id:123,full_name:repo},path:action.workflowPath,head_branch:'task-v1',
+   head_sha:sha,event:'workflow_dispatch',status:'in_progress',conclusion:null});
+ };
+ try{
+  const step=retryStep(()=>{waits++;throw Error('native retry interrupted');});
+  const outcome=await runPublishedGitHubActionTask(f.env,plan,plan.steps[0],runId,step,http);
+  assert.deepEqual(outcome,{status:'indeterminate',error_code:'github_action_native_check_unconfirmed'});
+  assert.equal(f.post(),1);assert.equal(checks,1);assert.equal(waits,1);
+  assert.equal(f.db.prepare('SELECT state FROM step_attempts').get()?.state,'confirmed');
+ }finally{f.db.close();}
 });
 
 test('signed Task result direct CAS distinguishes insert, identical replay and conflicting replay',async()=>{
@@ -232,7 +231,7 @@ test('cancelled parent stops a dispatched Task without polling GitHub or rewriti
  const f=setup();
  let inspections=0;
  const step={do:async(name:string,_opts:unknown,callback:()=>Promise<unknown>)=>{
-  if(name==='github-action-check-build-0'){
+  if(name==='github-action-observe-build-normal'){
    f.db.prepare("UPDATE runs SET outcome='cancelled',error_code='approval_cancel_requested' WHERE id=?").run(runId);
    f.db.prepare("UPDATE step_attempts SET state='failed' WHERE run_id=?").run(runId);
   }
@@ -260,11 +259,10 @@ test('cancelled parent without physical proof remains unknown after an interrupt
  const f=setup();
  let reads=0,sleeps=0;
  const stop=new Error('continue_bounded_poll');
- const step={do:async(name:string,_opts:unknown,callback:()=>Promise<unknown>)=>{
-  if(name==='github-action-check-build-0')
+ const step=retryStep(()=>{sleeps++;throw stop;},name=>{
+  if(name==='github-action-observe-build-normal')
    f.db.prepare("UPDATE runs SET outcome='cancelled',error_code='approval_cancel_requested' WHERE id=?").run(runId);
-  return callback();
- },sleep:async()=>{sleeps++;throw stop;}} as unknown as WorkflowStep;
+ });
  const http=async(req:Request):Promise<Response>=>{
   const path=new URL(req.url).pathname;
   if(path.endsWith('/actions/workflows/456'))return Response.json({id:456,path:action.workflowPath,state:'active'});
@@ -276,7 +274,7 @@ test('cancelled parent without physical proof remains unknown after an interrupt
  };
  try{
   const result=await runPublishedGitHubActionTask(f.env,plan,plan.steps[0],runId,step,http);
-  assert.deepEqual(result,{status:'indeterminate',error_code:'github_action_native_sleep_unconfirmed'});
+  assert.deepEqual(result,{status:'indeterminate',error_code:'github_action_native_check_unconfirmed'});
   assert.equal(f.post(),1);
   assert.equal(sleeps,1,'bounded wait continues while physical Attempt lacks a terminal receipt');
   assert.equal(reads,0,'no untrusted GitHub terminal inference from a cancelled parent');
@@ -454,9 +452,7 @@ test('OpenList task uses independent queue and Claim deadlines; expired unclaime
     .setAudience(audience).setIssuedAt().setExpirationTime('5m').sign(privateKey);
    const budget=openListTaskExecutionBudget(reviewed)!;
    let clock=Date.now(),start=clock,checks=0,cancels=0,claimed=false,sleeps:number[]=[];
-   const workflow={do:async(_name:string,_opts:unknown,cb:()=>Promise<unknown>)=>cb(),
-    sleep:async(_name:string,delay:number)=>{sleeps.push(delay);clock+=delay;}
-   } as unknown as WorkflowStep;
+   const workflow=retryStep(delay=>{sleeps.push(delay);clock+=delay;});
    const http=async(req:Request)=>{
     const path=new URL(req.url).pathname;
     if(path.endsWith('/actions/workflows/456'))
@@ -519,4 +515,54 @@ test('OpenList task uses independent queue and Claim deadlines; expired unclaime
    }
   }finally{f.db.close();}
  }
+});
+
+test('32 Task instances share one Run without consuming a Step per poll',async()=>{
+ const f=setup();
+ try{
+  const reviewed={...action,workflowPath:'.github/workflows/cloud-transfer.yml'};
+  const steps=Array.from({length:32},(_,i)=>({...plan.steps[0]!,id:'task'+i,
+   with:{capability:'github.action',action:{...reviewed,ref,inputs:{target:'test'}}}}));
+  const current={...plan,github_action_approvals:[reviewed],steps};
+  f.db.prepare('UPDATE workflow_versions SET plan=?').run(JSON.stringify(current));
+  const checks=new Map<number,number>();
+  const durableNames=new Set<string>();
+  const step=retryStep(()=>{},name=>{
+   assert.ok(!durableNames.has(name),'duplicate durable Step name');
+   durableNames.add(name);
+   assert.ok(durableNames.size<=1024,'entire Instance budget');
+  });
+  const now=Date.now();
+  const http=async(req:Request)=>{
+   const path=new URL(req.url).pathname;
+   if(path.endsWith('/actions/workflows/456'))
+    return Response.json({id:456,path:reviewed.workflowPath,state:'active'});
+   if(path.endsWith('/git/ref/tags/task-v1'))return Response.json({ref,object:{type:'commit',sha}});
+   if(req.method==='POST'){
+    f.recordPost();
+    return Response.json({workflow_run_id:1000+f.post()});
+   }
+   const id=Number(path.split('/').at(-1));
+   const count=(checks.get(id)??0)+1;checks.set(id,count);
+   return Response.json({id,workflow_id:456,run_attempt:1,repository:{id:123,full_name:repo},
+    path:reviewed.workflowPath,head_branch:'task-v1',head_sha:sha,event:'workflow_dispatch',
+    status:count>=288?'completed':'queued',conclusion:count>=288?'cancelled':null});
+  };
+  // Same parent and native Step namespace, maximum compiled Task count.
+  // Parallel waves mirror the runner's maximum concurrent DAG width.
+  for(let i=0;i<steps.length;i+=8){
+   const outcomes=await Promise.all(steps.slice(i,i+8).map(s=>
+    runPublishedGitHubActionTask(f.env,current,s,runId,step,http,()=>now)));
+   assert.deepEqual(outcomes,Array(8).fill({status:'failed',error_code:'github_action_cancelled_reason_unknown'}));
+  }
+  assert.equal(f.post(),32);
+  assert.equal(checks.size,32);
+  assert.equal([...checks.values()].reduce((a,b)=>a+b,0),32*288);
+  assert.equal(durableNames.size,64);
+  assert.equal(f.db.prepare("SELECT count(*) AS n FROM step_attempts WHERE state='cancelled'").get()?.n,32);
+ }finally{f.db.close();}
+});
+
+test('manual OpenList administrator recovery is not a public Task timing consumer',()=>{
+ assert.equal(openListTaskExecutionBudget({...action,workflowPath:'.github/workflows/openlist-admin-reset.yml'}),null);
 });

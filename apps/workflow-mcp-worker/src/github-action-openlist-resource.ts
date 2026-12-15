@@ -78,7 +78,6 @@ export function openListTaskExecutionBudget(action:ReviewedGitHubAction):number|
  switch(action.workflowPath){
   case '.github/workflows/cloud-download.yml':
   case '.github/workflows/cloud-transfer.yml':return 330*60_000+OPENLIST_TASK_TERMINAL_GRACE_MS;
-  case '.github/workflows/openlist-admin-reset.yml':return 10*60_000+OPENLIST_TASK_TERMINAL_GRACE_MS;
   default:return null;
  }
 }

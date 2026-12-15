@@ -95,89 +95,97 @@ export async function runPublishedGitHubActionTask(
  if(dispatched.status!=='confirmed')return {status:'indeterminate',error_code:'github_action_dispatch_unknown'};
  const attemptId=dispatched.attemptId;
  const executionBudget=openListTaskExecutionBudget(identity);
- // Queue + execution are independent wall-clock deadlines. Sleep steps do
- // not consume Cloudflare's 1024-step free limit. Keep a hard iteration
- // bound as well, including a small terminal observation grace.
+ // A native retry repeats only observation of the original Attempt. It
+ // does not allocate a new Workflow Step or repeat dispatch.
  const maxPolls=executionBudget===null?MAX_TASK_POLLS:
   Math.ceil(OPENLIST_TASK_QUEUE_MS/OPENLIST_TASK_QUEUE_POLL_MS)+
   Math.ceil((executionBudget+OPENLIST_TASK_TERMINAL_GRACE_MS)/OPENLIST_TASK_EXECUTION_POLL_MS)+4;
- let queueExpired=false;
- for(let i=0;i<maxPolls;i++){
-  // Every poll has a distinct durable name; cancellation at expiry is one-shot
-  // and never triggers another GitHub dispatch or GitHub job retry.
-  // Preserve the confirmed Attempt and distinguish native poll failures from a lost dispatch.
-  let state:TerminalCasResult|'parent_terminal'|'queue_deadline'|'execution_deadline';
-  let delay=60_000;
+ type Observation=TerminalCasResult|'parent_terminal'|'queue_deadline'|'execution_deadline'|'check_unknown';
+ const inspect=(database:Pick<D1Database,'prepare'>,id:string,credential:string)=>
+  inspectPersistedGitHubActionAttempt(database,id,credential,
+   (action,run,attempt,bearer,ref)=>inspectGitHubActionRun(action,run,attempt,bearer,ref,http));
+ // Durable phase result identifies an automatic cancellation without
+ // guessing its origin from a native cancelled conclusion or timestamp.
+ const observe=async(phase:'normal'|'after-queue'|'expiry')=>{
   try{
-   const checked=await step.do('github-action-check-'+stepPlan.id+'-'+i,{
+   return await step.do('github-action-observe-'+stepPlan.id+'-'+phase,{
+    retries:{limit:maxPolls-1,delay:({error})=>{
+     const match=/^github_action_wait:(\d+)$/.exec(error.message);
+     return match?Number(match[1]):60_000;
+    }},timeout:'45 seconds',
+   },async(ctx):Promise<Observation>=>{
+    const snapshot=await db.prepare(`SELECT r.outcome AS parent_outcome,
+      a.state AS attempt_state,a.created_at,a.updated_at
+      FROM runs r JOIN step_attempts a ON a.run_id=r.id
+      WHERE r.id=? AND a.attempt_id=? AND a.capability_id='github.action'`)
+     .bind(runId,attemptId).first<{parent_outcome:string;attempt_state:string;created_at:number;updated_at:number}>();
+    if(!snapshot)return 'conflict';
+    if(!['queued','running'].includes(snapshot.parent_outcome)&&
+       ['succeeded','failed','cancelled'].includes(snapshot.attempt_state))return 'parent_terminal';
+    const reconciled=await reconcilePersistedGitHubActionAttempt(db,attemptId,token,inspect);
+    if(reconciled!=='held')return reconciled;
+    let delay=60_000;
+    if(executionBudget!==null){
+     // Re-read ownership AFTER inspection: Claim may have won meanwhile.
+     const row=await db.prepare('SELECT state,created_at,updated_at FROM step_attempts WHERE attempt_id=?')
+      .bind(attemptId).first<{state:string;created_at:number;updated_at:number}>();
+     if(!row)return 'conflict';
+     const queued=row.state==='confirmed';
+     const deadline=queued?row.created_at+OPENLIST_TASK_QUEUE_MS:
+      row.state==='claimed'?row.updated_at+executionBudget:null;
+     if(deadline===null)return 'held';
+     const limit=deadline+(phase==='expiry'?OPENLIST_TASK_TERMINAL_GRACE_MS:0);
+     if(now()>=limit)return queued?'queue_deadline':'execution_deadline';
+     delay=Math.max(1,Math.min(queued&&phase!=='expiry'?OPENLIST_TASK_QUEUE_POLL_MS:
+      OPENLIST_TASK_EXECUTION_POLL_MS,limit-now()));
+    }
+    if(ctx.attempt>=maxPolls)return 'held';
+    throw Error('github_action_wait:'+delay);
+   });
+  }catch{return 'check_unknown' as const;}
+ };
+ let state=await observe('normal');
+ let queueExpired=false;
+ for(const phase of ['queue','execution'] as const){
+  if(state!==phase+'_deadline')continue;
+  const expired=state;
+  let cancellation;
+  try{
+   cancellation=await step.do('github-action-expire-'+stepPlan.id+'-'+phase,{
     retries:{limit:0,delay:'1 second'},timeout:'45 seconds',
    },async()=>{
-   // The parent may already be cancelled while the old native instance lives.
-   // End the poll ONLY if the physical Attempt is also durably terminal.
-   // Never assume a parent cancellation itself proves an external job ended.
-   const snapshot=await db.prepare(`SELECT r.outcome AS parent_outcome,
-     a.state AS attempt_state FROM runs r JOIN step_attempts a ON a.run_id=r.id
-     WHERE r.id=? AND a.attempt_id=? AND a.capability_id='github.action'`)
-    .bind(runId,attemptId).first<{parent_outcome:string;attempt_state:string}>();
-   if(!snapshot)return 'conflict' as const;
-   if(!['queued','running'].includes(snapshot.parent_outcome) &&
-      ['succeeded','failed','cancelled'].includes(snapshot.attempt_state))
-    return 'parent_terminal' as const;
-   const inspect=(database:Pick<D1Database,'prepare'>,id:string,credential:string)=>
-    inspectPersistedGitHubActionAttempt(database,id,credential,
-     (action,run,attempt,bearer,ref)=>inspectGitHubActionRun(action,run,attempt,bearer,ref,http));
-   const reconciled=await reconcilePersistedGitHubActionAttempt(db,attemptId,token,inspect);
-   if(executionBudget===null||reconciled!=='held')return reconciled;
-   const row=await db.prepare(`SELECT state,created_at,updated_at,candidate_run_id,candidate_run_attempt
-    FROM step_attempts WHERE attempt_id=? AND capability_id='github.action'`)
-    .bind(attemptId).first<{state:string;created_at:number;updated_at:number;
-     candidate_run_id:number|null;candidate_run_attempt:number|null}>();
-   if(!row)return 'conflict' as const;
-   const time=now();
-   if(row.state==='confirmed'){
-    const deadline=row.created_at+OPENLIST_TASK_QUEUE_MS;
-    if(time<deadline)return {state:'held' as const,delay:Math.min(OPENLIST_TASK_QUEUE_POLL_MS,deadline-time)};
-    // Claim's CAS independently enforces the same deadline. The cancel CAS
-    // also refuses an owner that won before expiry. Never cancel that owner.
-    const cancellation=row.candidate_run_id&&row.candidate_run_attempt?
-     await requestGitHubActionCancellation(db,runId,stepPlan.id,token,false,http,inspect,now,
-      {attemptId,runId:row.candidate_run_id,runAttempt:row.candidate_run_attempt}):null;
-    const expired=cancellation==='cancel_requested'||cancellation==='cancel_unknown';
+    const row=await db.prepare('SELECT state,candidate_run_id,candidate_run_attempt FROM step_attempts WHERE attempt_id=?')
+     .bind(attemptId).first<{state:string;candidate_run_id:number|null;candidate_run_attempt:number|null}>();
+    if(!row)return {result:'physical_unconfirmed' as const,claimed:false};
+    const result=expired==='queue_deadline'?
+     row.candidate_run_id&&row.candidate_run_attempt?
+      await requestGitHubActionCancellation(db,runId,stepPlan.id,token,false,http,inspect,now,
+       {attemptId,runId:row.candidate_run_id,runAttempt:row.candidate_run_attempt}):
+      'physical_unconfirmed' as const:
+     await requestGitHubActionCancellation(db,runId,stepPlan.id,token,false,http,inspect,now);
     const after=await db.prepare('SELECT state FROM step_attempts WHERE attempt_id=?')
      .bind(attemptId).first<{state:string}>();
-    if(after?.state==='claimed')return {state:'held' as const,delay:OPENLIST_TASK_EXECUTION_POLL_MS};
-    if(after&&['succeeded','failed','cancelled'].includes(after.state))return {state:'already_settled' as const,delay:0,queueExpired:expired};
-    if(time>=deadline+OPENLIST_TASK_TERMINAL_GRACE_MS)return 'queue_deadline' as const;
-    return {state:'held' as const,delay:Math.min(OPENLIST_TASK_EXECUTION_POLL_MS,deadline+OPENLIST_TASK_TERMINAL_GRACE_MS-time),queueExpired:expired};
-   }
-   if(row.state==='claimed'){
-    const deadline=row.updated_at+executionBudget;
-    // Only after the native job timeout and its grace can a verified
-    // still-live job be cancelled; a queue deadline cannot cancel its owner.
-    if(time>=deadline){
-     const cancellation=await requestGitHubActionCancellation(db,runId,stepPlan.id,token,false,http,inspect,now);
-     if(cancellation==='terminal_confirmed')return 'already_settled' as const;
-     if(time>=deadline+OPENLIST_TASK_TERMINAL_GRACE_MS)return 'execution_deadline' as const;
-     return {state:'held' as const,delay:Math.min(OPENLIST_TASK_EXECUTION_POLL_MS,deadline+OPENLIST_TASK_TERMINAL_GRACE_MS-time)};
-    }
-    return {state:'held' as const,delay:Math.min(OPENLIST_TASK_EXECUTION_POLL_MS,deadline-time)};
-   }
-   return 'held' as const;
+    return {result,claimed:after?.state==='claimed'};
    });
-   if(typeof checked==='string')state=checked;
-   else {state=checked.state;delay=checked.delay;queueExpired=queueExpired||('queueExpired' in checked&&checked.queueExpired===true);}
-  }catch{
-   return {status:'indeterminate',error_code:'github_action_native_check_unconfirmed'};
-  }
+  }catch{return {status:'indeterminate',error_code:'github_action_native_check_unconfirmed'};}
+  queueExpired=queueExpired||(expired==='queue_deadline'&&
+   (cancellation.result==='cancel_requested'||cancellation.result==='cancel_unknown'));
+  if(cancellation.result==='terminal_confirmed')state='already_settled';
+  // A Claim that won before the queue fence retains its full execution
+  // window and an independent execution expiry action.
+  else state=await observe(phase==='queue'&&cancellation.claimed?'after-queue':'expiry');
+ }
+  if(state==='check_unknown')return {status:'indeterminate',error_code:'github_action_native_check_unconfirmed'};
   if(state==='queue_deadline')return {status:'indeterminate',error_code:'github_action_queue_expiry_unconfirmed'};
   if(state==='execution_deadline')return {status:'indeterminate',error_code:'github_action_execution_expiry_unconfirmed'};
   if(state==='parent_terminal')return {status:'indeterminate',error_code:'github_action_parent_not_active'};
   if(state==='conflict')return {status:'indeterminate',error_code:'github_action_identity_conflict'};
   if(state==='updated'||state==='already_settled'){
-   const settled=await db.prepare(`SELECT a.state,r.outcome AS parent_outcome
+   const settled=await db.prepare(`SELECT a.state,r.outcome AS parent_outcome,
+     EXISTS(SELECT 1 FROM github_action_cancellations c WHERE c.attempt_id=a.attempt_id) AS cancellation_requested
      FROM step_attempts a JOIN runs r ON r.id=a.run_id
      WHERE a.attempt_id=? AND a.capability_id='github.action'`)
-     .bind(attemptId).first<{state:string;parent_outcome:string}>();
+     .bind(attemptId).first<{state:string;parent_outcome:string;cancellation_requested:number}>();
    if(!settled||!['queued','running'].includes(settled.parent_outcome))
     return {status:'indeterminate',error_code:'github_action_parent_not_active'};
    if(settled.state==='succeeded'){
@@ -198,14 +206,9 @@ export async function runPublishedGitHubActionTask(
    }
    if(settled.state==='failed'||settled.state==='cancelled')
     return {status:'failed',error_code:settled.state==='cancelled'?
-     (queueExpired?'github_action_queue_expired':'github_action_cancelled'):'github_action_failed'};
+     (queueExpired?'github_action_queue_expired':executionBudget!==null&&!settled.cancellation_requested?'github_action_cancelled_reason_unknown':'github_action_cancelled'):'github_action_failed'};
    return {status:'indeterminate',error_code:'github_action_terminal_unconfirmed'};
   }
-  if(i<maxPolls-1){
-   try{await step.sleep('github-action-sleep-'+stepPlan.id+'-'+i,executionBudget===null?'1 minute':delay);}
-   catch{return {status:'indeterminate',error_code:'github_action_native_sleep_unconfirmed'};}
-  }
- }
  return {status:'indeterminate',error_code:'github_action_terminal_unconfirmed'};
 }
 

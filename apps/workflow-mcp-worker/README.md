@@ -17,14 +17,17 @@ a cancellation acknowledgement alone never releases a Session slot.
 
 OpenList Task admission has a 24-hour wall-clock deadline from durable
 Attempt creation (five-minute polling). A signed Claim before expiry starts
-an independent execution window: the pinned job timeout (330 minutes for
-Cloud Download/Transfer, 10 minutes for administrator recovery) plus
+an independent execution window: the pinned Cloud Download/Transfer job timeout (330 minutes) plus
 15 minutes of terminal grace, with two-minute polling. Expiry requests
 only normal cancellation of the exact verified physical Attempt, then
 reconciles for at most 15 more minutes. Unknown physical outcomes remain
 unknown; late unclaimed work cannot acquire authority, and a claimed
 Task's signed report can still be recorded while cancellation is pending.
-No automatic replay or force cancellation.
+Native observation retries reuse the same durable Step instead of allocating
+one Step per poll, including in multi-Task/Foreach Plans. A native cancellation
+without a recorded cancellation request has an unconfirmed reason; do not
+infer queue saturation from a cancelled conclusion. Administrator recovery
+remains a manual, independent GitHub entry. No automatic replay or force cancellation.
 
 **Operational boundaries**
 
