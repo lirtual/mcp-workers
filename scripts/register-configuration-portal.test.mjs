@@ -123,7 +123,9 @@ function toolFixtures(){
    change:{type:'object',oneOf:changes},
   }),
  ]};
- const inventory=strictObject({scope});
+ const inventory=strictObject({scope,
+  view:{type:'string',enum:['revision','names']},variable:{type:'string'},
+ },[]);
  const imported=strictObject({
   project:{type:'string'},environment:{type:'string'},ciphertext:{type:'string'},
  });
@@ -157,6 +159,7 @@ test('Configuration uses existing Portal and exactly three bounded MCP tools',()
  assert.doesNotThrow(()=>target.verifyTools(tools));
  for(const invalid of [
   [...tools,{name:'configuration_export'}],tools.slice(1),
+  [{...tools[0],inputSchema:strictObject({scope:tools[0].inputSchema.properties.scope},[])},...tools.slice(1)],
   [tools[0],tools[1],{...tools[2],inputSchema:{required:['project','environment','ciphertext'],
    properties:{project:{},environment:{},ciphertext:{},plaintext:{}},additionalProperties:false}}],
   [tools[0],{...tools[1],annotations:{...tools[1].annotations,readOnlyHint:true}},tools[2]],
