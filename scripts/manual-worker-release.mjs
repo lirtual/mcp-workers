@@ -1398,6 +1398,57 @@ export function pinnedWorkflowVersionBody(version,modules,sourceSha,staged,sourc
   return {...config,bindings,main_module:'index.js',modules,
     annotations:{'workers/tag':sourceSha}};
 }
+/** Construct a new-code candidate from the exact active Version and the
+ * reviewed source declaration. Inherit runtime values natively; the expected
+ * readback contains only Secret identities, never Secret contents.
+ * The migration of binding names is a separate, one-time native operation.
+ */
+export function nativeWorkflowVersionCandidate(version,modules,sourceSha,sourceConfig){
+  invariant(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(version?.id??'')&&
+    /^[a-f0-9]{40}$/.test(sourceSha),'Workflow exact active Version and reviewed source required');
+  invariant(Array.isArray(modules)&&modules.some(m=>m.name==='index.js'&&
+    m.content_type==='application/javascript+module'),'Workflow built main module missing');
+  const config=workflowVersionConfig(version);
+  const sourceBindings=[
+    ...Object.entries(sourceConfig.vars??{}).map(([name,text])=>{
+      invariant(typeof text==='string','Workflow source Variable must be text: '+name);
+      return {name,type:'plain_text',text};
+    }),
+    ...sourceConfig.d1_databases.map(({binding,database_id})=>({name:binding,type:'d1',database_id})),
+    ...sourceConfig.services.map(({binding,service,entrypoint})=>({
+      name:binding,type:'service',service,entrypoint,environment:'production'
+    })),
+    ...sourceConfig.workflows.map(({binding,name,class_name})=>({
+      name:binding,type:'workflow',workflow_name:name,class_name
+    })),
+  ];
+  const sourceNames=new Set(sourceBindings.map(b=>b.name));
+  invariant(sourceNames.size===sourceBindings.length,'Duplicate Workflow source binding');
+  const runtime=version.bindings.filter(b=>b.type==='plain_text'||b.type==='secret_text');
+  const runtimeByName=new Map(runtime.map(b=>[b.name,b]));
+  for(const binding of sourceBindings){
+    const active=runtimeByName.get(binding.name);
+    invariant(!active||(active.type==='plain_text'&&binding.type==='plain_text'),
+      'Workflow source binding conflicts with runtime binding: '+binding.name);
+  }
+  for(const name of sourceConfig.secrets.required){
+    invariant(runtimeByName.get(name)?.type==='secret_text',
+      'Required runtime Secret missing: '+name);
+  }
+  // Source variables and resource declarations win only within their own type.
+  // All other live runtime bindings, including newly added business names,
+  // come from the active Version, not from latest or GitHub Repository settings.
+  const retained=runtime.filter(b=>!sourceNames.has(b.name));
+  const expectedBindings=[...sourceBindings,...retained.map(b=>
+    b.type==='secret_text'?{name:b.name,type:b.type}:b)];
+  const body={...config,
+    compatibility_date:sourceConfig.compatibility_date,
+    compatibility_flags:sourceConfig.compatibility_flags??[],
+    bindings:[...sourceBindings,...retained.map(({name})=>({name,type:'inherit',version_id:version.id}))],
+    main_module:'index.js',modules,annotations:{'workers/tag':sourceSha}};
+  const desiredWorkflowConfigDigest=reviewedWorkflowConfigDigest({...body,bindings:expectedBindings});
+  return {body,desiredWorkflowConfigDigest};
+}
 export function reviewedWorkflowConfigDigest(body){
   return configurationDigest({id:'candidate',compatibility_date:body.compatibility_date,
     ...Object.fromEntries(Object.entries(body).filter(([k])=>VERSION_CONFIG.has(k))),

@@ -1935,3 +1935,55 @@ test('Workflow RPC cutover readback requires exact Configuration service',()=>{
  assert.throws(()=>check(bindings.map(b=>b.name==='CONFIGURATION'?{...b,service:'other'}:b)),/Service Binding/);
  assert.throws(()=>check(bindings.map(b=>b.name==='CONFIGURATION'?{...b,environment:'staging'}:b)),/Service Binding/);
 });
+
+test('native Workflow candidate preserves active runtime values and applies reviewed source bindings', async()=>{
+ const {nativeWorkflowVersionCandidate,configurationDigest,verifyWorkflowCandidate,workflowModulesDigest}=await import('./manual-worker-release.mjs');
+ const activeId='11111111-1111-4111-8111-111111111111';
+ const nextId='22222222-2222-4222-8222-222222222222';
+ const sha='a'.repeat(40);
+ const modules=[{name:'index.js',content_type:'application/javascript+module',content_base64:'YQ=='}];
+ const version={id:activeId,compatibility_date:'2026-09-10',compatibility_flags:[],bindings:[
+   {name:'SECRET_REQUIRED',type:'secret_text'},
+   {name:'SECRET_NEW_BUSINESS',type:'secret_text'},
+   {name:'VAR_NEW_BUSINESS',type:'plain_text',text:'current'},
+   {name:'STABLE_VALUE',type:'plain_text',text:'old-source'},
+   {name:'DB',type:'d1',database_id:'old-db'},
+   {name:'CONFIGURATION',type:'service',service:'old-config',entrypoint:'Read',environment:'production'},
+   {name:'WORKFLOW',type:'workflow',workflow_name:'orchestrator',class_name:'Runner'},
+ ]};
+ const source={compatibility_date:'2026-09-12',compatibility_flags:['temporal'],
+   secrets:{required:['SECRET_REQUIRED']},vars:{STABLE_VALUE:'new-source'},
+   d1_databases:[{binding:'DB',database_id:'new-db'}],
+   services:[{binding:'ACTIONS',service:'actions',entrypoint:'Execute'}],
+   workflows:[{binding:'WORKFLOW',name:'orchestrator',class_name:'Runner'}]};
+ const {body,desiredWorkflowConfigDigest}=nativeWorkflowVersionCandidate(version,modules,sha,source);
+ const expectedBindings=[
+   {name:'STABLE_VALUE',type:'plain_text',text:'new-source'},
+   {name:'DB',type:'d1',database_id:'new-db'},
+   {name:'ACTIONS',type:'service',service:'actions',entrypoint:'Execute',environment:'production'},
+   {name:'WORKFLOW',type:'workflow',workflow_name:'orchestrator',class_name:'Runner'},
+   ...version.bindings.slice(0,3)
+ ];
+ assert.deepEqual(body.bindings,[...expectedBindings.slice(0,4),...expectedBindings.slice(4).map(({name})=>
+   ({name,type:'inherit',version_id:activeId}))]);
+ assert.ok(!('id' in body)&&!('env' in body));
+ assert.equal(body.compatibility_date,source.compatibility_date);
+ assert.deepEqual(body.compatibility_flags,source.compatibility_flags);
+ assert.ok(!body.bindings.some(b=>b.name==='CONFIGURATION'));
+ assert.ok(body.bindings.filter(b=>b.type==='inherit').every(b=>!('text' in b)));
+ const candidate={...body,id:nextId,bindings:expectedBindings};
+ assert.equal(desiredWorkflowConfigDigest,configurationDigest(candidate));
+ const previous={desiredWorkflowConfigDigest,desiredWorkflowModuleDigest:workflowModulesDigest(modules)};
+ assert.equal(verifyWorkflowCandidate(previous,candidate,nextId,sha),true);
+ const stale={...candidate,bindings:expectedBindings.map(b=>b.name==='VAR_NEW_BUSINESS'?{...b,text:'undeployed-candidate'}:b)};
+ assert.throws(()=>verifyWorkflowCandidate(previous,stale,nextId,sha),/differs/);
+ const missing={...version,bindings:version.bindings.filter(b=>b.name!=='SECRET_REQUIRED')};
+ assert.throws(()=>nativeWorkflowVersionCandidate(missing,modules,sha,source),/Required runtime Secret missing/);
+ const collision={...source,vars:{SECRET_REQUIRED:'not-a-secret'}};
+ assert.throws(()=>nativeWorkflowVersionCandidate(version,modules,sha,collision),/conflicts with runtime binding/);
+ const resourceCollision={...source,services:[{binding:'VAR_NEW_BUSINESS',service:'actions',entrypoint:'Execute'}]};
+ assert.throws(()=>nativeWorkflowVersionCandidate(version,modules,sha,resourceCollision),/conflicts with runtime binding/);
+ const duplicate={...source,vars:{DB:'wrong'}};
+ assert.throws(()=>nativeWorkflowVersionCandidate(version,modules,sha,duplicate),/Duplicate Workflow source binding/);
+ assert.throws(()=>nativeWorkflowVersionCandidate({...version,id:'latest'},modules,sha,source),/exact active Version/);
+});
