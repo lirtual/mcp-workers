@@ -5,7 +5,7 @@
   "compatibility_date": "2026-09-12",
   "workers_dev": false,
   "preview_urls": false,
-  "keep_vars": false,
+  "keep_vars": true,
   "routes": [
     {
       "pattern": "mcp.lirtual.dpdns.org",
@@ -18,6 +18,12 @@
       "invocation_logs": true,
       "head_sampling_rate": 0
     }
+  },
+  "vars": {
+    "CLERK_PUBLISHABLE_KEY": "pk_live_Y2xlcmsubGlydHVhbC5kcGRucy5vcmck",
+    "CLERK_ISSUER": "https://clerk.lirtual.dpdns.org",
+    "GATEWAY_ORIGIN": "https://mcp.lirtual.dpdns.org",
+    "PORTAL_MCP_URL": "https://mcp-portal.lirtual.dpdns.org/mcp"
   },
   "secrets": {
     "required": [

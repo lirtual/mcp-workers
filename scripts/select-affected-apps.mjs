@@ -17,7 +17,7 @@ export const APPLICATIONS = [
 
 // Only the selected main-branch manual workflow may deploy; CI never deploys.
 // Weixin is published only by cloudflare-actions after the separately authorized handoff.
-export const RELEASE_WORKERS = [...APPLICATIONS];
+export const RELEASE_WORKERS = APPLICATIONS.filter(app=>app!=='configuration-worker');
 
 function requiresAllApps(file) {
   return file === 'package.json'
@@ -28,8 +28,7 @@ function requiresAllApps(file) {
     || ['ci.yml', 'release.yml', 'acceptance.yml'].some(name => file === '.github/workflows/' + name)
     || file.startsWith('scripts/select-affected-apps')
     || file.startsWith('scripts/manual-worker-release')
-    || file.startsWith('scripts/bootstrap-worker-secrets')
-    || file.startsWith('scripts/worker-release-variables');
+    || file.startsWith('scripts/native-worker-release');
 }
 
 const MAIN_SCOPE_CONTRACT = [

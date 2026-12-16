@@ -91,7 +91,7 @@ test('shared dependency inputs schedule native Agent CI, unlike unrelated Worker
 });
 
 test('shared package and lockfile changes select every app, including ssh-mcp-worker', () => {
-  for (const file of ['packages/portal-auth/src/index.ts', 'pnpm-lock.yaml', 'scripts/worker-release-variables.mjs', 'scripts/bootstrap-worker-secrets.mjs']) {
+  for (const file of ['packages/portal-auth/src/index.ts', 'pnpm-lock.yaml', 'scripts/native-worker-release.mjs']) {
     const selection = selectionDetails([file]);
     assert.ok(selection.apps.includes('ssh-mcp-worker'), file);
     assert.equal(selection.portalAuthChanged, file.startsWith('packages/portal-auth/'));
@@ -462,5 +462,5 @@ test('Configuration and Workflow have independent source validation after native
   assert.deepEqual(selectAffectedApps(['apps/configuration-worker/src/configuration.ts']),['configuration-worker']);
   for(const name of ['http-action.ts','runtime-config.ts'])
     assert.deepEqual(selectAffectedApps(['apps/workflow-mcp-worker/src/'+name]),['workflow-mcp-worker']);
-  assert.deepEqual(selectionForEvent({EVENT_NAME:'workflow_dispatch',MANUAL_WORKER:'configuration-worker',MANUAL_REF:'refs/heads/main'}).selected,['configuration-worker']);
+  assert.throws(()=>selectionForEvent({EVENT_NAME:'workflow_dispatch',MANUAL_WORKER:'configuration-worker',MANUAL_REF:'refs/heads/main'}),/Unsupported manual Worker selection/);
 });

@@ -30,45 +30,15 @@ export function verifyReleaseWorkers(source, expectedWorkers) {
   const allowed = [...list.matchAll(/inputs\.worker == '([^']+)'/g)].map(match => match[1]);
   sameMembers(allowed, expectedWorkers, 'release allowlist');
 
-  // Canonical GitHub Repository Secret names must match Worker runtime bindings.
-  // Old source names must not be accepted as aliases or fallback inputs.
-  const stageStart=source.indexOf('      - name: Stage selected Worker Secrets for every release');
-  const stageEnd=source.indexOf('      - name: Stage approved Worker variables',stageStart);
-  assert.ok(stageStart>0 && stageEnd>stageStart, 'Missing selected Worker Secret staging boundary');
-  const secretStage=source.slice(stageStart,stageEnd);
-  assert.match(secretStage,/if: inputs.worker != 'workflow-mcp-worker'/);
-  for(const name of ['WORKFLOW_MCP_PORTAL_CLIENT_SECRET','WORKFLOW_GITHUB_DISPATCH_TOKEN'])
-    assert.ok(!source.includes('secrets.'+name),'Workflow runtime Secret leaked into release: '+name);
-  const variableStage=source.slice(stageEnd,source.indexOf('      - name: Pin the reviewed unified Actions Worker',stageEnd));
-  assert.match(variableStage,/if: inputs.worker != 'workflow-mcp-worker'/);
-  for(const name of ['WORKFLOW_MCP_PORTAL_CLIENT_ID','WORKFLOW_GITHUB_ACTION_REPOSITORY'])
-    assert.ok(!variableStage.includes('vars.'+name),'Workflow runtime Variable staged: '+name);
+  // Release can read its engineering credential, never runtime inputs.
+  const refs=[...source.matchAll(/secrets\.([A-Za-z0-9_]+)/g)].map(m=>m[1]);
+  assert.ok(refs.length>0&&refs.every(name=>name==='CLOUDFLARE_API_TOKEN'),
+    'Release must not stage Worker runtime Secrets');
+  assert.doesNotMatch(source,/secrets-file|--var\b|bootstrap-worker-secrets|worker-release-variables|configuration-worker/,
+    'Retired release configuration mechanism');
+  assert.match(source,/baseline-recheck/);
+  assert.match(source,/wrangler deploy --tag/);
 
-  for(const [canonical,legacy,worker] of [
-    ['SSH_ENCRYPTION_KEY','ENCRYPTION_KEY','ssh-mcp-worker'],
-  ]) {
-    const line=canonical+': '+String.fromCharCode(36)+
-      "{{ inputs.worker == '"+worker+"' && secrets."+canonical+" || '' }}";
-    assert.equal(secretStage.split('          '+canonical+': ').length-1,1,'Duplicate or missing scoped input '+canonical);
-    assert.ok(secretStage.includes('          '+line),'Wrong GitHub Secret source for '+canonical);
-    assert.ok(!secretStage.includes('secrets.'+legacy),
-      'Legacy GitHub Secret source forbidden: '+legacy);
-    assert.ok(!secretStage.includes('          '+legacy+': '),
-      'Legacy runtime binding forbidden: '+legacy);
-  }
-  // Only the selected Worker's nonshared credential reaches the staging process.
-  for (const [name, worker] of [
-    ['RAINDROP_ACCESS_TOKEN', 'raindrop-mcp-worker'],
-    ['ACTIONS_GITHUB_DISPATCH_TOKENS', 'github-actions-mcp-worker'],
-  ]) {
-    const scoped = '          ' + name + ': ' + String.fromCharCode(36) +
-      "{{ inputs.worker == '" + worker + "' && secrets." + name + " || '' }}";
-    assert.ok(secretStage.includes(scoped), 'Selected Worker staging leaked or omitted ' + name);
-    assert.equal(secretStage.split('          ' + name + ':').length - 1, 1,
-      'Duplicate staged Secret ' + name);
-  }
-  assert.doesNotMatch(secretStage,/WORKFLOW_SESSION_RUNTIME_DATA_KEY:|secrets\.SESSION_RUNTIME_DATA_KEY/,
-    'Retired UU Secret source must not be staged into new Worker versions');
 }
 
 /** The superseded historical D1 activation job must never be reachable. */
@@ -143,10 +113,7 @@ assert.doesNotMatch(release, /browser_access_readonly|browser-access-readonly|br
 // Completed destructive migrations must not regain a special publisher.
 assert.doesNotMatch(release,/^  (?:workflow-uu-table-retirement|legacy-secret-cleanup):/m);
 assert.doesNotMatch(release,/workflow-prepare|workflow-backfill|workflow-cutover-recheck|wrangler d1 migrations apply workflow-mcp-db/,'Completed v23 migration must not regain an execution path');
-assert.ok(!release.slice(release.indexOf('      - name: Stage selected Worker Secrets for every release'),
-  release.indexOf('      - name: Stage approved Worker variables'))
-  .includes('secrets.SESSION_RUNTIME_DATA_KEY'),
-  'ordinary Worker release may not re-upload the retired UU Secret');
+assert.doesNotMatch(release,/secrets\.SESSION_RUNTIME_DATA_KEY/);
 const maintenance=read('workflow-maintenance');
 const prepare=job(maintenance,'workflow-actions-gate-freeze');
 assert.ok(prepare.gate.includes("inputs.operation == 'freeze'")&&
@@ -164,15 +131,14 @@ verifyReleaseWorkers(release, RELEASE_WORKERS);
 assert.doesNotMatch(release, /^    environment:/gm, 'Release jobs must not bind a GitHub Environment');
 assert.ok(deploy.content.includes('group: worker-release-' + dollar + '{{ inputs.worker }}'), 'Release lock missing');
 for (const marker of [
-  'Stage selected Worker Secrets for every release',
-  'Stage approved Worker variables',
+  'baseline-recheck',
   'node scripts/manual-worker-release.mjs preflight',
   'workflow-check workflow-mcp-worker',
   'Publish exactly selected Worker',
   'Verify exact active version and required production bindings',
   'Check unauthenticated MCP surface without credentials',
 ]) assert.ok(deploy.content.includes(marker), 'Missing release safeguard: ' + marker);
-assert.ok(deploy.content.includes('secrets.ACTIONS_GITHUB_DISPATCH_TOKENS'));
+assert.doesNotMatch(release,/secrets.ACTIONS_GITHUB_DISPATCH_TOKENS/);
 assert.doesNotMatch(release,/secrets.WORKFLOW_GITHUB_DISPATCH_TOKEN|vars.WORKFLOW_MCP_PORTAL_CLIENT_ID/);
 assert.ok(smokeKeyPresent(acceptance, 'WORKFLOW_GITHUB_DISPATCH_TOKEN', 'secrets'));
 assert.ok(smokeKeyPresent(acceptance, 'WORKFLOW_MCP_PORTAL_CLIENT_ID', 'vars'));

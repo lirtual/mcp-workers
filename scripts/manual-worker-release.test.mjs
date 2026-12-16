@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { scriptExists, activeVersion, verifyBindings, parseWranglerVersion, verifyPublishedVersion, verifyWorkflowReleaseConfig, verifyDatabaseCutoverSource, verifyDatabaseHyperdriveSource, retryReleaseReadback, readConfiguration, workflowReleaseIO } from "./manual-worker-release.mjs";
+import { scriptExists, activeVersion, parseWranglerVersion, verifyPublishedVersion, verifyWorkflowReleaseConfig, verifyDatabaseCutoverSource, verifyDatabaseHyperdriveSource, retryReleaseReadback, readConfiguration, workflowReleaseIO } from "./manual-worker-release.mjs";
 
 const required = [
   { name: "MCP_ACCESS_TOKEN", type: "secret_text" },
@@ -14,15 +14,6 @@ const required = [
 const secretList = [{ name: "MCP_ACCESS_TOKEN" }, { name: "RAINDROP_ACCESS_TOKEN" }];
 const goodSettings = { bindings: required, observability: { enabled: true, logs: { invocation_logs: true } } };
 
-test("Raindrop required Secret names and bindings are preserved", () => {
-  assert.equal(verifyBindings("raindrop-mcp-worker", goodSettings, secretList), true);
-  assert.throws(() => verifyBindings("raindrop-mcp-worker", goodSettings, []), /Secret missing/);
-  assert.throws(() => verifyBindings("raindrop-mcp-worker", { ...goodSettings, bindings: [] }, secretList),
-    /binding missing/);
-  assert.throws(() => verifyBindings("raindrop-mcp-worker", { ...goodSettings, observability: {} }, secretList),
-    /Invocation Logs/);
-  assert.throws(() => verifyBindings("not-a-worker", goodSettings, secretList), /target/);
-});
 
 test("Workflow deployment readback retries only bounded propagation or read-only Cloudflare 5xx", async () => {
   let count = 0;
@@ -152,13 +143,6 @@ test("candidate readback time budget includes time spent on requests", async t =
   assert.equal(now,30_000);
 });
 
-test("preflight accepts absent old runtime Secret bindings; readback does not",()=>{
- assert.equal(verifyBindings("raindrop-mcp-worker",goodSettings,[],{mode:"preflight"}),true);
- assert.throws(()=>verifyBindings("raindrop-mcp-worker",goodSettings,[],{mode:"readback"}),
-   /Required runtime Secret missing/);
- assert.equal(verifyBindings("raindrop-mcp-worker",goodSettings,secretList,
-   {mode:"readback"}),true);
-});
 
 test("Active-version readback requires exactly one 100 percent version", () => {
   const good = { deployments: [{ id: "deployment-one", versions: [{ version_id: "version-one", percentage: 100 }] }] };
@@ -169,104 +153,11 @@ test("Active-version readback requires exactly one 100 percent version", () => {
   ] }] }), /unambiguous/);
 });
 
-test("retired IMA is rejected by release preflight", () => {
-  assert.throws(() => verifyBindings("ima-mcp-worker", {}, []), /Release target not enabled/);
+test('retired Workers are rejected by source release preflight',()=>{
+  for(const worker of ['ima-mcp-worker','configuration-worker'])
+    assert.throws(()=>readConfiguration(worker,'{}'),/Release target not enabled/);
 });
 
-test("Remote production requires its local DeviceCoordinator and rejects legacy bindings", () => {
-  const worker = "remote-control-mcp-worker";
-  const productionNs = "abcd1234abcd1234abcd1234abcd1234";
-  const sessionRpc={name:"WORKFLOW_SESSION_AUTHORIZATION",type:"service",
-    service:"workflow-mcp-worker",entrypoint:"SessionAuthorization"};
-  const clerkIdentity={CLERK_PUBLISHABLE_KEY:"pk_live_"+Buffer.from("clerk.lirtual.dpdns.org$").toString("base64"),CLERK_OWNER_USER_ID:"user_fixture"};
-  const prod = { bindings: [
-    ...Object.entries(clerkIdentity).map(([name,text])=>({name,type:"plain_text",text})),
-    sessionRpc,
-    { name: "MCP_ACCESS_TOKEN", type: "secret_text" },
-    { name: "REMOTE_CONTROL_INSTALL_ORIGIN", type: "plain_text", text: "https://rca.lirtual.dpdns.org" },
-    {name:"SESSION_DOMAIN",type:"plain_text",text:"sessions.example.invalid"},
-    { name: "DEVICE_COORDINATOR", class_name: "DeviceCoordinator",
-      type: "durable_object_namespace", namespace_id: productionNs },
-  ], observability: { enabled: true, logs: { invocation_logs: false } } };
-  const secrets = [{name:"MCP_ACCESS_TOKEN"}];
-  const options = { mode: "readback", expectedRcaClerkIdentity:clerkIdentity,
-    sourceConfig: { routes: [{ pattern: "rca.lirtual.dpdns.org", custom_domain: true }] } };
-  const reviewed=readConfiguration(worker,
-    readFileSync(new URL('../apps/remote-control-mcp-worker/wrangler.jsonc',import.meta.url),'utf8'));
-  assert.deepEqual(reviewed.services,[{
-    binding:"WORKFLOW_SESSION_AUTHORIZATION",service:"workflow-mcp-worker",
-    entrypoint:"SessionAuthorization"}]);
-  for(const sourceBindings of [[],[{...reviewed.services[0],service:"untrusted-worker"}],
-    [{...reviewed.services[0],entrypoint:"OtherEntrypoint"}],
-    [...reviewed.services,reviewed.services[0]]])
-    assert.throws(()=>readConfiguration(worker,JSON.stringify({...reviewed,
-      services:sourceBindings})),/Session Service Binding/);
-  assert.equal(verifyBindings(worker, prod, secrets, options), true);
-  for(const name of Object.keys(clerkIdentity)){
-    assert.throws(()=>verifyBindings(worker,{...prod,bindings:prod.bindings.filter(x=>x.name!==name)},secrets,options),/Clerk public identity/);
-    assert.throws(()=>verifyBindings(worker,{...prod,bindings:prod.bindings.map(x=>x.name===name?{...x,text:"wrong"}:x)},secrets,options),/Clerk public identity/);
-  }
-  assert.equal(verifyBindings(worker,{...prod,bindings:prod.bindings.filter(
-    b=>b.name!==sessionRpc.name)},secrets,{mode:"preflight"}),true);
-  assert.throws(()=>verifyBindings(worker,{...prod,bindings:prod.bindings.filter(
-    b=>b.name!==sessionRpc.name)},secrets,options),/Session Authorization Service Binding|Duplicate runtime binding/);
-  for(const wrong of [{...sessionRpc,service:"untrusted-worker"},
-    {...sessionRpc,entrypoint:"OtherEntrypoint"},
-    {...sessionRpc,type:"plain_text"}])
-    assert.throws(()=>verifyBindings(worker,{...prod,bindings:prod.bindings.map(
-      b=>b.name===sessionRpc.name?wrong:b)},secrets,options),
-      /Session Authorization Service Binding|Duplicate runtime binding/);
-  assert.throws(()=>verifyBindings(worker,{...prod,
-    bindings:[...prod.bindings,sessionRpc]},secrets,options),
-    /Session Authorization Service Binding|Duplicate runtime binding/);
-  assert.throws(() => verifyBindings(worker, prod, [], options), /Secret missing/);
-  for (const name of ["BROWSER_APPROVAL_ACCESS_ISSUER",
-    "BROWSER_APPROVAL_ACCESS_AUD","BROWSER_APPROVAL_ALLOWED_EMAIL",
-    "BROWSER_APPROVAL_PUBLIC_ORIGIN"]) {
-    assert.throws(() => verifyBindings(worker, { ...prod, bindings: [...prod.bindings,
-      { name, type: name === "BROWSER_APPROVAL_PUBLIC_ORIGIN" ? "plain_text" : "secret_text" }] },
-      secrets, options), /Retired Remote Control approval bindings|Unexpected runtime Secret/);
-  }
-  assert.throws(() => verifyBindings(worker, { ...prod,
-    bindings: prod.bindings.filter(x => x.name !== "REMOTE_CONTROL_INSTALL_ORIGIN"),
-  }, secrets, options), /installer origin/);
-  assert.throws(() => verifyBindings(worker, { ...prod,
-    bindings: prod.bindings.map(x => x.name === "REMOTE_CONTROL_INSTALL_ORIGIN"
-      ? { ...x, text: "https://evil.example" } : x),
-  }, secrets, options), /installer origin/);
-  assert.throws(() => verifyBindings(worker, {
-    ...prod, bindings: prod.bindings.map(x => x.name === "DEVICE_COORDINATOR"
-      ? { ...x, class_name: "LegacyCoordinator" } : x),
-  }, secrets, options), /DeviceCoordinator/);
-  assert.throws(() => verifyBindings(worker, {
-    ...prod, bindings: prod.bindings.map(x => x.name === "DEVICE_COORDINATOR"
-      ? { ...x, script_name: "another-worker" } : x),
-  }, secrets, options), /local DeviceCoordinator/);
-  assert.throws(() => verifyBindings(worker, {
-    ...prod, bindings: [...prod.bindings,
-      { name: "REMOTE_CONTROL_V2_ONLY", type: "plain_text", text: "true" }],
-  }, secrets, options), /retired runtime switches/);
-  assert.throws(() => verifyBindings(worker, {
-    ...prod, bindings: [...prod.bindings,
-      { name: "REMOTE_CONTROL_V2_PREVIEW_ONLY", type: "plain_text", text: "true" }],
-  }, secrets, options), /retired runtime switches/);
-  assert.throws(() => verifyBindings(worker, {
-    ...prod, bindings: [...prod.bindings,
-      { name: "V2_OWNER", type: "durable_object_namespace", namespace_id: "legacy-namespace",
-        class_name: "LegacyCoordinator", script_name: "legacy-worker" }],
-  }, secrets, { mode: "preflight" }), /legacy coordinator binding/);
-  assert.throws(() => verifyBindings(worker, {
-    ...prod, bindings: [...prod.bindings,
-      { name: "V2_OWNER", type: "durable_object_namespace", namespace_id: "legacy-namespace",
-        class_name: "LegacyCoordinator", script_name: "legacy-worker" }],
-  }, secrets, options), /legacy coordinator binding/);
-  const legacyVpc = { ...prod, bindings: [...prod.bindings,
-    { name: "REMOTE_CONTROL_DEVICE", type: "vpc_service" }] };
-  assert.throws(() => verifyBindings(worker, legacyVpc, secrets, options), /VPC/);
-  assert.throws(() => verifyBindings(worker, legacyVpc, secrets, { mode: "preflight" }), /VPC/);
-  assert.equal(verifyBindings(worker, prod, secrets,
-    { mode: "preflight" }), true, "preflight accepts the current binding inventory only");
-});
 
 test("Wrangler Prepare failure diagnostic reports only stage and error code", () => {
   const dir = mkdtempSync(join(tmpdir(), "worker-release-safe-diagnostic-"));
@@ -357,30 +248,6 @@ test("manual release scope stages the pinned Agent only for Remote Control", () 
   assert.throws(() => runManual("remote-control-mcp-worker", "refs/heads/feature"), (error) => error.status !== 0);
 });
 
-test("SSH release requires EdgeSSH D1, own DO and scoped key", () => {
-  const worker = "ssh-mcp-worker";
-  const source = JSON.parse(readFileSync(new URL("../apps/ssh-mcp-worker/wrangler.jsonc", import.meta.url), "utf8"));
-  assert.deepEqual(source.secrets?.required, ["MCP_ACCESS_TOKEN", "SSH_ENCRYPTION_KEY"]);
-  const secrets = [{ name: "MCP_ACCESS_TOKEN" }, { name: "SSH_ENCRYPTION_KEY" }];
-  const bindings = [
-    { name: "MCP_ACCESS_TOKEN", type: "secret_text" },
-    { name: "SSH_ENCRYPTION_KEY", type: "secret_text" },
-    { name: "EDGE_SSH_DB", type: "d1", id: "bd5cfdc5-3db0-4af7-8e95-cbf3d65cfa94" },
-    { name: "SSH_OPERATIONS", type: "durable_object_namespace", class_name: "SshOperationsDO" },
-  ];
-  const settings = { bindings, observability: { enabled: true, logs: { invocation_logs: true } } };
-  assert.equal(verifyBindings(worker, settings, secrets), true);
-  assert.throws(() => verifyBindings(worker, {
-    ...settings, bindings: bindings.filter(b => b.name !== "SSH_OPERATIONS"),
-  }, secrets), /SSH Durable Object/);
-  assert.throws(() => verifyBindings(worker, {
-    ...settings, bindings: bindings.filter(b => b.name !== "EDGE_SSH_DB"),
-  }, secrets), /D1 binding/);
-  assert.throws(() => verifyBindings(worker, {
-    ...settings, bindings: [...bindings, { name: "EDGE_SSH_BROKER", type: "service" }],
-  }, secrets), /legacy broker/);
-  assert.throws(() => verifyBindings(worker, settings, secrets.slice(0, 1)), /Secret missing/);
-});
 
 
 test("Workflow Source Map missing source content survives native Version API readback",async()=>{
@@ -408,135 +275,22 @@ test("manual release retains Owner/main and selected-Worker deployment gates wit
   assert.doesNotMatch(workflow, /WORKER_CONFIG_SCOPE/);
   assert.match(workflow, /github\.event_name == 'workflow_dispatch'/);
   assert.match(workflow, /github\.ref == 'refs\/heads\/main'/);
-  assert.match(workflow, /Stage selected Worker Secrets for every release/);
-});
-
-test("Repository-scoped jobs never bind an Environment and staging limits app Secrets to the selected Worker", () => {
-  for (const name of ["release", "acceptance", "agent-release"]) {
-    const source = readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), "utf8");
-    assert.doesNotMatch(source, /^ {4}environment:/gm, `${name} must not bind a GitHub Environment`);
-  }
-  const release = readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
-  const secretStep = release.split("      - name: Stage selected Worker Secrets for every release")[1]
-    ?.split("      - name: Stage approved Worker variables")[0];
-  assert.ok(secretStep);
-  for (const [name,worker] of [
-    ["RAINDROP_ACCESS_TOKEN","raindrop-mcp-worker"],
-    ["ACTIONS_GITHUB_DISPATCH_TOKENS","github-actions-mcp-worker"],
-      ]) {
-    const expression = `          ${name}: ` + '$' +
-      `{{ inputs.worker == '${worker}' && secrets.${name} || '' }}`;
-    assert.ok(secretStep.includes(expression), `${name} must be nonblank only for ${worker}`);
-    assert.equal(secretStep.split(`          ${name}:`).length - 1, 1,
-      `${name} must have exactly one staging source`);
-  }
-});
-
-test("remaining ordinary Worker release stages selected configuration until native conversion", () => {
-  const workflow = readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
-  const secretStart = workflow.indexOf("      - name: Stage selected Worker Secrets for every release");
-  const variableStart = workflow.indexOf("      - name: Stage approved Worker variables", secretStart);
-  assert.ok(secretStart > 0 && variableStart > secretStart);
-  const secretStep = workflow.slice(secretStart, variableStart);
-  assert.match(secretStep,/if: inputs.worker != 'workflow-mcp-worker'/);
-  for (const name of ["MCP_ACCESS_TOKEN", "RAINDROP_ACCESS_TOKEN",
-    "DATABASE_B2B_PASSWORD", "DATABASE_SCRAPE_RELAY_PASSWORD", "ACTIONS_GITHUB_DISPATCH_TOKENS"]) {
-    assert.ok(secretStep.includes("secrets." + name), "GitHub must provide " + name);
-  }
-  assert.ok(secretStep.includes("SSH_ENCRYPTION_KEY: ${{ inputs.worker == 'ssh-mcp-worker' && secrets.SSH_ENCRYPTION_KEY || '' }}"),
-    "SSH Repository Secret source and runtime binding must use the same canonical name");
-  for(const name of ["WORKFLOW_MCP_PORTAL_CLIENT_SECRET","WORKFLOW_GITHUB_DISPATCH_TOKEN"])
-    assert.ok(!secretStep.includes("secrets."+name));
-  assert.ok(!secretStep.includes("WORKFLOW_SESSION_RUNTIME_DATA_KEY:") &&
-    !secretStep.includes("secrets.SESSION_RUNTIME_DATA_KEY"),
-    "retired UU GitHub source must not be restored during normal Worker releases");
-  assert.equal(secretStep.includes('DATABASE_KEY_ID'),false,'retired D1 key is not staged');
-  assert.equal(secretStep.includes("secrets.DATABASE_CONFIG"), false,
-    "releases must never restage the retired whole-catalog Secret");
-  const variableStep = workflow.slice(variableStart,
-    workflow.indexOf("      - name: Recheck current main inside acquired release lock", variableStart));
-  const deployStart = workflow.indexOf("      - name: Publish exactly selected Worker");
-  const deployEnd = workflow.indexOf("      - name: Remove temporary deployment configuration", deployStart);
-  assert.ok(deployStart > 0 && deployEnd > deployStart);
-  const deployStep = workflow.slice(deployStart, deployEnd);
-  assert.ok(deployStep.includes('test -s "$RUNNER_TEMP/mcp-worker-secrets.json"'),
-    "do not allow publishing when staged Secrets are missing");
-  assert.ok(deployStep.includes('deploy_args=(--secrets-file "$RUNNER_TEMP/mcp-worker-secrets.json")'),
-    "other Workers retain the existing Secret synchronization contract");
-  assert.doesNotMatch(deployStep, /steps\.preflight\.outputs\.bootstrap/,
-    "Secret upload must not be limited to bootstrap");
-  assert.equal(workflow.includes("mcp-bootstrap-secrets.json"), false);
-  assert.ok(workflow.includes('run: rm -f "$RUNNER_TEMP/mcp-worker-secrets.json"'),
-    "temporary secret material must always be deleted");
-});
-
-test("Wrangler never preserves unmanaged dashboard Variables on any selected Worker", () => {
-  for (const worker of ["raindrop-mcp-worker", "database-mcp-worker",
-    "ssh-mcp-worker", "remote-control-mcp-worker", "github-actions-mcp-worker"]) {
-    const file = readFileSync(new URL("../apps/" + worker + "/wrangler.jsonc", import.meta.url), "utf8");
-    assert.match(file, /"keep_vars": false/, worker);
-  }
-});
-
-test("preflight allows GitHub to restore a missing runtime Secret, but readback fails closed", () => {
-  const settings = {
-    bindings: [{ name: "RAINDROP_ACCESS_TOKEN", type: "secret_text" }],
-    observability: { enabled: true, logs: { invocation_logs: true } },
-  };
-  assert.equal(verifyBindings("raindrop-mcp-worker", settings,
-    [{ name: "RAINDROP_ACCESS_TOKEN" }], { mode: "preflight" }), true);
-  assert.throws(() => verifyBindings("raindrop-mcp-worker", settings,
-    [{ name: "RAINDROP_ACCESS_TOKEN" }], { mode: "readback" }), /Required runtime Secret missing/);
-  const filled = { ...settings, bindings: [
-    { name: "MCP_ACCESS_TOKEN", type: "secret_text" },
-    { name: "RAINDROP_ACCESS_TOKEN", type: "secret_text" },
-  ] };
-  assert.equal(verifyBindings("raindrop-mcp-worker", filled,
-    [{ name: "MCP_ACCESS_TOKEN" }, { name: "RAINDROP_ACCESS_TOKEN" }],
-    { mode: "readback" }), true);
+  assert.match(workflow, /baseline-recheck/);
 });
 
 
-test("first GitHub Actions Worker release retries only transient 404s without weakening ingress check", () => {
-  const workflow = readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
-  const step = workflow.slice(workflow.indexOf("      - name: Check unauthenticated MCP surface without credentials"));
-  assert.match(step, /FIRST_DEPLOY: \$\{\{ steps\.preflight\.outputs\.bootstrap \}\}/);
-  assert.match(step, /\[\[ "\$SELECTED_WORKER" == "github-actions-mcp-worker" && "\$FIRST_DEPLOY" == "true" \]\]/);
-  assert.match(step, /max_attempts=1/);
-  assert.match(step, /max_attempts=12/);
-  assert.match(step, /401\|403\)/);
-  assert.match(step, /404\)/);
-  assert.match(step, /attempt < max_attempts/);
-  assert.match(step, /Unexpected unauthenticated MCP status/);
+
+
+
+
+test('native initialized Worker retries only transient route propagation without weakening ingress check',()=>{
+ const release=readFileSync(new URL('../.github/workflows/release.yml',import.meta.url),'utf8');
+ const step=release.split('      - name: Check unauthenticated MCP surface without credentials')[1];
+ for(const marker of ['max_attempts=12','401|403)','404)','attempt < max_attempts','Unexpected unauthenticated MCP status'])
+   assert.ok(step.includes(marker),marker);
 });
 
 
-test("GitHub Actions deploy requires only one PAT Secret and no repository lists", () => {
-  const worker = "github-actions-mcp-worker";
-  const secrets = [{ name: "MCP_ACCESS_TOKEN" }, { name: "ACTIONS_GITHUB_DISPATCH_TOKENS" }];
-  const bindings = [
-    { name: "MCP_ACCESS_TOKEN", type: "secret_text" },
-    { name: "ACTIONS_GITHUB_DISPATCH_TOKENS", type: "secret_text" },
-  ];
-  const settings = { bindings, observability: { enabled: true,
-    logs: { invocation_logs: true } } };
-  assert.equal(verifyBindings(worker, settings, secrets, { mode: "readback" }), true);
-  assert.throws(() => verifyBindings(worker, { ...settings,
-    bindings: [...bindings, { name: "GITHUB_REPOS", type: "plain_text",
-      text: "autoactions/tsrv" }],
-  }, secrets, { mode: "readback" }), /Legacy GitHub Actions repository allowlists/);
-  assert.throws(() => verifyBindings(worker, settings,
-    [{ name: "MCP_ACCESS_TOKEN" }], { mode: "readback" }), /Required runtime Secret missing/);
-  const release = readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
-  assert.ok(release.includes("ACTIONS_GITHUB_DISPATCH_TOKENS: ${{ inputs.worker == 'github-actions-mcp-worker' && secrets.ACTIONS_GITHUB_DISPATCH_TOKENS || '' }}"));
-  assert.ok(!release.includes("GH_TOKEN: ${{ secrets.GH_TOKEN }}"));
-  assert.ok(!release.includes("ACTIONS_MCP_TOKENS: ${{ secrets.ACTIONS_MCP_TOKENS }}"));
-  assert.ok(!release.includes("MCP_BROKER_TOKEN: ${{ secrets.MCP_BROKER_TOKEN }}"));
-  assert.ok(!release.includes("GH_TOKEN_SECONDARY"));
-  assert.throws(() => verifyBindings(worker, { ...settings,
-    bindings: [...bindings, { name: "DANGEROUS_RESOURCE", type: "service" }] },
-    secrets, { mode: "readback" }), /Unexpected production resource/);
-});
 
 test("Workflow production smoke SQL uses the currently reviewed D1 binding", () => {
   const source=JSON.parse(readFileSync(new URL("../apps/workflow-mcp-worker/wrangler.jsonc",import.meta.url),"utf8"));
@@ -688,46 +442,6 @@ test("Workflow ordinary release and independently authorized maintenance use sep
 
 
 
-test("worker release documentation stays aligned with the selected-Worker contract", async () => {
-  const { BOOTSTRAP_SECRETS } = await import("./bootstrap-worker-secrets.mjs");
-  const { WORKER_VARIABLES } = await import("./worker-release-variables.mjs");
-  const release = readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
-  const options = release.match(/\n\s+options:\n([\s\S]*?)\n\s+[a-z][a-z_]+:/);
-  assert.ok(options, "missing worker release choice options");
-  const selected = [...options[1].matchAll(/^\s+- ([a-z-]+-worker)$/gm)].map(m => m[1]).sort();
-  const { RELEASE_WORKERS } = await import("./select-affected-apps.mjs");
-  assert.deepEqual(selected, [...RELEASE_WORKERS].sort());
-  assert.ok(selected.every(worker => Object.hasOwn(BOOTSTRAP_SECRETS, worker)));
-  assert.ok(selected.every(worker => Object.hasOwn(WORKER_VARIABLES, worker)));
-
-  for (const path of ["../docs/MANUAL-WORKER-BOOTSTRAP.md",
-    "../docs/runtime-configuration.md", "../docs/mcp-shared-token-runbook.md",
-    "../docs/ingress-policy.md"]) {
-    const doc = readFileSync(new URL(path, import.meta.url), "utf8");
-    for (const worker of selected) assert.ok(doc.includes("`" + worker + "`"), path + " omits " + worker);
-  }
-  const bootstrap = readFileSync(new URL("../docs/MANUAL-WORKER-BOOTSTRAP.md", import.meta.url), "utf8");
-  for (const [worker, secrets] of Object.entries(BOOTSTRAP_SECRETS)) {
-    const row = bootstrap.split("\n").find(line => line.startsWith("| `" + worker + "` |"));
-    assert.ok(row, "missing Worker Environment row for " + worker);
-    for (const secret of secrets.filter(x => x !== "MCP_ACCESS_TOKEN")) {
-      const githubName=secret;
-      assert.ok(row.includes("`" + githubName + "`"),
-        worker + " docs omit GitHub Secret input " + githubName);
-      assert.ok(row.includes("`" + secret + "`"),
-        worker + " docs omit runtime binding " + secret);
-    }
-  }
-  const actions = readFileSync(new URL("../apps/github-actions-mcp-worker/README.md", import.meta.url), "utf8");
-  assert.match(actions, /"worker":"github-actions-mcp-worker","expected_release_sha":"<reviewed-main-sha>","deploy_to_production":"true"/);
-  assert.doesNotMatch(actions, /"worker":"remote-control-mcp-worker"/);
-  const releaseWorkflow = readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
-  assert.doesNotMatch(releaseWorkflow, /ima-mcp-worker|IMA_API_KEY|IMA_CLIENT_ID|IMA_BASE_URL/);
-  const ingress = readFileSync(new URL("../docs/ingress-policy.md", import.meta.url), "utf8");
-  for (const worker of ["workflow-mcp-worker"])
-    assert.match(ingress, new RegExp(worker));
-  assert.match(ingress, /workers_dev: false/);
-});
 
 test("current MCP token runbook lists canonical SSH/Workflow Secret sources", () => {
   const runbook = readFileSync(new URL("../docs/mcp-shared-token-runbook.md", import.meta.url), "utf8");
@@ -781,94 +495,10 @@ test('production release external actions use immutable commit SHAs', () => {
 });
 
 
-test('Database ordinary readback accepts only current Secret contracts', () => {
-  const worker='database-mcp-worker';
-  const config=readConfiguration(worker,readFileSync('apps/database-mcp-worker/wrangler.jsonc','utf8'));
-  const catalog=JSON.stringify({
-    b2b:'mysql://u:${DATABASE_B2B_PASSWORD}@#{DB_HOST}:3306/b2b',
-    scrape:'mysql://u:${DATABASE_SCRAPE_RELAY_PASSWORD}@#{DB_HOST}:3306/scrape',
-  });
-  const secretNames=['MCP_ACCESS_TOKEN','DATABASE_B2B_PASSWORD','DATABASE_SCRAPE_RELAY_PASSWORD'];
-  const limits={DATABASE_MAX_ROWS:'500',DATABASE_MAX_RESULT_BYTES:'1048576',DATABASE_MAX_SCHEMA_BYTES:'524288',DATABASE_QUERY_TIMEOUT_MS:'15000',DATABASE_MAX_WRITE_AFFECTED_ROWS:'20'};
-  const bindings=[...secretNames.map(name=>({name,type:'secret_text'})),
-    {name:'DATABASE_CONNECTIONS',type:'plain_text',text:catalog},{name:'DB_HOST',type:'plain_text',text:'db.example.invalid'},
-    ...Object.entries(limits).map(([name,text])=>({name,type:'plain_text',text})),
-    {name:'RATE_LIMITER',type:'ratelimit',namespace_id:'1001',simple:{limit:120,period:60}}];
-  const wrap=items=>({bindings:items,observability:{enabled:true,logs:{invocation_logs:true}}});
-  const listed=secretNames.map(name=>({name}));
-  const options={mode:'readback',sourceConfig:config,databaseConnections:catalog,
-    databaseVariables:{DB_HOST:'db.example.invalid'},expectedDatabaseLimits:limits};
-  assert.equal(verifyBindings(worker,wrap(bindings),listed,options),true);
-  assert.throws(()=>verifyBindings(worker,wrap([...bindings,{name:'DATABASE_ENCRYPTION_KEY',type:'secret_text'}]),
-    [...listed,{name:'DATABASE_ENCRYPTION_KEY'}],options),/Unexpected runtime Secret/);
-  assert.throws(()=>verifyBindings(worker,wrap([...bindings,{name:'DATABASE_CONFIG',type:'secret_text'}]),
-    [...listed,{name:'DATABASE_CONFIG'}],options),/Unexpected runtime Secret/);
-  assert.throws(()=>verifyBindings(worker,wrap(bindings.map(binding=>binding.name==='DB_HOST'?{...binding,text:'changed'}:binding)),listed,options),/reference Variable/);
-  assert.throws(()=>verifyBindings(worker,wrap(bindings.map(binding=>binding.name==='RATE_LIMITER'?{...binding,simple:{limit:1,period:60}}:binding)),listed,options),/RATE_LIMITER/);
-  assert.throws(()=>verifyBindings(worker,wrap(bindings.filter(binding=>binding.name!=='DATABASE_B2B_PASSWORD')),
-    listed.filter(secret=>secret.name!=='DATABASE_B2B_PASSWORD'),options),/named Secret is missing/);
-  const ordinary=[...listed,{name:'DATABASE_CONFIG'}];
-  const ordinaryBindings=[...bindings,{name:'DATABASE_CONFIG',type:'secret_text'}];
-  assert.throws(()=>verifyBindings(worker,wrap(ordinaryBindings),ordinary,options),/Unexpected runtime Secret/);
-});
 
 
 
-test('Gateway source and live bindings are verified by the same protected release gate', () => {
-  const path = new URL('../apps/mcp-gateway-worker/wrangler.jsonc', import.meta.url);
-  const source = readFileSync(path, 'utf8');
-  assert.equal(readConfiguration('mcp-gateway-worker', source).workers_dev, false);
-  const names = ['CLERK_SECRET_KEY', 'CF_ACCESS_CLIENT_SECRET'];
-  const expectedGatewayClerkIdentity = {
-    CLERK_PUBLISHABLE_KEY: 'pk_live_Y2xlcmsubGlydHVhbC5kcGRucy5vcmck',
-    CLERK_OWNER_USER_ID: 'user_fixture',
-    CLERK_ISSUER: 'https://clerk.lirtual.dpdns.org',
-  };
-  const settings = {
-    bindings: [
-      ...names.map(name => ({ name, type: 'secret_text' })),
-      ...Object.entries(expectedGatewayClerkIdentity).map(([name, text]) => ({ name, type: 'plain_text', text })),
-      ...['GATEWAY_ORIGIN', 'PORTAL_MCP_URL', 'CF_ACCESS_CLIENT_ID'].map(name => ({ name, type: 'plain_text', text: 'test' })),
-    ],
-    observability: { enabled: true, logs: { invocation_logs: true } },
-  };
-  const inventory = names.map(name => ({ name }));
-  const readbackOptions = { mode: 'readback', expectedGatewayClerkIdentity };
-  assert.equal(verifyBindings('mcp-gateway-worker', settings, inventory, readbackOptions), true);
-  for (const [name] of Object.entries(expectedGatewayClerkIdentity)) {
-    const tampered = {
-      ...settings,
-      bindings: settings.bindings.map(binding => binding.name === name
-        ? { ...binding, text: binding.text + '_wrong' } : binding),
-    };
-    assert.throws(() => verifyBindings('mcp-gateway-worker', tampered, inventory, readbackOptions),
-      /Gateway shared Clerk identity/);
-  }
-  assert.throws(() => verifyBindings('mcp-gateway-worker', settings, inventory, { mode: 'readback' }),
-    /Gateway shared Clerk identity/);
-  assert.throws(() => verifyBindings('mcp-gateway-worker', settings, [], { mode: 'readback' }), /Secret/);
-  assert.throws(() => verifyBindings('mcp-gateway-worker', {
-    ...settings, bindings: [...settings.bindings, { name: 'UNREVIEWED', type: 'plain_text', text: 'untrusted' }],
-  }, inventory, { mode: 'readback' }), /Gateway/);
-  const tampered = JSON.parse(source);
-  tampered.routes[0].pattern = 'renamed-gateway.example.org';
-  assert.doesNotThrow(() => readConfiguration('mcp-gateway-worker', JSON.stringify(tampered)));
-  tampered.routes[0].pattern = '*.example.org';
-  assert.throws(() => readConfiguration('mcp-gateway-worker', JSON.stringify(tampered)), /Gateway/);
-  tampered.routes[0].pattern = 'renamed-gateway.example.org';
-  tampered.workers_dev = true;
-  assert.throws(() => readConfiguration('mcp-gateway-worker', JSON.stringify(tampered)), /Gateway/);
-});
 
-test('Gateway release secrets and variables are selected without leaking them into other workers', () => {
-  const release = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
-  assert.match(release, /MCP_GATEWAY_PORTAL_CLIENT_SECRET: \$\{\{ inputs\.worker == 'mcp-gateway-worker' && secrets\.MCP_GATEWAY_PORTAL_CLIENT_SECRET/);
-  assert.match(release, /MCP_GATEWAY_PORTAL_CLIENT_ID: \$\{\{ \(inputs\.worker == 'mcp-gateway-worker' \|\| inputs\.worker == 'configuration-worker'\) && vars\.MCP_GATEWAY_PORTAL_CLIENT_ID/);
-  assert.match(release, /CLERK_OWNER_USER_ID: \$\{\{ \(inputs\.worker == 'mcp-gateway-worker' \|\| inputs\.worker == 'remote-control-mcp-worker' \|\| inputs\.worker == 'configuration-worker'\) && vars\.CLERK_OWNER_USER_ID/);
-  assert.match(release, /github\.actor == 'lirtual'/);
-  assert.match(release, /github\.ref == 'refs\/heads\/main'/);
-  assert.match(release, /needs\.checks\.outputs\.release_ready == 'true'/);
-});
 
 test('Gateway manual release checks the exact Clerk-protected custom-domain resource, not workers.dev', () => {
   const yaml = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
@@ -876,8 +506,7 @@ test('Gateway manual release checks the exact Clerk-protected custom-domain reso
   assert.ok(smoke, 'manual release unauthenticated smoke is missing');
   assert.match(smoke, /elif \[\[ "\$SELECTED_WORKER" == "mcp-gateway-worker" \]\]; then/);
   assert.match(smoke, /readFileSync\("apps\/mcp-gateway-worker\/wrangler\.jsonc"/);
-  assert.match(smoke, /gatewayOriginFromConfig\(config\) \+ "\/mcp\/raindrop"/);
-  assert.match(smoke, /"\$SELECTED_WORKER" == "mcp-gateway-worker" && "\$FIRST_DEPLOY" == "true"/);
+  assert.match(smoke, /config\.vars\.GATEWAY_ORIGIN \+ "\/mcp\/raindrop"/);
   assert.match(smoke, /401\|403\)/);
 });
 
