@@ -18,7 +18,7 @@ Spec #392 生产 Workflow 发布的单记录历史例外：仅对 2026-10-26 的
 
 ## Worker-scoped configuration
 
-Configuration #1404 source stage: the independent Worker shares the existing R2 bucket and age identity, and has its own Release target. Production has not switched merely because source exists. The Workflow release retains its existing configuration inputs until the separately approved consumer cutover and retirement. See [Configuration Context](../apps/configuration-worker/CONTEXT.md) and [#1404](https://github.com/lirtual/mcp-workers/issues/1404).
+Configuration #1404 transition: the independent Worker is deployed at https://config.lirtual.dpdns.org and shares the existing R2 bucket and age identity. The compatibility code selects scoped HTTP and GitHub Task configuration through the private CONFIGURATION Service Binding. Release the compatible Configuration provider before switching Workflow. Keep the old management routes and R2/age bindings until production consumer verification and approved retirement; source merge alone does not switch production. See [Configuration Context](../apps/configuration-worker/CONTEXT.md) and [#1404](https://github.com/lirtual/mcp-workers/issues/1404).
 
 | Worker | Additional Repository Secrets | Repository Variables |
 | --- | --- | --- |

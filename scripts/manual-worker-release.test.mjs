@@ -427,12 +427,18 @@ test("Workflow release stages GitHub credentials, while config sync copies activ
  const configuredSecrets={...secrets,CONFIGURATION_AGE_IDENTITY:'AGE-SECRET-KEY-1FIXTURE'};
  const configuredVariables={...variables,CONFIGURATION_RECOVERY_RECIPIENT:'age1fixture'};
  const stage={secrets:configuredSecrets,variables:configuredVariables};
+ const rpcSource={...configuredSource,services:[...configuredSource.services,
+   {binding:'CONFIGURATION',service:'configuration-worker',entrypoint:'ConfigurationEntrypoint'}]};
+ const rpcCandidate=pinnedWorkflowVersionBody(version,modules,sha,stage,rpcSource);
+ assert.deepEqual(rpcCandidate.bindings.find(b=>b.name==='CONFIGURATION'),
+   {name:'CONFIGURATION',type:'service',service:'configuration-worker',entrypoint:'ConfigurationEntrypoint',environment:'production'});
  const provisioned=pinnedWorkflowVersionBody(version,modules,sha,stage,configuredSource);
  assert.deepEqual(provisioned.bindings.find(b=>b.name==='CONFIGURATION_BUCKET'),
    {name:'CONFIGURATION_BUCKET',type:'r2_bucket',bucket_name:'mcp-workers-configuration'});
  assert.throws(()=>pinnedWorkflowVersionBody(version,modules,sha,stage,configuredSource,{configurationSync:true}),/reviewed code release/);
  assert.throws(()=>pinnedWorkflowVersionBody(version,modules,sha,{secrets:configuredSecrets,variables},configuredSource),/staged together/);
  const configuredVersion={...version,bindings:provisioned.bindings.map(b=>b.type==='secret_text'?{name:b.name,type:b.type}:b)};
+ assert.throws(()=>pinnedWorkflowVersionBody(configuredVersion,modules,sha,stage,rpcSource,{configurationSync:true}),/reviewed code release/);
  const synced=pinnedWorkflowVersionBody(configuredVersion,modules,sha,stage,configuredSource,{configurationSync:true});
  assert.deepEqual(synced.bindings,provisioned.bindings);
  assert.throws(()=>pinnedWorkflowVersionBody(configuredVersion,modules,sha,{secrets,variables},configuredSource),/silently removed/);
@@ -634,7 +640,12 @@ test("Workflow ordinary release refuses any unmaintained source declaration chan
  }
  const beforeOwner=structuredClone(config);
  beforeOwner.services=beforeOwner.services.filter(item=>item.binding!=='REMOTE_CONTROL_OWNER');
- assert.equal(beforeOwner.services.length,1);
+ assert.equal(beforeOwner.services.length,2);
+ const beforeRpc=structuredClone(config);
+ beforeRpc.services=beforeRpc.services.filter(item=>item.binding!=='CONFIGURATION');
+ assert.equal(verifyWorkflowUnchangedDeclaration(config,tagged,()=>JSON.stringify(beforeRpc)),true);
+ const wrongRpc=structuredClone(config);wrongRpc.services.find(item=>item.binding==='CONFIGURATION').entrypoint='WrongEntrypoint';
+ assert.throws(()=>verifyWorkflowUnchangedDeclaration(wrongRpc,tagged,()=>JSON.stringify(beforeRpc)),/declaration changed/);
  assert.equal(verifyWorkflowUnchangedDeclaration(config,tagged,()=>JSON.stringify(beforeOwner)),true,
    'only the reviewed new Owner binding may differ from the prior deployed source');
  for(const mutate of [
@@ -1874,4 +1885,16 @@ test('Workflow release evidence reads allow 30 seconds and identify timed-out en
  assert.deepEqual(observed,[30_000,30_000]);
  const io=workflowReleaseIO(env,async()=>{throw new DOMException('The operation was aborted due to timeout','TimeoutError');});
  await assert.rejects(()=>io.query('SELECT name FROM d1_migrations'),/Workflow release evidence request timed out at .*\/query/);
+});
+
+test('Workflow RPC cutover readback requires exact Configuration service',()=>{
+ const {bindings,settings,secrets}=workflowReadbackFixture();
+ const sourceConfig=JSON.parse(readFileSync(new URL('../apps/workflow-mcp-worker/wrangler.jsonc',import.meta.url),'utf8'));
+ const options={mode:'readback',sourceConfig,expectedWorkflowIdentity:executorIdentity};
+ const rpc={name:'CONFIGURATION',type:'service',service:'configuration-worker',entrypoint:'ConfigurationEntrypoint',environment:'production'};
+ const check=items=>verifyBindings('workflow-mcp-worker',{...settings,bindings:items},secrets,options);
+ assert.equal(check([...bindings,rpc]),true);
+ assert.throws(()=>check(bindings),/Service Binding/);
+ assert.throws(()=>check([...bindings,{...rpc,service:'other'}]),/Service Binding/);
+ assert.throws(()=>check([...bindings,{...rpc,environment:'staging'}]),/Service Binding/);
 });

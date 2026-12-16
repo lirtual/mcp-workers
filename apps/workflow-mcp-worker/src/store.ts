@@ -52,6 +52,7 @@ import type { Plan, Step, ReadonlyOperation } from './plan.ts';
 
 export type Env = {
   DB: D1Database;
+  CONFIGURATION?: {read(input: import("../../configuration-worker/src/read.ts").ConfigurationReadRequest): Promise<import("../../configuration-worker/src/read.ts").ConfigurationReadResult>};
   CONFIGURATION_BUCKET?: R2Bucket;
   CONFIGURATION_AGE_IDENTITY?: string;
   CONFIGURATION_RECOVERY_RECIPIENT?: string;
