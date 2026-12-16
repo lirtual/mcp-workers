@@ -228,3 +228,14 @@ test('Configuration release postflight matches the active fail-closed MCP contra
   assert.match(boundary,/\[\[ \"\$status\" == \"\$expected_mcp_status\" \]\]/);
   assert.match(boundary,/\[\[ \"\$status\" == \"401\" \]\]/,'Owner API must reject missing Clerk credentials');
 });
+
+test('production release and configuration sync require the Owner for dispatch and rerun', async()=>{
+  const {readFileSync}=await import('node:fs');
+  const workflow=readFileSync('.github/workflows/release.yml','utf8');
+  const gates=[...workflow.matchAll(/github\.actor == 'lirtual' &&\s+github\.triggering_actor == 'lirtual'/g)];
+  assert.equal(gates.length,2,'both privileged release jobs must check the current triggering actor');
+  const validate=workflow.split('- name: Validate current trusted main without deployment credentials\n')[1]?.split('\n      - name:')[0];
+  assert.ok(validate,'manual release source and actor check exists');
+  assert.match(validate,/TRIGGERING_ACTOR: \$\{\{ github\.triggering_actor \}\}/);
+  assert.match(validate,/GITHUB_ACTOR.*TRIGGERING_ACTOR/s);
+});

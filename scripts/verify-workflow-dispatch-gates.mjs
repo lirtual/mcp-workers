@@ -23,7 +23,7 @@ export function verifyReleaseWorkers(source, expectedWorkers) {
   sameMembers(choices, expectedWorkers, 'manual release choices');
 
   const gate = job(source, 'deploy').gate.replace(/\s+/g, ' ').trim();
-  const prefix = dollar + "{{ always() && !cancelled() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'lirtual' && inputs.deploy_to_production == true && (inputs.operation == 'sync' || (needs.checks.result == 'success' && needs.checks.outputs.release_ready == 'true')) && ";
+  const prefix = dollar + "{{ always() && !cancelled() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'lirtual' && github.triggering_actor == 'lirtual' && inputs.deploy_to_production == true && (inputs.operation == 'sync' || (needs.checks.result == 'success' && needs.checks.outputs.release_ready == 'true')) && ";
   assert.ok(gate.startsWith(prefix) && gate.endsWith(' }}'), 'Unsafe or unsupported release gate');
   const list = gate.slice(prefix.length, -3);
   assert.match(list, /^\(inputs\.worker == '[a-z0-9-]+'(?: \|\| inputs\.worker == '[a-z0-9-]+')*\)$/, 'Unsafe or unsupported Worker allowlist');
@@ -154,7 +154,13 @@ assert.ok(prepare.gate.includes("inputs.operation == 'freeze'")&&
 assert.doesNotMatch(maintenance,/wrangler (?:versions )?deploy|wrangler d1 migrations apply/);
 assert.ok(prepare.content.includes('manual-worker-release.mjs workflow-freeze-check'));
 assert.doesNotMatch(release,/workflow_code_only|actions_gate_(?:freeze|reopen)|actions_ingress_quiesced|UPDATE cloudflare_action_gate/);
-assert.ok(deploy.gate.includes("github.actor == 'lirtual'"), 'Production release Owner gate missing');
+assert.ok(deploy.gate.includes("github.actor == 'lirtual'") &&
+  deploy.gate.includes("github.triggering_actor == 'lirtual'"),
+  'Production release Owner dispatch and rerun gate missing');
+const executorProbe=job(release,'verify-executor-permissions');
+assert.ok(executorProbe.gate.includes("github.actor == 'lirtual'") &&
+  executorProbe.gate.includes("github.triggering_actor == 'lirtual'"),
+  'Workflow permission probe Owner rerun gate missing');
 assert.ok(deploy.content.includes('[[ "$GITHUB_SHA" == "$EXPECTED_RELEASE_SHA" ]]'),
   'Owner-reviewed release expected SHA gate missing');
 verifyReleaseWorkers(release, RELEASE_WORKERS);

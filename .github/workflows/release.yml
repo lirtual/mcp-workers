@@ -58,7 +58,8 @@ jobs:
     name: Verify Workflow GitHub permissions (no Worker deployment)
     if: >-
       ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
-          github.actor == 'lirtual' && inputs.worker == 'workflow-mcp-worker' &&
+          github.actor == 'lirtual' && github.triggering_actor == 'lirtual' &&
+          inputs.worker == 'workflow-mcp-worker' &&
           inputs.operation == 'sync' && inputs.deploy_to_production == false }}
     runs-on: ubuntu-latest
     permissions:
@@ -94,6 +95,7 @@ jobs:
       ${{ always() && !cancelled() && github.event_name == 'workflow_dispatch' &&
           github.ref == 'refs/heads/main' &&
           github.actor == 'lirtual' &&
+          github.triggering_actor == 'lirtual' &&
           inputs.deploy_to_production == true &&
           (inputs.operation == 'sync' || (needs.checks.result == 'success' &&
           needs.checks.outputs.release_ready == 'true')) && (inputs.worker == 'raindrop-mcp-worker' ||
@@ -126,10 +128,11 @@ jobs:
         env:
           DATABASE_CONNECTIONS: ${{ inputs.worker == 'database-mcp-worker' && vars.DATABASE_CONNECTIONS || '' }}
           EXPECTED_RELEASE_SHA: ${{ inputs.expected_release_sha }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "$GITHUB_REF" == "refs/heads/main" && "$GITHUB_ACTOR" == "lirtual" ]]
+          [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "$GITHUB_REF" == "refs/heads/main" && "$GITHUB_ACTOR" == "lirtual" && "$TRIGGERING_ACTOR" == "lirtual" ]]
           [[ "$GITHUB_SHA" == "$(git rev-parse HEAD)" ]]
           [[ "$GITHUB_SHA" == "$(git ls-remote origin refs/heads/main | cut -f1)" ]] || {
             echo "Manual dispatch source no longer matches main HEAD" >&2
