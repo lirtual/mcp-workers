@@ -92,6 +92,8 @@ export async function verifyConfigurationAccessPolicies(env,_target,transport=fe
  const resource=one(apps,a=>a.name==='Configuration'&&a.type==='mcp');
  const upstream=one(apps,a=>a.name==='Configuration MCP Upstream'&&
   a.type==='self_hosted'&&a.domain===CONFIGURATION_UPSTREAM_DOMAIN);
+ if(!/^[a-f0-9]{64}$/.test(resource.aud??''))
+  reject('resource_audience_unavailable');
  if(upstream.aud!==audience||!Array.isArray(portal.policies)||
   portal.policies.length!==2||!Array.isArray(resource.policies)||
   resource.policies.length!==2||!Array.isArray(upstream.policies)||

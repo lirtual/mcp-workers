@@ -50,10 +50,11 @@ export async function attachFixedPortalServer(env, target, transport = fetch) {
     if (json?.success !== true || json.result == null) throw Error('portal_api_unavailable');
     return json.result;
   };
-  // Configuration has a narrower Access trust boundary than ordinary MCPs.
-  // Verify it before any server creation, sync or Portal mutation.
-  if (typeof target.verifyAccessPolicies === 'function')
-    await target.verifyAccessPolicies(env, { id, name }, transport);
+  // Configuration has a narrower production trust boundary: exact Access
+  // policy, active Workflow exclusion and active Configuration bindings.
+  // Verify all of it before any Portal read, server creation or mutation.
+  if (typeof target.verifyPreflight === 'function')
+    await target.verifyPreflight(env, { id, name }, transport);
   const before = portalPlan(await request('GET', '/portals/' + PORTAL_ID));
   assert.ok(before.servers.filter(x => x.server_id === id).length <= 1,
     'portal_duplicate_' + id);
@@ -99,7 +100,7 @@ export async function attachFixedPortalServer(env, target, transport = fetch) {
   // Never attach a new server to MCP Portal when its Access application lacks
   // the same reusable service-token and owner policies as MCP Portal itself.
   // This check is read-only and deliberately fails closed; no broad grant.
-  await (target.verifyAccessPolicies ?? verifyMcpAccessPolicies)(
+  await (target.verifyPreflight ?? verifyMcpAccessPolicies)(
     env, { id, name }, transport);
   console.log(id.toUpperCase() + '_ACCESS_POLICIES_VERIFIED');
   console.log(id.toUpperCase() + '_PORTAL_TOOLS_SYNCED');

@@ -1,7 +1,10 @@
+import {execFileSync} from 'node:child_process';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {configurationPortalTarget as target} from './register-configuration-portal.mjs';
 import {verifyConfigurationAccessPolicies} from './verify-configuration-access-policies.mjs';
+import {verifyWorkflowConfigurationGuard} from './verify-workflow-configuration-guard.mjs';
+import {verifyConfigurationWorkerDeployment} from './verify-configuration-worker-deployment.mjs';
 import {attachFixedPortalServer} from './register-mcp-portal-server.mjs';
 import {OWNER_POLICY,SERVICE_POLICY} from './verify-mcp-access-policies.mjs';
 
@@ -11,7 +14,37 @@ const env={
  CONFIGURATION_ACCESS_AUD:'e'.repeat(64),
  MCP_GATEWAY_PORTAL_CLIENT_ID:'synthetic-gateway.access',
  MCP_GATEWAY_PORTAL_CLIENT_SECRET:'synthetic-gateway-secret',
+ CLERK_OWNER_USER_ID:'user_test',
+ CONFIGURATION_RECOVERY_RECIPIENT:'age1test',
 };
+const workflowGuardSha=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();
+const configurationWorkerBindings=[
+ {name:'CONFIGURATION_AGE_IDENTITY',type:'secret_text'},
+ {name:'CLERK_OWNER_USER_ID',type:'plain_text',text:env.CLERK_OWNER_USER_ID},
+ {name:'CONFIGURATION_RECOVERY_RECIPIENT',type:'plain_text',text:env.CONFIGURATION_RECOVERY_RECIPIENT},
+ {name:'CONFIGURATION_BUCKET',type:'r2_bucket',bucket_name:'mcp-workers-configuration'},
+ {name:'CONFIGURATION_ACCESS_ISSUER',type:'plain_text',text:env.CONFIGURATION_ACCESS_ISSUER},
+ {name:'CONFIGURATION_ACCESS_AUD',type:'plain_text',text:env.CONFIGURATION_ACCESS_AUD},
+ {name:'CONFIGURATION_GATEWAY_CLIENT_ID',type:'plain_text',text:env.MCP_GATEWAY_PORTAL_CLIENT_ID},
+];
+const responseJson=result=>Response.json({success:true,result,result_info:{page:1,total_pages:1}});
+function preflightResponse(path,data,json=responseJson){
+ if(path.endsWith('/organizations'))
+  return json({auth_domain:'synthetic.cloudflareaccess.com'});
+ if(path.endsWith('/apps'))return json(data.apps);
+ if(path.endsWith('/service_tokens'))return json(data.tokens);
+ if(path.endsWith('/workers/scripts/workflow-mcp-worker/deployments'))
+  return json({deployments:[{id:'workflow-active',versions:[{version_id:'workflow-version',percentage:100}]}]});
+ if(path.endsWith('/workers/scripts/workflow-mcp-worker/versions/workflow-version'))
+  return json({annotations:{'workers/tag':workflowGuardSha}});
+ if(path.endsWith('/workers/scripts/configuration-worker/deployments'))
+  return json({deployments:[{id:'configuration-active',versions:[{version_id:'configuration-version',percentage:100}]}]});
+ if(path.endsWith('/workers/scripts/configuration-worker/versions/configuration-version'))
+  return json({annotations:{'workers/tag':workflowGuardSha},resources:{bindings:configurationWorkerBindings}});
+ if(path.endsWith('/workers/scripts/configuration-worker/settings'))
+  return json({observability:{enabled:true,logs:{invocation_logs:true}}});
+ return null;
+}
 const gatewayId='93f24170-6bf8-4a06-bf97-fb11bd9268bf';
 const policyId='00000000-1111-4111-8111-000000000001';
 const owner=(precedence)=>({
@@ -35,7 +68,7 @@ function fixtures(){
   apps:[
    {name:'MCP Portal',type:'mcp_portal',domain:'mcp-portal.lirtual.dpdns.org',
     policies:[sharedService(1),owner(2)]},
-   {name:'Configuration',type:'mcp',policies:[owner(1),gateway(2)]},
+   {name:'Configuration',type:'mcp',aud:'d'.repeat(64),policies:[owner(1),gateway(2)]},
    {name:'Configuration MCP Upstream',type:'self_hosted',
     domain:'config.lirtual.dpdns.org/mcp',aud:env.CONFIGURATION_ACCESS_AUD,
     policies:[gateway()]},
@@ -53,20 +86,54 @@ const api=(data,seen=[])=>async(request)=>{
  const path=new URL(request.url).pathname;
  if(path.endsWith('/organizations'))
   return Response.json({success:true,result:{auth_domain:'synthetic.cloudflareaccess.com'}});
- const payload=path.endsWith('/apps')?data.apps:
-  path.endsWith('/service_tokens')?data.tokens:null;
- assert.ok(payload,'unexpected Access API request');
- return Response.json({success:true,result:payload,result_info:{page:1,total_pages:1}});
+ const response=preflightResponse(path,data);
+ assert.ok(response,'unexpected Access/Worker API request');
+ return response;
 };
 const check=(data,config=env)=>verifyConfigurationAccessPolicies(config,{},api(data));
-const tools=[
- {name:'configuration_inventory',annotations:{readOnlyHint:true}},
- {name:'configuration_mutate',annotations:{readOnlyHint:false}},
- {name:'configuration_import',annotations:{readOnlyHint:false},
-  inputSchema:{required:['project','environment','ciphertext'],properties:{
-   project:{},environment:{},ciphertext:{},
-  }}},
-];
+const strictObject=(properties,required=Object.keys(properties))=>({
+ type:'object',properties,required,additionalProperties:false,
+});
+const operation=(name,properties={})=>strictObject({
+ operation:{type:'string',const:name},...properties,
+});
+function toolFixtures(){
+ const scope=strictObject({
+  project:{type:'string'},environment:{type:'string'},
+ });
+ const changes=[
+  'create_project','rename_project','remove_project','create_environment',
+  'rename_environment','remove_environment',
+ ].map(name=>operation(name));
+ changes.push(operation('set_entry',{
+  project:{type:'string'},environment:{type:'string'},
+  entry:strictObject({
+   kind:{type:'string',const:'variable'},name:{type:'string'},value:{type:'string'},
+  },['kind','name','value']),
+  mode:{type:'string',enum:['create','replace']},
+ }));
+ changes.push(operation('remove_entry',{
+  project:{type:'string'},environment:{type:'string'},
+  kind:{type:'string',enum:['variable','secret']},name:{type:'string'},
+ }));
+ const mutate={type:'object',oneOf:[
+  operation('initialize'),
+  operation('change',{
+   etag:{type:'string'},
+   change:{type:'object',oneOf:changes},
+  }),
+ ]};
+ const inventory=strictObject({scope});
+ const imported=strictObject({
+  project:{type:'string'},environment:{type:'string'},ciphertext:{type:'string'},
+ });
+ return [
+  {name:'configuration_inventory',annotations:{readOnlyHint:true,idempotentHint:true,openWorldHint:false},inputSchema:inventory},
+  {name:'configuration_mutate',annotations:{readOnlyHint:false,idempotentHint:false,openWorldHint:false},inputSchema:mutate},
+  {name:'configuration_import',annotations:{readOnlyHint:false,idempotentHint:false,openWorldHint:false},inputSchema:imported},
+ ];
+}
+const tools=toolFixtures();
 test('Configuration uses existing Portal and exactly three bounded MCP tools',()=>{
  assert.deepEqual([target.id,target.name,target.origin,target.tools],[
   'configuration','Configuration','https://config.lirtual.dpdns.org/mcp',
@@ -91,9 +158,16 @@ test('Configuration uses existing Portal and exactly three bounded MCP tools',()
  for(const invalid of [
   [...tools,{name:'configuration_export'}],tools.slice(1),
   [tools[0],tools[1],{...tools[2],inputSchema:{required:['project','environment','ciphertext'],
-   properties:{project:{},environment:{},ciphertext:{},plaintext:{}}}}],
-  [tools[0],{...tools[1],annotations:{readOnlyHint:true}},tools[2]],
+   properties:{project:{},environment:{},ciphertext:{},plaintext:{}},additionalProperties:false}}],
+  [tools[0],{...tools[1],annotations:{...tools[1].annotations,readOnlyHint:true}},tools[2]],
+  [tools[0],{...tools[1],annotations:{...tools[1].annotations,openWorldHint:true}},tools[2]],
  ])assert.throws(()=>target.verifyTools(invalid));
+ const unsafeMutation=toolFixtures();
+ const setEntry=unsafeMutation[1].inputSchema.oneOf[1].properties.change.oneOf
+  .find(x=>x.properties.operation.const==='set_entry');
+ setEntry.properties.entry.properties.kind={type:'string',enum:['variable','secret']};
+ assert.throws(()=>target.verifyTools(unsafeMutation),
+  /configuration_mutate_must_not_accept_secret_plaintext/);
 });
 test('exact Owner, shared Portal and Gateway-only upstream Access policies pass',async()=>{
  const seen=[];
@@ -110,6 +184,7 @@ test('privilege expansion, Owner drift, wrong issuer/audience and incomplete inv
   x=>{x.apps[0].policies[1].include=[{everyone:{}}];},
   x=>{x.apps[0].policies[0].include.push({service_token:{token_id:'unexpected'}});},
   x=>{x.apps[2].aud='other';},
+  x=>{x.apps[1].aud='not-a-cloudflare-access-audience';},
   x=>{x.apps[2].domain='config.lirtual.dpdns.org';},
   x=>{x.apps[2].name='Other';},
   x=>{x.apps[1].policies[1].id='different-policy-id';},
@@ -149,6 +224,8 @@ test('synthetic Portal enrollment works with the real eight-server inventory',as
  const json=result=>Response.json({success:true,result,result_info:{page:1,total_pages:1}});
  const transport=async request=>{
   const url=new URL(request.url),path=url.pathname,method=request.method;
+  const admitted=preflightResponse(path,source,json);
+  if(admitted)return admitted;
   if(path.endsWith('/access/apps'))return json(source.apps);
   if(path.endsWith('/access/service_tokens'))return json(source.tokens);
   if(path.endsWith('/access/organizations'))
@@ -204,6 +281,8 @@ test('incomplete existing Portal server inventory blocks before creating a targe
  const json=result=>Response.json({success:true,result,result_info:{page:1,total_pages:1}});
  const transport=async request=>{
   const path=new URL(request.url).pathname;
+  const admitted=preflightResponse(path,source,json);
+  if(admitted)return admitted;
   if(path.endsWith('/access/apps'))return json(source.apps);
   if(path.endsWith('/access/service_tokens'))return json(source.tokens);
   if(path.endsWith('/access/organizations'))return json({auth_domain:'synthetic.cloudflareaccess.com'});
@@ -226,6 +305,8 @@ test('Configuration Portal alias drift blocks registration before server sync or
  const json=result=>Response.json({success:true,result,result_info:{page:1,total_pages:1}});
  const transport=async request=>{
   const path=new URL(request.url).pathname;
+  const admitted=preflightResponse(path,source,json);
+  if(admitted)return admitted;
   if(path.endsWith('/access/apps'))return json(source.apps);
   if(path.endsWith('/access/service_tokens'))return json(source.tokens);
   if(path.endsWith('/access/organizations'))
@@ -238,4 +319,44 @@ test('Configuration Portal alias drift blocks registration before server sync or
  };
  await assert.rejects(attachFixedPortalServer(env,target,transport),
   /configuration_portal_tool_alias_not_allowed/);
+});
+
+test('missing deployed Workflow guard blocks before any Portal lookup or write',async()=>{
+ const operations=[];
+ const guardedTarget={
+  ...target,
+  async verifyPreflight(env,unused,transport){
+   await verifyConfigurationAccessPolicies(env,unused,transport);
+   await verifyWorkflowConfigurationGuard(env,transport,()=>({
+    ancestor:true,policy:'',discovery:'',compiler:'',runner:'',
+   }));
+  },
+ };
+ await assert.rejects(
+  attachFixedPortalServer(env,guardedTarget,api(fixtures(),operations)),
+  /workflow_configuration_guard_not_deployed/);
+ assert.equal(operations.length,5);
+ assert.ok(operations.every(x=>x.method==='GET'));
+ assert.ok(!operations.some(x=>x.path.includes('/portals/')||x.path.endsWith('/servers')));
+});
+
+test('Configuration Worker binding drift blocks before any Portal lookup or write',async()=>{
+ const operations=[];
+ const transport=async request=>{
+  const path=new URL(request.url).pathname;
+  if(path.endsWith('/workers/scripts/configuration-worker/versions/configuration-version')){
+   operations.push({method:request.method,path});
+   const bad=configurationWorkerBindings.filter(x=>x.name!=='CONFIGURATION_ACCESS_AUD');
+   return responseJson({annotations:{'workers/tag':workflowGuardSha},resources:{bindings:bad}});
+  }
+  const response=preflightResponse(path,fixtures());
+  if(response){operations.push({method:request.method,path});return response;}
+  throw Error('Configuration binding drift must stop before Portal access');
+ };
+ await assert.rejects(
+  attachFixedPortalServer(env,target,transport),
+  /configuration_worker_admission_binding_contract_failed/);
+ assert.ok(operations.length>=8);
+ assert.ok(operations.every(x=>x.method==='GET'));
+ assert.ok(!operations.some(x=>x.path.includes('/portals/')||x.path.endsWith('/servers')));
 });

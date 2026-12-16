@@ -261,6 +261,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.17.1
+          run_install: false
+      - run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Recheck exact trusted main
         shell: bash
         run: |
@@ -275,4 +280,6 @@ jobs:
           MCP_GATEWAY_PORTAL_CLIENT_SECRET: ${{ secrets.MCP_GATEWAY_PORTAL_CLIENT_SECRET }}
           CONFIGURATION_ACCESS_ISSUER: ${{ vars.CONFIGURATION_ACCESS_ISSUER }}
           CONFIGURATION_ACCESS_AUD: ${{ vars.CONFIGURATION_ACCESS_AUD }}
+          CLERK_OWNER_USER_ID: ${{ vars.CLERK_OWNER_USER_ID }}
+          CONFIGURATION_RECOVERY_RECIPIENT: ${{ vars.CONFIGURATION_RECOVERY_RECIPIENT }}
         run: node scripts/register-configuration-portal.mjs
