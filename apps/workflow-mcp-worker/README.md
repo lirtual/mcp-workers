@@ -364,7 +364,7 @@ with:
 The literal scope and references are frozen in the Published Plan. The executing
 Step reads one snapshot of only its referenced keys through the private
 Configuration Service Binding RPC; it never falls back to another scope or a legacy
-Worker Secret. Configuration references cannot be used as executable
+Worker Secret. Configuration names are case-sensitive ASCII identifiers: 1–128 characters, letters or underscore first, then letters, digits or underscores (for example, `user`, `apiKey` and `API_KEY`). Configuration references cannot be used as executable
 expressions or supplied by callers. Without configuration, the existing
 legacy secret reference contract below remains available for compatibility.
 All currently published Feishu HTTP consumers select Configuration explicitly
@@ -608,8 +608,8 @@ emit is validated before dependent Steps. Legacy Plans without an explicit
 output retain their original result behavior during migration.
 
 GitHub Tasks may declare a literal JSON `WORKFLOW_ACTION_CONFIGURATION`
-with project, environment, and keys (each has name and kind: variable or
-secret). This declaration changes the reviewed Action digest; republish the
+with project, environment, and keys (each has a case-sensitive Configuration name
+and kind: variable or secret). This declaration changes the reviewed Action digest; republish the
 Plan through the existing authorization path. The existing OIDC Claim must
 succeed before the exact live Attempt can read its approved keys. The request
 contains only the Attempt ID. Workflow reads the approved keys in one

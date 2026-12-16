@@ -196,7 +196,7 @@ Clerk 的固定域名、Issuer 与公开 Publishable Key 由 [portal-auth 的公
 
 Configuration 是独立业务配置领域，由 configuration-worker 独立承载管理、R2/age 存储与恢复身份；Workflow 只通过私有 Service Binding RPC 读取最小授权集合，不改变执行授权。#1396 继续拥有配置产品行为、数据模型、加密原件和业务消费者迁移的唯一权威；#1404 只负责运行时及部署边界。
 
-- 一个私有 R2 Bucket 与运行时 age 解密身份代表一个信任边界；Project / Environment 是逻辑范围，并非密码学隔离。当前对象为 `configuration/current.age`，标准 age 密文解密后为 JSON（schema: 1，projects 数组，每个 Project 含 name 与 environments，每个 Environment 含 name、variables 与 secrets 字符串键值对象）。同一范围不允许同名 Variable 与 Secret。Secret 非空，Variable 可空，换行原样保存。文档上限 256 KiB；实际线上 CPU/容量边界仍待验证。
+- 一个私有 R2 Bucket 与运行时 age 解密身份代表一个信任边界；Project / Environment 是逻辑范围，并非密码学隔离。当前对象为 `configuration/current.age`，标准 age 密文解密后为 JSON（schema: 1，projects 数组，每个 Project 含 name 与 environments，每个 Environment 含 name、variables 与 secrets 字符串键值对象）。同一范围不允许同名 Variable 与 Secret。条目名称区分大小写，1–128 个 ASCII 字符，以字母或下划线开头，后续可含数字，例如 user、apiKey、API_KEY；不自动转换。Secret 非空，Variable 可空，换行原样保存。文档上限 256 KiB；实际线上 CPU/容量边界仍待验证。
 - 首次使用须明确初始化，仅创建空文档。先通过 R2 条件创建有效的当前密文，再记录永久的 `configuration/initialized` 标记；两者完成才确认初始化成功。首次密文写入失败且无已初始化证据时可重试；已写入空文档而标记或响应失败时，重试只补齐标记并返回现有 ETag，不覆盖密文。首次业务修改前必须补齐标记，后续修改复用它。当前对象缺失且标记或历史密文存在时，视为配置丢失，禁止自动初始化。未确认的首次初始化最多留下空文档，不会丢失已提交业务值。整个 Bucket 丢失时依靠独立备份与部署记录判断是否需恢复，不能凭空 Bucket 证明从未初始化。
 - 每次覆盖前备份上一份有效密文到 `configuration/previous/<etag>.age`，再以原生 ETag 条件更新当前对象；冲突不得自动重放。生产 R2 已启用原生生命周期规则，仅对 `configuration/previous/` 保留 30 天，当前对象与初始化标记不设置过期。无需定时清理 Worker。过期后依赖独立保存的加密导出；旧密文可能包含已轮换凭据，按恢复需要管理访问和保存期限。规则已于 2026-12-15 配置，后续发布后独立回读仍启用。
 - 独立 Configuration 根页面 https://config.lirtual.dpdns.org 使用既有 Clerk 身份。Configuration Worker 保留唯一存储和管理，Workflow 仅通过私有 CONFIGURATION RPC 读取；旧管理路由和 Workflow 侧直接 R2/age 绑定已于 Release #49736352982 生产退役，前者返回 404。列表不返回 Secret 明文；Secret 编辑明确替换，拒绝空值；批量导入限于选定范围。加密导出返回原始 age 密文，更新后应独立保存。

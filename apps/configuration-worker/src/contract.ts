@@ -1,7 +1,8 @@
 import {z} from 'zod';
 
 export const configurationScopeName=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/);
-export const configurationEntryName=z.string().regex(/^[A-Z_][A-Z0-9_]{0,127}$/);
+export const configurationEntryNamePattern=/^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+export const configurationEntryName=z.string().regex(configurationEntryNamePattern);
 export type ConfigurationScope={project:string;environment:string};
 export type ConfigurationKey={kind:'variable'|'secret';name:string};
 export const taskConfigurationSchema=z.strictObject({

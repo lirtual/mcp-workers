@@ -327,7 +327,7 @@ test('explicit Session duration rules use the ordinary declaration and validatio
 
 test('Task configuration declaration is literal, scoped, part of review digest, and cannot be shadowed',async()=>{
  const task=valid.replace('WORKFLOW_ACTION_TYPE: session','WORKFLOW_ACTION_TYPE: task');
- const declaration={project:'notion-backup',environment:'Production',keys:[{kind:'secret',name:'PASSWORD'}]};
+ const declaration={project:'notion-backup',environment:'Production',keys:[{kind:'secret',name:'apiKey'},{kind:'variable',name:'USER'}]};
  const withConfig=task.replace('WORKFLOW_ACTION_TYPE: task','WORKFLOW_ACTION_TYPE: task\n  WORKFLOW_ACTION_CONFIGURATION: '+JSON.stringify(JSON.stringify(declaration)));
  const contract=parseGitHubAction(withConfig);
  assert.deepEqual(contract.configuration,declaration);

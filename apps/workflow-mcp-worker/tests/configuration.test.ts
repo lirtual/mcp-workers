@@ -19,7 +19,7 @@ test('retired Configuration management routes are absent from Workflow',async()=
 test('scoped HTTP resolves one RPC snapshot and never falls back to Workflow secrets',async()=>{
  const {resolveRuntimeHttpFields}=await import('../src/http-action.ts');
  const calls:ConfigurationReadRequest[]=[];
- let values:Record<string,string>={REGION:'prod',WEBHOOK:'prod-hook'},unavailable=false;
+ let values:Record<string,string>={regionName:'prod',webhookKey:'prod-hook'},unavailable=false;
  const read=async(input:ConfigurationReadRequest)=>{
   calls.push(input);
   if(unavailable)return {ok:false as const,code:'configuration_storage_unavailable' as const};
@@ -33,26 +33,26 @@ test('scoped HTTP resolves one RPC snapshot and never falls back to Workflow sec
  const env={CONFIGURATION:{read},WORKFLOW_SECRET_WEBHOOK:'legacy-value',MCP_ACCESS_TOKEN:'platform-value'} as unknown as import('../src/store.ts').Env;
  const scope={project:'personal',environment:'Production'};
  const source={url:'https://example.com',method:'POST',configuration:scope,
-  headers:{authorization:{concat:['Bearer ',{secret:'WEBHOOK'}]}},
-  body:{region:{variable:'REGION'},caller:{ref:'inputs.caller'}}};
+  headers:{authorization:{concat:['Bearer ',{secret:'webhookKey'}]}},
+  body:{region:{variable:'regionName'},caller:{ref:'inputs.caller'}}};
  const first=await resolveRuntimeHttpFields(source,env,()=>({caller:'fixture'}));
  assert.equal(first.headers.get('authorization'),'Bearer prod-hook');
  assert.deepEqual(JSON.parse(first.body!),{region:'prod',caller:{caller:'fixture'}});
  assert.deepEqual(first.secrets,['prod-hook']);
- assert.deepEqual(calls,[{...scope,keys:[{kind:'secret',name:'WEBHOOK'},{kind:'variable',name:'REGION'}]}]);
- const repeated={...source,body:{region:{variable:'REGION'},again:{secret:'WEBHOOK'},caller:{ref:'inputs.caller'}}};
+ assert.deepEqual(calls,[{...scope,keys:[{kind:'secret',name:'webhookKey'},{kind:'variable',name:'regionName'}]}]);
+ const repeated={...source,body:{region:{variable:'regionName'},again:{secret:'webhookKey'},caller:{ref:'inputs.caller'}}};
  let evaluations=0;
  await resolveRuntimeHttpFields(repeated,env,()=>{evaluations++;return {caller:'fixture'};});
  assert.equal(evaluations,1);assert.equal(calls.length,2);assert.deepEqual(calls[1],calls[0]);
  await assert.rejects(resolveRuntimeHttpFields(source,{...env,CONFIGURATION:undefined},()=>({})),code('configuration_storage_unavailable'));
  await assert.rejects(resolveRuntimeHttpFields(source,{...env,CONFIGURATION:{read:async()=>{throw Error('synthetic transport error');}}},()=>({})),code('configuration_storage_unavailable'));
- await assert.rejects(resolveRuntimeHttpFields(source,{...env,CONFIGURATION:{read:async()=>({ok:true,values:{REGION:'prod',WEBHOOK:'hook',UNSELECTED:'unexpected'}})}},()=>({})),code('configuration_storage_unavailable'));
+ await assert.rejects(resolveRuntimeHttpFields(source,{...env,CONFIGURATION:{read:async()=>({ok:true,values:{regionName:'prod',webhookKey:'hook',UNSELECTED:'unexpected'}})}},()=>({})),code('configuration_storage_unavailable'));
  await assert.rejects(resolveRuntimeHttpFields(source,{...env,CONFIGURATION:{read:async()=>null}} as unknown as typeof env,()=>({})),code('configuration_storage_unavailable'));
- await assert.rejects(resolveRuntimeHttpFields({...source,body:{variable:'WEBHOOK'}},env,()=>({})),code('configuration_key_missing'));
+ await assert.rejects(resolveRuntimeHttpFields({...source,body:{variable:'webhookKey'}},env,()=>({})),code('configuration_key_missing'));
  const empty=await resolveRuntimeHttpFields({url:'https://example.com',configuration:scope},env,()=>({}));
  assert.equal(empty.url.href,'https://example.com/');
  assert.deepEqual(calls.at(-1),{...scope,keys:[]});
- values={...values,WEBHOOK:'new-hook'};
+ values={...values,webhookKey:'new-hook'};
  assert.equal((await resolveRuntimeHttpFields(source,env,()=>({}))).headers.get('authorization'),'Bearer new-hook');
  await assert.rejects(resolveRuntimeHttpFields({...source,configuration:{...scope,environment:'Staging'}},env,()=>({})),code('configuration_scope_missing'));
  await assert.rejects(resolveRuntimeHttpFields({...source,headers:{authorization:{secret:'MCP_ACCESS_TOKEN'}}},env,()=>({})),code('configuration_key_missing'));
@@ -67,16 +67,16 @@ test('scoped HTTP compiler pins literal scope and rejects configuration referenc
  const {resolveHttpFields}=await import('../src/http-action.ts');
  const scope={project:'personal',environment:'Production'};
  const definition=(withData:unknown)=>({version:1,name:'Configuration HTTP',steps:[{id:'send',uses:'http.request',with:withData}]});
- const request={url:'https://example.com',method:'POST',configuration:scope,body:{region:{variable:'REGION'},key:{secret:'WEBHOOK'}}};
+ const request={url:'https://example.com',method:'POST',configuration:scope,body:{region:{variable:'regionName'},key:{secret:'webhookKey'}}};
  const {plan}=await compilePlan(definition(request));
  assert.deepEqual(plan.steps[0]!.with.configuration,scope);
  await assert.rejects(()=>compilePlan(definition({...request,configuration:{project:{ref:'inputs.project'},environment:'Production'}})),/http_invalid_configuration_scope/);
- await assert.rejects(()=>compilePlan(definition({...request,body:{eq:[{variable:'REGION'},'prod']}})),/invalid_http_variable_reference/);
- await assert.rejects(()=>compilePlan(definition({...request,body:{eq:[{secret:'WEBHOOK'},'prod']}})),/invalid_http_secret_reference/);
+ await assert.rejects(()=>compilePlan(definition({...request,body:{eq:[{variable:'regionName'},'prod']}})),/invalid_http_variable_reference/);
+ await assert.rejects(()=>compilePlan(definition({...request,body:{eq:[{secret:'webhookKey'},'prod']}})),/invalid_http_secret_reference/);
  assert.throws(()=>resolveHttpFields(request,{} as import('../src/store.ts').Env,v=>v),code('http_configuration_unavailable'));
- const legacy={url:'https://example.com',method:'POST',body:{variable:'REGION'}};
+ const legacy={url:'https://example.com',method:'POST',body:{variable:'regionName'}};
  await compilePlan(definition(legacy));
- assert.deepEqual(JSON.parse(resolveHttpFields(legacy,{} as import('../src/store.ts').Env,v=>v).body!),{variable:'REGION'});
+ assert.deepEqual(JSON.parse(resolveHttpFields(legacy,{} as import('../src/store.ts').Env,v=>v).body!),{variable:'regionName'});
 });
 
 test('signed claimed Task gets only reviewed configuration; cancellation and changed grants denied',async t=>{
@@ -88,7 +88,7 @@ test('signed claimed Task gets only reviewed configuration; cancellation and cha
   workflowPath='.github/workflows/notion-backup.yml',ref='refs/heads/main',workflowRef=repository+'/'+workflowPath+'@'+ref,
   attemptId='11111111-1111-4111-8111-111111111111',audience='workflow-github-action-claim';
  const contract={name:'notion-backup',type:'task' as const,inputs:{},configuration:{
-  project:'personal',environment:'Production',keys:[{kind:'variable' as const,name:'REGION'},{kind:'secret' as const,name:'RCLONE'}]}};
+  project:'personal',environment:'Production',keys:[{kind:'variable' as const,name:'regionName'},{kind:'secret' as const,name:'rcloneConfig'}]}};
  const action=await reviewedGitHubAction({repository,repositoryId,workflowId,commitSha,workflowPath,contract});
  const plan={version:1,name:'notion-backup',github_execution_approved:true,github_action_approvals:[action],
   github_dynamic_input_contracts:{backup:contract},steps:[{id:'backup',uses:'github.run',with:{capability:'github.action',action:{...action,ref,inputs:{}}}}]};
@@ -103,7 +103,7 @@ test('signed claimed Task gets only reviewed configuration; cancellation and cha
  sqlite.prepare('INSERT INTO step_attempts VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(attemptId,'run','backup','claimed','github.action',repository,String(repositoryId),workflowRef,ref,commitSha,42,1,42,1);
  const db={prepare(sql:string){return {bind(...values:any[]){return {first:async()=>sqlite.prepare(sql).get(...values)??null};}};}} as unknown as D1Database;
  const calls:ConfigurationReadRequest[]=[];
- let currentValues:Record<string,string>={REGION:'prod',RCLONE:'[remote]\ntype=webdav\n中文'};
+ let currentValues:Record<string,string>={regionName:'prod',rcloneConfig:'[remote]\ntype=webdav\n中文'};
  let unavailable=false,cancelDuringRead=false;
  const env={DB:db,CONFIGURATION:{async read(input:ConfigurationReadRequest){
   calls.push(input);
@@ -122,10 +122,10 @@ test('signed claimed Task gets only reviewed configuration; cancellation and cha
  const call=async(token=jwt,body:unknown={attemptId},inspect:typeof import('../src/github-action-attempt-inspection.ts').inspectPersistedGitHubActionAttempt=async()=>({state:'running'}))=>
   handleGithubActionClaimRequest(new Request('https://workflow.example.org/github/action/configuration',{method:'POST',headers:{authorization:'Bearer '+token},body:JSON.stringify(body)}),env,publicKey,inspect);
  const good=await call();assert.equal(good.status,200);assert.equal(good.headers.get('cache-control'),'no-store');
- assert.deepEqual(await good.json(),{result:'configuration',values:{REGION:'prod',RCLONE:'[remote]\ntype=webdav\n中文'}});
+ assert.deepEqual(await good.json(),{result:'configuration',values:{regionName:'prod',rcloneConfig:'[remote]\ntype=webdav\n中文'}});
  assert.deepEqual(calls,[contract.configuration]);
- currentValues.REGION='new';
- assert.deepEqual((await (await call()).json() as any).values.REGION,'new');
+ currentValues.regionName='new';
+ assert.deepEqual((await (await call()).json() as any).values.regionName,'new');
  assert.equal((await call(jwt,{attemptId,keys:['WEBHOOK']})).status,400);
  assert.equal((await call(jwt,{attemptId:'22222222-2222-4222-8222-222222222222'})).status,403);
  assert.equal((await call(await sign({run_attempt:'2'}))).status,403);
