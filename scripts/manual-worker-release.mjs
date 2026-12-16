@@ -152,10 +152,19 @@ export function verifyBindings(worker, settings, secrets, options = {}) {
   if (worker === "configuration-worker" && options.mode !== "preflight") {
     invariant(configurationStorageBindingGroup(bindings),"Configuration runtime binding group missing");
     const owner=find("CLERK_OWNER_USER_ID","plain_text")?.text;
-    invariant(bindings.length===4 && secretNames.size===1 &&
+    const accessNames=["CONFIGURATION_ACCESS_ISSUER","CONFIGURATION_ACCESS_AUD","CONFIGURATION_GATEWAY_CLIENT_ID"];
+    const present=accessNames.filter(name=>!!find(name,"plain_text"));
+    invariant((present.length===0||present.length===3)&&
+      bindings.length===4+present.length&&secretNames.size===1 &&
       /^user_[A-Za-z0-9]+$/.test(owner??"") &&
       (options.expectedConfigurationOwner===undefined || owner===options.expectedConfigurationOwner),
       "Configuration runtime ownership or binding inventory drift");
+    if(options.mode==="readback"){
+      const expected=options.expectedConfigurationAccess;
+      invariant((expected?3:0)===present.length&&
+        (!expected||accessNames.every(name=>find(name,"plain_text")?.text===expected[name])),
+        "Configuration Access application or Gateway machine identity differs from release source");
+    }
     invariant(options.expectedConfigurationRecipient===undefined ||
       find(CONFIGURATION_RECIPIENT,"plain_text")?.text===options.expectedConfigurationRecipient,
       "Configuration recovery recipient differs from release source");
@@ -1835,6 +1844,12 @@ async function main() {
         ? process.env.WORKFLOW_MCP_PORTAL_CLIENT_ID : undefined,
       expectedConfigurationOwner: worker==="configuration-worker" && mode==="readback" ? releaseClerkIdentity(process.env).CLERK_OWNER_USER_ID : undefined,
       expectedConfigurationRecipient: worker==="configuration-worker" && mode==="readback" ? process.env.CONFIGURATION_RECOVERY_RECIPIENT : undefined,
+      expectedConfigurationAccess: worker==="configuration-worker" && mode==="readback" &&
+        process.env.CONFIGURATION_ACCESS_ISSUER && process.env.CONFIGURATION_ACCESS_AUD ? {
+          CONFIGURATION_ACCESS_ISSUER:process.env.CONFIGURATION_ACCESS_ISSUER,
+          CONFIGURATION_ACCESS_AUD:process.env.CONFIGURATION_ACCESS_AUD,
+          CONFIGURATION_GATEWAY_CLIENT_ID:process.env.MCP_GATEWAY_PORTAL_CLIENT_ID,
+        } : undefined,
       expectedWorkflowOwnerId: worker === "workflow-mcp-worker"
         ? releaseClerkIdentity(process.env).CLERK_OWNER_USER_ID : undefined,
       expectedSessionDomain: process.env.SESSION_DOMAIN,

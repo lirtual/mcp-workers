@@ -21,7 +21,7 @@ const mutation=z.strictObject({etag:z.string().min(1).max(128).nullable(),change
 const empty=z.strictObject({});
 const err=(code:ConstructorParameters<typeof ConfigurationError>[0]):never=>{throw new ConfigurationError(code);};
 
-function applyChange(document:ConfigurationDocument,operation:Change):ConfigurationDocument{
+export function applyChange(document:ConfigurationDocument,operation:Change,strictImportMode?:'create'|'replace'):ConfigurationDocument{
  const projects=document.projects;
  if(operation.operation==='create_project'){
   if(projects.some(p=>p.name===operation.project))return err('configuration_name_conflict');
@@ -61,12 +61,24 @@ function applyChange(document:ConfigurationDocument,operation:Change):Configurat
  }
  const updates=operation.operation==='set_entry'?[operation.entry]:operation.entries;
  if(new Set(updates.map(e=>e.name)).size!==updates.length)return err('configuration_name_conflict');
+ // Validate the entire batch before applying any changes. Web import keeps
+ // its existing upsert behavior; MCP import explicitly selects one mode.
  for(const item of updates){
   if(Object.hasOwn(values(item.kind==='secret'?'variable':'secret'),item.name))
    return err('configuration_name_conflict');
-  values(item.kind)[item.name]=item.value;
+  if(strictImportMode){
+   const exists=Object.hasOwn(values(item.kind),item.name);
+   if(strictImportMode==='create'&&exists)return err('configuration_name_conflict');
+   if(strictImportMode==='replace'&&!exists)return err('configuration_key_missing');
+  }
  }
+ for(const item of updates)values(item.kind)[item.name]=item.value;
  return document;
+}
+export async function mutateConfiguration(input:unknown,env:ConfigurationEnv){
+ const parsed=mutation.safeParse(input);
+ if(!parsed.success)return err('configuration_invalid');
+ return configuredStore(env).modify(parsed.data.etag,doc=>applyChange(doc,parsed.data.change));
 }
 const headers={'cache-control':'no-store','referrer-policy':'no-referrer','x-content-type-options':'nosniff'};
 function failure(status:number,error:string){return Response.json({error},{status,headers});}
@@ -91,10 +103,7 @@ export async function handleConfigurationAdmin(path:string,input:unknown,env:Con
    return Response.json(await store.initialize(),{headers});
   }
   if(path==='/owner-api/configuration/mutate'){
-   const parsed=mutation.safeParse(input);
-   if(!parsed.success)return failure(400,'configuration_invalid');
-   const {etag,change}=parsed.data;
-   return Response.json(await store.modify(etag,doc=>applyChange(doc,change)),{headers});
+   return Response.json(await mutateConfiguration(input,env),{headers});
   }
   if(path==='/owner-api/configuration/export'){
    if(!empty.safeParse(input).success)return failure(400,'configuration_invalid');

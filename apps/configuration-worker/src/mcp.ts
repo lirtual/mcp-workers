@@ -1,0 +1,92 @@
+import {createMcpHandler,McpServer} from '@modelcontextprotocol/server';
+import {z} from 'zod';
+import {configurationEntryName,configurationScopeName,configuredStore,configurationInventory,ConfigurationError,type ConfigurationEnv} from './configuration.ts';
+import {mutateConfiguration} from './configuration-admin.ts';
+import {encryptedImportInput,importEncryptedEntries} from './import-encrypted.ts';
+import {accessConfigured,verifyConfigurationAccess,type ConfigurationAccessEnv} from './access.ts';
+
+type Env=ConfigurationEnv&ConfigurationAccessEnv;
+const scope={project:configurationScopeName,environment:configurationScopeName};
+const entryKind=z.enum(['variable','secret']);
+const agentChanges=z.discriminatedUnion('operation',[
+ z.strictObject({operation:z.literal('create_project'),project:configurationScopeName}),
+ z.strictObject({operation:z.literal('rename_project'),project:configurationScopeName,name:configurationScopeName}),
+ z.strictObject({operation:z.literal('remove_project'),project:configurationScopeName}),
+ z.strictObject({operation:z.literal('create_environment'),...scope}),
+ z.strictObject({operation:z.literal('rename_environment'),...scope,name:configurationScopeName}),
+ z.strictObject({operation:z.literal('remove_environment'),...scope}),
+ z.strictObject({operation:z.literal('set_entry'),...scope,
+  entry:z.strictObject({kind:z.literal('variable'),name:configurationEntryName,value:z.string()}),
+  mode:z.enum(['create','replace'])}),
+ z.strictObject({operation:z.literal('remove_entry'),...scope,kind:entryKind,name:configurationEntryName}),
+]);
+const mutation=z.discriminatedUnion('operation',[
+ z.strictObject({operation:z.literal('initialize')}),
+ z.strictObject({operation:z.literal('change'),etag:z.string().min(1).max(128),change:agentChanges}),
+]);
+const readOnly={readOnlyHint:true,idempotentHint:true,openWorldHint:false};
+const effect={readOnlyHint:false,idempotentHint:false,openWorldHint:false};
+function result(value:unknown){
+ const text=JSON.stringify(value);
+ if(new TextEncoder().encode(text).length>96*1024)return failure('result_too_large');
+ return {content:[{type:'text' as const,text}]};
+}
+function failure(code:string){
+ return {isError:true,content:[{type:'text' as const,text:JSON.stringify({error:code})}]};
+}
+async function safe(action:()=>Promise<unknown>){
+ try{return result(await action());}
+ catch(error){return failure(error instanceof ConfigurationError?error.code:'configuration_storage_unavailable');}
+}
+
+export function buildConfigurationMcp(env:ConfigurationEnv):McpServer{
+ const server=new McpServer({name:'configuration-worker',version:'0.1.0'},{
+  capabilities:{tools:{}},
+  instructions:'Configuration management is Owner-only and requires the specifically approved Configuration MCP resource and upstream Access identity. A tool being available is not authorization for a production write, credential creation, deletion or rotation. Inventory never reveals Secret values. To import a batch containing Secrets, encrypt the exact JSON command locally using standard age with the advertised public recipient, then Base64-encode the binary age ciphertext. Do not place any Secret plaintext in chat, shell arguments, command output, tool arguments or logs. Inspect the current ETag before a write; a failed or unknown write requires a fresh read and consumer verification, never blind replay.',
+ });
+ server.registerTool('configuration_inventory',{
+  description:'Read current revision (ETag), public age recipient, projects/environments, ordinary variable values and Secret names only. Optional exact project/environment scope. Never reveals Secret values; requires approved Configuration Owner access.',
+  inputSchema:z.strictObject({scope:z.strictObject(scope).optional()}),annotations:readOnly,
+ },async ({scope})=>safe(async()=>{
+  const store=configuredStore(env);const recipient=await store.publicRecipient();
+  try{
+   const {etag,document}=await store.read();
+   const inventory=configurationInventory(document);
+   if(!scope)return {state:'ready',etag,recipient,...inventory};
+   const project=inventory.projects.find(p=>p.name===scope.project);
+   const environment=project?.environments.find(e=>e.name===scope.environment);
+   if(!environment)throw new ConfigurationError('configuration_scope_missing');
+   return {state:'ready',etag,recipient,projects:[{name:project!.name,environments:[environment]}]};
+  }catch(error){
+   if(error instanceof ConfigurationError&&error.code==='configuration_missing'&&!scope)
+    return {state:'uninitialized',etag:null,recipient,projects:[]};
+   throw error;
+  }
+ }));
+ server.registerTool('configuration_mutate',{
+  description:'Owner-only configuration initialization, project/environment CRUD, ordinary variable create/replace, and specifically authorized rename/delete by exact ETag. Secret plaintext is prohibited; use configuration_import for values. This may change production; obtain target-specific authorization before calling. A conflict never means retry blindly.',
+  inputSchema:mutation,annotations:effect,
+ },async (input)=>safe(async()=>{
+  const store=configuredStore(env);
+  if(input.operation==='initialize')return store.initialize();
+  const saved=await mutateConfiguration({etag:input.etag,change:input.change},env);
+  return {etag:saved.etag,operation:input.change.operation};
+ }));
+ server.registerTool('configuration_import',{
+  description:'Owner-only atomic import of a standard age-encrypted JSON command, sent as Base64 binary ciphertext. Outer project/environment must match the encrypted command; inside the ciphertext only: {project,environment,etag,mode:"create"|"replace",entries:[{kind,name,value}]}. All entries must satisfy the selected mode and kind, or none are written. Encrypt values in a trusted session without leaking plaintext to tools or logs. Obtain explicit authorization for real target and credentials; inspect revision after an unknown result.',
+  inputSchema:encryptedImportInput,annotations:effect,
+ },async input=>safe(()=>importEncryptedEntries(env,input)));
+ return server;
+}
+const headers={'cache-control':'no-store','x-content-type-options':'nosniff'};
+export async function configurationMcpFetch(request:Request,env:Env,
+ verify:typeof verifyConfigurationAccess=verifyConfigurationAccess):Promise<Response>{
+ // Cloudflare Access protects /mcp independently of Clerk Owner's Web route.
+ // A configured Gateway identity does not grant permission to other MCP users;
+ // the Gateway must also validate Clerk Owner and exact MCP Resource audience.
+ if(!accessConfigured(env))return Response.json({error:'configuration_auth_unavailable'},{status:503,headers});
+ if(!await verify(request,env))
+  return Response.json({error:'unauthorized'},{status:403,headers});
+ const handler=createMcpHandler(()=>buildConfigurationMcp(env),{legacy:'stateless'});
+ return handler.fetch(request);
+}

@@ -2,10 +2,12 @@ import {CLERK_ACCOUNT_PORTAL,CLERK_CONNECT_SOURCES,CLERK_FRAME_SOURCES,CLERK_SCR
 import {verifyClerkOwner,type ClerkOwnerConfig} from '@mcp-workers/portal-auth/clerk-owner';
 import {configurationPage} from './configuration-page.ts';
 import {handleConfigurationAdmin} from './configuration-admin.ts';
+import {configurationMcpFetch} from './mcp.ts';
+import type {ConfigurationAccessEnv} from './access.ts';
 import type {ConfigurationEnv} from './configuration.ts';
 
 export const CONFIGURATION_ORIGIN='https://config.lirtual.dpdns.org';
-export type Env=ConfigurationEnv&ClerkOwnerConfig;
+export type Env=ConfigurationEnv&ClerkOwnerConfig&ConfigurationAccessEnv;
 const headers={'cache-control':'no-store','referrer-policy':'no-referrer','x-content-type-options':'nosniff','x-frame-options':'DENY'};
 const failure=(status:number,error:string)=>Response.json({error},{status,headers});
 async function boundedBody(request:Request):Promise<unknown>{
@@ -39,6 +41,7 @@ export async function handleConfigurationRequest(request:Request,env:Env):Promis
     "frame-src "+CLERK_FRAME_SOURCES,"worker-src "+CLERK_WORKER_SOURCES].join('; ');
   return new Response(configurationPage(nonce,signIn),{headers:{...headers,'content-type':'text/html; charset=utf-8','content-security-policy':csp}});
  }
+ if(url.pathname==='/mcp')return configurationMcpFetch(request,env);
  if(!url.pathname.startsWith('/owner-api/configuration/'))return failure(404,'not_found');
  if(request.method!=='POST')return failure(405,'method_not_allowed');
  if(request.headers.get('origin')!==CONFIGURATION_ORIGIN)return failure(403,'invalid_origin');
