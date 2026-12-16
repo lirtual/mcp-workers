@@ -1,4 +1,4 @@
-import {hasPublicGitHubInputs,resolvePublicGitHubInputs} from './github-action-public-inputs.ts';
+import {hasPublicGitHubInputs,resolvePublicGitHubInputs,readGitHubTaskInputSources} from './github-action-public-inputs.ts';
 import {resolveSessionActionInputs} from './github-action-inputs.ts';
 import type { ReviewedGitHubAction } from './github-action-review.ts';
 import { dispatchReviewedGitHubAction } from './github-action-dispatch.ts';
@@ -89,7 +89,8 @@ export async function registerAndDispatchGitHubAction(
   // byte-for-byte; an external caller cannot choose an arbitrary input map.
   let expectedInputs:Record<string,string>;
   if(hasPublicGitHubInputs(plan,step)){
-   expectedInputs=await resolvePublicGitHubInputs(plan,step,JSON.parse(origin.inputs));
+   expectedInputs=await resolvePublicGitHubInputs(plan,step,JSON.parse(origin.inputs),
+     await readGitHubTaskInputSources(db,data.runId,step));
   }else if(raw.type==='session'){
    let supplied:Record<string,unknown>;
    try{supplied=JSON.parse(origin.inputs) as Record<string,unknown>;}

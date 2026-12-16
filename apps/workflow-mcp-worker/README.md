@@ -558,7 +558,20 @@ rules retain the old 1–300 behavior and digest; the exactly equivalent rule
 declaration alone keeps that digest, whereas narrower bounds and native
 metadata changes require the existing exact review. The Runner's physical
 Session lifetime remains bounded independently. Direct Task and Session
-duration bindings use the reviewed schema and frozen Run inputs. Actual production Action/Plan migration remains separately
+duration bindings use the reviewed schema and frozen Run inputs.
+
+A top-level GitHub Task can also map a direct dependency's business output
+to a declared input, for example `path: {ref: steps.produce.output.path}`
+or `urls: {ref: steps.produce.output.urls}`. Declare `produce` in the
+consumer's `needs`. Publication checks the input and reviewed output
+contracts; Run admission validates available parameters without inventing
+future output values. At execution and again before dispatch registration,
+the adapter resolves the persisted successful dependency output from the
+same Run and validates and encodes the complete input map. Missing, skipped,
+failed, indeterminate or invalid values do not dispatch a Task. This does
+not change Session or Foreach input rules, dispatch identity, or approvals.
+
+Actual production Action/Plan migration remains separately
 coordinated under Spec #1307.
 
 ### Published Workflow outputs

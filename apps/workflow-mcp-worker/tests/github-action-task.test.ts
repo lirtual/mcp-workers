@@ -746,3 +746,61 @@ test('32 Task instances share one Run without consuming a Step per poll',async()
 test('manual OpenList administrator recovery is not a public Task timing consumer',()=>{
  assert.equal(openListTaskExecutionBudget({...action,workflowPath:'.github/workflows/openlist-admin-reset.yml'}),null);
 });
+
+test('Task output mapping resolves persisted dependencies in the actual Task execution path',async()=>{
+ const f=setup();
+ const contract={name:'Mapped Task',type:'task' as const,
+  inputs:{target:{type:'string' as const,required:true}},
+  outputKind:'structured' as const,outputSchema:{type:'object',additionalProperties:false,
+   properties:{summary:{type:'string'}},required:['summary']}};
+ const reviewed=await reviewedGitHubAction({...action,contract});
+ const current:Plan={...plan,github_action_approvals:[reviewed],
+  github_dynamic_input_contracts:{build:contract},
+  steps:[{id:'source',uses:'result.emit',needs:[],with:{data:{target:'actual'}}},
+   {...plan.steps[0]!,needs:['source'],with:{capability:'github.action',
+    action:{...reviewed,ref,inputs:{target:{ref:'steps.source.output.target'}}}}}]};
+ f.db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify(current),'v');
+ const task=current.steps[1]!;
+ const unexpected=async()=>{throw Error('must not contact GitHub');};
+ try{
+  assert.deepEqual(await runPublishedGitHubActionTask(f.env,current,task,runId,f.step,unexpected),
+   {status:'failed',error_code:'github_action_input_source_unavailable'});
+  f.db.prepare('INSERT INTO run_steps(run_id,step_id,status,output,updated_at) VALUES(?,?,?,?,?)')
+   .run(runId,'source','succeeded',JSON.stringify({target:123}),Date.now());
+  assert.deepEqual(await runPublishedGitHubActionTask(f.env,current,task,runId,f.step,unexpected),
+   {status:'failed',error_code:'github_action_wrong_type'});
+  f.db.prepare('UPDATE run_steps SET output=? WHERE run_id=? AND step_id=?')
+   .run(JSON.stringify({target:'actual'}),runId,'source');
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM step_attempts').get()?.n,0);
+  const {privateKey,publicKey}=await generateKeyPair('RS256');
+  const signed=await new SignJWT({repository:repo,repository_id:'123',workflow_ref:workflowRef,ref,sha,
+    run_id:'42',run_attempt:'1',event_name:'workflow_dispatch'})
+   .setProtectedHeader({alg:'RS256'}).setIssuer('https://token.actions.githubusercontent.com')
+   .setAudience(audience).setIssuedAt().setExpirationTime('5m').sign(privateKey);
+  let claimed=false;
+  const http=async(req:Request):Promise<Response>=>{
+   const path=new URL(req.url).pathname;
+   if(path.endsWith('/actions/workflows/456'))return Response.json({id:456,path:action.workflowPath,state:'active'});
+   if(path.endsWith('/git/ref/tags/task-v1'))return Response.json({ref,object:{type:'commit',sha}});
+   if(req.method==='POST'){
+    f.recordPost();
+    assert.equal((await req.json() as any).inputs.target,'actual');
+    return Response.json({workflow_run_id:42});
+   }
+   assert.ok(path.endsWith('/actions/runs/42'));
+   if(!claimed){
+    const row=f.db.prepare('SELECT attempt_id FROM step_attempts').get() as {attempt_id:string};
+    claimed=await verifyAndClaimPinnedGitHubAction(f.adapter,row.attempt_id,signed,audience,publicKey);
+    assert.equal(claimed,true);
+    assert.equal(await recordSignedGitHubActionTaskResult(f.adapter,row.attempt_id,signed,audience,
+     {summary:'consumed'},publicKey),'recorded');
+   }
+   return Response.json({id:42,workflow_id:456,run_attempt:1,repository:{id:123,full_name:repo},
+    path:action.workflowPath,head_branch:'task-v1',head_sha:sha,event:'workflow_dispatch',
+    status:'completed',conclusion:'success'});
+  };
+  assert.deepEqual(await runPublishedGitHubActionTask(f.env,current,task,runId,f.step,http),
+   {status:'succeeded',output:{summary:'consumed'}});
+  assert.equal(f.post(),1);
+ }finally{f.db.close();}
+});

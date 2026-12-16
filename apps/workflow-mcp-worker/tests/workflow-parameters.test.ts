@@ -8,7 +8,7 @@ import {resolvePublicActionDefinition} from '../src/public-action-definition.ts'
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import {registerAndDispatchGitHubAction} from '../src/github-action-orchestration.ts';
-import {resolvePublicGitHubInputs} from '../src/github-action-public-inputs.ts';
+import {resolvePublicGitHubInputs,readGitHubTaskInputSources} from '../src/github-action-public-inputs.ts';
 import {WorkflowService} from '../src/store.ts';
 
 const basic={version:1,name:'typed',parameters:{
@@ -297,4 +297,85 @@ test('examples annotate strings without supplying values or strengthening runtim
  assert.deepEqual(resolveWorkflowParameters({parameters:{target:narrowed}},{target:'/a'}),{target:'/a'});
  assert.throws(()=>resolveWorkflowParameters({parameters:{target:narrowed}},{}),/required_input/);
  assert.throws(()=>normalizeParameterContract({target:{...base,examples:'bad'}}),PlanError);
+});
+
+test('direct Task output mapping uses the reviewed contract and durable successful source at dispatch',async t=>{
+ const previous=globalThis.fetch;t.after(()=>{globalThis.fetch=previous;});
+ const schema={type:'object',additionalProperties:false,required:['urls','path'],properties:{
+   urls:{type:'array',items:{type:'string',minLength:1},minItems:1},
+   path:{type:'string',minLength:1}}};
+ const source=yaml.replace('  WORKFLOW_ACTION_TYPE: task',
+  "  WORKFLOW_ACTION_TYPE: task\n  WORKFLOW_ACTION_OUTPUT_KIND: structured\n  WORKFLOW_ACTION_OUTPUT_SCHEMA: '"+JSON.stringify(schema)+"'");
+ globalThis.fetch=(async(req:Request)=>{
+  const p=new URL(req.url).pathname;
+  assert.equal(req.method,'GET');
+  if(p==='/repos/'+repo)return Response.json({id:repositoryId,full_name:repo,default_branch:'main'});
+  if(p.endsWith('/commits/main')||p.endsWith('/commits/'+sha))return new Response(sha);
+  if(p.endsWith('/actions/workflows'))return Response.json({workflows:[{id:workflowId,path,state:'active'}]});
+  if(p.endsWith('/actions/workflows/'+workflowId))return Response.json({id:workflowId,path,state:'active'});
+  if(p.endsWith('/contents/'+path))return Response.json({path,encoding:'base64',content:btoa(source)});
+  if(p.endsWith('/git/ref/heads/main'))return Response.json({ref:'refs/heads/main',object:{type:'commit',sha}});
+  throw Error('unexpected request '+p);
+ }) as typeof fetch;
+ const f=setup(t);
+ const output={urls:['https://example.com/result'],path:'/result'};
+ const definition={version:1,name:'data-composition',parameters:{tool:{type:'string',enum:['aria2','PikPak'],default:'aria2'}},
+  steps:[{id:'produce',uses:'action.run',with:{action_id:'github.cloud-download',input:{urls:['https://example.com/source'],path:'/source'}}},
+   {id:'consume',needs:['produce'],uses:'action.run',with:{action_id:'github.cloud-download',
+    input:{urls:{ref:'steps.produce.output.urls'},path:{ref:'steps.produce.output.path'},tool:{ref:'inputs.tool'}}}}]};
+ const valid=await f.service.validateDefinition(JSON.stringify(definition));
+ assert.equal(valid.valid,true,JSON.stringify(valid));
+ for(const ref of ['steps.produce.output.missing','steps.other.output.path','steps.produce.status','steps.produce.output.constructor','steps.produce.output.urls','steps.produce.output']){
+  const bad=structuredClone(definition);bad.steps[1]!.with.input.path={ref} as never;
+  assert.equal((await f.service.validateDefinition(JSON.stringify(bad))).valid,false,ref);
+ }
+ const noParameters=structuredClone(definition) as any;
+ delete noParameters.parameters;delete noParameters.steps[1].with.input.tool;
+ assert.equal((await f.service.validateDefinition(JSON.stringify(noParameters))).valid,true);
+ const wf=await f.service.create(JSON.stringify(definition));
+ const p=await f.service.publishReviewed(wf.workflow_id,1,{approved_actions:(valid as any).required_action_approvals});
+ const plan=JSON.parse(String(f.db.prepare('SELECT plan FROM workflow_versions WHERE id=?').get(p.published_version_id)!.plan));
+ const consumer=plan.steps[1];
+ const sample=await f.service.validate(wf.workflow_id,1,{step_id:'consume',steps:{produce:{status:'succeeded',output}}});
+ assert.equal(sample.valid,true);
+ assert.deepEqual(JSON.parse(JSON.stringify('sample' in sample?sample.sample:null)),{
+  step_id:'consume',mode:'sample',status:'checked',inputs:{urls:JSON.stringify(output.urls),path:output.path,tool:'aria2'}});
+ const run=await f.service.start(wf.workflow_id,{},'composition-run');
+ const read=()=>readGitHubTaskInputSources(f.env.DB,run.run_id,consumer);
+ await assert.rejects(read,/input_source_unavailable/);
+ const insert=f.db.prepare('INSERT INTO run_steps(run_id,step_id,status,output,updated_at) VALUES(?,?,?,?,?)');
+ insert.run(run.run_id,'produce','succeeded',JSON.stringify(output),Date.now());
+ const update=f.db.prepare('UPDATE run_steps SET status=?,output=? WHERE run_id=? AND step_id=?');
+ const resolve=async()=>resolvePublicGitHubInputs(plan,consumer,{tool:'aria2'},await read());
+ const exact=await resolve();
+ assert.deepEqual({...exact},{urls:JSON.stringify(output.urls),path:output.path,tool:'aria2'});
+ const dispatch={runId:run.run_id,stepId:'consume',attemptId:crypto.randomUUID(),dispatchId:crypto.randomUUID(),
+  action:plan.github_action_approvals[0],ref:'refs/heads/main',token:'synthetic',inputs:exact,
+  executorIdentity:{repository:repo,repositoryId,ciWorkflowId}};
+ let posts=0;
+ const http=async(req:Request)=>{
+  if(req.method==='POST'){
+   posts++;
+   const body=await req.json() as any;
+   assert.equal(body.inputs.path,output.path);
+   assert.equal(body.inputs.urls,JSON.stringify(output.urls));
+   return Response.json({workflow_run_id:1234});
+  }
+  if(new URL(req.url).pathname.endsWith('/actions/workflows/ci.yml/runs'))
+   return Response.json({workflow_runs:[{id:99,workflow_id:ciWorkflowId,event:'push',head_branch:'main',
+    head_sha:sha,status:'completed',conclusion:'success',path:'.github/workflows/ci.yml',
+    repository:{id:repositoryId},head_repository:{id:repositoryId}}]});
+  return globalThis.fetch(req);
+ };
+ for(const [status,value] of [['failed',output],['skipped',output],['indeterminate',output],['succeeded',{urls:output.urls}],['succeeded',{...output,path:17}],['succeeded',{...output,path:'x'.repeat(4097)}]] as const){
+  update.run(status,JSON.stringify(value),run.run_id,'produce');
+  await assert.rejects(resolve);
+  await assert.rejects(()=>registerAndDispatchGitHubAction(f.env.DB,dispatch,http));
+ }
+ update.run('succeeded',JSON.stringify(output),run.run_id,'produce');
+ await assert.rejects(()=>registerAndDispatchGitHubAction(f.env.DB,{...dispatch,inputs:{...exact,path:'/forged'}},http),/publication_missing/);
+ assert.equal(posts,0);
+ assert.equal(f.db.prepare('SELECT count(*) AS n FROM step_attempts').get()?.n,0);
+ assert.equal((await registerAndDispatchGitHubAction(f.env.DB,dispatch,http)).status,'confirmed');
+ assert.equal(posts,1);
 });

@@ -22,7 +22,7 @@ import {reconcilePersistedGitHubActionAttempt} from './github-action-attempt-rec
 import {releaseVerifiedSessionSlot,releaseNeverDispatchedSessionSlot,isSingletonSessionPlan} from './github-action-session.ts';
 import { discoverGitHubActions } from './github-action-discovery.ts';
 import { verifyActionDispatchRef } from './github-action-dispatch-ref.ts';
-import {requiresFrozenForeachTaskInputs,validateForeachTaskInputTemplate,isSessionDurationInputRef,validatePublicGitHubInputTemplate} from './github-action-inputs.ts';
+import {requiresFrozenForeachTaskInputs,validateForeachTaskInputTemplate,isSessionDurationInputRef,validatePublicGitHubInputTemplate,taskStepOutputReference} from './github-action-inputs.ts';
 import { reviewedGitHubAction, assertReviewedGitHubAction, assertReviewedGitHubActionIdentity, type ReviewedGitHubAction } from './github-action-review.ts';
 import { currentExecutorRepository } from './github-action-catalog.ts';
 import {hasHistoricalTaggedGitHubAction,isDynamicMainAction} from './github-action-main.ts';
@@ -515,9 +515,10 @@ export class WorkflowService {
         if(isDynamic){
           await assertReviewedGitHubActionIdentity(expected,candidate,this.env.WORKFLOW_GITHUB_ACTION_IDENTITY);
           validateForeachTaskInputTemplate(candidate.contract,given);
-        }else if(plan.parameters!==undefined&&!path.includes('/template/')){
+        }else if(!path.includes('/template/')&&(plan.parameters!==undefined||
+          Object.values(given).some(value=>taskStepOutputReference(value)!==null))){
           await assertReviewedGitHubActionIdentity(expected,candidate,this.env.WORKFLOW_GITHUB_ACTION_IDENTITY);
-          validatePublicGitHubInputTemplate(candidate.contract,given,plan.parameters);
+          validatePublicGitHubInputTemplate(candidate.contract,given,plan.parameters??{},step.needs);
         }else{
           const validated=expected.type==='session'?{
             ...given,
@@ -1360,7 +1361,7 @@ throw new StateError('reserved_idempotency_key');
       if(trustedEmail)effective.email=email;
       if(trustedGithub)effective.github=github;
       for(const step of activePlan.steps){
-        if(hasPublicGitHubInputs(activePlan,step))await resolvePublicGitHubInputs(activePlan,step,effective);
+        if(hasPublicGitHubInputs(activePlan,step))await resolvePublicGitHubInputs(activePlan,step,effective,undefined,true);
         checkCloudflarePublicAdmission(activePlan,step,effective);
       }
       inputJson=json(effective);
