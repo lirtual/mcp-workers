@@ -223,10 +223,18 @@ const registration = job(acceptance, 'workflow-portal-register');
 assert.ok(registration.gate.includes("needs.checks.result == 'success'"));
 assert.ok(registration.gate.includes("needs.checks.outputs.release_ready == 'true'"));
 assert.ok(registration.gate.includes('inputs.confirm_portal_write == true'));
+assert.ok(registration.gate.includes("github.actor == 'lirtual'"));
+assert.ok(registration.gate.includes("github.triggering_actor == 'lirtual'"));
 assert.ok(registration.content.includes('group: mcp-portal-registration'));
 assert.ok(registration.content.includes('run: node scripts/register-workflow-portal.mjs'));
 const transcriptRegistration=job(acceptance,'transcript-portal-register');
 const configRegistration=job(acceptance,'configuration-portal-register');
+for(const [name,registrationJob] of [
+ ['Transcript',transcriptRegistration],['Configuration',configRegistration],
+]){
+ assert.ok(registrationJob.gate.includes("github.actor == 'lirtual'"),name+' Portal write Owner gate missing');
+ assert.ok(registrationJob.gate.includes("github.triggering_actor == 'lirtual'"),name+' Portal write rerun Owner gate missing');
+}
 assert.ok(transcriptRegistration.content.includes('group: mcp-portal-registration'));
 assert.ok(configRegistration.content.includes('group: mcp-portal-registration'));
 assert.equal([registration,transcriptRegistration,configRegistration].filter(x=>

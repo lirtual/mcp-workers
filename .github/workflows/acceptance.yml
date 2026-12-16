@@ -157,6 +157,8 @@ jobs:
     if: >-
       ${{ github.event_name == 'workflow_dispatch' &&
           github.ref == 'refs/heads/main' &&
+          github.actor == 'lirtual' &&
+          github.triggering_actor == 'lirtual' &&
           inputs.test_type == 'portal-register' &&
           inputs.confirm_portal_write == true &&
           needs.checks.result == 'success' &&
@@ -194,6 +196,7 @@ jobs:
       ${{ github.event_name == 'workflow_dispatch' &&
           github.ref == 'refs/heads/main' &&
           github.actor == 'lirtual' &&
+          github.triggering_actor == 'lirtual' &&
           inputs.test_type == 'transcript-portal-register' &&
           inputs.confirm_portal_write == true &&
           needs.checks.result == 'success' &&
