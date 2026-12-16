@@ -172,6 +172,33 @@ test('Configuration uses existing Portal and exactly three bounded MCP tools',()
  assert.throws(()=>target.verifyTools(unsafeMutation),
   /configuration_mutate_must_not_accept_secret_plaintext/);
 });
+test('Access accepts documented complete count metadata when total_pages is omitted',async()=>{
+ const data=fixtures();
+ const transport=async request=>{
+  const path=new URL(request.url).pathname;
+  if(path.endsWith('/organizations'))return responseJson({auth_domain:'synthetic.cloudflareaccess.com'});
+  const result=path.endsWith('/apps')?data.apps:data.tokens;
+  return Response.json({success:true,result,result_info:{page:1,per_page:100,count:result.length,total_count:result.length}});
+ };
+ assert.equal(await verifyConfigurationAccessPolicies(env,{},transport),true);
+});
+test('Access inventory rejects missing, contradictory and partial completeness evidence',async()=>{
+ const data=fixtures();
+ for(const result_info of [
+  {},{page:1,per_page:100,count:2},{page:2,total_pages:1},
+  {page:1,total_pages:2},{page:1,total_pages:1,total_count:99},
+  {page:1,total_pages:1,count:0},{page:1,total_count:99},
+  {page:1,total_pages:0,total_count:2},
+ ]){
+  const transport=async request=>{
+   const path=new URL(request.url).pathname;
+   if(path.endsWith('/organizations'))return responseJson({auth_domain:'synthetic.cloudflareaccess.com'});
+   if(path.endsWith('/apps'))return responseJson(data.apps);
+   return Response.json({success:true,result:data.tokens,result_info});
+  };
+  await assert.rejects(verifyConfigurationAccessPolicies(env,{},transport),/configuration_access_inventory_unverifiable/);
+ }
+});
 test('exact Owner, shared Portal and Gateway-only upstream Access policies pass',async()=>{
  const seen=[];
  assert.equal(await verifyConfigurationAccessPolicies(env,{},api(fixtures(),seen)),true);
