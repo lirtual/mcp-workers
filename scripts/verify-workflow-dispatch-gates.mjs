@@ -226,13 +226,13 @@ assert.ok(registration.gate.includes('inputs.confirm_portal_write == true'));
 assert.ok(registration.content.includes('group: mcp-portal-registration'));
 assert.ok(registration.content.includes('run: node scripts/register-workflow-portal.mjs'));
 const transcriptRegistration=job(acceptance,'transcript-portal-register');
+const configRegistration=job(acceptance,'configuration-portal-register');
 assert.ok(transcriptRegistration.content.includes('group: mcp-portal-registration'));
 assert.ok(configRegistration.content.includes('group: mcp-portal-registration'));
 assert.equal([registration,transcriptRegistration,configRegistration].filter(x=>
   x.content.includes('group: mcp-portal-registration')).length,3,
   'All Portal mapping writes must share one concurrency lock');
 assert.ok(ci.includes('run: node --test scripts/register-workflow-portal.test.mjs'));
-const configRegistration=job(acceptance,'configuration-portal-register');
 for(const fragment of [
   "inputs.test_type == 'configuration-portal-register'",
   'inputs.confirm_portal_write == true',
