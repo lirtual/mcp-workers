@@ -214,6 +214,108 @@ async function verifyComposedProviderActions(){
 }
 await verifyComposedProviderActions();
 
+// Exercise the two representative real-file combinations using actual Provider
+// YAML, the published Consumer plan and durable results. Older Provider revisions
+// with none of the new Actions remain valid during a coordinated migration.
+async function verifyFileHandoffCompositions(){
+ const producers=['github.web-screenshot-file','github.feishu-export-file'];
+ const archive='github.file-archive';
+ const api=githubApi(workflowFiles);
+ const catalog=(await listAvailableGitHubActions(githubEnv,api)).actions;
+ const ids=new Set(catalog.map(a=>a.action_id));
+ const family=[...producers,archive];
+ if(family.every(id=>!ids.has(id)))return;
+ assert.ok(family.every(id=>ids.has(id)),'The representative file handoff Actions must all be discoverable');
+ const {DatabaseSync}=await import('node:sqlite');
+ const {checkedTaskOutput}=await import('../src/github-action-task-output.ts');
+ const {resolvePublicGitHubInputs,readGitHubTaskInputSources}=await import('../src/github-action-public-inputs.ts');
+ const {registerAndDispatchGitHubAction}=await import('../src/github-action-orchestration.ts');
+ const sqlite=new DatabaseSync(':memory:');
+ const priorFetch=globalThis.fetch;
+ try{
+  for(const file of ['0001_s1.sql','0014_workflow_deletion.sql','0002_native_complete_seen.sql',
+   '0003_s3_attempt_claim.sql','0004_s3_callback_receipts.sql','0005_github_workflow_check.sql',
+   '0006_action_attempt_capabilities.sql','0011_awaited_child_capacity.sql','0020_github_action_main_sha.sql','0025_trigger_context.sql'])
+   sqlite.exec(readFileSync(new URL('../migrations/'+file,import.meta.url),'utf8'));
+  const DB={prepare(sql){let args=[];return {bind(...values){args=values;return this;},
+   async first(){return sqlite.prepare(sql).get(...args)??null;},
+   async all(){return {results:sqlite.prepare(sql).all(...args)};},
+   async run(){return {meta:{changes:Number(sqlite.prepare(sql).run(...args).changes)}};}};},
+   async batch(stmts){return Promise.all(stmts.map(s=>s.run()));}};
+  const service=new WorkflowService({...githubEnv,WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:'workflow-github-test',DB,WORKFLOW:{async create(){},async get(){return {async status(){return {status:'running'};}};}}});
+  globalThis.fetch=api;
+  let posts=0;
+  for(const [i,producer] of producers.entries()){
+   const name=i===0?'screenshot.png':'archive.zip';
+   const source_url=i===0?'https://example.com/':'https://example.feishu.cn/wiki/abcdefgh';
+   const output={status:'succeeded',stage:'complete',outcome:'uploaded',summary:'fixture',
+    reason:'',resume_condition:'',artifact_count:1,uploaded_count:1,skipped_count:0,not_attempted_count:0,
+    verified_files:['Uploaded:'+name],verified_files_truncated:false,failed_file:'',unknown_file:'',
+    file_key:'files/11111111-1111-4111-8111-111111111111/'+name,size_bytes:3,
+    sha256:'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'};
+   const definition={version:1,name:'file-handoff-'+i,steps:[
+    {id:'produce',uses:'action.run',with:{action_id:producer,input:{source_url}}},
+    {id:'wait',flow:'wait',duration_seconds:60,needs:['produce']},
+    {id:'consume',needs:['produce','wait'],uses:'action.run',with:{action_id:archive,input:{
+     file_key:{ref:'steps.produce.output.file_key'},size_bytes:{ref:'steps.produce.output.size_bytes'},
+     sha256:{ref:'steps.produce.output.sha256'},destination_dir:'reports'}}}]};
+   const validation=await service.validateDefinition(JSON.stringify(definition));
+   assert.equal(validation.valid,true,JSON.stringify(validation));
+   const wf=await service.create(JSON.stringify(definition));
+   await assert.rejects(service.publishReviewed(wf.workflow_id,1),/github_action_approval_required/);
+   const published=await service.publishReviewed(wf.workflow_id,1,{approved_actions:validation.required_action_approvals});
+   const plan=JSON.parse(sqlite.prepare('SELECT plan FROM workflow_versions WHERE id=?').get(published.published_version_id).plan);
+   const contracts=plan.github_dynamic_input_contracts;
+   assert.deepEqual(contracts.produce.configuration.keys.map(k=>k.name).sort(),['R2_ENDPOINT','R2_UPLOAD_ACCESS_KEY_ID','R2_UPLOAD_SECRET_ACCESS_KEY']);
+   assert.deepEqual(contracts.consume.configuration.keys.map(k=>k.name).sort(),['R2_ENDPOINT','R2_READ_ACCESS_KEY_ID','R2_READ_SECRET_ACCESS_KEY']);
+   assert.equal(checkedTaskOutput(contracts.produce,JSON.stringify(output)).status,'succeeded');
+   const consumer=plan.steps.find(s=>s.id==='consume');
+   const start=await service.start(wf.workflow_id,{});
+   const read=()=>readGitHubTaskInputSources(DB,start.run_id,consumer);
+   await assert.rejects(read,/input_source_unavailable/);
+   sqlite.prepare('INSERT INTO run_steps(run_id,step_id,status,output,updated_at) VALUES(?,?,?,?,?)')
+    .run(start.run_id,'produce','succeeded',JSON.stringify(output),Date.now());
+   sqlite.prepare('INSERT INTO run_steps(run_id,step_id,status,output,updated_at) VALUES(?,?,?,?,?)')
+    .run(start.run_id,'wait','succeeded',null,Date.now());
+   const exact=await resolvePublicGitHubInputs(plan,consumer,{},await read());
+   assert.deepEqual({...exact},{file_key:output.file_key,size_bytes:'3',sha256:output.sha256,destination_dir:'reports'});
+   const grant=plan.github_action_approvals.find(a=>a.workflowPath.endsWith('/file-archive.yml'));
+   assert.ok(grant);
+   const request={runId:start.run_id,stepId:'consume',attemptId:crypto.randomUUID(),dispatchId:crypto.randomUUID(),
+    action:grant,ref:consumer.with.action.ref,token,inputs:exact,
+    executorIdentity:{repository:providerRepository,repositoryId,ciWorkflowId:1}};
+   const http=async req=>{
+    if(req.method==='POST'){
+     posts++;
+     const inputs=(await req.json()).inputs;
+     for(const key of Object.keys(exact))assert.equal(inputs[key],exact[key]);
+     return Response.json({workflow_run_id:100+i});
+    }
+    if(new URL(req.url).pathname.endsWith('/actions/workflows/ci.yml/runs'))
+     return Response.json({workflow_runs:[{id:99,workflow_id:1,event:'push',head_branch:'main',
+      head_sha:providerCommitSha,status:'completed',conclusion:'success',path:'.github/workflows/ci.yml',
+      repository:{id:repositoryId},head_repository:{id:repositoryId}}]});
+    return api(req);
+   };
+   const update=sqlite.prepare('UPDATE run_steps SET status=?,output=? WHERE run_id=? AND step_id=?');
+   for(const [status,value] of [['indeterminate',output],['failed',output],['skipped',output],
+    ['succeeded',{...output,file_key:undefined}],['succeeded',{...output,size_bytes:0}],
+    ['succeeded',{...output,sha256:'invalid'}]]){
+    update.run(status,JSON.stringify(value),start.run_id,'produce');
+    await assert.rejects(()=>registerAndDispatchGitHubAction(DB,request,http));
+   }
+   assert.equal(posts,i);
+   update.run('succeeded',JSON.stringify(output),start.run_id,'produce');
+   await assert.rejects(()=>registerAndDispatchGitHubAction(DB,{...request,inputs:{...exact,sha256:'0'.repeat(64)}},http),/publication_missing/);
+   assert.equal(posts,i);
+   assert.equal((await registerAndDispatchGitHubAction(DB,request,http)).status,'confirmed');
+   assert.equal(posts,i+1);
+  }
+  console.log(JSON.stringify({file_handoff_compositions:'pass',producer_count:2,shared_consumer:archive,simulated_dispatches:posts}));
+ }finally{globalThis.fetch=priorFetch;sqlite.close();}
+}
+await verifyFileHandoffCompositions();
+
 // A generic required-URL Action with no output schema proves that Consumer
 // discovery follows the public contract rather than a list of business IDs
 // or per-Action example payloads.
@@ -340,7 +442,7 @@ function sampleInput(rule){
   rule.type==='array'?[Array.from({length:rule.minItems??1},()=>sampleInput(rule.items)),[]]:
   rule.type==='boolean'?[false,true]:
   rule.type==='number'||rule.type==='integer'?[1,rule.minimum,rule.maximum,0]:
-  ['Contract cross-check','/contract-check','https://example.test/contract-check','2026-01-01','x'.repeat(Math.min(rule.minLength??1,4096)),''];
+  [...(rule.examples??[]),'Contract cross-check','/contract-check','https://example.test/contract-check','2026-01-01','x'.repeat(Math.min(rule.minLength??1,4096)),''];
  const sample=candidates.find(value=>validateActionFieldValue(rule,value)===null);
  assert.notEqual(sample,undefined,'No valid contract cross-check sample for '+JSON.stringify(rule));
  return sample;
