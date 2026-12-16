@@ -79,6 +79,10 @@ export function buildConfigurationMcp(env:ConfigurationEnv):McpServer{
  return server;
 }
 const headers={'cache-control':'no-store','x-content-type-options':'nosniff'};
+async function handleConfigurationMcpRequest(request:Request,env:Env):Promise<Response>{
+ const handler=createMcpHandler(()=>buildConfigurationMcp(env),{legacy:'stateless'});
+ return handler.fetch(request);
+}
 export async function configurationMcpFetch(request:Request,env:Env,
  verify:typeof verifyConfigurationAccess=verifyConfigurationAccess):Promise<Response>{
  // Cloudflare Access protects /mcp independently of Clerk Owner's Web route.
@@ -87,6 +91,9 @@ export async function configurationMcpFetch(request:Request,env:Env,
  if(!accessConfigured(env))return Response.json({error:'configuration_auth_unavailable'},{status:503,headers});
  if(!await verify(request,env))
   return Response.json({error:'unauthorized'},{status:403,headers});
- const handler=createMcpHandler(()=>buildConfigurationMcp(env),{legacy:'stateless'});
- return handler.fetch(request);
+ return handleConfigurationMcpRequest(request,env);
+}
+// The Owner router calls this only after its lightweight Access check succeeds.
+export async function configurationMcpFetchAfterVerifiedAccess(request:Request,env:Env):Promise<Response>{
+ return handleConfigurationMcpRequest(request,env);
 }
