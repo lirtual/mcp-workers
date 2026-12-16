@@ -436,13 +436,24 @@ jobs:
       - name: Verify Configuration HTTP authorization boundary
         if: inputs.worker == 'configuration-worker'
         shell: bash
+        env:
+          CONFIGURATION_ACCESS_ISSUER: ${{ vars.CONFIGURATION_ACCESS_ISSUER || '' }}
+          CONFIGURATION_ACCESS_AUD: ${{ vars.CONFIGURATION_ACCESS_AUD || '' }}
         run: |
           set -euo pipefail
           origin=https://config.lirtual.dpdns.org
           status="$(curl --silent --show-error --max-time 12 --output /dev/null --write-out '%{http_code}' --header "Origin: $origin" --header 'Content-Type: application/json' --data '{}' "$origin/owner-api/configuration/inventory")"
-          [[ "$status" == "401" ]]
+          [[ "$status" == "401" ]] || { echo "Unauthenticated Configuration Owner API request was not rejected (HTTP $status)" >&2; exit 1; }
+          if [[ -n "$CONFIGURATION_ACCESS_ISSUER" && -n "$CONFIGURATION_ACCESS_AUD" ]]; then
+            expected_mcp_status=403
+          elif [[ -z "$CONFIGURATION_ACCESS_ISSUER" && -z "$CONFIGURATION_ACCESS_AUD" ]]; then
+            expected_mcp_status=503
+          else
+            echo "Configuration Access settings are incomplete" >&2
+            exit 1
+          fi
           status="$(curl --silent --show-error --max-time 12 --output /dev/null --write-out '%{http_code}' "$origin/mcp")"
-          [[ "$status" == "404" ]]
+          [[ "$status" == "$expected_mcp_status" ]] || { echo "Unauthenticated Configuration MCP request was not fail-closed (HTTP $status; expected $expected_mcp_status)" >&2; exit 1; }
       - name: Check unauthenticated MCP surface without credentials
         if: inputs.worker != 'configuration-worker'
         shell: bash
