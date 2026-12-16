@@ -1,8 +1,6 @@
 import {CLERK_ACCOUNT_PORTAL,CLERK_CONNECT_SOURCES,CLERK_FRAME_SOURCES,CLERK_SCRIPT_SOURCES,CLERK_WORKER_SOURCES} from '@mcp-workers/portal-auth/clerk-public';
 import {verifyClerkOwner,type ClerkOwnerConfig} from '@mcp-workers/portal-auth/clerk-owner';
-import {configurationPage} from './configuration-page.ts';
 import {handleConfigurationAdmin} from './configuration-admin.ts';
-import {configurationMcpFetch} from './mcp.ts';
 import type {ConfigurationAccessEnv} from './access.ts';
 import type {ConfigurationEnv} from './configuration.ts';
 
@@ -33,6 +31,7 @@ export async function handleConfigurationRequest(request:Request,env:Env):Promis
  if(url.origin!==CONFIGURATION_ORIGIN)return failure(404,'not_found');
  if(request.method==='GET'&&url.pathname==='/health')return Response.json({status:'healthy'},{headers});
  if(request.method==='GET'&&url.pathname==='/'){
+  const {configurationPage}=await import('./configuration-page.ts');
   const nonce=crypto.randomUUID().replaceAll('-','');
   const signIn=CLERK_ACCOUNT_PORTAL+'/sign-in?redirect_url='+encodeURIComponent(CONFIGURATION_ORIGIN+'/');
   const csp=["default-src 'none'","base-uri 'none'","object-src 'none'","frame-ancestors 'none'","form-action 'self'",
@@ -41,7 +40,10 @@ export async function handleConfigurationRequest(request:Request,env:Env):Promis
     "frame-src "+CLERK_FRAME_SOURCES,"worker-src "+CLERK_WORKER_SOURCES].join('; ');
   return new Response(configurationPage(nonce,signIn),{headers:{...headers,'content-type':'text/html; charset=utf-8','content-security-policy':csp}});
  }
- if(url.pathname==='/mcp')return configurationMcpFetch(request,env);
+ if(url.pathname==='/mcp'){
+  const {configurationMcpFetch}=await import('./mcp.ts');
+  return configurationMcpFetch(request,env);
+ }
  if(!url.pathname.startsWith('/owner-api/configuration/'))return failure(404,'not_found');
  if(request.method!=='POST')return failure(405,'method_not_allowed');
  if(request.headers.get('origin')!==CONFIGURATION_ORIGIN)return failure(403,'invalid_origin');
