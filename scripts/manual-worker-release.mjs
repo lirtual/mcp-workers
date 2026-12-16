@@ -1,3 +1,4 @@
+import {CONFIGURATION_R2,CONFIGURATION_SECRET,CONFIGURATION_RECIPIENT,legacyWorkflowConfigurationBindingGroup,verifyConfigurationWorkerBindings} from './configuration-worker-binding-contract.mjs';
 import {validSessionDomain} from '../apps/workflow-mcp-worker/src/session-entry.ts';
 import {workflowBusinessSecretName} from './bootstrap-worker-secrets.mjs';
 import {resolvePersistedGitHubAction,observeGitHubTaskTerminalFact} from '../apps/workflow-mcp-worker/src/github-action-attempt-inspection.ts';
@@ -133,6 +134,8 @@ export function verifyDatabaseCutoverSource(conf, reviewedManifest) {
 
 export function verifyBindings(worker, settings, secrets, options = {}) {
   invariant(WORKERS.has(worker), "Release target not enabled");
+  if(worker==="configuration-worker")
+    return verifyConfigurationWorkerBindings(settings,secrets,options);
   const bindings = settings?.bindings;
   invariant(Array.isArray(bindings), "Cloudflare bindings unavailable");
   const find = (name, type) => bindings.find((x) => x.name === name && x.type === type);
@@ -148,26 +151,6 @@ export function verifyBindings(worker, settings, secrets, options = {}) {
       invariant(secretNames.has(name), "Required runtime Secret missing: " + name);
       invariant(!!find(name, "secret_text"), "Required Secret binding missing: " + name);
     }
-  }
-  if (worker === "configuration-worker" && options.mode !== "preflight") {
-    invariant(configurationStorageBindingGroup(bindings),"Configuration runtime binding group missing");
-    const owner=find("CLERK_OWNER_USER_ID","plain_text")?.text;
-    const accessNames=["CONFIGURATION_ACCESS_ISSUER","CONFIGURATION_ACCESS_AUD","CONFIGURATION_GATEWAY_CLIENT_ID"];
-    const present=accessNames.filter(name=>!!find(name,"plain_text"));
-    invariant((present.length===0||present.length===3)&&
-      bindings.length===4+present.length&&secretNames.size===1 &&
-      /^user_[A-Za-z0-9]+$/.test(owner??"") &&
-      (options.expectedConfigurationOwner===undefined || owner===options.expectedConfigurationOwner),
-      "Configuration runtime ownership or binding inventory drift");
-    if(options.mode==="readback"){
-      const expected=options.expectedConfigurationAccess;
-      invariant((expected?3:0)===present.length&&
-        (!expected||accessNames.every(name=>find(name,"plain_text")?.text===expected[name])),
-        "Configuration Access application or Gateway machine identity differs from release source");
-    }
-    invariant(options.expectedConfigurationRecipient===undefined ||
-      find(CONFIGURATION_RECIPIENT,"plain_text")?.text===options.expectedConfigurationRecipient,
-      "Configuration recovery recipient differs from release source");
   }
   if (worker === "mcp-gateway-worker" && options.mode !== "preflight") {
     const expected = new Set([
@@ -1200,32 +1183,10 @@ export function verifyWorkflowActiveExecutorBaseline(settingsBindings,activeVers
 }
 
 // Native Version API: pin resources and code to the exact active version.
-const CONFIGURATION_R2={name:'CONFIGURATION_BUCKET',type:'r2_bucket',bucket_name:'mcp-workers-configuration'};
-const CONFIGURATION_SECRET='CONFIGURATION_AGE_IDENTITY';
-const CONFIGURATION_RECIPIENT='CONFIGURATION_RECOVERY_RECIPIENT';
-function configurationStorageBindingGroup(bindings){
- const group=bindings.filter(b=>[CONFIGURATION_R2.name,CONFIGURATION_SECRET,CONFIGURATION_RECIPIENT].includes(b.name));
- if(!group.length)return false;
- invariant(group.length===3&&group.some(b=>b.name===CONFIGURATION_R2.name&&b.type==='r2_bucket'&&b.bucket_name===CONFIGURATION_R2.bucket_name)&&
-  group.some(b=>b.name===CONFIGURATION_SECRET&&b.type==='secret_text')&&
-  group.some(b=>b.name===CONFIGURATION_RECIPIENT&&b.type==='plain_text'&&/^age1[a-z0-9]+$/.test(b.text??'')),
-  'Configuration runtime binding group incomplete or changed');
- return true;
-}
 const VERSION_METADATA=new Set(['id','number','created_on','startup_time_ms','main_module',
   'annotations','urls','source','author_id','author_email','env','modules','package_dependencies']);
 const VERSION_CONFIG=new Set(['bindings','compatibility_date','compatibility_flags','usage_model',
   'limits','placement','cache_options']);
-// The exact pre-cutover Workflow copy is accepted only so one reviewed code
-// Release can remove it; the Configuration Worker remains the sole owner.
-function legacyWorkflowConfigurationBindingGroup(bindings){
- invariant(Array.isArray(bindings),'Workflow active Version bindings unavailable');
- const group=bindings.filter(b=>[CONFIGURATION_R2.name,CONFIGURATION_SECRET,CONFIGURATION_RECIPIENT].includes(b.name));
- if(!group.length)return false;
- invariant(group.length===3&&configurationStorageBindingGroup(bindings),
-  'Workflow legacy Configuration storage binding group incomplete or changed');
- return true;
-}
 function workflowVersionConfig(version){
   invariant(version?.id&&Array.isArray(version.bindings)&&typeof version.compatibility_date==='string',
     'Workflow native Version configuration unavailable');

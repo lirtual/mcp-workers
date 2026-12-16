@@ -8,7 +8,7 @@ const source={
  ancestor:true,
  policy:"const WORKFLOW_FORBIDDEN_PORTAL_TOOL_PREFIXES=['configuration_'] as const; export function isWorkflowPortalToolAllowed(endpoint,tool){if(endpoint!==PRODUCTION_PORTAL_ENDPOINT)return true;return !WORKFLOW_FORBIDDEN_PORTAL_TOOL_PREFIXES.some(prefix=>tool.startsWith(prefix));}",
  discovery:'!isWorkflowPortalToolAllowed(PRODUCTION_PORTAL_ENDPOINT,tool.name);!isWorkflowPortalToolAllowed(PRODUCTION_PORTAL_ENDPOINT,name);',
- compiler:"if(!isWorkflowPortalToolAllowed(withData.endpoint,withData.tool)) throw new PlanError('portal_tool_not_available');".repeat(3),
+ compiler:"publicMcpEndpoint(withData.endpoint); if(!isWorkflowPortalToolAllowed(withData.endpoint,withData.tool)) throw new PlanError('portal_tool_not_available');".repeat(4),
  runner:"if(!isWorkflowPortalToolAllowed(endpoint,tool)) throw Error('portal_tool_not_available');",
 };
 function transport({deployments=[{versions:[{version_id:'active-version',percentage:100}]}],
@@ -52,6 +52,18 @@ test('missing source tag, untrusted commit and any missing isolation layer fail 
  for(const key of ['policy','discovery','compiler','runner'])
   await assert.rejects(verifyWorkflowConfigurationGuard(env,transport(),
    ()=>({...source,[key]:'missing guard'})),/workflow_configuration_guard_not_deployed/);
+ const compilerWithMissingMultiStepForeachGuard={
+  ...source,
+  compiler:source.compiler.replace(
+   "if(!isWorkflowPortalToolAllowed(withData.endpoint,withData.tool))",
+   "if(isWorkflowPortalToolAllowed(withData.endpoint,withData.tool)",
+  ),
+ };
+ await assert.rejects(verifyWorkflowConfigurationGuard(env,transport(),
+  ()=>({...source,compiler:source.compiler.replace('publicMcpEndpoint(', 'validatedEndpoint(')})),
+  /workflow_configuration_guard_not_deployed/);
+ await assert.rejects(verifyWorkflowConfigurationGuard(env,transport(),
+  ()=>compilerWithMissingMultiStepForeachGuard),/workflow_configuration_guard_not_deployed/);
  await assert.rejects(verifyWorkflowConfigurationGuard(env,transport(),
   ()=>({...source,policy:"const WORKFLOW_FORBIDDEN_PORTAL_TOOL_PREFIXES=['configuration_'] as const; return true;"})),
   /workflow_configuration_guard_not_deployed/);

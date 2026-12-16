@@ -678,6 +678,8 @@ if(!Array.isArray(spec.on)||spec.on.length<1||spec.on.length>2||
           catch{throw new PlanError('invalid_endpoint',target+'/endpoint');}
           if(typeof args.tool!=='string'||!/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}$/.test(args.tool))
             throw new PlanError('invalid_tool',target+'/tool');
+          if(!isWorkflowPortalToolAllowed(args.endpoint,args.tool))
+            throw new PlanError('portal_tool_not_available',target+'/tool');
           if(args.scope!=='read')throw new PlanError('unsupported_operation_scope',target+'/scope');
           object(args.arguments,'invalid_step_arguments');
           const schema_digest=await toolSchemaDigest(args.input_schema,args.output_schema);

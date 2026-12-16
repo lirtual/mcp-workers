@@ -13,7 +13,7 @@ const env={
 const sha='c'.repeat(40);
 const source={
  ancestor:true,
- access:"import {jwtVerify} from 'jose'; CONFIGURATION_ACCESS_ISSUER CONFIGURATION_ACCESS_AUD CONFIGURATION_GATEWAY_CLIENT_ID algorithms:['RS256'] requiredClaims:['exp','iat','iss','aud'] payload.type==='app'&&payload.sub===''&&payload.common_name===env.CONFIGURATION_GATEWAY_CLIENT_ID",
+ access:"import {createRemoteJWKSet,jwtVerify} from 'jose'; createRemoteJWKSet(new URL(issuer+'/cdn-cgi/access/certs')); jwtVerify(token,keys??signingKeys(env.CONFIGURATION_ACCESS_ISSUER!),{issuer:env.CONFIGURATION_ACCESS_ISSUER!,audience:env.CONFIGURATION_ACCESS_AUD!,algorithms:['RS256'],requiredClaims:['exp','iat','iss','aud']}); CONFIGURATION_ACCESS_ISSUER CONFIGURATION_ACCESS_AUD CONFIGURATION_GATEWAY_CLIENT_ID payload.type==='app'&&payload.sub===''&&payload.common_name===env.CONFIGURATION_GATEWAY_CLIENT_ID",
  mcp:"server.registerTool('configuration_inventory') server.registerTool('configuration_mutate') server.registerTool('configuration_import') configurationMcpFetch verifyConfigurationAccess if(!accessConfigured(env))return Response.json({error:'configuration_auth_unavailable'},{status:503,headers}); if(!await verify(request,env))",
  owner:"if(url.pathname==='/mcp')return configurationMcpFetch(request,env);",
 };
@@ -66,6 +66,16 @@ test('untagged, untrusted or incomplete Configuration source fails closed',async
   await assert.rejects(verifyConfigurationWorkerDeployment(env,transport(),
    ()=>({...source,[key]:'missing security contract'})),
    /configuration_worker_admission_runtime_source_not_deployed/);
+ for(const required of [
+  "createRemoteJWKSet(new URL(issuer+'/cdn-cgi/access/certs'))",
+  'jwtVerify(token,keys??signingKeys(env.CONFIGURATION_ACCESS_ISSUER!),{',
+  'issuer:env.CONFIGURATION_ACCESS_ISSUER!',
+  'audience:env.CONFIGURATION_ACCESS_AUD!',
+ ]){
+  await assert.rejects(verifyConfigurationWorkerDeployment(env,transport(),
+   ()=>({...source,access:source.access.replace(required,'')})),
+   /configuration_worker_admission_runtime_source_not_deployed/);
+ }
 });
 test('wrong, partial or expanded Access/storage bindings fail closed',async()=>{
  const cases=[

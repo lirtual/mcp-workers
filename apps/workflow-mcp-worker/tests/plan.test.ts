@@ -657,7 +657,7 @@ test('text expressions filter and extract fields and concatenate text through co
     await assert.rejects(()=>compilePlan({version:1,name:'Bad text',steps:[{id:'emit',uses:'result.emit',with:{data}}]}),PlanError);
 });
 
-test('Workflow plan compiler rejects Owner-only Configuration tools in direct, loop and Foreach MCP calls',async()=>{
+test('Workflow plan compiler rejects Owner-only Configuration tools in direct, loop, and both Foreach template shapes',async()=>{
  const endpoint='https://mcp-portal.lirtual.dpdns.org/mcp';
  const withConfig={endpoint,tool:'configuration_inventory',scope:'read',
   input_schema:{type:'object',properties:{project:{type:'string'}}},
@@ -674,4 +674,11 @@ test('Workflow plan compiler rejects Owner-only Configuration tools in direct, l
   inputs:{items:['Production']},
   steps:[{id:'each',flow:'foreach',items:{ref:'inputs.items'},max_items:2,
    template:{steps:[{id:'read',uses:'mcp.call',with:withConfig}]}}]}),rejected);
+ await assert.rejects(()=>compilePlan({version:1,name:'Owner-only multi-step Foreach',
+  inputs:{items:['Production']},
+  steps:[{id:'each',flow:'foreach',items:{ref:'inputs.items'},max_items:2,
+   template:{steps:[
+    {id:'emit',uses:'result.emit',with:{data:'before'}},
+    {id:'read',uses:'mcp.call',with:withConfig},
+   ]}}]}),rejected);
 });

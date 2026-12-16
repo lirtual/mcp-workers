@@ -1,4 +1,4 @@
-import {verifyBindings} from './manual-worker-release.mjs';
+import {verifyConfigurationWorkerBindings} from './configuration-worker-binding-contract.mjs';
 import {
  readActiveWorkerVersion,readWorkerScriptSettings,readSourceAtCommit,
 } from './worker-deployment-preflight.mjs';
@@ -27,6 +27,10 @@ export async function verifyConfigurationWorkerDeployment(
   typeof source.mcp!=='string'||typeof source.owner!=='string')
   reject('source_not_in_main');
  if(!source.access.includes('jwtVerify')||
+  !source.access.includes("createRemoteJWKSet(new URL(issuer+'/cdn-cgi/access/certs'))")||
+  !source.access.includes('jwtVerify(token,keys??signingKeys(env.CONFIGURATION_ACCESS_ISSUER!),{')||
+  !source.access.includes('issuer:env.CONFIGURATION_ACCESS_ISSUER!')||
+  !source.access.includes('audience:env.CONFIGURATION_ACCESS_AUD!')||
   !source.access.includes('CONFIGURATION_ACCESS_ISSUER')||
   !source.access.includes('CONFIGURATION_ACCESS_AUD')||
   !source.access.includes('CONFIGURATION_GATEWAY_CLIENT_ID')||
@@ -54,7 +58,7 @@ export async function verifyConfigurationWorkerDeployment(
   CONFIGURATION_GATEWAY_CLIENT_ID:env.MCP_GATEWAY_PORTAL_CLIENT_ID,
  };
  try{
-  verifyBindings('configuration-worker',{
+  verifyConfigurationWorkerBindings({
    bindings,observability:scriptSettings.observability,
   },secrets,{
    mode:'readback',

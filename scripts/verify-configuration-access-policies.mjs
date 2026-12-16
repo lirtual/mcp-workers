@@ -32,7 +32,9 @@ function assertPolicy(policy,spec,precedence){
  }
 }
 function assertGatewayPolicy(policy,tokenId,precedence){
- if(!policy||policy.name!==CONFIGURATION_GATEWAY_POLICY_NAME||
+ if(!policy||typeof policy.id!=='string'||!policy.id||
+  policy.id===OWNER_POLICY.id||policy.id===SERVICE_POLICY.id||
+  policy.name!==CONFIGURATION_GATEWAY_POLICY_NAME||
   policy.decision!=='non_identity'||policy.reusable!==true||
   policy.precedence!==precedence||!Array.isArray(policy.include)||
   policy.include.length!==1||!Array.isArray(policy.exclude)||
@@ -84,7 +86,8 @@ export async function verifyConfigurationAccessPolicies(env,_target,transport=fe
  if(!org||org.auth_domain!==issuer.slice('https://'.length))
   reject('issuer_drift');
  const token=one(tokens,t=>t.name==='mcp-gateway-worker'&&t.client_id===clientId);
- if(token.enabled!==true||!Number.isFinite(Date.parse(token.expires_at))||
+ if(typeof token.id!=='string'||token.id!==SERVICE_POLICY.values[0]||
+  token.enabled!==true||!Number.isFinite(Date.parse(token.expires_at))||
   Date.parse(token.expires_at)<=Date.now()||token.leak_reported_at)
   reject('gateway_token_unavailable');
  const portal=one(apps,a=>a.name===PORTAL_NAME&&a.type==='mcp_portal'&&

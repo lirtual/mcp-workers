@@ -233,20 +233,20 @@ for(const fragment of [
   "needs.checks.result == 'success'",
   "needs.checks.outputs.release_ready == 'true'",
   "github.actor == 'lirtual'",
+  "github.triggering_actor == 'lirtual'",
 ])assert.ok(configRegistration.gate.includes(fragment),'Configuration Portal write not fully gated: '+fragment);
 assert.ok(configRegistration.content.includes('group: worker-release-configuration-worker'));
 assert.ok(configRegistration.content.includes('run: node scripts/register-configuration-portal.mjs'));
-assert.ok(configRegistration.content.includes('pnpm install --frozen-lockfile --ignore-scripts'));
 assert.ok(configRegistration.content.includes('CLERK_OWNER_USER_ID:'));
 assert.ok(configRegistration.content.includes('CONFIGURATION_RECOVERY_RECIPIENT:'));
+assert.doesNotMatch(configRegistration.content,/pnpm\/action-setup|pnpm install/,
+  'Configuration admission preflight must stay dependency-free');
 for(const variable of [
   'MCP_GATEWAY_PORTAL_CLIENT_ID:',
   'MCP_GATEWAY_PORTAL_CLIENT_SECRET:',
   'CONFIGURATION_ACCESS_ISSUER:',
   'CONFIGURATION_ACCESS_AUD:',
 ])assert.ok(configRegistration.content.includes(variable),'Configuration admission input missing: '+variable);
-assert.ok(configRegistration.content.indexOf('pnpm install --frozen-lockfile --ignore-scripts') <
-  configRegistration.content.indexOf('run: node scripts/register-configuration-portal.mjs'));
 assert.ok(ci.includes('scripts/register-configuration-portal.test.mjs'));
 assert.ok(ci.includes('scripts/verify-workflow-configuration-guard.test.mjs'));
 assert.ok(ci.includes('scripts/verify-configuration-worker-deployment.test.mjs'));
