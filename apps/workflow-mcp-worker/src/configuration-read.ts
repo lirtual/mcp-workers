@@ -1,5 +1,5 @@
 import type {Env} from './store.ts';
-import {ConfigurationError,type ConfigurationScope,type ConfigurationKey} from './configuration.ts';
+import {ConfigurationError,type ConfigurationScope,type ConfigurationKey} from '../../configuration-worker/src/contract.ts';
 
 /** The consumer has already authorized this fixed scope and key selection. */
 export async function readSelectedConfiguration(env:Env,scope:ConfigurationScope,keys:ConfigurationKey[]):Promise<Record<string,string>>{

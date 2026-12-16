@@ -1,6 +1,6 @@
 import type {Step} from './plan.ts';
 import type {Env} from './store.ts';
-import {ConfigurationError,configurationScopeName,configurationEntryName,type ConfigurationKey,type ConfigurationScope} from './configuration.ts';
+import {ConfigurationError,configurationScopeName,configurationEntryName,type ConfigurationKey,type ConfigurationScope} from '../../configuration-worker/src/contract.ts';
 import {readSelectedConfiguration} from './configuration-read.ts';
 
 export const HTTP_FIELDS=['url','method','headers','query','body','body_format','timeout_ms','redirect','configuration'] as const;

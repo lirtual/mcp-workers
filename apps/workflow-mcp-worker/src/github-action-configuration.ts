@@ -4,7 +4,7 @@ import {inspectPersistedGitHubActionAttempt} from './github-action-attempt-inspe
 import {publishedGitHubActionStep,publishedForeachTaskController,type Plan} from './plan.ts';
 import {reviewedGitHubAction,isPublishedGitHubActionApproved,type ReviewedGitHubAction} from './github-action-review.ts';
 import {isCurrentWorkflowGitHubAction,readWorkflowGitHubExecutor} from './workflow-github-executor.ts';
-import {ConfigurationError,taskConfigurationSchema} from './configuration.ts';
+import {ConfigurationError,taskConfigurationSchema} from '../../configuration-worker/src/contract.ts';
 import {readSelectedConfiguration} from './configuration-read.ts';
 
 const denied={status:403,code:'configuration_access_denied'} as const;

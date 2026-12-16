@@ -7,10 +7,6 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { handleOwnerUi } from '../src/owner-ui.ts';
-import { handleConfigurationAdmin } from '../src/configuration-admin.ts';
-import { MemoryBucket } from './configuration-fixture.ts';
-import { generateX25519Identity,identityToRecipient,Decrypter } from 'age-encryption';
-import { readFile } from 'node:fs/promises';
 
 const task = (id, name, extra = {}) => ({
   workflow_id: id, name, state: 'active', published_version_id: 'fixture-version',
@@ -43,7 +39,6 @@ const active_sessions = [1, 2, 3, 4].map(slot => ({
   workflow_id: 'held', name: 'Held session', run_id: 'held-' + slot, slot, recorded_state: 'ready',
   deadline_at: [Date.now() + 3600000, Date.now() + 1200000, Date.now() - 1, null][slot - 1],
 }));
-let configurationEnv, configurationRecovery;
 let unexpected = [];
 let reads = 0;
 const submitted=[];
@@ -54,7 +49,7 @@ const server = createServer(async (req, res) => {
       return res.end("globalThis.Clerk={session:{getToken:async()=> 'fixture'},load:async()=>{},isSignedIn:true};");
     }
     if (req.url === '/favicon.ico') { res.writeHead(204); return res.end(); }
-    if (req.url === '/' || req.url === '/configuration') {
+    if (req.url === '/') {
       const page = await handleOwnerUi(new Request('https://workflow.lirtual.dpdns.org'+req.url), {});
       const html = (await page.text()).replace(/"sdk":"[^"]+"/, '"sdk":"/mock-clerk.js"');
       assert.ok(html.includes('"sdk":"/mock-clerk.js"'));
@@ -62,11 +57,6 @@ const server = createServer(async (req, res) => {
     }
     let raw = ''; for await (const chunk of req) raw += chunk;
     const body = JSON.parse(raw || '{}');
-    if(req.method==='POST' && req.url.startsWith('/owner-api/configuration/')){
-      assert.equal(req.headers.authorization,'Bearer fixture');
-      const response=await handleConfigurationAdmin(req.url,body,configurationEnv);
-      res.writeHead(response.status,Object.fromEntries(response.headers));return res.end(Buffer.from(await response.arrayBuffer()));
-    }
     let result;
     if (req.method === 'POST' && req.url === '/owner-api/inventory') {
       reads++;
@@ -162,7 +152,8 @@ try {
         pending:q('[data-control-workflow=pending]').dataset.pending,
         unknown:q('[data-control-workflow=unknown]').dataset.unknown,
         paused:q('[data-control-workflow=paused]').disabled };`);
-    assert.equal(await js('return document.querySelector(".portal-nav [aria-current=page]").textContent'),'Workflows');
+    assert.equal(await js('return document.querySelector(".portal-nav")===null'),true);
+    assert.equal(await js('return ![...document.querySelectorAll("a")].some(a=>a.getAttribute("href")=="/configuration")'),true);
     assert.equal(layout.viewport, width); assert.ok(layout.scroll <= width, 'viewport overflow');
     assert.ok(layout.rows.every(row=>row.left>=0&&row.right<=width&&row.touch>=44&&row.button===layout.rows[0].button&&row.height===layout.rows[0].height), 'row/control geometry');
     assert.ok(layout.center.every(n=>Math.abs(n)<1)&&layout.target, 'icon alignment and hit target');
@@ -245,73 +236,7 @@ try {
     console.log(width,theme,'PASS');
   }
   console.log('8/8 Workflow Chromium cases passed');
-  for (const width of [320,390,1200]) for (const theme of ['light','dark']) {
-    const bucket=new MemoryBucket();
-    configurationRecovery=await generateX25519Identity();
-    configurationEnv={CONFIGURATION_BUCKET:bucket,CONFIGURATION_AGE_IDENTITY:await generateX25519Identity(),CONFIGURATION_RECOVERY_RECIPIENT:await identityToRecipient(configurationRecovery)};
-    const origin='http://127.0.0.1:'+server.address().port;
-    const visible=selector=>js('return Boolean(document.querySelector('+JSON.stringify(selector)+')?.getClientRects().length)');
-    const waitVisible=selector=>eventually(()=>visible(selector),selector);
-    const value=(selector,v)=>js('const e=document.querySelector('+JSON.stringify(selector)+');e.value='+JSON.stringify(v)+';e.dispatchEvent(new Event("change",{bubbles:true}));');
-    const waitSaved=()=>eventually(()=>js('return document.querySelector("#status").textContent==="Saved."&&!document.querySelector("#export").disabled'),'save and reload');
-    const confirmClick=async selector=>{await click(selector);await call('/alert/accept','POST',{});await waitSaved();};
-    const setScope=async (trigger,name)=>{await click(trigger);await waitVisible('#scope-dialog');await value('#scope-name',name);await click('#scope-submit');await waitSaved();};
-    const capture=async name=>{assert.ok(await js('return document.documentElement.scrollWidth<=document.documentElement.clientWidth'),'configuration viewport overflow');const shot=await cdp('Page.captureScreenshot',{format:'png',fromSurface:true});await writeFile(join(output,width+'-'+theme+'-configuration-'+name+'.png'),Buffer.from(shot.data,'base64'));};
-    await cdp('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile:width<768});
-    await cdp('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:theme}]});
-    await call('/url','POST',{url:origin+'/configuration'});
-    await waitVisible('#initialize');assert.equal(await visible('#manager'),false);
-    assert.equal(await js('return document.querySelector(".portal-nav [aria-current=page]").textContent'),'Configuration');
-    await click('#initialize');await waitVisible('#first-project');
-    assert.equal(await visible('#project'),false);assert.equal(await visible('#environment'),false);assert.equal(await visible('#add'),false);
-    await capture('empty');
-    await setScope('#first-project','Personal');await waitVisible('#first-environment');
-    assert.equal(await visible('#environment'),false);assert.equal(await visible('#project'),true);
-    await capture('project');
-    await setScope('#first-environment','Development');await waitVisible('#first-entry');
-    assert.equal(await visible('#search'),false);
-    await click('#first-entry');await waitVisible('#editor');
-    await value('#name','REGION');await value('#value','dev');await click('#entry-form button[type=submit]');await waitSaved();
-    await waitVisible('#search');assert.equal(await js('return document.querySelector("#entries").textContent.includes("dev")'),true);
-    await click('#add');await value('#kind','secret');await value('#name','KEY');await value('#value','synthetic\nsecret 中文');await click('#entry-form button[type=submit]');await waitSaved();
-    assert.equal(await js('return document.body.innerText.includes("synthetic")'),false);
-    await click('#entries .entry-row:first-child button');assert.equal(await js('return document.querySelector("#value").value'),'');
-    assert.equal(await js('return document.querySelector("#value").required'),true);
-    await value('#value','updated\nsecret');await click('#entry-form button[type=submit]');await waitSaved();
-    await js('const e=document.querySelector("#search");e.value="REGION";e.dispatchEvent(new Event("input",{bubbles:true}));');
-    assert.equal(await js('return document.querySelectorAll("#entries .entry-row").length'),1);
-    await js('const e=document.querySelector("#search");e.value="";e.dispatchEvent(new Event("input",{bubbles:true}));');
-    await click('summary[aria-label="Manage environment"]');await setScope('#create-environment','Production');await waitVisible('#first-entry');
-    await click('#entry-manager details summary');await value('#import-value',JSON.stringify([{kind:'variable',name:'REGION',value:'prod'},{kind:'secret',name:'KEY',value:'prod-secret'}]));await confirmClick('#import');
-    await value('#environment','Development');assert.equal(await js('return document.querySelector("#entries").innerText.includes("dev")'),true);
-    await capture('ready');
-    await cdp('Browser.setDownloadBehavior',{behavior:'allow',downloadPath:output});
-    await click('#export');await eventually(()=>js('return document.querySelector("#status").textContent==="Encrypted file exported."'),'export');
-    let encrypted;await eventually(async()=>{try{encrypted=await readFile(join(output,'configuration.age'));return true;}catch{return false;}},'download');
-    const decoder=new Decrypter();decoder.addIdentity(configurationRecovery);
-    const restored=JSON.parse(await decoder.decrypt(new Uint8Array(encrypted),'text'));
-    assert.equal(restored.projects[0].environments[0].secrets.KEY,'updated\nsecret');
-    assert.equal(restored.projects[0].environments[1].variables.REGION,'prod');
-    await (await import('node:fs/promises')).unlink(join(output,'configuration.age'));
-    const inventory=await (await handleConfigurationAdmin('/owner-api/configuration/inventory',{},configurationEnv)).json();
-    const result=await handleConfigurationAdmin('/owner-api/configuration/mutate',{etag:inventory.etag,change:{operation:'set_entry',project:'Personal',environment:'Development',mode:'replace',entry:{kind:'variable',name:'REGION',value:'concurrent'}}},configurationEnv);
-    assert.equal(result.status,200);
-    await click('#add');await value('#name','OTHER');await value('#value','stale');await click('#entry-form button[type=submit]');await waitVisible('#reload');
-    assert.equal(await visible('#manager'),false);assert.equal(await js('return document.querySelector("#editor").open'),false);
-    await click('#reload');await waitVisible('#search');assert.equal(await js('return document.querySelector("#entries").innerText.includes("concurrent")'),true);
-    await click('summary[aria-label="Manage environment"]');await setScope('#rename-environment','Dev');
-    await click('summary[aria-label="Manage project"]');await setScope('#rename-project','Home');
-    await confirmClick('#entries .entry-row:first-child button:last-child');assert.equal(await js('return document.querySelectorAll("#entries .entry-row").length'),1);
-    await click('summary[aria-label="Manage environment"]');await confirmClick('#remove-environment');
-    await click('summary[aria-label="Manage project"]');await confirmClick('#remove-project');await waitVisible('#first-project');
-    bucket.failRead=true;await call('/url','POST',{url:origin+'/configuration'});await waitVisible('#reload');assert.equal(await visible('#manager'),false);
-    bucket.failRead=false;await click('#reload');await waitVisible('#first-project');
-    await click('.portal-nav a[href="/"]');await eventually(()=>js('return document.querySelectorAll(".workflow-row").length===7'),'navigation back');
-    assert.deepEqual(unexpected,[]);
-    console.log(width,theme,'Configuration PASS');
-  }
-  console.log('6/6 Configuration Chromium cases passed');
-  console.log('14/14 real Chromium cases passed in '+((performance.now()-started)/1000).toFixed(2)+'s; screenshots: '+output);
+  console.log('8/8 real Workflow Chromium cases passed in '+((performance.now()-started)/1000).toFixed(2)+'s; screenshots: '+output);
 } finally {
   if (sid) await wd('/session/'+sid,'DELETE').catch(()=>{});
   driver?.kill();

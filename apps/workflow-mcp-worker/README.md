@@ -365,7 +365,7 @@ Step reads one snapshot of only its referenced keys through the private
 Configuration Service Binding RPC; it never falls back to another scope or a legacy
 Worker Secret. Configuration references cannot be used as executable
 expressions or supplied by callers. Without configuration, the existing
-legacy secret reference contract below remains valid during migration.
+legacy secret reference contract below remains valid until each consumer is migrated and the corresponding GitHub Secret is explicitly retired under #1396.
 
 Without a configuration scope, use literal `{secret: NAME}` only in HTTP fields to resolve a Worker
 Secret named `WORKFLOW_SECRET_NAME` at execution. Names are uppercase

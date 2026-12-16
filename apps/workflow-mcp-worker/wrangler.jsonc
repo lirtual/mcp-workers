@@ -13,7 +13,6 @@
     { "binding": "DB", "database_name": "workflow-mcp-db",
       "database_id": "a4a477cd-6339-478c-ab7c-f7d87bb0d772", "migrations_dir": "migrations" }
   ],
-  "r2_buckets": [{"binding":"CONFIGURATION_BUCKET","bucket_name":"mcp-workers-configuration"}],
   "triggers": { "crons": ["* * * * *"] },
   "services": [
     { "binding": "ACTIONS", "service": "cloudflare-actions", "entrypoint": "ActionsEntrypoint" },

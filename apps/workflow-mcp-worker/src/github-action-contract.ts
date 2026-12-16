@@ -1,4 +1,4 @@
-import {taskConfigurationSchema,type TaskConfiguration} from './configuration.ts';
+import {taskConfigurationSchema,type TaskConfiguration} from '../../configuration-worker/src/contract.ts';
 import { parseDocument, isMap } from 'yaml';
 import {validateActionFieldValue} from './action-input-schema.ts';
 import {normalizePublicOutputSchema} from './workflow-parameters.ts';

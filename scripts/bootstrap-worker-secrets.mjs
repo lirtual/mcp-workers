@@ -57,12 +57,6 @@ export function collectBootstrapSecrets(worker, env) {
   if (worker === "workflow-mcp-worker") {
     if (/\s/.test(payload.TUNNEL_API_TOKEN)) throw new Error("Invalid TUNNEL_API_TOKEN");
     Object.assign(payload, workflowBusinessSecrets(env));
-    // Optional until an explicitly authorized Configuration provisioning.
-    if(env.CONFIGURATION_AGE_IDENTITY){
-      if(!/^AGE-SECRET-KEY-1[A-Z0-9]+$/.test(env.CONFIGURATION_AGE_IDENTITY))
-        throw Error("Invalid Configuration runtime age identity");
-      payload.CONFIGURATION_AGE_IDENTITY=env.CONFIGURATION_AGE_IDENTITY;
-    }
   }
   if (worker === "configuration-worker" && !/^AGE-SECRET-KEY-1[A-Z0-9]+$/.test(payload.CONFIGURATION_AGE_IDENTITY))
     throw Error("Invalid Configuration runtime age identity");
