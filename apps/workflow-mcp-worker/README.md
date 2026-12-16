@@ -361,7 +361,8 @@ with:
 ```
 
 The literal scope and references are frozen in the Published Plan. The executing
-Step reads one snapshot; it never falls back to another scope or a legacy
+Step reads one snapshot of only its referenced keys through the private
+Configuration Service Binding RPC; it never falls back to another scope or a legacy
 Worker Secret. Configuration references cannot be used as executable
 expressions or supplied by callers. Without configuration, the existing
 legacy secret reference contract below remains valid during migration.
@@ -604,8 +605,9 @@ with project, environment, and keys (each has name and kind: variable or
 secret). This declaration changes the reviewed Action digest; republish the
 Plan through the existing authorization path. The existing OIDC Claim must
 succeed before the exact live Attempt can read its approved keys. The request
-contains only the Attempt ID, and the response is a private configuration
-snapshot, not a dispatch parameter or Task output. See
+contains only the Attempt ID. Workflow reads the approved keys in one
+private Configuration Service Binding RPC and rechecks the cancellation
+fence before returning the values, not a dispatch parameter or Task output. See
 [Configuration operations](../../docs/runtime-configuration.md).
 
 GitHub Tasks can declare `WORKFLOW_ACTION_OUTPUT_KIND: structured` and a

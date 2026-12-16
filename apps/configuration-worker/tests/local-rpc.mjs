@@ -39,10 +39,16 @@ try{
  assert.deepEqual(await call(request),{ok:false,code:'configuration_missing'});
  assert.deepEqual(await call({},'/seed'),{ok:true});
  assert.deepEqual(await call(request),{ok:true,values:{REGION:'test',KEY:'synthetic'}});
+ assert.deepEqual(await call({...request,keys:[]}),{ok:true,values:{}});
+ assert.deepEqual(await call({...request,keys:[{kind:'variable',name:'REGION'},{kind:'secret',name:'REGION'}]}),{ok:false,code:'configuration_key_missing'});
  assert.deepEqual(await call({...request,environment:'other'}),{ok:false,code:'configuration_scope_missing'});
  assert.deepEqual(await call({...request,keys:[{kind:'secret',name:'REGION'}]}),{ok:false,code:'configuration_key_missing'});
  assert.deepEqual(await call({...request,keys:[request.keys[0],request.keys[0]]}),{ok:false,code:'configuration_invalid'});
- console.log('Local Wrangler two-Worker RPC: selected values, missing, wrong scope/kind, invalid selection passed');
+ const http={url:'https://example.invalid/',method:'POST',configuration:{project:'fixture',environment:'local'},
+  headers:{authorization:{concat:['Bearer ',{secret:'KEY'}]}},body:{region:{variable:'REGION'},caller:{ref:'inputs.caller'}}};
+ assert.deepEqual(await call(http,'/http'),{ok:true,header:'Bearer synthetic',body:JSON.stringify({region:'test',caller:{secret:'OTHER'}}),secrets:['synthetic']});
+ assert.deepEqual(await call({...http,headers:{authorization:{secret:'NOT_PRESENT'}}},'/http'),{ok:false,code:'configuration_key_missing'});
+ console.log('Local Wrangler two-Worker RPC: selected values, missing, wrong scope/kind, invalid selection and actual Workflow HTTP resolver passed');
 }finally{
  if(child&&child.exitCode===null){child.kill('SIGTERM');await new Promise(resolve=>child.once('exit',resolve));}
  await rm(dir,{recursive:true,force:true});

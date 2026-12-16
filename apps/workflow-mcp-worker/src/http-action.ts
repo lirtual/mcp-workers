@@ -1,6 +1,7 @@
 import type {Step} from './plan.ts';
 import type {Env} from './store.ts';
-import {configuredStore,ConfigurationError,configurationScopeName,configurationEntryName,selectConfiguration,type ConfigurationDocument,type ConfigurationScope} from './configuration.ts';
+import {ConfigurationError,configurationScopeName,configurationEntryName,type ConfigurationKey,type ConfigurationScope} from './configuration.ts';
+import {readSelectedConfiguration} from './configuration-read.ts';
 
 export const HTTP_FIELDS=['url','method','headers','query','body','body_format','timeout_ms','redirect','configuration'] as const;
 const METHODS=new Set(['GET','HEAD','POST','PUT','PATCH','DELETE','OPTIONS']);
@@ -72,49 +73,64 @@ export function prepareHttp(fields:Record<string,unknown>,secrets:string[]=[]):P
  return {url,method,headers,body,timeout,redirect,secrets};
 }
 
-/** Only syntax in the immutable definition may request a business Secret.
- * Caller data resembling a secret reference is just data. */
-export function resolveHttpFields(source:Record<string,unknown>,env:Env,evaluate:(v:unknown)=>unknown,staticBody=false,extended=false,document?:ConfigurationDocument){
- const secrets:string[]=[];
+/** Both selection and resolution walk precisely the same static syntax.
+ * Expression results and caller data are never traversed for references. */
+function walkHttpFields(source:Record<string,unknown>,staticBody:boolean,extended:boolean,visit:{
+ variable:(name:string)=>unknown;secret:(name:string)=>unknown;
+ expression:(v:unknown)=>unknown;concat:(items:unknown[])=>unknown;
+}){
  const scope=source.configuration;
- if(scope!==undefined&&!isHttpConfigurationScope(scope))return invalid('http_invalid_configuration_scope');
- if(scope!==undefined&&!document)return invalid('http_configuration_unavailable');
- function configured(kind:'secret'|'variable',name:string):string{
-  if(!scope||!document)return invalid('http_configuration_unavailable');
-  try{return selectConfiguration(document,scope as ConfigurationScope,[{kind,name}])[name]!;}
-  catch(error){if(error instanceof ConfigurationError)return invalid(error.code);throw error;}
- }
  function walk(v:unknown,literal=false,root=false):unknown{
-  if(scope!==undefined&&isHttpVariableRef(v))return configured('variable',v.variable);
-  if(isHttpSecretRef(v,scope!==undefined)){
-   if(scope!==undefined){const value=configured('secret',v.secret);secrets.push(value);return value;}
-   const binding='WORKFLOW_SECRET_'+v.secret;
-   const value=(env as unknown as Record<string,unknown>)[binding];
-   if(!Object.hasOwn(env,binding)||typeof value!=='string'||!value)return invalid('http_secret_unavailable');
-   secrets.push(value);return value;
-  }
+  if(scope!==undefined&&isHttpVariableRef(v))return visit.variable(v.variable);
+  if(isHttpSecretRef(v,scope!==undefined))return visit.secret(v.secret);
   if(Array.isArray(v))return v.map(x=>walk(x,literal));
   if(record(v)){
-   if(Object.keys(v).length===1&&Array.isArray(v.concat))return v.concat.map(x=>scalar(walk(x,literal))).join('');
-   if(!literal&&Object.keys(v).length===1&&(['ref','eq','ne','gt','lt','and','or','not','matches','extract'].includes(Object.keys(v)[0]!)||extended&&Object.hasOwn(v,'calc'))){
-    const result=evaluate(v);if(result===undefined)return invalid('http_unresolved_reference');return result;
-   }
+   if(Object.keys(v).length===1&&Array.isArray(v.concat))return visit.concat(v.concat.map(x=>walk(x,literal)));
+   if(!literal&&Object.keys(v).length===1&&(['ref','eq','ne','gt','lt','and','or','not','matches','extract'].includes(Object.keys(v)[0]!)||extended&&Object.hasOwn(v,'calc')))return visit.expression(v);
    return Object.fromEntries(Object.entries(v).map(([k,x])=>[k,walk(x,literal||(root&&staticBody&&k==='body'))]));
   }
   return v;
  }
  const {configuration:_,...requestFields}=source;
- return prepareHttp(walk(requestFields,false,true) as Record<string,unknown>,secrets);
+ return walk(requestFields,false,true) as Record<string,unknown>;
+}
+export function resolveHttpFields(source:Record<string,unknown>,env:Env,evaluate:(v:unknown)=>unknown,staticBody=false,extended=false,values?:Record<string,string>){
+ const secrets:string[]=[];
+ const scope=source.configuration;
+ if(scope!==undefined&&!isHttpConfigurationScope(scope))return invalid('http_invalid_configuration_scope');
+ if(scope!==undefined&&!values)return invalid('http_configuration_unavailable');
+ const configured=(name:string):string=>{
+  if(!values||!Object.hasOwn(values,name))return invalid('configuration_key_missing');
+  return values[name]!;
+ };
+ const fields=walkHttpFields(source,staticBody,extended,{
+  variable:configured,
+  secret(name){
+   if(scope!==undefined){const value=configured(name);secrets.push(value);return value;}
+   const binding='WORKFLOW_SECRET_'+name;
+   const value=(env as unknown as Record<string,unknown>)[binding];
+   if(!Object.hasOwn(env,binding)||typeof value!=='string'||!value)return invalid('http_secret_unavailable');
+   secrets.push(value);return value;
+  },
+  expression(v){const result=evaluate(v);if(result===undefined)return invalid('http_unresolved_reference');return result;},
+  concat(items){return items.map(scalar).join('');},
+ });
+ return prepareHttp(fields,secrets);
 }
 
-/** Resolve one scoped snapshot per executing HTTP step. Samples and caller
- * data never reach the store; a declared scope never falls back to bindings. */
+/** Resolve one scoped snapshot per executing HTTP step. No scoped fallback. */
 export async function resolveRuntimeHttpFields(source:Record<string,unknown>,env:Env,evaluate:(v:unknown)=>unknown,staticBody=false,extended=false){
  if(source.configuration===undefined)return resolveHttpFields(source,env,evaluate,staticBody,extended);
  if(!isHttpConfigurationScope(source.configuration))return invalid('http_invalid_configuration_scope');
+ const keys=new Map<string,ConfigurationKey>();
+ const collect=(kind:ConfigurationKey['kind'],name:string)=>{keys.set(kind+':'+name,{kind,name});};
+ walkHttpFields(source,staticBody,extended,{
+  variable:name=>collect('variable',name),secret:name=>collect('secret',name),
+  expression:()=>undefined,concat:()=>undefined,
+ });
  try{
-  const {document}=await configuredStore(env).read();
-  return resolveHttpFields(source,env,evaluate,staticBody,extended,document);
+  const values=await readSelectedConfiguration(env,source.configuration,[...keys.values()]);
+  return resolveHttpFields(source,env,evaluate,staticBody,extended,values);
  }catch(error){if(error instanceof ConfigurationError)return invalid(error.code);throw error;}
 }
 

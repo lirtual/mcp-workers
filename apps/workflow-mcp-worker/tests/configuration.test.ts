@@ -18,6 +18,7 @@ async function seed(store:ConfigurationStore,document:ConfigurationDocument=init
  const {etag}=await store.initialize();
  return store.save(document,etag);
 }
+import {readConfiguration,type ConfigurationReadRequest} from '../../configuration-worker/src/read.ts';
 const code=(expected:string)=>(error:unknown)=>error instanceof Error&&error.message===expected;
 test('existing Owner route rejects unauthorized configuration requests before R2 access',async()=>{
  const {handleOwnerUi}=await import('../src/owner-ui.ts');
@@ -49,7 +50,9 @@ test('scoped HTTP resolves a single current configuration snapshot without legac
  const {resolveRuntimeHttpFields}=await import('../src/http-action.ts');
  const {store,bucket,runtime,recipient}=await setup();
  const {etag}=await seed(store);
- const env={CONFIGURATION_BUCKET:bucket,CONFIGURATION_AGE_IDENTITY:runtime,CONFIGURATION_RECOVERY_RECIPIENT:recipient,
+ const calls:ConfigurationReadRequest[]=[];
+ const provider={CONFIGURATION_BUCKET:bucket as unknown as R2Bucket,CONFIGURATION_AGE_IDENTITY:runtime,CONFIGURATION_RECOVERY_RECIPIENT:recipient};
+ const env={CONFIGURATION:{read(input:ConfigurationReadRequest){calls.push(input);return readConfiguration(provider,input);}},
   WORKFLOW_SECRET_WEBHOOK:'legacy-value',MCP_ACCESS_TOKEN:'platform-value'} as unknown as import('../src/store.ts').Env;
  const scope={project:'personal',environment:'Production'};
  const source={url:'https://example.com',method:'POST',configuration:scope,
@@ -60,6 +63,19 @@ test('scoped HTTP resolves a single current configuration snapshot without legac
  assert.equal(first.headers.get('authorization'),'Bearer prod-hook');
  assert.deepEqual(JSON.parse(first.body!),{region:'prod',caller:{secret:'WEBHOOK'}});
  assert.deepEqual(first.secrets,['prod-hook']);
+ assert.deepEqual(calls,[{...scope,keys:[{kind:'secret',name:'WEBHOOK'},{kind:'variable',name:'REGION'}]}]);
+ const repeated={...source,body:{region:{variable:'REGION'},again:{secret:'WEBHOOK'},caller:{ref:'inputs.caller'}}};
+ let evaluations=0;
+ await resolveRuntimeHttpFields(repeated,env,()=>{evaluations++;return {secret:'UNSELECTED'};});
+ assert.equal(evaluations,1);assert.equal(calls.length,2);assert.deepEqual(calls[1],calls[0]);
+ await assert.rejects(resolveRuntimeHttpFields(source,{...env,CONFIGURATION:undefined},evalValue),code('configuration_storage_unavailable'));
+ await assert.rejects(resolveRuntimeHttpFields(source,{...env,CONFIGURATION:{read:async()=>{throw Error('synthetic transport error');}}},evalValue),code('configuration_storage_unavailable'));
+ await assert.rejects(resolveRuntimeHttpFields(source,{...env,CONFIGURATION:{read:async()=>({ok:true,values:{REGION:'prod',WEBHOOK:'hook',UNSELECTED:'unexpected'}})}},evalValue),code('configuration_storage_unavailable'));
+ await assert.rejects(resolveRuntimeHttpFields(source,{...env,CONFIGURATION:{read:async()=>null}} as unknown as typeof env,evalValue),code('configuration_storage_unavailable'));
+ await assert.rejects(resolveRuntimeHttpFields({...source,body:{variable:'WEBHOOK'}},env,evalValue),code('configuration_key_missing'));
+ const empty=await resolveRuntimeHttpFields({url:'https://example.com',configuration:scope},env,evalValue);
+ assert.equal(empty.url.href,'https://example.com/');
+ assert.deepEqual(calls.at(-1),{...scope,keys:[]});
  const updated=structuredClone(initial);updated.projects[0]!.environments[1]!.secrets.WEBHOOK='new-hook';
  await store.save(updated,etag);
  assert.equal((await resolveRuntimeHttpFields(source,env,evalValue)).headers.get('authorization'),'Bearer new-hook');
@@ -115,7 +131,15 @@ test('signed claimed Task gets only reviewed configuration; cancellation and cha
  sqlite.prepare('INSERT INTO workflow_versions VALUES (?,?)').run('version',JSON.stringify(plan));
  sqlite.prepare('INSERT INTO step_attempts VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(attemptId,'run','backup','claimed','github.action',repository,String(repositoryId),workflowRef,ref,commitSha,42,1,42,1);
  const db={prepare(sql:string){return {bind(...values:any[]){return {first:async()=>sqlite.prepare(sql).get(...values)??null};}};}} as unknown as D1Database;
- const env={DB:db,CONFIGURATION_BUCKET:bucket,CONFIGURATION_AGE_IDENTITY:runtime,CONFIGURATION_RECOVERY_RECIPIENT:recipient,
+ const provider={CONFIGURATION_BUCKET:bucket as unknown as R2Bucket,CONFIGURATION_AGE_IDENTITY:runtime,CONFIGURATION_RECOVERY_RECIPIENT:recipient};
+ const calls:ConfigurationReadRequest[]=[];
+ let cancelDuringRead=false;
+ const env={DB:db,CONFIGURATION:{async read(input:ConfigurationReadRequest){
+  calls.push(input);const result=await readConfiguration(provider,input);
+  if(cancelDuringRead)sqlite.prepare('INSERT INTO github_action_cancellations VALUES (?)').run(attemptId);
+  return result;
+ }},
+
   WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:audience,WORKFLOW_GITHUB_ACTION_IDENTITY:JSON.stringify({repository,repositoryId,ciWorkflowId:77}),WORKFLOW_GITHUB_DISPATCH_TOKEN:'synthetic'} as unknown as import('../src/store.ts').Env;
  const {privateKey,publicKey}=await generateKeyPair('RS256');
  const claims={repository,repository_id:String(repositoryId),workflow_ref:workflowRef,ref,sha:commitSha,event_name:'workflow_dispatch',run_id:'42',run_attempt:'1'};
@@ -125,6 +149,7 @@ test('signed claimed Task gets only reviewed configuration; cancellation and cha
   handleGithubActionClaimRequest(new Request('https://workflow.example.org/github/action/configuration',{method:'POST',headers:{authorization:'Bearer '+token},body:JSON.stringify(body)}),env,publicKey,inspect);
  const good=await call();assert.equal(good.status,200);assert.equal(good.headers.get('cache-control'),'no-store');
  assert.deepEqual(await good.json(),{result:'configuration',values:{REGION:'prod',RCLONE:'[remote]\ntype=webdav\n中文'}});
+ assert.deepEqual(calls,[contract.configuration]);
  const updated=structuredClone(doc);updated.projects[0]!.environments[1]!.variables.REGION='new';await store.save(updated,etag);
  assert.deepEqual((await (await call()).json() as any).values.REGION,'new');
  assert.equal((await call(jwt,{attemptId,keys:['WEBHOOK']})).status,400);
@@ -138,7 +163,10 @@ test('signed claimed Task gets only reviewed configuration; cancellation and cha
  const changed=structuredClone(plan);changed.github_dynamic_input_contracts.backup.configuration.environment='Development';
  sqlite.prepare('UPDATE workflow_versions SET plan=?').run(JSON.stringify(changed));assert.equal((await call()).status,403);
  sqlite.prepare('UPDATE workflow_versions SET plan=?').run(JSON.stringify(plan));
- const duringRead=await call(jwt,{attemptId},async()=>{sqlite.prepare('INSERT INTO github_action_cancellations VALUES (?)').run(attemptId);return {state:'running'};});
+ assert.equal(calls.length,2,'unauthorized requests must not call Configuration');
+ bucket.failRead=true;assert.equal((await call()).status,503);bucket.failRead=false;
+ cancelDuringRead=true;
+ const duringRead=await call();
  assert.equal(duringRead.status,403);assert.deepEqual(await duringRead.json(),{result:'configuration_access_denied'});
  assert.equal((await call()).status,403);
 });

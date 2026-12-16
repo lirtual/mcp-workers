@@ -293,12 +293,15 @@ export function verifyBindings(worker, settings, secrets, options = {}) {
         find("WORKFLOW_MCP_PORTAL_CLIENT_ID", "plain_text").text.trim().length > 0 &&
         !secretNames.has("WORKFLOW_MCP_PORTAL_CLIENT_ID"),
         "Workflow Portal Client ID must be exactly one plaintext Variable");
-      invariant(bindings.filter(x=>x.type==='service').length===2 &&
+      const expectsConfigurationRpc=options.sourceConfig?.services?.some(x=>x.binding==='CONFIGURATION')??false;
+      invariant(bindings.filter(x=>x.type==='service').length===(expectsConfigurationRpc?3:2) &&
         bindings.filter(x=>x.name==='ACTIONS'&&x.type==='service'&&
           x.service==='cloudflare-actions'&&x.entrypoint==='ActionsEntrypoint').length===1 &&
         bindings.filter(x=>x.name==='REMOTE_CONTROL_OWNER'&&x.type==='service'&&
           x.service==='remote-control-mcp-worker'&&x.entrypoint==='WorkflowOwnerControl').length===1,
         "Workflow reviewed ACTIONS Service Binding drift");
+      if(expectsConfigurationRpc)invariant(bindings.filter(x=>x.name==="CONFIGURATION"&&x.type==="service"&&x.service==="configuration-worker"&&x.entrypoint==="ConfigurationEntrypoint"&&(x.environment===undefined||x.environment==="production")).length===1,
+        "Workflow Configuration Service Binding missing or drifted");
       // The old deployed Consumer can still carry its historic pin during
       // first-cutover preflight. The *new* release readback must remove it.
       invariant(!bindings.some(x => [
@@ -407,7 +410,7 @@ export function verifyBindings(worker, settings, secrets, options = {}) {
     }
   }
   const allowed = new Set(worker === "workflow-mcp-worker"
-    ? (options.mode === "preflight" ? ["DB", "WORKFLOW", "WORKFLOW_LEGACY", "WEIXIN_ACTION_PROVIDER", "BARK_ACTION_PROVIDER", "ACTIONS", "REMOTE_CONTROL_OWNER", CONFIGURATION_R2.name] : ["DB", "WORKFLOW", "ACTIONS", "REMOTE_CONTROL_OWNER", CONFIGURATION_R2.name]) :
+    ? (options.mode === "preflight" ? ["DB", "WORKFLOW", "WORKFLOW_LEGACY", "WEIXIN_ACTION_PROVIDER", "BARK_ACTION_PROVIDER", "ACTIONS", "REMOTE_CONTROL_OWNER", "CONFIGURATION", CONFIGURATION_R2.name] : ["DB", "WORKFLOW", "ACTIONS", "REMOTE_CONTROL_OWNER", "CONFIGURATION", CONFIGURATION_R2.name]) :
     worker === "configuration-worker" ? [CONFIGURATION_R2.name] :
     worker === "database-mcp-worker"
       ? ["RATE_LIMITER", ...(options.mode === "preflight" ? ["SETUP_RATE_LIMITER", "DB"] : []), ...((options.sourceConfig?.hyperdrive ?? []).map(x => x.binding))]
@@ -468,7 +471,9 @@ export function verifyWorkflowReleaseConfig(conf) {
     conf.workflows[0]?.name === "workflow-mcp-orchestrator" &&
     conf.workflows[0]?.class_name === "WorkflowOrchestrator",
     "Workflow binding drift");
-  invariant(conf.services?.length === 2 &&
+  invariant(conf.services?.length === 3 &&
+    conf.services.some(x=>x?.binding === "CONFIGURATION" && x?.service === "configuration-worker" &&
+      x?.entrypoint === "ConfigurationEntrypoint" && Object.keys(x).sort().join(",")==="binding,entrypoint,service") &&
     conf.services.some(x=>x?.binding === "ACTIONS" && x?.service === "cloudflare-actions" &&
       x?.entrypoint === "ActionsEntrypoint" && Object.keys(x).sort().join(",")==="binding,entrypoint,service") &&
     conf.services.some(x=>x?.binding === "REMOTE_CONTROL_OWNER" && x?.service === "remote-control-mcp-worker" &&
@@ -1258,11 +1263,17 @@ export function verifyWorkflowUnchangedDeclaration(sourceConfig,version,readSour
   if(!deployedConfig.r2_buckets&&same(sourceConfig.r2_buckets,reviewedBucket))deployedConfig.r2_buckets=reviewedBucket;
   const owner={binding:'REMOTE_CONTROL_OWNER',service:'remote-control-mcp-worker',
     entrypoint:'WorkflowOwnerControl'};
-  const ownerBindings=sourceConfig.services?.filter(item=>item.binding==='REMOTE_CONTROL_OWNER');
-  const reviewedAddition=sourceConfig.services?.length===2&&ownerBindings?.length===1&&
-    same(ownerBindings[0],owner)&&
-    same({...sourceConfig,services:sourceConfig.services.filter(item=>item.binding!=='REMOTE_CONTROL_OWNER')},
-      deployedConfig);
+  const configuration={binding:'CONFIGURATION',service:'configuration-worker',entrypoint:'ConfigurationEntrypoint'};
+  // Only add the two exact reviewed private Service Bindings; all other
+  // declarations must match the actually deployed source.
+  const expectedAdditions=[owner,configuration];
+  const services=sourceConfig.services??[];
+  const additions=expectedAdditions.filter(expected=>
+    !deployedConfig.services?.some(item=>item.binding===expected.binding)&&
+    services.filter(item=>item.binding===expected.binding).length===1&&
+    same(services.find(item=>item.binding===expected.binding),expected));
+  const reviewedAddition=additions.length>0&&
+    same({...sourceConfig,services:services.filter(item=>!additions.some(a=>a.binding===item.binding))},deployedConfig);
   invariant(same(sourceConfig,deployedConfig)||reviewedAddition,
     'Workflow source declaration changed; independent configuration maintenance required');
   return true;
@@ -1375,6 +1386,8 @@ export function pinnedWorkflowVersionBody(version,modules,sourceSha,staged,sourc
         'Workflow source Service Binding invalid');
       const index=resourceBindings.findIndex(b=>b.name===service.binding);
       const expected={name:service.binding,type:'service',service:service.service,entrypoint:service.entrypoint};
+      invariant(service.binding!=='CONFIGURATION'||!configurationSync||index>=0,
+        'Configuration RPC introduction requires reviewed code release');
       if(index>=0){
         const existing={...resourceBindings[index]};
         // Cloudflare's native Version describes the implicit production environment explicitly.

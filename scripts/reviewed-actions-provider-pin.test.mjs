@@ -80,6 +80,16 @@ test("reviewed version stays temporary; legacy Consumer pin is not execution aut
       {name:'ACTIONS_DEPLOYMENT_ID',type:'plain_text',text:old}
     ]}),/blocked/);
     assert.equal(verifyConsumerBinding({bindings:[service,owner]}),true);
+    const rpc={name:'CONFIGURATION',type:'service',service:'configuration-worker',entrypoint:'ConfigurationEntrypoint'};
+    assert.equal(verifyConsumerBinding({bindings:[service,owner,rpc]}),true);
+    for(const wrong of [
+      [service,owner,{...rpc,service:'other'}],
+      [service,owner,{...rpc,entrypoint:'WrongEntrypoint'}],
+      [service,owner,{...rpc,environment:'staging'}],
+      [service,owner,{...rpc,type:'plain_text'}],
+      [service,owner,rpc,{...rpc,type:'plain_text'}],
+      [service,owner,rpc,rpc]
+    ])assert.throws(()=>verifyConsumerBinding({bindings:wrong}),/blocked/);
     assert.equal(verifyConsumerBinding({bindings:[
       {...service,environment:undefined},{...owner,environment:undefined}]}),true);
     for(const bad of [[service],[owner],[service,service],[owner,owner],[service,{...owner,service:'unexpected'}],
