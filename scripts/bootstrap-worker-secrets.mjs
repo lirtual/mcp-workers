@@ -15,6 +15,7 @@ export const BOOTSTRAP_SECRETS = Object.freeze({
   "transcript-mcp-worker": ["MCP_ACCESS_TOKEN"],
   "remote-control-mcp-worker": ["MCP_ACCESS_TOKEN"],
   "github-actions-mcp-worker": ["MCP_ACCESS_TOKEN", "ACTIONS_GITHUB_DISPATCH_TOKENS"],
+  "configuration-worker": ["CONFIGURATION_AGE_IDENTITY"],
   "workflow-mcp-worker": ["MCP_ACCESS_TOKEN", "WORKFLOW_MCP_PORTAL_CLIENT_SECRET", "WORKFLOW_GITHUB_DISPATCH_TOKEN", "TUNNEL_API_TOKEN"],
 });
 
@@ -63,6 +64,8 @@ export function collectBootstrapSecrets(worker, env) {
       payload.CONFIGURATION_AGE_IDENTITY=env.CONFIGURATION_AGE_IDENTITY;
     }
   }
+  if (worker === "configuration-worker" && !/^AGE-SECRET-KEY-1[A-Z0-9]+$/.test(payload.CONFIGURATION_AGE_IDENTITY))
+    throw Error("Invalid Configuration runtime age identity");
   if (worker === "ssh-mcp-worker") {
     const key = payload.SSH_ENCRYPTION_KEY;
     if (!/^[A-Za-z0-9+/]{43}=$/.test(key) || Buffer.from(key, "base64").length !== 32 || Buffer.from(key, "base64").toString("base64") !== key) throw new Error("SSH_ENCRYPTION_KEY must be canonical Base64 for a 32-byte key");

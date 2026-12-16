@@ -8,6 +8,7 @@ import {fileURLToPath} from "node:url";
 import { BOOTSTRAP_SECRETS, collectBootstrapSecrets as collect } from "./bootstrap-worker-secrets.mjs";
 
 const fixtures = {
+  "configuration-worker": { CONFIGURATION_AGE_IDENTITY: "AGE-SECRET-KEY-1TEST" },
   "transcript-mcp-worker": { MCP_ACCESS_TOKEN: "portal" },
   "raindrop-mcp-worker": { MCP_ACCESS_TOKEN: "portal", RAINDROP_ACCESS_TOKEN: "raindrop" },
   "mcp-gateway-worker": { CLERK_SECRET_KEY: "clerk-test", MCP_GATEWAY_PORTAL_CLIENT_SECRET: "gateway-test" },

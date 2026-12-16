@@ -8,6 +8,7 @@ Independent application contexts:
 - [Raindrop MCP](apps/raindrop-mcp-worker/CONTEXT.md): bookmarks and collections.
 - [Remote Control MCP](docs/remote-control/CONTEXT.md): signed per-device relay, local files/Shell and Agent-owned sessions; native Agent source lives in `apps/remote-control-mcp-worker/agent`.
 - [SSH MCP](apps/ssh-mcp-worker/CONTEXT.md): scoped remote command execution.
+- [Configuration](apps/configuration-worker/CONTEXT.md): encrypted configuration management and scoped runtime reads; independent deployment under #1404.
 - [Workflow MCP](apps/workflow-mcp-worker/README.md): orchestration, published grants and durable admission.
 - [Actions Provider](https://github.com/lirtual/actions/tree/main/apps/actions-worker): reviewed private Action Provider source; the deployed Worker service remains `cloudflare-actions`; its source identity changes only through the coordinated Provider/Consumer release.
 

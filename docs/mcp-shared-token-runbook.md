@@ -1,5 +1,7 @@
 # MCP entry token rotation: operator runbook
 
+The independent `configuration-worker` does not use the shared MCP token and must not participate in its rotation.
+
 The seven maintained business MCP Workers use runtime Secret **name** `MCP_ACCESS_TOKEN` for MCP/Portal calls. The GitHub Repository Secret is the sole release-time source under #849; GitHub Environments are retired. Names and deployed Secret bindings do **not** prove token values are equal or that Portal clients are synchronized. Shared Bearer values can broaden credential compromise. Preserve independently scoped Remote Control credentials and business credentials.
 
 | Worker | MCP entry Secret | Additional Repository Secrets |

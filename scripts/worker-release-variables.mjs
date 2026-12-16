@@ -16,6 +16,7 @@ export const WORKER_VARIABLES = Object.freeze({
   "transcript-mcp-worker": [],
   "remote-control-mcp-worker": [],
   "github-actions-mcp-worker": [],
+  "configuration-worker": [],
   "workflow-mcp-worker": ["WORKFLOW_MCP_PORTAL_CLIENT_ID", "CLERK_OWNER_USER_ID"],
 });
 
@@ -115,6 +116,12 @@ export function collectWorkerVars(worker, env, options = {}) {
     variables.push("WORKFLOW_GITHUB_ACTION_IDENTITY:" +
       JSON.stringify({repository:name, repositoryId:identity.repositoryId,
         ciWorkflowId:identity.ciWorkflowId}));
+  }
+  if (worker === "configuration-worker") {
+    const {CLERK_OWNER_USER_ID}=releaseClerkIdentity(env);
+    if(!/^age1[a-z0-9]+$/.test(env.CONFIGURATION_RECOVERY_RECIPIENT??""))
+      throw Error("Invalid Configuration recovery recipient");
+    variables.push("CLERK_OWNER_USER_ID:"+CLERK_OWNER_USER_ID,"CONFIGURATION_RECOVERY_RECIPIENT:"+env.CONFIGURATION_RECOVERY_RECIPIENT);
   }
   if (worker === "remote-control-mcp-worker") {
     const origin=remoteControlInstallOrigin(options.config);
