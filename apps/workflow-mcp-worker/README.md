@@ -366,7 +366,7 @@ or underscores, beginning with a letter. The two namespaces must not share a
 logical name. Binding types are verified at the configuration/release boundary;
 the executing Worker can only verify that selected bindings contain strings.
 The published Step freezes its literal references and resolves each selected
-value once during execution. Missing, empty or ambiguous bindings fail the
+value once during execution. Missing or ambiguous bindings and empty Secrets fail the
 dependent Step. Internal platform bindings and caller-supplied reference-shaped
 data are not resolved. Secrets are redacted from HTTP response evidence.
 Old scoped definitions must be updated and republished before new execution.

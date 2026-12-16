@@ -36,6 +36,8 @@ test('HTTP reads selected native business bindings without scope or legacy fallb
  assert.throws(()=>resolveHttpFields(source,{...next,VAR_WEBHOOK:'wrong'} as Env,()=>({})),code('configuration_name_conflict'));
  assert.throws(()=>resolveHttpFields({...source,configuration:{project:'old',environment:'Production'}},env,()=>({})),code('http_invalid_configuration_scope'));
  assert.throws(()=>resolveHttpFields(source,{...next,SECRET_WEBHOOK:''} as Env,()=>({})),code('configuration_key_missing'));
+ assert.equal(JSON.parse(resolveHttpFields(source,{...next,VAR_REGION:''} as Env,()=>({})).body!).region,'');
+ assert.throws(()=>resolveHttpFields(source,{...next,VAR_REGION:undefined} as Env,()=>({})),code('configuration_key_missing'));
  assert.equal(resolveHttpFields({url:'https://example.com'},{} as Env,()=>({})).url.href,'https://example.com/');
 });
 
@@ -104,6 +106,7 @@ test('signed claimed Task gets only reviewed configuration; cancellation and cha
  sqlite.prepare('UPDATE workflow_versions SET plan=?').run(JSON.stringify(changed));assert.equal((await call()).status,403);
  sqlite.prepare('UPDATE workflow_versions SET plan=?').run(JSON.stringify(plan));
  assert.equal(reads,4,'unauthorized requests must not read bindings');
+ region='';const empty=await call();assert.equal(empty.status,200);assert.equal((await empty.json() as any).values.REGION,'');
  unavailable=true;assert.equal((await call()).status,503);unavailable=false;
  cancelDuringRead=true;
  const duringRead=await call();

@@ -33,7 +33,7 @@ export function readRuntimeConfig(env:object,selection:RuntimeConfigSelection):R
     throw new RuntimeConfigError('configuration_name_conflict');
    const binding=prefix+name;
    const value=Object.hasOwn(bindings,binding)?bindings[binding]:undefined;
-   if(typeof value!=='string'||value.length===0)
+   if(typeof value!=='string'||(prefix==='SECRET_'&&value.length===0))
     throw new RuntimeConfigError('configuration_key_missing');
    entries.push([name,value]);
   }

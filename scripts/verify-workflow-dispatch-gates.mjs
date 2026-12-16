@@ -141,7 +141,7 @@ for (const marker of [
 ]) assert.ok(deploy.content.includes(marker), 'Missing release safeguard: ' + marker);
 assert.doesNotMatch(release,/secrets.ACTIONS_GITHUB_DISPATCH_TOKENS/);
 assert.doesNotMatch(release,/secrets.WORKFLOW_GITHUB_DISPATCH_TOKEN|vars.WORKFLOW_MCP_PORTAL_CLIENT_ID/);
-assert.ok(smokeKeyPresent(acceptance, 'WORKFLOW_GITHUB_DISPATCH_TOKEN', 'secrets'));
+assert.doesNotMatch(acceptance,/secrets\.WORKFLOW_GITHUB_DISPATCH_TOKEN/,'Acceptance must not receive unused runtime dispatch credentials');
 assert.ok(smokeKeyPresent(acceptance, 'WORKFLOW_MCP_PORTAL_CLIENT_ID', 'vars'));
 for (const source of [release, acceptance]) {
   assert.ok(!smokeKeyPresent(source, 'WORKFLOW_MCP_PORTAL_CLIENT_ID', 'secrets'),

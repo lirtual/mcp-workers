@@ -28,7 +28,7 @@ Workflow 稳定 Portal 地址和 OIDC audience、Database SQL 限制及 Gateway 
 
 ## Workflow 业务配置
 
-HTTP Step 使用 {variable: NAME} 或 {secret: NAME}，分别引用 Workflow 原生 VAR_NAME 和 SECRET_NAME。名称为 1–80 个大写字母、数字和下划线，字母开头。同一逻辑名称不能跨类型重复。内部平台凭据不加入业务命名空间；运行时只能验证值为字符串，实际绑定类型由管理和发布边界核实。
+HTTP Step 使用 {variable: NAME} 或 {secret: NAME}，分别引用 Workflow 原生 VAR_NAME 和 SECRET_NAME。名称为 1–80 个大写字母、数字和下划线，字母开头。同一逻辑名称不能跨类型重复。Variable 允许空字符串，Secret 必须非空；具体业务值的约束由消费者处理。内部平台凭据不加入业务命名空间；运行时只能验证值为字符串，实际绑定类型由管理和发布边界核实。
 
 GitHub Task 在 WORKFLOW_ACTION_CONFIGURATION 中声明 variables / secrets 数组，经过现有审核摘要、OIDC Claim 与 Attempt 授权后取得一次快照。声明变化需重新审核和发布相关 Workflow。配置值不得进入 dispatch 参数、公开结果、日志或 Artifact。现有实例遵循 Cloudflare 原生版本生命周期，新实例在传播完成后读取新配置。不使用独立范围、RPC、旧名称回退或配置中心。
 
