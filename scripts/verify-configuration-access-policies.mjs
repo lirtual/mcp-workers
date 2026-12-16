@@ -60,6 +60,30 @@ async function requestJson(transport,url,headers){
   return body;
  }catch{reject('read_unavailable')}
 }
+// Cloudflare's page metadata fields are optional in the API schema. A
+// complete count is equivalent evidence to a single page, not a bypass.
+// Retain safe endpoint/count diagnostics when the API cannot establish it.
+function completeInventory(body,kind){
+ const items=body.result,info=body.result_info??{};
+ const length=Array.isArray(items)?items.length:null;
+ const number=key=>Number.isInteger(info[key])?info[key]:null;
+ const page=number('page'),pages=number('total_pages'),count=number('count'),
+  total=number('total_count'),perPage=number('per_page');
+ const present=key=>Object.hasOwn(info,key);
+ const valid=['page','total_pages','count','total_count','per_page']
+  .every(key=>!present(key)||number(key)!==null);
+ if(length===null||length===0||length>100||!valid||
+  (page!==null&&page!==1)||(pages!==null&&pages!==1)||
+  (count!==null&&count!==length)||(total!==null&&total!==length)||
+  (perPage!==null&&(perPage<length||perPage>100))||
+  !(pages===1||(page===1&&total===length))){
+  console.error('CONFIGURATION_ACCESS_INVENTORY_METADATA',JSON.stringify({
+   kind,length,page,pages,count,total,perPage,
+  }));
+  reject('inventory_unverifiable');
+ }
+ return items;
+}
 export async function verifyConfigurationAccessPolicies(env,_target,transport=fetch){
  const account=env.CLOUDFLARE_ACCOUNT_ID,apiToken=env.CLOUDFLARE_API_TOKEN;
  if(!accountPattern.test(account??'')||typeof apiToken!=='string'||!apiToken.trim())
@@ -74,14 +98,11 @@ export async function verifyConfigurationAccessPolicies(env,_target,transport=fe
  const base='https://api.cloudflare.com/client/v4/accounts/'+account+'/access/';
  const headers={authorization:'Bearer '+apiToken,accept:'application/json'};
  const [appBody,tokenBody,orgBody]=await Promise.all([
-  requestJson(transport,base+'apps?per_page=100',headers),
-  requestJson(transport,base+'service_tokens?per_page=100',headers),
+  requestJson(transport,base+'apps?per_page=100&page=1',headers),
+  requestJson(transport,base+'service_tokens?per_page=100&page=1',headers),
   requestJson(transport,base+'organizations',headers),
  ]);
- const apps=appBody.result,tokens=tokenBody.result;
- if(!Array.isArray(apps)||appBody.result_info?.total_pages!==1||
-  !Array.isArray(tokens)||tokenBody.result_info?.total_pages!==1)
-  reject('inventory_unverifiable');
+ const apps=completeInventory(appBody,'apps'),tokens=completeInventory(tokenBody,'service_tokens');
  const org=orgBody.result;
  if(!org||org.auth_domain!==issuer.slice('https://'.length))
   reject('issuer_drift');
