@@ -84,7 +84,7 @@ test('transport loss and timeout stay unknown, body failure retains status, inva
 test('business secret comes only from immutable syntax; default redirect manual, known echoes scrubbed',async t=>{
  const f=await running(t);
  const secret='token/example+secret';
- Object.assign(f.env,{WORKFLOW_SECRET_TEST:secret,MCP_ACCESS_TOKEN:'internal-only'});
+ Object.assign(f.env,{SECRET_TEST:secret,MCP_ACCESS_TOKEN:'internal-only'});
  const source={url:{concat:['https://example.com/',{secret:'TEST'}]},method:'POST',
   headers:{authorization:{concat:['Bearer ',{secret:'TEST'}]}},body:{ref:'inputs.payload'}};
  await compilePlan(definition(source));
@@ -97,7 +97,7 @@ test('business secret comes only from immutable syntax; default redirect manual,
  });
  assert.equal(actual.output?.body_state,'redacted');assert.equal(actual.output?.json_state,'parsed');
  assert.ok(!JSON.stringify(actual).includes(secret));assert.ok(!JSON.stringify(actual).includes(encodeURIComponent(secret)));
- assert.throws(()=>resolveHttpFields({url:{secret:'MCP_ACCESS_TOKEN'}},f.env,v=>v),/http_secret_unavailable/);
+ assert.throws(()=>resolveHttpFields({url:{secret:'MCP_ACCESS_TOKEN'}},f.env,v=>v),/configuration_key_missing/);
  assert.throws(()=>resolveHttpFields({url:{ref:'inputs.url'}},f.env,()=>({secret:'TEST'})),/http_invalid_url/);
  assert.equal(prepareHttp({url,redirect:'follow'}).redirect,'follow');
 });

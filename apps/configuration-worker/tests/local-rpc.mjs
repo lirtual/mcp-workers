@@ -52,11 +52,7 @@ try{
  assert.deepEqual(await call({...request,environment:'other'}),{ok:false,code:'configuration_scope_missing'});
  assert.deepEqual(await call({...request,keys:[{kind:'secret',name:'REGION'}]}),{ok:false,code:'configuration_key_missing'});
  assert.deepEqual(await call({...request,keys:[request.keys[0],request.keys[0]]}),{ok:false,code:'configuration_invalid'});
- const http={url:'https://example.invalid/',method:'POST',configuration:{project:'fixture',environment:'local'},
-  headers:{authorization:{concat:['Bearer ',{secret:'KEY'}]}},body:{region:{variable:'REGION'},caller:{ref:'inputs.caller'}}};
- assert.deepEqual(await call(http,'/http'),{ok:true,header:'Bearer synthetic',body:JSON.stringify({region:'test',caller:{secret:'OTHER'}}),secrets:['synthetic']});
- assert.deepEqual(await call({...http,headers:{authorization:{secret:'NOT_PRESENT'}}},'/http'),{ok:false,code:'configuration_key_missing'});
- console.log('Local Wrangler two-Worker RPC and HTTP: selected values, errors, Owner health route and Workflow HTTP resolver passed');
+ console.log('Local Wrangler two-Worker RPC: selected values, errors and Owner health route passed');
 }finally{
  if(child&&child.exitCode===null){child.kill('SIGTERM');await new Promise(resolve=>child.once('exit',resolve));}
  await rm(dir,{recursive:true,force:true});

@@ -4,8 +4,7 @@ import {inspectPersistedGitHubActionAttempt} from './github-action-attempt-inspe
 import {publishedGitHubActionStep,publishedForeachTaskController,type Plan} from './plan.ts';
 import {reviewedGitHubAction,isPublishedGitHubActionApproved,type ReviewedGitHubAction} from './github-action-review.ts';
 import {isCurrentWorkflowGitHubAction,readWorkflowGitHubExecutor} from './workflow-github-executor.ts';
-import {ConfigurationError,taskConfigurationSchema} from '../../configuration-worker/src/contract.ts';
-import {readSelectedConfiguration} from './configuration-read.ts';
+import {RuntimeConfigError,taskConfigurationSchema,readRuntimeConfig} from './runtime-config.ts';
 
 const denied={status:403,code:'configuration_access_denied'} as const;
 type Result={status:200;values:Record<string,string>}|{status:403|503;code:string};
@@ -37,9 +36,9 @@ export async function readGitHubTaskConfiguration(env:Env,attemptId:string,jwt:s
  if(physical.state!=='running')return physical.state==='queued'||physical.state==='unknown'?
   {status:503,code:'configuration_physical_unconfirmed'}:denied;
  try{
-  const values=await readSelectedConfiguration(env,grant.data,grant.data.keys);
+  const values=readRuntimeConfig(env,grant.data);
   // Recheck the durable cancellation/terminal fence after the storage read.
   if(!await isClaimedPinnedGitHubAction(env.DB,attemptId,row))return denied;
   return {status:200,values};
- }catch(error){return {status:503,code:error instanceof ConfigurationError?error.code:'configuration_storage_unavailable'};}
+ }catch(error){return {status:503,code:error instanceof RuntimeConfigError?error.code:'configuration_unavailable'};}
 }

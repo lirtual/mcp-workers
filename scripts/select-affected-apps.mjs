@@ -63,15 +63,14 @@ function selectsRemoteControl(file) {
 }
 
 function selectsWorkflow(file) {
-  return file.startsWith('apps/workflow-mcp-worker/') || file.startsWith('apps/configuration-worker/src/') || file.startsWith('apps/configuration-worker/tests/configuration-fixture.ts') || file.startsWith('packages/ui/');
+  return file.startsWith('apps/workflow-mcp-worker/') || file.startsWith('packages/ui/');
 }
 
 export function selectAffectedApps(changedFiles) {
   if (changedFiles.some(requiresAllApps)) return [...APPLICATIONS];
   return APPLICATIONS.filter(app => changedFiles.some(file =>
     file.startsWith(`apps/${app}/`)
-    || (app === 'configuration-worker' && (file.startsWith('packages/ui/') ||
-      ['http-action.ts','configuration-read.ts','configuration.ts'].some(name=>file === 'apps/workflow-mcp-worker/src/'+name)))
+    || (app === 'configuration-worker' && file.startsWith('packages/ui/'))
     || (app === 'workflow-mcp-worker' && selectsWorkflow(file))
     || (app === 'remote-control-mcp-worker' && selectsRemoteControl(file))));
 }

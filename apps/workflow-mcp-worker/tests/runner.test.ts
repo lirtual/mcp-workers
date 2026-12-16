@@ -3292,7 +3292,7 @@ test('independent HTTP branches preserve real responses and never repeat a compl
  const {service,env,sqlite,admit,run}=setup(t);
  const prior=globalThis.fetch;
  const calls:Array<{url:string;method:string;body:string|null;token:string|null}>=[];
- Object.assign(env,{WORKFLOW_SECRET_FIXTURE:'synthetic-test-credential'});
+ Object.assign(env,{SECRET_FIXTURE:'synthetic-test-credential'});
  globalThis.fetch=(async(input:RequestInfo|URL,init?:RequestInit)=>{
    const target=new URL(String(input));
    calls.push({url:target.pathname+target.search,method:init!.method!,body:init?.body as string??null,token:new Headers(init?.headers).get('x-test')});

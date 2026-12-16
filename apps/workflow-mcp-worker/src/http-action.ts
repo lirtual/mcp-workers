@@ -1,23 +1,18 @@
 import type {Step} from './plan.ts';
 import type {Env} from './store.ts';
-import {ConfigurationError,configurationScopeName,configurationEntryName,type ConfigurationKey,type ConfigurationScope} from '../../configuration-worker/src/contract.ts';
-import {readSelectedConfiguration} from './configuration-read.ts';
+import {readRuntimeConfig,runtimeConfigName,RuntimeConfigError} from './runtime-config.ts';
 
-export const HTTP_FIELDS=['url','method','headers','query','body','body_format','timeout_ms','redirect','configuration'] as const;
+export const HTTP_FIELDS=['url','method','headers','query','body','body_format','timeout_ms','redirect'] as const;
 const METHODS=new Set(['GET','HEAD','POST','PUT','PATCH','DELETE','OPTIONS']);
 const FORMATS=new Set(['json','text','form']);
-const SECRET_NAME=/^[A-Z][A-Z0-9_]{0,79}$/;
 const BUDGET=48*1024; // Existing serialized Run/Step result budget.
 const bytes=(s:string)=>new TextEncoder().encode(s).byteLength;
 const record=(v:unknown):v is Record<string,unknown>=>v!==null&&typeof v==='object'&&!Array.isArray(v);
-export function isHttpSecretRef(value:unknown,scoped=false):value is {secret:string}{
- return record(value)&&Object.keys(value).length===1&&typeof value.secret==='string'&&(scoped?configurationEntryName.safeParse(value.secret).success:SECRET_NAME.test(value.secret));
+export function isHttpSecretRef(value:unknown):value is {secret:string}{
+ return record(value)&&Object.keys(value).length===1&&typeof value.secret==='string'&&runtimeConfigName.test(value.secret);
 }
 export function isHttpVariableRef(value:unknown):value is {variable:string}{
- return record(value)&&Object.keys(value).length===1&&typeof value.variable==='string'&&configurationEntryName.safeParse(value.variable).success;
-}
-export function isHttpConfigurationScope(value:unknown):value is ConfigurationScope{
- return record(value)&&Object.keys(value).length===2&&configurationScopeName.safeParse(value.project).success&&configurationScopeName.safeParse(value.environment).success;
+ return record(value)&&Object.keys(value).length===1&&typeof value.variable==='string'&&runtimeConfigName.test(value.variable);
 }
 export class HttpDispatchError extends Error{
  readonly code:string; readonly uncertain:boolean;
@@ -79,10 +74,10 @@ function walkHttpFields(source:Record<string,unknown>,staticBody:boolean,extende
  variable:(name:string)=>unknown;secret:(name:string)=>unknown;
  expression:(v:unknown)=>unknown;concat:(items:unknown[])=>unknown;
 }){
- const scope=source.configuration;
+ if(Object.hasOwn(source,'configuration'))return invalid('http_invalid_configuration_scope');
  function walk(v:unknown,literal=false,root=false):unknown{
-  if(scope!==undefined&&isHttpVariableRef(v))return visit.variable(v.variable);
-  if(isHttpSecretRef(v,scope!==undefined))return visit.secret(v.secret);
+  if(isHttpVariableRef(v))return visit.variable(v.variable);
+  if(isHttpSecretRef(v))return visit.secret(v.secret);
   if(Array.isArray(v))return v.map(x=>walk(x,literal));
   if(record(v)){
    if(Object.keys(v).length===1&&Array.isArray(v.concat))return visit.concat(v.concat.map(x=>walk(x,literal)));
@@ -91,47 +86,23 @@ function walkHttpFields(source:Record<string,unknown>,staticBody:boolean,extende
   }
   return v;
  }
- const {configuration:_,...requestFields}=source;
- return walk(requestFields,false,true) as Record<string,unknown>;
+ return walk(source,false,true) as Record<string,unknown>;
 }
-export function resolveHttpFields(source:Record<string,unknown>,env:Env,evaluate:(v:unknown)=>unknown,staticBody=false,extended=false,values?:Record<string,string>){
- const secrets:string[]=[];
- const scope=source.configuration;
- if(scope!==undefined&&!isHttpConfigurationScope(scope))return invalid('http_invalid_configuration_scope');
- if(scope!==undefined&&!values)return invalid('http_configuration_unavailable');
- const configured=(name:string):string=>{
-  if(!values||!Object.hasOwn(values,name))return invalid('configuration_key_missing');
-  return values[name]!;
- };
+export function resolveHttpFields(source:Record<string,unknown>,env:Env,evaluate:(v:unknown)=>unknown,staticBody=false,extended=false){
+ const variables=new Set<string>(),secretNames=new Set<string>();
+ walkHttpFields(source,staticBody,extended,{
+  variable:name=>variables.add(name),secret:name=>secretNames.add(name),
+  expression:()=>undefined,concat:()=>undefined,
+ });
+ let values:Record<string,string>;
+ try{values=readRuntimeConfig(env,{variables:[...variables],secrets:[...secretNames]});}
+ catch(error){if(error instanceof RuntimeConfigError)return invalid(error.code);throw error;}
  const fields=walkHttpFields(source,staticBody,extended,{
-  variable:configured,
-  secret(name){
-   if(scope!==undefined){const value=configured(name);secrets.push(value);return value;}
-   const binding='WORKFLOW_SECRET_'+name;
-   const value=(env as unknown as Record<string,unknown>)[binding];
-   if(!Object.hasOwn(env,binding)||typeof value!=='string'||!value)return invalid('http_secret_unavailable');
-   secrets.push(value);return value;
-  },
+  variable:name=>values[name]!,secret:name=>values[name]!,
   expression(v){const result=evaluate(v);if(result===undefined)return invalid('http_unresolved_reference');return result;},
   concat(items){return items.map(scalar).join('');},
  });
- return prepareHttp(fields,secrets);
-}
-
-/** Resolve one scoped snapshot per executing HTTP step. No scoped fallback. */
-export async function resolveRuntimeHttpFields(source:Record<string,unknown>,env:Env,evaluate:(v:unknown)=>unknown,staticBody=false,extended=false){
- if(source.configuration===undefined)return resolveHttpFields(source,env,evaluate,staticBody,extended);
- if(!isHttpConfigurationScope(source.configuration))return invalid('http_invalid_configuration_scope');
- const keys=new Map<string,ConfigurationKey>();
- const collect=(kind:ConfigurationKey['kind'],name:string)=>{keys.set(kind+':'+name,{kind,name});};
- walkHttpFields(source,staticBody,extended,{
-  variable:name=>collect('variable',name),secret:name=>collect('secret',name),
-  expression:()=>undefined,concat:()=>undefined,
- });
- try{
-  const values=await readSelectedConfiguration(env,source.configuration,[...keys.values()]);
-  return resolveHttpFields(source,env,evaluate,staticBody,extended,values);
- }catch(error){if(error instanceof ConfigurationError)return invalid(error.code);throw error;}
+ return prepareHttp(fields,[...secretNames].map(name=>values[name]!));
 }
 
 export type HttpResult={status:number;ok:boolean;headers:Record<string,string>;body:string;json?:unknown;

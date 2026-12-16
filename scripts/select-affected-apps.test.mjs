@@ -458,9 +458,9 @@ esac
   assert.equal((await main(local, {prev: unrelated})).apps, APPLICATIONS.join(' '));
 });
 
-test('Configuration source selects its transitional Workflow consumer; independent release selects only Configuration',()=>{
-  assert.deepEqual(selectAffectedApps(['apps/configuration-worker/src/configuration.ts']),['configuration-worker','workflow-mcp-worker']);
-  for(const name of ['http-action.ts','configuration-read.ts','configuration.ts'])
-    assert.deepEqual(selectAffectedApps(['apps/workflow-mcp-worker/src/'+name]),['configuration-worker','workflow-mcp-worker']);
+test('Configuration and Workflow have independent source validation after native binding cutover',()=>{
+  assert.deepEqual(selectAffectedApps(['apps/configuration-worker/src/configuration.ts']),['configuration-worker']);
+  for(const name of ['http-action.ts','runtime-config.ts'])
+    assert.deepEqual(selectAffectedApps(['apps/workflow-mcp-worker/src/'+name]),['workflow-mcp-worker']);
   assert.deepEqual(selectionForEvent({EVENT_NAME:'workflow_dispatch',MANUAL_WORKER:'configuration-worker',MANUAL_REF:'refs/heads/main'}).selected,['configuration-worker']);
 });

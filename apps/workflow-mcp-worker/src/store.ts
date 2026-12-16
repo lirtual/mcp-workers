@@ -52,7 +52,6 @@ import type { Plan, Step, ReadonlyOperation } from './plan.ts';
 
 export type Env = {
   DB: D1Database;
-  CONFIGURATION?: {read(input: import("../../configuration-worker/src/contract.ts").ConfigurationReadRequest): Promise<import("../../configuration-worker/src/contract.ts").ConfigurationReadResult>};
   MCP_ACCESS_TOKEN: string;
   WORKFLOW: {
     create(options:{id:string;params:{run_id:string}}):Promise<unknown>;
