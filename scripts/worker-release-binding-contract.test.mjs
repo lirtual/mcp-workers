@@ -216,3 +216,15 @@ test('Configuration independent release has exactly its own resource and identit
   assert.throws(()=>verifyBindings(worker,{bindings:[...bindings,...accessBindings.map(x=>x.name==='CONFIGURATION_GATEWAY_CLIENT_ID'?
     plain(x.name,'workflow-service.access'):x)],observability:obs},[{name:id}],accessOptions),/Access/);
 });
+test('Configuration release postflight matches the active fail-closed MCP contract', async()=>{
+  const {readFileSync}=await import('node:fs');
+  const workflow=readFileSync('.github/workflows/release.yml','utf8');
+  const boundary=workflow.split('- name: Verify Configuration HTTP authorization boundary\n')[1]?.split('\n      - name:')[0];
+  assert.ok(boundary,'Configuration authorization postflight exists');
+  assert.match(boundary,/CONFIGURATION_ACCESS_ISSUER: \$\{\{ vars\.CONFIGURATION_ACCESS_ISSUER \|\| '' \}\}/);
+  assert.match(boundary,/CONFIGURATION_ACCESS_AUD: \$\{\{ vars\.CONFIGURATION_ACCESS_AUD \|\| '' \}\}/);
+  assert.match(boundary,/expected_mcp_status=403/,'configured Access must reject an unauthenticated MCP request');
+  assert.match(boundary,/expected_mcp_status=503/,'unconfigured Access must fail closed as unavailable');
+  assert.match(boundary,/\[\[ \"\$status\" == \"\$expected_mcp_status\" \]\]/);
+  assert.match(boundary,/\[\[ \"\$status\" == \"401\" \]\]/,'Owner API must reject missing Clerk credentials');
+});
