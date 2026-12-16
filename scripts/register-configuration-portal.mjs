@@ -56,7 +56,10 @@ export const configurationPortalTarget={
    assert.equal(tool.annotations?.openWorldHint,false);
   }
   const inventorySchema=inventory.inputSchema;
-  assert.deepEqual(Object.keys(inventorySchema?.properties??{}),['scope']);
+  assert.deepEqual(Object.keys(inventorySchema?.properties??{}).sort(),['scope','variable','view']);
+  assert.deepEqual(inventorySchema?.required??[],[]);
+  assert.deepEqual(inventorySchema.properties.view?.enum,['revision','names']);
+  assert.equal(inventorySchema.properties.variable?.type,'string');
   assert.equal(inventorySchema?.additionalProperties,false);
   assert.deepEqual(Object.keys(inventorySchema?.properties?.scope?.properties??{}).sort(),
    ['environment','project']);

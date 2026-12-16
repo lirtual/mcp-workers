@@ -153,6 +153,56 @@ test('real MCP protocol: exactly three tools, masked inventory, scoped mutations
   assert.ok(bucket.objects.size>=5,'successful edits preserve existing R2 history');
  }finally{await client.close();}
 });
+test('large valid documents keep revision and names readable and support exact single ordinary variables',async()=>{
+ const {env,store,recipient}=await fixture();
+ const scope={project:'large-project',environment:'Production'};
+ const initialized=await store.initialize();
+ const large='v'.repeat(100*1024);
+ const variables=Object.fromEntries([['LARGE',large],['EMPTY',''],
+  ...Array.from({length:1000},(_,i)=>['KEY_'+i+'_'+('x'.repeat(100)),''])]);
+ const saved=await store.save({schema:1,projects:[{name:scope.project,environments:[{
+  name:scope.environment,variables,secrets:{SECRET:'synthetic-secret-value'},
+ }]}]},initialized.etag);
+ const client=await clientFor(env);
+ try{
+  const call=(args:Record<string,unknown>)=>client.callTool({name:'configuration_inventory',arguments:args});
+  for(const args of [{},{scope}]){
+   const bulk=await call(args);
+   assert.equal(bulk.isError,true);
+   assert.equal(unwrap(bulk).error,'result_too_large');
+  }
+  for(const args of [{view:'revision'},{scope,view:'revision'}]){
+   const revision=await call(args);
+   assert.equal(revision.isError,undefined);
+   assert.deepEqual(unwrap(revision),{state:'ready',etag:saved.etag,recipient});
+  }
+  for(const args of [{view:'names'},{scope,view:'names'}]){
+   const names=await call(args);
+   assert.equal(names.isError,undefined);
+   assert.deepEqual(unwrap(names).projects,[{name:scope.project,environments:[{
+    name:scope.environment,variables:Object.keys(variables),secrets:['SECRET'],
+   }]}]);
+   assert.ok(!JSON.stringify(names).includes('synthetic-secret-value'));
+  }
+  for(const name of ['LARGE','EMPTY']){
+   const selected=await call({scope,variable:name});
+   assert.equal(selected.isError,undefined);
+   assert.deepEqual(unwrap(selected),{state:'ready',etag:saved.etag,recipient,...scope,name,value:variables[name]});
+  }
+  for(const args of [{variable:'LARGE'},{scope,variable:'LARGE',view:'names'},
+   {scope,variable:'SECRET'},{scope,variable:'MISSING'}]){
+   const rejected=await call(args);
+   assert.equal(rejected.isError,true);
+   assert.ok(!JSON.stringify(rejected).includes('synthetic-secret-value'));
+  }
+  const changed=await client.callTool({name:'configuration_mutate',arguments:{
+   operation:'change',etag:unwrap(await call({view:'revision'})).etag,
+   change:{operation:'set_entry',...scope,entry:{kind:'variable',name:'NEXT',value:'x'},mode:'create'},
+  }});
+  assert.equal(changed.isError,undefined);
+  assert.equal((await store.read()).document.projects[0]!.environments[0]!.variables.NEXT,'x');
+ }finally{await client.close();}
+});
 test('storage corruption, unknown acknowledgment and Web upsert remain separate from MCP strict modes',async()=>{
  const {env,store,bucket,recipient}=await fixture();
  const {handleConfigurationAdmin}=await import('../src/configuration-admin.ts');
