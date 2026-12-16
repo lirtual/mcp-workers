@@ -40,6 +40,12 @@ export function parseUtcCron(schedule:unknown):readonly CronField[]{
   if(parts.length!==5)throw Error('invalid_cron_schedule');
   return parts.map((part,i)=>parseField(part,BOUNDS[i][0],BOUNDS[i][1]));
 }
+function dayMatches(day:CronField,weekday:CronField,dayOfMonth:number,dayOfWeek:number):boolean {
+  const dom=day.values.has(dayOfMonth),dow=weekday.values.has(dayOfWeek);
+  // Conventional Cron semantics: when both day fields are restricted, either matches.
+  return day.wildcard ? dow : weekday.wildcard ? dom : dom||dow;
+}
+
 export function cronMatchesUtc(schedule:string,scheduledTime:number):boolean {
   if(!Number.isSafeInteger(scheduledTime)||scheduledTime<0)throw Error('invalid_scheduled_time');
   const fields=parseUtcCron(schedule);
@@ -48,9 +54,55 @@ export function cronMatchesUtc(schedule:string,scheduledTime:number):boolean {
   const [minute,hour,day,month,weekday]=fields;
   if(!minute.values.has(date.getUTCMinutes()) || !hour.values.has(date.getUTCHours()) ||
      !month.values.has(date.getUTCMonth()+1))return false;
-  const dom=day.values.has(date.getUTCDate()), dow=weekday.values.has(date.getUTCDay());
-  // Conventional Cron semantics: when both day fields are restricted, either matches.
-  return day.wildcard ? dow : weekday.wildcard ? dom : dom||dow;
+  return dayMatches(day,weekday,date.getUTCDate(),date.getUTCDay());
+}
+
+/** Find the next UTC minute after `after` without scanning every minute.
+ * Gregorian calendar rules repeat every 400 years, which is the finite proof
+ * bound for a schedule that has no possible occurrence in its selected months.
+ */
+export function nextUtcCronAt(schedule:string,after:number):number|null {
+  if(!Number.isSafeInteger(after)||after<0)throw Error('invalid_scheduled_time');
+  const start=new Date(after);
+  if(!Number.isFinite(start.getTime()))throw Error('invalid_scheduled_time');
+  const [minute,hour,day,month,weekday]=parseUtcCron(schedule);
+  const minutes=[...minute.values].sort((a,b)=>a-b);
+  const hours=[...hour.values].sort((a,b)=>a-b);
+  const months=[...month.values].sort((a,b)=>a-b);
+  const startYear=start.getUTCFullYear(),startMonth=start.getUTCMonth();
+
+  for(let year=startYear;year<=startYear+400;year++){
+    for(const monthNumber of months){
+      const monthIndex=monthNumber-1;
+      if(year===startYear&&monthIndex<startMonth)continue;
+      const daysInMonth=new Date(Date.UTC(year,monthIndex+1,0)).getUTCDate();
+      const firstDay=year===startYear&&monthIndex===startMonth?start.getUTCDate():1;
+      const candidateDays:number[]=[];
+      if(!day.wildcard&&weekday.wildcard){
+        for(const dayOfMonth of day.values)
+          if(dayOfMonth>=firstDay&&dayOfMonth<=daysInMonth)candidateDays.push(dayOfMonth);
+        candidateDays.sort((a,b)=>a-b);
+      }else{
+        for(let dayOfMonth=firstDay;dayOfMonth<=daysInMonth;dayOfMonth++){
+          const dayOfWeek=new Date(Date.UTC(year,monthIndex,dayOfMonth)).getUTCDay();
+          if(dayMatches(day,weekday,dayOfMonth,dayOfWeek))candidateDays.push(dayOfMonth);
+        }
+      }
+
+      for(const dayOfMonth of candidateDays){
+        const sameDate=year===startYear&&monthIndex===startMonth&&dayOfMonth===start.getUTCDate();
+        for(const hourOfDay of hours){
+          if(sameDate&&hourOfDay<start.getUTCHours())continue;
+          for(const minuteOfHour of minutes){
+            if(sameDate&&hourOfDay===start.getUTCHours()&&minuteOfHour<start.getUTCMinutes())continue;
+            const candidate=Date.UTC(year,monthIndex,dayOfMonth,hourOfDay,minuteOfHour);
+            if(candidate>after)return candidate;
+          }
+        }
+      }
+    }
+  }
+  return null;
 }
 
 /** A positive Cron-origin receipt, derived from the reserved admission key.

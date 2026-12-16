@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync,readdirSync} from 'node:fs';
 import {registerHooks} from 'node:module';
-import {cronMatchesUtc,parseUtcCron,cronScheduledAt,admittedTriggerType} from '../src/cron.ts';
+import {cronMatchesUtc,parseUtcCron,cronScheduledAt,admittedTriggerType,nextUtcCronAt} from '../src/cron.ts';
 import {admitScheduledCron} from '../src/scheduled.ts';
 import {WorkflowService, StateError, type Env} from '../src/store.ts';
 import {compilePlan} from '../src/plan-compiler.ts';
@@ -57,6 +57,21 @@ test('five-field UTC Cron matches normal ranges, weekend, and Sunday 7 without t
     '70 * * * *','* * * * MON','* * * * ?','* * * * 9','0 0 * * L',
     '1-2-3 * * * *','1,,2 * * * *','* * * * * '])
     assert.throws(()=>parseUtcCron(bad),{message:'invalid_cron_schedule'});
+});
+
+test('next UTC Cron occurrence advances by calendar fields, preserves day semantics and is bounded',()=>{
+  assert.equal(nextUtcCronAt('*/15 * * * *',Date.UTC(2026,9,25,12,7,30)),Date.UTC(2026,9,25,12,15));
+  assert.equal(nextUtcCronAt('0 9 * * 1-5',Date.UTC(2026,9,23,9,0)),Date.UTC(2026,9,26,9,0),
+    'the occurrence at the exact supplied instant is not returned');
+  assert.equal(nextUtcCronAt('0 9 1 * 0',Date.UTC(2026,9,2,9,0)),Date.UTC(2026,9,4,9,0),
+    'restricted day-of-month and day-of-week retain OR semantics');
+  assert.equal(nextUtcCronAt('0 9 * * 7',Date.UTC(2026,9,24,9,0)),Date.UTC(2026,9,25,9,0),
+    'Sunday 7 remains Sunday');
+  assert.equal(nextUtcCronAt('0 0 29 2 *',Date.UTC(2025,2,1)),Date.UTC(2028,1,29),
+    'leap-day schedules are found within the Gregorian cycle');
+  assert.equal(nextUtcCronAt('0 0 31 2 *',Date.UTC(2026,0,1)),null,
+    'an impossible calendar date does not invent a next occurrence');
+  assert.throws(()=>nextUtcCronAt('* * * * *',Number.NaN),{message:'invalid_scheduled_time'});
 });
 
 test('compiler pins only one supported UTC Cron, rejects unapproved syntax with a safe field path',async()=>{
@@ -183,6 +198,43 @@ test('mixed-source history identifies the actual scheduled Cron and rejects a mi
   await s.service.update(wf.workflow_id,1,JSON.stringify(emission('Changed',different)));
   await s.service.publish(wf.workflow_id,2);
   assert.equal((await s.service.get(wf.workflow_id,5)).recent_runs![0].cron_scheduled_at,minute);
+});
+
+test('Owner inventory exposes safe automatic trigger summaries from the Published Plan only',async t=>{
+  const s=setup(t);
+  const definition={version:1,name:'Mixed triggers',inputs:{github:null},triggers:[
+    {type:'cron',id:'morning',schedule:'0 9 * * *'},
+    {type:'cron',id:'evening',schedule:'0 18 * * *'},
+    {type:'webhook',id:'hook',token_sha256:'a'.repeat(64)},
+    {type:'github_event',id:'push',repository:'lirtual/mcp-workers',repository_id:123,event:'push',
+      ref:'refs/heads/main',workflow_ref:'refs/heads/main',workflow_path:'.github/workflows/review.yml'},
+    {type:'email',id:'mail',address:'workflow@example.com'},
+  ],steps:[{id:'out',uses:'result.emit',with:{data:'ok'}}]};
+  const mixed=await s.service.create(JSON.stringify(definition));
+  const published=await s.service.publish(mixed.workflow_id,1);
+  await s.service.update(mixed.workflow_id,1,JSON.stringify(emission('Manual draft')));
+  const manual=await s.service.create(JSON.stringify(emission('Manual')));
+  await s.service.publish(manual.workflow_id,1);
+  const impossible=await s.service.create(JSON.stringify({version:1,name:'Impossible calendar',
+    triggers:[{type:'cron',id:'impossible',schedule:'0 0 31 2 *'}],steps:[{id:'out',uses:'result.emit',with:{data:'ok'}}]}));
+  await s.service.publish(impossible.workflow_id,1);
+  const inventory=await s.service.ownerUiInventory();
+  const entry=inventory.workflows.find(row=>row.workflow_id===mixed.workflow_id)!;
+  assert.equal(entry.published_version_id,published.published_version_id);
+  assert.deepEqual(entry.trigger_types,['cron','webhook','github_event','email']);
+  assert.equal(typeof entry.next_cron_at,'number');
+  const nextCronAt=entry.next_cron_at!;
+  const expected=Math.min(nextUtcCronAt('0 9 * * *',nextCronAt-1)!,
+    nextUtcCronAt('0 18 * * *',nextCronAt-1)!);
+  assert.equal(nextCronAt,expected,'the earliest of all published Cron sources is projected');
+  assert.doesNotMatch(JSON.stringify(entry),/a{64}|workflow@example[.]com|lirtual[/]mcp-workers/,
+    'trigger credentials and routing details never enter the Owner inventory');
+  const manualEntry=inventory.workflows.find(row=>row.workflow_id===manual.workflow_id)!;
+  assert.deepEqual(manualEntry.trigger_types,[]);
+  assert.equal(manualEntry.next_cron_at,null);
+  const impossibleEntry=inventory.workflows.find(row=>row.workflow_id===impossible.workflow_id)!;
+  assert.deepEqual(impossibleEntry.trigger_types,['cron']);
+  assert.equal(impossibleEntry.next_cron_at,null,'an impossible calendar expression keeps its trigger type without inventing a time');
 });
 
 test('published-only scanning visits beyond the first 100 workflow IDs',async t=>{

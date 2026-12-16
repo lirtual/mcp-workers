@@ -30,6 +30,12 @@ const workflows = [
     count:{type:'integer',minimum:1,maximum:300,default:60},
     date:{type:'string',format:'date'},
   }}}),
+  task('scheduled', 'Scheduled report', {trigger_types:['cron','webhook','github_event','email'],next_cron_at:Date.UTC(2026,11,17,8,0)}),
+  task('la-date', 'Los Angeles date boundary', {trigger_types:['cron'],next_cron_at:Date.UTC(2026,11,18,1,0)}),
+  task('la-before', 'Los Angeles before DST', {trigger_types:['cron'],next_cron_at:Date.UTC(2027,2,14,9,30)}),
+  task('la-after', 'Los Angeles after DST', {trigger_types:['cron'],next_cron_at:Date.UTC(2027,2,14,10,30)}),
+  task('berlin-before', 'Berlin before DST', {trigger_types:['cron'],next_cron_at:Date.UTC(2027,2,28,0,30)}),
+  task('berlin-after', 'Berlin after DST', {trigger_types:['cron'],next_cron_at:Date.UTC(2027,2,28,1,30)}),
 ];
 const active_runs = [
   { workflow_id: 'pending', name: 'Pending task', run_id: 'p1', start_state: 'started', recorded_outcome: 'running' },
@@ -126,17 +132,21 @@ try {
   const js = script => call('/execute/sync', 'POST', { script, args: [] });
   const element = async selector => Object.values(await call('/element', 'POST', { using: 'css selector', value: selector }))[0];
   const click = async selector => call('/element/' + await element(selector) + '/click', 'POST', {});
+  await cdp('Emulation.setTimezoneOverride',{timezoneId:'Asia/Shanghai'});
+  await cdp('Emulation.setLocaleOverride',{locale:'zh-CN'});
   for (const width of [320, 390, 768, 1200]) for (const theme of ['light', 'dark']) {
     await cdp('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: width < 768 });
     await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: theme }] });
     await call('/url', 'POST', { url: 'http://127.0.0.1:' + server.address().port });
-    await eventually(() => js('return document.querySelectorAll(".workflow-row").length===7 && !document.querySelector("[data-control-workflow=ubuntu]").disabled'), 'inventory');
+    await eventually(() => js('return document.querySelectorAll(".workflow-row").length===13 && !document.querySelector("[data-control-workflow=ubuntu]").disabled'), 'inventory');
     const layout = await js(`
       const q=s=>document.querySelector(s), rect=e=>e.getBoundingClientRect();
       const rows=[...document.querySelectorAll('.workflow-row')], b=q('[data-control-workflow=long]'), r=rect(b), i=rect(b.firstElementChild);
       const canvas=document.createElement('canvas');canvas.width=canvas.height=1;const ctx=canvas.getContext('2d');
       function lum(color){ctx.clearRect(0,0,1,1);ctx.fillStyle=color;ctx.fillRect(0,0,1,1);return [...ctx.getImageData(0,0,1,1).data].slice(0,3).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4).reduce((s,v,k)=>s+v*[.2126,.7152,.0722][k],0);}
       const off=q('[data-control-workflow=ubuntu]');
+      const scheduledName=q('[data-workflow-id=scheduled]'),trigger=q('[data-workflow-id=scheduled] .workflow-trigger-markers');
+      const triggerRect=rect(trigger),nameRect=rect(scheduledName),actionRect=rect(scheduledName.parentElement.lastElementChild);
       const contrast=(a,c)=>(Math.max(a,c)+.05)/(Math.min(a,c)+.05);
       const track=lum(getComputedStyle(b,'::before').backgroundColor);
       const icon=lum(getComputedStyle(b.querySelector('path')).fill);
@@ -151,7 +161,12 @@ try {
         markers:[...document.querySelectorAll('.workflow-slot-marker')].map(e=>e.dataset.tone),
         pending:q('[data-control-workflow=pending]').dataset.pending,
         unknown:q('[data-control-workflow=unknown]').dataset.unknown,
-        paused:q('[data-control-workflow=paused]').disabled };`);
+        paused:q('[data-control-workflow=paused]').disabled,
+        triggerTypes:[...trigger.children].map(item=>item.dataset.triggerType),
+        cronTime:trigger.querySelector('.workflow-cron-time')?.textContent,
+        cronTitle:trigger.children[0].title,
+        triggerWithinName:triggerRect.right<=nameRect.right,
+        triggerBeforeAction:triggerRect.right<actionRect.left };`);
     assert.equal(await js('return document.querySelector(".portal-nav")===null'),true);
     assert.equal(await js('return ![...document.querySelectorAll("a")].some(a=>a.getAttribute("href")=="/configuration")'),true);
     assert.equal(layout.viewport, width); assert.ok(layout.scroll <= width, 'viewport overflow');
@@ -163,6 +178,10 @@ try {
     }
     assert.deepEqual(layout.slots,['green','yellow','red','unknown']); assert.deepEqual(layout.markers,layout.slots);
     assert.equal(layout.pending,'true'); assert.equal(layout.unknown,'true'); assert.ok(layout.paused);
+    assert.deepEqual(layout.triggerTypes,['cron','webhook','github_event','email']);
+    assert.ok(layout.cronTime.includes('16:00'),'08:00 UTC is displayed as 16:00 in Asia/Shanghai');
+    assert.ok(layout.cronTitle.includes('Asia/Shanghai'));
+    assert.ok(layout.triggerWithinName&&layout.triggerBeforeAction,'trigger icons remain visible without overlapping the operation capsule');
     const before = reads;
     await click('[data-workflow-id=long]');
     assert.equal(reads,before,'workflow name must be inert');
@@ -235,6 +254,28 @@ try {
     await writeFile(join(output,width+'-'+theme+'.png'),Buffer.from(shot.data,'base64'));
     console.log(width,theme,'PASS');
   }
+  await cdp('Emulation.setTimezoneOverride',{timezoneId:'America/Los_Angeles'});
+  await cdp('Emulation.setLocaleOverride',{locale:'en-US'});
+  await call('/url','POST',{url:'http://127.0.0.1:'+server.address().port});
+  await eventually(()=>js('return document.querySelectorAll(\".workflow-row\").length===13'),'Los Angeles inventory');
+  const la=await js(`const item=id=>document.querySelector('[data-workflow-id="'+id+'"] .workflow-trigger-item');
+    return {date:item('la-date').lastElementChild.textContent,dateTitle:item('la-date').title,
+      before:item('la-before').lastElementChild.textContent,beforeTitle:item('la-before').title,
+      after:item('la-after').lastElementChild.textContent,afterTitle:item('la-after').title};`);
+  assert.ok(la.date.includes('12/17')&&la.date.includes('5:00 PM'),'UTC-to-local conversion crosses the Los Angeles calendar date');
+  assert.ok(la.dateTitle.includes('America/Los_Angeles'));
+  assert.ok(la.before.includes('1:30 AM')&&la.beforeTitle.includes('PST'));
+  assert.ok(la.after.includes('3:30 AM')&&la.afterTitle.includes('PDT'));
+
+  await cdp('Emulation.setTimezoneOverride',{timezoneId:'Europe/Berlin'});
+  await call('/url','POST',{url:'http://127.0.0.1:'+server.address().port});
+  await eventually(()=>js('return document.querySelectorAll(\".workflow-row\").length===13'),'Berlin inventory');
+  const berlin=await js(`const item=id=>document.querySelector('[data-workflow-id="'+id+'"] .workflow-trigger-item');
+    return {before:item('berlin-before').lastElementChild.textContent,beforeTitle:item('berlin-before').title,
+      after:item('berlin-after').lastElementChild.textContent,afterTitle:item('berlin-after').title};`);
+  assert.ok(berlin.before.includes('1:30 AM')&&berlin.beforeTitle.includes('GMT+1')&&berlin.beforeTitle.includes('Europe/Berlin'));
+  assert.ok(berlin.after.includes('3:30 AM')&&berlin.afterTitle.includes('GMT+2')&&berlin.afterTitle.includes('Europe/Berlin'));
+  console.log('Asia/Shanghai local time, Los Angeles date/DST, and Berlin DST conversions PASS');
   console.log('8/8 Workflow Chromium cases passed');
   console.log('8/8 real Workflow Chromium cases passed in '+((performance.now()-started)/1000).toFixed(2)+'s; screenshots: '+output);
 } finally {

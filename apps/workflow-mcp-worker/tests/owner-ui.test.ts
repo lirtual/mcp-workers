@@ -659,19 +659,77 @@ test('inventory has one row per workflow; active items outside the search window
   const other={workflow_id:'wf-other',name:'Other task',state:'active',published_version_id:'published-2'};
   const requests:Array<{path:string;body:any}>=[],page=await runPage(async(url,init)=>{
     const path=new URL(url,'https://workflow.lirtual.dpdns.org').pathname,body=JSON.parse(String(init.body||'{}'));requests.push({path,body});
-    if(path.endsWith('/inventory'))return Response.json({workflows:[other,workflow],active_runs:[{workflow_id:'wf-example',name:'Daily report',...activeRun},{workflow_id:'wf-hidden',name:'Older workflow',run_id:'run-hidden',recorded_outcome:'running'}],active_sessions:[{workflow_id:'wf-example',name:'Daily report',run_id:'run-active',recorded_state:'ready'}],truncated:false});
+    if(path.endsWith('/inventory'))return Response.json({workflows:[other,workflow],active_runs:[{workflow_id:'wf-example',name:'Daily report',...activeRun},{workflow_id:'wf-hidden',name:'Zebra workflow',run_id:'run-hidden',recorded_outcome:'running'}],active_sessions:[{workflow_id:'wf-example',name:'Daily report',run_id:'run-active',recorded_state:'ready'}],truncated:false});
     if(path.endsWith('/workflow'))return Response.json(recent);
     if(path.endsWith('/status'))return Response.json({run_id:body.run_id,status:'running',steps:[]});
     throw Error(path);
   });
   const rows=page.elements.get('workflow-list')!.children;
-  assert.deepEqual(rows.map(x=>x.children[0]!.dataset.workflowId),['wf-example','wf-hidden','wf-other']);
+  assert.deepEqual(rows.map(x=>x.children[0]!.dataset.workflowId),['wf-example','wf-other','wf-hidden']);
   assert.equal(rows[0]!.children[1]!.className,'capsule run-capsule');
   assert.equal(rows[2]!.children[0]!.children.length,1);
   await page.click(rows[0]!.children[1]!);
   assert.equal(page.elements.get('workflow-detail')?.open,true);
   assert.ok(requests.some(x=>x.path.endsWith('/status')&&x.body.run_id==='run-active'));
   assert.equal(page.elements.get('run-history'),undefined);
+});
+
+test('workflow positions remain alphabetical when Runs and Sessions become active',async()=>{
+ const alpha={...workflow,workflow_id:'wf-alpha',name:'Alpha'};
+ const alphaTie={...workflow,workflow_id:'wf-alpha-2',name:'Alpha'};
+ const beta={...workflow,workflow_id:'wf-beta',name:'Beta'};
+ let active=false;
+ const page=await runPage(async url=>{
+  if(url.endsWith('/inventory'))return Response.json({workflows:[beta,alphaTie,alpha],
+    active_runs:active?[{...activeRun,workflow_id:beta.workflow_id,name:beta.name}]:[],
+    active_sessions:active?[{...fixedSession,workflow_id:alphaTie.workflow_id,name:alphaTie.name,slot:1}]:[],truncated:false});
+  throw Error(url);
+ });
+ const ids=()=>page.elements.get('workflow-list')!.children.map(row=>row.children[0]!.dataset.workflowId);
+ const before=ids();
+ assert.deepEqual(before,['wf-alpha','wf-alpha-2','wf-beta']);
+ active=true;await page.inventory.refreshInventoryProjection();
+ assert.deepEqual(ids(),before,'activity and same-name ties never change the stable alphabetical order');
+});
+
+test('automatic triggers use restrained accessible line icons and show Cron time in browser-local time',async()=>{
+ const next=Date.now()+60000;
+ const triggered={...workflow,workflow_id:'wf-triggered',name:'Triggered',
+  trigger_types:['email','cron','webhook','github_event','cron','unknown'],next_cron_at:next};
+ const manual={...workflow,workflow_id:'wf-manual',name:'Manual',trigger_types:[],next_cron_at:null};
+ const unavailable={...workflow,workflow_id:'wf-no-next',name:'No next time',trigger_types:['cron'],next_cron_at:null};
+ const page=await runPage(async url=>{
+  if(url.endsWith('/inventory'))return Response.json({workflows:[triggered,manual,unavailable],active_runs:[],active_sessions:[],truncated:false});
+  throw Error(url);
+ });
+ const row=(id:string)=>page.elements.get('workflow-list')!.children.find(r=>r.children[0]!.dataset.workflowId===id)!;
+ const group=row('wf-triggered').children[0]!.children.find(e=>e.className==='workflow-trigger-markers')!;
+ assert.ok(group);
+ assert.deepEqual(group.children.map(item=>item.dataset.triggerType),['cron','webhook','github_event','email']);
+ for(const item of group.children){
+  assert.equal(item.attributes.role,'img');
+  assert.ok(item.attributes['aria-label']);
+  assert.equal(item.title,item.attributes['aria-label']);
+  const svg=item.children[0]!;
+  assert.equal(svg.tagName,'SVG');
+  assert.equal(svg.attributes.viewBox,'0 0 16 16');
+  assert.equal(svg.attributes.fill,'none');
+  assert.equal(svg.attributes.stroke,'currentColor');
+  assert.equal(svg.attributes['stroke-width'],'1.6');
+  assert.equal(svg.attributes['stroke-linecap'],'round');
+  assert.equal(svg.attributes['stroke-linejoin'],'round');
+  assert.equal(svg.attributes['aria-hidden'],'true');
+  assert.equal(svg.attributes.focusable,'false');
+ }
+ const cron=group.children[0]!;
+ assert.match(cron.attributes['aria-label'],/Next run:/);
+ assert.match(cron.attributes['aria-label'],new RegExp(Intl.DateTimeFormat().resolvedOptions().timeZone));
+ assert.equal(cron.children[1]!.textContent,new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit'}).format(new Date(next)));
+ assert.equal(cron.children[1]!.attributes['aria-hidden'],'true');
+ assert.equal(row('wf-manual').children[0]!.children.some(e=>e.className==='workflow-trigger-markers'),false);
+ const unavailableItem=row('wf-no-next').children[0]!.children.find(e=>e.className==='workflow-trigger-markers')!.children[0]!;
+ assert.match(unavailableItem.attributes['aria-label'],/Next time unavailable/);
+ assert.equal(unavailableItem.children.length,1,'an uncomputable Cron does not fabricate a visible time');
 });
 
 test('initial inventory failure exposes Retry; successful retry clears only read errors',async()=>{
@@ -1332,6 +1390,22 @@ test('deadline timer keeps global Slot segments and workflow row markers in sync
  [id,callback]=[...page.timers][0]!;page.timers.delete(id);
  page.advance(20*60000+2);await callback();
  assert.equal(tone(),'red');assert.equal(marker(),'red');
+});
+
+test('next Cron time refreshes once at its occurrence and resumes after a hidden page returns',async()=>{
+ const first=Date.now()+60000;let next=first,reads=0;
+ const page=await runPage(async url=>{
+  if(url.endsWith('/inventory')){reads++;return Response.json({workflows:[{...workflow,trigger_types:['cron'],next_cron_at:next}],active_runs:[],active_sessions:[],truncated:false});}
+  throw Error(url);
+ });
+ assert.equal(reads,1);
+ assert.equal(page.timers.size,1,'only the next Cron occurrence schedules a local timer');
+ page.doc.hidden=true;await page.listeners.get('visibilitychange')?.({});
+ assert.equal(page.timers.size,0,'hidden pages do not retain a wake-up timer');
+ page.advance(first-Date.now()+1000);next=first+60000;
+ page.doc.hidden=false;await page.listeners.get('visibilitychange')?.({});
+ assert.equal(reads,2,'an expired occurrence refreshes once when the page becomes visible');
+ assert.equal(page.timers.size,1,'the refreshed next occurrence is scheduled once');
 });
 
 test('latest inventory response wins when an older projection refresh returns after a newer list load',async()=>{
