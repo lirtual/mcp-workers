@@ -58,7 +58,7 @@ async function requestJson(transport,url,headers){
   return body;
  }catch{reject('read_unavailable')}
 }
-export async function verifyConfigurationAccessPolicies(env,unused,transport=fetch){
+export async function verifyConfigurationAccessPolicies(env,_target,transport=fetch){
  const account=env.CLOUDFLARE_ACCOUNT_ID,apiToken=env.CLOUDFLARE_API_TOKEN;
  if(!accountPattern.test(account??'')||typeof apiToken!=='string'||!apiToken.trim())
   reject('auth_unavailable');
@@ -84,6 +84,9 @@ export async function verifyConfigurationAccessPolicies(env,unused,transport=fet
  if(!org||org.auth_domain!==issuer.slice('https://'.length))
   reject('issuer_drift');
  const token=one(tokens,t=>t.name==='mcp-gateway-worker'&&t.client_id===clientId);
+ if(token.enabled!==true||!Number.isFinite(Date.parse(token.expires_at))||
+  Date.parse(token.expires_at)<=Date.now()||token.leak_reported_at)
+  reject('gateway_token_unavailable');
  const portal=one(apps,a=>a.name===PORTAL_NAME&&a.type==='mcp_portal'&&
   a.domain===PORTAL_HOSTNAME);
  const resource=one(apps,a=>a.name==='Configuration'&&a.type==='mcp');

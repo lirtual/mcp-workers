@@ -39,10 +39,9 @@ export const configurationPortalTarget={
   assert.deepEqual(imported.inputSchema?.required?.slice().sort(),
     ['project','environment','ciphertext'].sort(),
     'configuration_import_input_contract_drift');
-  assert.ok(!('entries' in (imported.inputSchema?.properties??{}))&&
-   !('value' in (imported.inputSchema?.properties??{}))&&
-   !('etag' in (imported.inputSchema?.properties??{})),
-   'configuration_import_plaintext_or_duplicate_authority');
+  assert.deepEqual(Object.keys(imported.inputSchema?.properties??{}).sort(),
+    ['project','environment','ciphertext'].sort(),
+    'configuration_import_plaintext_or_duplicate_authority');
  },
 };
 

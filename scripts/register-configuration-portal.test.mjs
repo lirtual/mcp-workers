@@ -41,8 +41,10 @@ function fixtures(){
     policies:[gateway()]},
   ],
   tokens:[
-   {name:'mcp-gateway-worker',id:gatewayId,client_id:env.MCP_GATEWAY_PORTAL_CLIENT_ID},
-   {name:'workflow-mcp-worker',id:'workflow-id',client_id:'workflow.access'},
+   {name:'mcp-gateway-worker',id:gatewayId,client_id:env.MCP_GATEWAY_PORTAL_CLIENT_ID,
+    enabled:true,expires_at:'2126-10-21T05:10:38Z'},
+   {name:'workflow-mcp-worker',id:'workflow-id',client_id:'workflow.access',
+    enabled:true,expires_at:'2126-09-27T10:30:50Z'},
   ],
  };
 }
@@ -79,7 +81,8 @@ test('Configuration uses existing Portal and exactly three bounded MCP tools',()
  assert.doesNotThrow(()=>target.verifyTools(tools));
  for(const invalid of [
   [...tools,{name:'configuration_export'}],tools.slice(1),
-  [tools[0],tools[1],{...tools[2],inputSchema:{required:['etag','entries','ciphertext']}}],
+  [tools[0],tools[1],{...tools[2],inputSchema:{required:['project','environment','ciphertext'],
+   properties:{project:{},environment:{},ciphertext:{},plaintext:{}}}}],
   [tools[0],{...tools[1],annotations:{readOnlyHint:true}},tools[2]],
  ])assert.throws(()=>target.verifyTools(invalid));
 });
@@ -104,6 +107,9 @@ test('privilege expansion, Owner drift, wrong issuer/audience and incomplete inv
   x=>{x.apps[0].policies[1].id='different-owner-policy-id';},
   x=>{x.apps[2].policies[0].include=[{everyone:{}}];},
   x=>{x.tokens=x.tokens.filter(t=>t.name!=='mcp-gateway-worker');},
+  x=>{x.tokens[0].enabled=false;},
+  x=>{x.tokens[0].expires_at='2020-01-01T00:00:00Z';},
+  x=>{x.tokens[0].leak_reported_at='2026-12-16T00:00:00Z';},
   x=>{x.apps.push({...x.apps[1]});},
  ];
  for(const change of scenarios){
