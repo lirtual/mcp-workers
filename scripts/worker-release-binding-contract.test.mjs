@@ -167,6 +167,23 @@ test('Configuration independent release has exactly its own resource and identit
   const vars={CLERK_OWNER_USER_ID:owner,CONFIGURATION_RECOVERY_RECIPIENT:recipient,WORKFLOW_MCP_PORTAL_CLIENT_ID:'other'};
   assert.deepEqual(collectWorkerVars(worker,vars),['CLERK_OWNER_USER_ID:'+owner,'CONFIGURATION_RECOVERY_RECIPIENT:'+recipient]);
   assert.throws(()=>collectWorkerVars(worker,{...vars,CONFIGURATION_RECOVERY_RECIPIENT:''}),/recipient/);
+  const access={CONFIGURATION_ACCESS_ISSUER:'https://synthetic.cloudflareaccess.com',
+    CONFIGURATION_ACCESS_AUD:'a'.repeat(64),MCP_GATEWAY_PORTAL_CLIENT_ID:'gateway-identity.access'};
+  assert.deepEqual(collectWorkerVars(worker,{...vars,...access}),[
+    'CLERK_OWNER_USER_ID:'+owner,'CONFIGURATION_RECOVERY_RECIPIENT:'+recipient,
+    'CONFIGURATION_ACCESS_ISSUER:'+access.CONFIGURATION_ACCESS_ISSUER,
+    'CONFIGURATION_ACCESS_AUD:'+access.CONFIGURATION_ACCESS_AUD,
+    'CONFIGURATION_GATEWAY_CLIENT_ID:'+access.MCP_GATEWAY_PORTAL_CLIENT_ID,
+  ]);
+  assert.throws(()=>collectWorkerVars(worker,{...vars,CONFIGURATION_ACCESS_AUD:access.CONFIGURATION_ACCESS_AUD}),/Access/);
+  const releaseYml=readFileSync(new URL('../.github/workflows/release.yml',import.meta.url),'utf8');
+  const stageSection=releaseYml.split('- name: Stage approved Worker variables')[1]?.split('- name:')[0];
+  const readbackSection=releaseYml.split('- name: Verify exact active version and required production bindings')[1]?.split('- name:')[0];
+  assert.ok(stageSection&&readbackSection);
+  for(const section of [stageSection,readbackSection])
+    assert.equal((section.match(/^\s+MCP_GATEWAY_PORTAL_CLIENT_ID:/gm)??[]).length,1,
+      'selected-worker release environment must not duplicate the Gateway Client ID key');
+  assert.match(stageSection,/inputs.worker == 'mcp-gateway-worker' \|\| inputs.worker == 'configuration-worker'/);
   const source=readFileSync(new URL('../apps/configuration-worker/wrangler.jsonc',import.meta.url),'utf8');
   assert.ok(readConfiguration(worker,source));
   assert.throws(()=>readConfiguration(worker,JSON.stringify({...JSON.parse(source),d1_databases:[{binding:'DB'}]})),/boundary/);
@@ -180,4 +197,22 @@ test('Configuration independent release has exactly its own resource and identit
   assert.throws(()=>verify(bindings.slice(0,3)),/Configuration/);
   assert.throws(()=>verify([...bindings,secret('MCP_ACCESS_TOKEN')]),/Configuration/);
   assert.throws(()=>verify(bindings.map(x=>x.name==='CLERK_OWNER_USER_ID'?plain(x.name,'user_other'):x)),/ownership/);
+  const accessBindings=[
+    plain('CONFIGURATION_ACCESS_ISSUER',access.CONFIGURATION_ACCESS_ISSUER),
+    plain('CONFIGURATION_ACCESS_AUD',access.CONFIGURATION_ACCESS_AUD),
+    plain('CONFIGURATION_GATEWAY_CLIENT_ID',access.MCP_GATEWAY_PORTAL_CLIENT_ID),
+  ];
+  const accessOptions={...options,expectedConfigurationAccess:{
+    CONFIGURATION_ACCESS_ISSUER:access.CONFIGURATION_ACCESS_ISSUER,
+    CONFIGURATION_ACCESS_AUD:access.CONFIGURATION_ACCESS_AUD,
+    CONFIGURATION_GATEWAY_CLIENT_ID:access.MCP_GATEWAY_PORTAL_CLIENT_ID,
+  }};
+  assert.equal(verifyBindings(worker,{bindings:[...bindings,...accessBindings],observability:obs},
+    [{name:id}],accessOptions),true);
+  assert.throws(()=>verifyBindings(worker,{bindings:[...bindings,...accessBindings.slice(0,2)],observability:obs},
+    [{name:id}],accessOptions),/ownership|drift/);
+  assert.throws(()=>verifyBindings(worker,{bindings:[...bindings,...accessBindings],observability:obs},
+    [{name:id}],options),/Access/);
+  assert.throws(()=>verifyBindings(worker,{bindings:[...bindings,...accessBindings.map(x=>x.name==='CONFIGURATION_GATEWAY_CLIENT_ID'?
+    plain(x.name,'workflow-service.access'):x)],observability:obs},[{name:id}],accessOptions),/Access/);
 });

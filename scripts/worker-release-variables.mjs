@@ -117,6 +117,20 @@ export function collectWorkerVars(worker, env, options = {}) {
     if(!/^age1[a-z0-9]+$/.test(env.CONFIGURATION_RECOVERY_RECIPIENT??""))
       throw Error("Invalid Configuration recovery recipient");
     variables.push("CLERK_OWNER_USER_ID:"+CLERK_OWNER_USER_ID,"CONFIGURATION_RECOVERY_RECIPIENT:"+env.CONFIGURATION_RECOVERY_RECIPIENT);
+    // MCP remains disabled if both Access settings are absent. When approved,
+    // use the existing Gateway machine ID; never copy the Workflow token or
+    // introduce a second long-lived Configuration credential.
+    const issuer=env.CONFIGURATION_ACCESS_ISSUER??"";
+    const aud=env.CONFIGURATION_ACCESS_AUD??"";
+    if(issuer||aud){
+      if(!/^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com$/.test(issuer)||
+         !/^[a-f0-9]{64}$/.test(aud)||
+         !/^[A-Za-z0-9._-]+\.access$/.test(env.MCP_GATEWAY_PORTAL_CLIENT_ID??""))
+        throw Error("Configuration Access issuer, audience and Gateway Client ID must be complete and valid");
+      variables.push("CONFIGURATION_ACCESS_ISSUER:"+issuer,
+        "CONFIGURATION_ACCESS_AUD:"+aud,
+        "CONFIGURATION_GATEWAY_CLIENT_ID:"+env.MCP_GATEWAY_PORTAL_CLIENT_ID);
+    }
   }
   if (worker === "remote-control-mcp-worker") {
     const origin=remoteControlInstallOrigin(options.config);

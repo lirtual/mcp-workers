@@ -1365,7 +1365,7 @@ test('Gateway source and live bindings are verified by the same protected releas
 test('Gateway release secrets and variables are selected without leaking them into other workers', () => {
   const release = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
   assert.match(release, /MCP_GATEWAY_PORTAL_CLIENT_SECRET: \$\{\{ inputs\.worker == 'mcp-gateway-worker' && secrets\.MCP_GATEWAY_PORTAL_CLIENT_SECRET/);
-  assert.match(release, /MCP_GATEWAY_PORTAL_CLIENT_ID: \$\{\{ inputs\.worker == 'mcp-gateway-worker' && vars\.MCP_GATEWAY_PORTAL_CLIENT_ID/);
+  assert.match(release, /MCP_GATEWAY_PORTAL_CLIENT_ID: \$\{\{ \(inputs\.worker == 'mcp-gateway-worker' \|\| inputs\.worker == 'configuration-worker'\) && vars\.MCP_GATEWAY_PORTAL_CLIENT_ID/);
   assert.match(release, /CLERK_OWNER_USER_ID: \$\{\{ \(inputs\.worker == 'mcp-gateway-worker' \|\| inputs\.worker == 'remote-control-mcp-worker' \|\| inputs\.worker == 'workflow-mcp-worker' \|\| inputs\.worker == 'configuration-worker'\) && vars\.CLERK_OWNER_USER_ID/);
   assert.match(release, /github\.actor == 'lirtual'/);
   assert.match(release, /github\.ref == 'refs\/heads\/main'/);

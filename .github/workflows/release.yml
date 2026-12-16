@@ -210,9 +210,11 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLERK_OWNER_USER_ID: ${{ (inputs.worker == 'mcp-gateway-worker' || inputs.worker == 'remote-control-mcp-worker' || inputs.worker == 'workflow-mcp-worker' || inputs.worker == 'configuration-worker') && vars.CLERK_OWNER_USER_ID || '' }}
           CONFIGURATION_RECOVERY_RECIPIENT: ${{ inputs.worker == 'configuration-worker' && vars.CONFIGURATION_RECOVERY_RECIPIENT || '' }}
+          CONFIGURATION_ACCESS_ISSUER: ${{ inputs.worker == 'configuration-worker' && vars.CONFIGURATION_ACCESS_ISSUER || '' }}
+          CONFIGURATION_ACCESS_AUD: ${{ inputs.worker == 'configuration-worker' && vars.CONFIGURATION_ACCESS_AUD || '' }}
           WORKFLOW_MCP_PORTAL_CLIENT_ID: ${{ inputs.worker == 'workflow-mcp-worker' && vars.WORKFLOW_MCP_PORTAL_CLIENT_ID || '' }}
           WORKFLOW_GITHUB_ACTION_REPOSITORY: ${{ inputs.worker == 'workflow-mcp-worker' && vars.WORKFLOW_GITHUB_ACTION_REPOSITORY || '' }}
-          MCP_GATEWAY_PORTAL_CLIENT_ID: ${{ inputs.worker == 'mcp-gateway-worker' && vars.MCP_GATEWAY_PORTAL_CLIENT_ID || '' }}
+          MCP_GATEWAY_PORTAL_CLIENT_ID: ${{ (inputs.worker == 'mcp-gateway-worker' || inputs.worker == 'configuration-worker') && vars.MCP_GATEWAY_PORTAL_CLIENT_ID || '' }}
           # The Provider pin is resolved read-only after the existing Owner/main preflight,
           # not copied from a stale manually maintained GitHub Variable.
           # GitHub reserves GITHUB_* variable names; translate our reviewed
@@ -369,6 +371,9 @@ jobs:
           EXPECTED_VERSION_ID: ${{ steps.publish.outputs.version_id }}
           CLERK_OWNER_USER_ID: ${{ (inputs.worker == 'mcp-gateway-worker' || inputs.worker == 'remote-control-mcp-worker' || inputs.worker == 'workflow-mcp-worker' || inputs.worker == 'configuration-worker') && vars.CLERK_OWNER_USER_ID || '' }}
           CONFIGURATION_RECOVERY_RECIPIENT: ${{ inputs.worker == 'configuration-worker' && vars.CONFIGURATION_RECOVERY_RECIPIENT || '' }}
+          CONFIGURATION_ACCESS_ISSUER: ${{ inputs.worker == 'configuration-worker' && vars.CONFIGURATION_ACCESS_ISSUER || '' }}
+          CONFIGURATION_ACCESS_AUD: ${{ inputs.worker == 'configuration-worker' && vars.CONFIGURATION_ACCESS_AUD || '' }}
+          MCP_GATEWAY_PORTAL_CLIENT_ID: ${{ inputs.worker == 'configuration-worker' && vars.MCP_GATEWAY_PORTAL_CLIENT_ID || '' }}
           WORKFLOW_MCP_PORTAL_CLIENT_ID: ${{ inputs.worker == 'workflow-mcp-worker' && vars.WORKFLOW_MCP_PORTAL_CLIENT_ID || '' }}
           WORKFLOW_GITHUB_ACTION_REPOSITORY: ${{ inputs.worker == 'workflow-mcp-worker' && vars.WORKFLOW_GITHUB_ACTION_REPOSITORY || '' }}
           DATABASE_CONNECTIONS: ${{ inputs.worker == 'database-mcp-worker' && vars.DATABASE_CONNECTIONS || '' }}

@@ -82,6 +82,10 @@ export class ConfigurationStore{
   try{decoded=JSON.parse(plaintext);}catch{return fail('configuration_invalid');}
   return {etag:object.etag,ciphertext,document:parseDocument(decoded)};
  }
+ async publicRecipient(){
+  try{return await identityToRecipient(this.identity);}
+  catch{return fail('configuration_identity_invalid');}
+ }
  async read(){
   const current=await this.readCurrent();
   if(!current)return fail('configuration_missing');

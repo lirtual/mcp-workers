@@ -6,20 +6,24 @@
   "scripts": {
     "test": "node --harmony-temporal --experimental-strip-types --test tests/*.test.ts",
     "typecheck": "tsc --noEmit",
-    "check": "pnpm --filter @mcp-workers/ui check && pnpm run typecheck && pnpm test && pnpm run test:rpc && pnpm run deploy:dry-run",
+    "check": "pnpm --filter @mcp-workers/ui check && pnpm run typecheck && pnpm test && pnpm run test:rpc && pnpm run test:mcp-runtime && pnpm run deploy:dry-run",
     "deploy:dry-run": "wrangler deploy --dry-run --outdir .build/configuration",
-    "test:rpc": "node tests/local-rpc.mjs"
+    "test:rpc": "node tests/local-rpc.mjs",
+    "test:mcp-runtime": "node tests/local-mcp.mjs"
   },
   "dependencies": {
     "@mcp-workers/portal-auth": "workspace:*",
     "@mcp-workers/ui": "workspace:*",
     "age-encryption": "0.3.1",
-    "zod": "4.6.2"
+    "zod": "4.6.2",
+    "@modelcontextprotocol/server": "2.0.0",
+    "jose": "6.2.12"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261006.1",
     "@types/node": "24.10.4",
     "typescript": "6.0.3",
-    "wrangler": "4.173.1"
+    "wrangler": "4.173.1",
+    "@modelcontextprotocol/client": "2.0.0"
   }
 }
