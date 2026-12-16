@@ -60,6 +60,8 @@ test('Cloudflare Access JWT verifies exact audience, issuer and Gateway service 
  });
  const allowed=await sign();
  assert.equal(accessConfigured(accessEnv),true);
+ assert.equal(accessConfigured({...accessEnv,CONFIGURATION_GATEWAY_CLIENT_ID:undefined}),false);
+ assert.equal(accessConfigured({...accessEnv,CONFIGURATION_ACCESS_ISSUER:'https://example.com'}),false);
  assert.equal(await verifyConfigurationAccess(request(allowed),accessEnv,keys),true);
  for(const token of [await sign({aud:'other-audience'}),await sign({issuer:'https://other.cloudflareaccess.com'}),
   await sign({client:'synthetic-workflow-service.access'}),await sign({expire:'-1m'}),'fake.jwt.signature']){

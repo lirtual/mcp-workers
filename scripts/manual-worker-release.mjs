@@ -1513,6 +1513,14 @@ export async function current(account, worker, token, options) {
     workflowConfigDigest=configurationDigest(version);
     workflowSourceTag=version.annotations?.['workers/tag'];
   }else verifyBindings(worker,settings,secrets,options);
+  if(worker==='configuration-worker'&&options.mode==='readback'){
+    const active=activeVersion(deployments);
+    invariant(active.version_id===options.expectedVersionId,
+      'Active Configuration Worker version differs from the published version');
+    const version=await cfGet(account,worker,token,'/versions/'+active.version_id);
+    invariant(version.annotations?.['workers/tag']===options.expectedSourceSha,
+      'Configuration Worker published source tag differs from the reviewed release');
+  }
   if (options.sourceConfig && worker!=="workflow-mcp-worker") {
     invariant(settings.compatibility_date === options.sourceConfig.compatibility_date,
       "Compatibility date drift");
@@ -1796,6 +1804,7 @@ async function main() {
       mode: mode==="identity-recheck" ? "preflight" : mode,
       sourceConfig,configurationSync,
       expectedVersionId: mode==="readback" ? process.env.EXPECTED_VERSION_ID : undefined,
+      expectedSourceSha: sourceSha,
       requireExistingSecrets: worker==="workflow-mcp-worker",
       databaseConnections: worker === "database-mcp-worker" ? process.env.DATABASE_CONNECTIONS : undefined,
       databaseVariables: {DB_HOST:process.env.DB_HOST},

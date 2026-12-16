@@ -2,7 +2,7 @@
 
 Configuration owns the Project/Environment document, the age-encrypted R2 objects, Owner management and encrypted export. It is not an execution authorization service. The existing document format, object keys and offline recovery identity are unchanged.
 
-The independent Web origin is `https://config.lirtual.dpdns.org`. Owner management uses the shared Clerk identity scoped to this exact origin. The Configuration MCP endpoint is separate, Gateway/Access-protected and off until its production bindings and enrollment are approved; no anonymous configuration read exists.
+The independent Web origin is `https://config.lirtual.dpdns.org`. Owner management uses the shared Clerk identity scoped to this exact origin. The separate Configuration MCP endpoint is Gateway/Access-protected and fails closed with HTTP 503 until all required runtime settings are present; production enrollment requires separate approval. No anonymous configuration read endpoint exists.
 
 Trusted Worker consumers bind to the named `ConfigurationEntrypoint` and call `read({project, environment, keys})`; each call reads one snapshot and returns only the selected values or a stable configuration error. Workflow authorizes execution and the precise selection before calling; Configuration does not know Plans, Runs, OIDC or Attempts.
 

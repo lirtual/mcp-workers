@@ -14,6 +14,8 @@ test('Configuration has an independent root page without Workflow navigation or 
  const script=html.match(/<script[^>]*>([\s\S]*?)<\/script>/)?.[1];assert.ok(script);new Script(script);
 });
 test('HTTP management requires exact-origin Owner and does not expose the RPC read method',async()=>{
+ const health=await handleConfigurationRequest(new Request(CONFIGURATION_ORIGIN+'/health'),{});
+ assert.equal(health.status,200);
  const api='/owner-api/configuration/inventory';
  const call=(origin:string)=>handleConfigurationRequest(new Request(CONFIGURATION_ORIGIN+api,{method:'POST',headers:{origin,'content-type':'application/json'},body:'{}'}),{});
  assert.equal(CONFIGURATION_ORIGIN,'https://config.lirtual.dpdns.org');

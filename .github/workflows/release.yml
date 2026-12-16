@@ -346,6 +346,9 @@ jobs:
             # Other Workers retain the existing configuration staging contract.
             test -s "$RUNNER_TEMP/mcp-worker-secrets.json"
             deploy_args=(--secrets-file "$RUNNER_TEMP/mcp-worker-secrets.json")
+            if [[ "$SELECTED_WORKER" == "configuration-worker" ]]; then
+              deploy_args+=(--tag "$GITHUB_SHA")
+            fi
             test -f "$RUNNER_TEMP/mcp-worker-variables.txt"
             while IFS= read -r variable_pair; do
               deploy_args+=(--var "$variable_pair")
@@ -442,12 +445,13 @@ jobs:
         env:
           CONFIGURATION_ACCESS_ISSUER: ${{ vars.CONFIGURATION_ACCESS_ISSUER || '' }}
           CONFIGURATION_ACCESS_AUD: ${{ vars.CONFIGURATION_ACCESS_AUD || '' }}
+          MCP_GATEWAY_PORTAL_CLIENT_ID: ${{ vars.MCP_GATEWAY_PORTAL_CLIENT_ID || '' }}
         run: |
           set -euo pipefail
           origin=https://config.lirtual.dpdns.org
           status="$(curl --silent --show-error --max-time 12 --output /dev/null --write-out '%{http_code}' --header "Origin: $origin" --header 'Content-Type: application/json' --data '{}' "$origin/owner-api/configuration/inventory")"
           [[ "$status" == "401" ]] || { echo "Unauthenticated Configuration Owner API request was not rejected (HTTP $status)" >&2; exit 1; }
-          if [[ -n "$CONFIGURATION_ACCESS_ISSUER" && -n "$CONFIGURATION_ACCESS_AUD" ]]; then
+          if [[ "$CONFIGURATION_ACCESS_ISSUER" =~ ^https://[a-z0-9-]+\.cloudflareaccess\.com$ && -n "$CONFIGURATION_ACCESS_AUD" && -n "$MCP_GATEWAY_PORTAL_CLIENT_ID" ]]; then
             expected_mcp_status=403
           elif [[ -z "$CONFIGURATION_ACCESS_ISSUER" && -z "$CONFIGURATION_ACCESS_AUD" ]]; then
             expected_mcp_status=503

@@ -223,8 +223,12 @@ test('Configuration release postflight matches the active fail-closed MCP contra
   assert.ok(boundary,'Configuration authorization postflight exists');
   assert.match(boundary,/CONFIGURATION_ACCESS_ISSUER: \$\{\{ vars\.CONFIGURATION_ACCESS_ISSUER \|\| '' \}\}/);
   assert.match(boundary,/CONFIGURATION_ACCESS_AUD: \$\{\{ vars\.CONFIGURATION_ACCESS_AUD \|\| '' \}\}/);
+  assert.match(boundary,/MCP_GATEWAY_PORTAL_CLIENT_ID:/);
+  assert.match(boundary,/CONFIGURATION_ACCESS_ISSUER.*CONFIGURATION_ACCESS_AUD.*MCP_GATEWAY_PORTAL_CLIENT_ID/);
+  assert.match(boundary,/\\\.cloudflareaccess\\\.com/,'issuer validation matches the Worker Access contract');
   assert.match(boundary,/expected_mcp_status=403/,'configured Access must reject an unauthenticated MCP request');
   assert.match(boundary,/expected_mcp_status=503/,'unconfigured Access must fail closed as unavailable');
+  assert.ok(boundary.includes('elif [[ -z "$CONFIGURATION_ACCESS_ISSUER" && -z "$CONFIGURATION_ACCESS_AUD" ]]; then'),'an existing Gateway Client ID alone must not enable Configuration Access');
   assert.match(boundary,/\[\[ \"\$status\" == \"\$expected_mcp_status\" \]\]/);
   assert.match(boundary,/\[\[ \"\$status\" == \"401\" \]\]/,'Owner API must reject missing Clerk credentials');
 });
@@ -238,4 +242,14 @@ test('production release and configuration sync require the Owner for dispatch a
   assert.ok(validate,'manual release source and actor check exists');
   assert.match(validate,/TRIGGERING_ACTOR: \$\{\{ github\.triggering_actor \}\}/);
   assert.match(validate,/GITHUB_ACTOR.*TRIGGERING_ACTOR/s);
+});
+
+test('Configuration release attaches reviewed source tag and independently verifies it',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const workflow=readFileSync('.github/workflows/release.yml','utf8');
+ const release=readFileSync('scripts/manual-worker-release.mjs','utf8');
+ assert.ok(workflow.includes('if [[ "$SELECTED_WORKER" == "configuration-worker" ]]; then\n              deploy_args+=(--tag "$GITHUB_SHA")'));
+ assert.ok(release.includes("if(worker==='configuration-worker'&&options.mode==='readback')"));
+ assert.ok(release.includes("version.annotations?.['workers/tag']===options.expectedSourceSha"));
+ assert.ok(release.includes('expectedSourceSha: sourceSha'));
 });
