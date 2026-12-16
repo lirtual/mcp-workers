@@ -5,32 +5,8 @@ import { verifyBindings } from './manual-worker-release.mjs';
 const obs = { enabled: true, logs: { invocation_logs: true } };
 const plain = (name, text) => ({ name, type: 'plain_text', text });
 const secret = name => ({ name, type: 'secret_text' });
-const workflowBase = [{ name: 'DB', type: 'd1', id: 'a4a477cd-6339-478c-ab7c-f7d87bb0d772' }];
-const workflowOptions = { mode: 'preflight', expectedWorkflowPortalClientId: 'original',
-  expectedWorkflowGrants: '[{"repository":"lirtual/github-actions","repositoryId":42,"commitSha":"' + 'a'.repeat(40) + '"}]' };
-const workflowSettings = variables => ({ bindings: [...workflowBase, ...variables], observability: obs });
-
-test('Workflow preflight permits old Portal identity drift before GitHub configuration staging', () => {
-  const old = plain('MCP_PORTAL_CLIENT_ID', 'original');
-  const newer = plain('WORKFLOW_MCP_PORTAL_CLIENT_ID', 'replacement');
-  const approved = plain('GITHUB_ACTION_APPROVED_REPOSITORIES', workflowOptions.expectedWorkflowGrants);
-  assert.equal(verifyBindings('workflow-mcp-worker', workflowSettings([old, newer, approved]), [],
-    workflowOptions), true);
-  assert.equal(verifyBindings('workflow-mcp-worker', workflowSettings([old, plain(newer.name, 'original'), approved]), [], workflowOptions), true);
-  assert.throws(() => verifyBindings('workflow-mcp-worker', workflowSettings([plain(newer.name, 'original'), approved]), [],
-    {...workflowOptions, expectedWorkflowPortalClientId: ''}), /Portal client identity/);
-});
-
-test('Workflow preflight accepts only one historical source and rejects two even if identical', () => {
-  const owner=plain('MCP_PORTAL_CLIENT_ID','original');
-  const legacy=plain('GITHUB_ACTION_APPROVED_REPOSITORIES','[]');
-  const newer=plain('WORKFLOW_GITHUB_ACTION_APPROVED_REPOSITORIES',workflowOptions.expectedWorkflowGrants);
-  assert.throws(()=>verifyBindings('workflow-mcp-worker',workflowSettings([owner,legacy,newer]),[],workflowOptions),
-    /baseline missing or ambiguous/);
-  assert.throws(()=>verifyBindings('workflow-mcp-worker',workflowSettings([owner,
-    plain(legacy.name,newer.text),newer]),[],workflowOptions),/baseline missing or ambiguous/);
-  assert.equal(verifyBindings('workflow-mcp-worker',workflowSettings([owner,legacy]),[],workflowOptions),true);
-  assert.equal(verifyBindings('workflow-mcp-worker',workflowSettings([owner,newer]),[],workflowOptions),true);
+test('Workflow cannot use mutable settings release verification',()=>{
+  assert.throws(()=>verifyBindings('workflow-mcp-worker',{bindings:[],observability:obs},[],{mode:'preflight'}),/native verification path/);
 });
 
 const limits = {
@@ -114,11 +90,6 @@ test('Database postflight proves exact numeric bindings and missing old names',(
     /old unprefixed/);
 });
 
-test('Workflow old binding present as wrong type rejects even if new binding matches',()=>{
-  const entries=[secret('MCP_PORTAL_CLIENT_ID'),plain('WORKFLOW_MCP_PORTAL_CLIENT_ID','original'),
-    plain('GITHUB_ACTION_APPROVED_REPOSITORIES',workflowOptions.expectedWorkflowGrants)];
-  assert.throws(()=>verifyBindings('workflow-mcp-worker',workflowSettings(entries),[],workflowOptions),/binding type/);
-});
 
 
 test('Workflow Portal readonly acceptance uses only canonical GitHub Variable and Secret', async () => {
@@ -233,11 +204,11 @@ test('Configuration release postflight matches the active fail-closed MCP contra
   assert.match(boundary,/\[\[ \"\$status\" == \"401\" \]\]/,'Owner API must reject missing Clerk credentials');
 });
 
-test('production release and configuration sync require the Owner for dispatch and rerun', async()=>{
+test('production release requires the Owner for dispatch and rerun', async()=>{
   const {readFileSync}=await import('node:fs');
   const workflow=readFileSync('.github/workflows/release.yml','utf8');
   const gates=[...workflow.matchAll(/github\.actor == 'lirtual' &&\s+github\.triggering_actor == 'lirtual'/g)];
-  assert.equal(gates.length,2,'both privileged release jobs must check the current triggering actor');
+  assert.equal(gates.length,1,'production release must check the current triggering actor');
   const validate=workflow.split('- name: Validate current trusted main without deployment credentials\n')[1]?.split('\n      - name:')[0];
   assert.ok(validate,'manual release source and actor check exists');
   assert.match(validate,/TRIGGERING_ACTOR: \$\{\{ github\.triggering_actor \}\}/);

@@ -1,6 +1,6 @@
 import {CONFIGURATION_R2,CONFIGURATION_SECRET,CONFIGURATION_RECIPIENT,legacyWorkflowConfigurationBindingGroup,verifyConfigurationWorkerBindings} from './configuration-worker-binding-contract.mjs';
 import {validSessionDomain} from '../apps/workflow-mcp-worker/src/session-entry.ts';
-import {workflowBusinessSecretName} from './bootstrap-worker-secrets.mjs';
+import {inspectPublicGitHubActionRun} from '../apps/workflow-mcp-worker/src/github-action-run-inspection.ts';
 import {resolvePersistedGitHubAction,observeGitHubTaskTerminalFact} from '../apps/workflow-mcp-worker/src/github-action-attempt-inspection.ts';
 import {selectWorkflowSchemaRelease} from './workflow-release-schema-selection.mjs';
 import {connectionInventory} from '../apps/database-mcp-worker/src/catalog.ts';
@@ -17,9 +17,8 @@ import {checkNativeWorkflowRelease,requireIngressQuiescence} from "./actions-con
 import {readOnlyPrepare} from "./actions-cutover-prepare.mjs";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
 import { releaseClerkIdentity, releaseGatewayClerkIdentity, gatewayOriginFromConfig } from "./worker-release-variables.mjs";
-import { verifyWorkflowGitHubExecutor,parseVerifiedExecutorIdentity } from "./workflow-github-executor.mjs";
+import { verifyPublicWorkflowGitHubExecutor,parseVerifiedExecutorIdentity } from "./workflow-github-executor.mjs";
 
 // Audit-only recognition of immutable Runs created before Dub/EnvShare retirement.
 // This predicate proves persisted historical receipt lineage; it is never used
@@ -134,6 +133,7 @@ export function verifyDatabaseCutoverSource(conf, reviewedManifest) {
 
 export function verifyBindings(worker, settings, secrets, options = {}) {
   invariant(WORKERS.has(worker), "Release target not enabled");
+  invariant(worker!=='workflow-mcp-worker', "Release target requires its native verification path");
   if(worker==="configuration-worker")
     return verifyConfigurationWorkerBindings(settings,secrets,options);
   const bindings = settings?.bindings;
@@ -201,113 +201,6 @@ export function verifyBindings(worker, settings, secrets, options = {}) {
       invariant(typeof account==="string" && /^[a-f0-9]{32}$/.test(account) &&
         (options.expectedCloudflareAccount===undefined || account===options.expectedCloudflareAccount),
         "Cloudflare account binding missing or differs from release source");
-    }
-  }
-  if (worker === "workflow-mcp-worker") {
-    if(options.mode==='readback')
-      invariant(!legacyWorkflowConfigurationBindingGroup(bindings),
-        'Workflow legacy Configuration storage bindings remain after release');
-    // These two nonsecret identities must not change across a pure rename.
-    // The GitHub source is read inside the approved selected-Worker release.
-    if (typeof options.expectedWorkflowPortalClientId === "string") {
-      const names = options.mode === "preflight"
-        ? ["MCP_PORTAL_CLIENT_ID", "WORKFLOW_MCP_PORTAL_CLIENT_ID"]
-        : ["WORKFLOW_MCP_PORTAL_CLIENT_ID"];
-      invariant(!bindings.some(b => names.includes(b.name) && b.type !== "plain_text"),
-        "Workflow Portal client identity binding type changed");
-      const present = names.map(name => find(name, "plain_text")).filter(Boolean);
-      invariant(options.expectedWorkflowPortalClientId.length > 0 && present.length > 0 &&
-        (options.mode === "preflight" ||
-          present.every(binding => binding.text === options.expectedWorkflowPortalClientId)),
-        "Workflow Portal client identity differs from staged GitHub value");
-    }
-    if (typeof options.expectedWorkflowOwnerId === "string") {
-      const owner=find("CLERK_OWNER_USER_ID","plain_text");
-      invariant(!bindings.some(b=>b.name==="CLERK_OWNER_USER_ID"&&b.type!=="plain_text") &&
-        (options.mode==="preflight" || owner?.text===options.expectedWorkflowOwnerId),
-        "Workflow Clerk Owner identity differs from staged GitHub value");
-    }
-    const legacyNames=["GITHUB_ACTION_APPROVED_REPOSITORIES",
-      "WORKFLOW_GITHUB_ACTION_APPROVED_REPOSITORIES"];
-    const identityName="WORKFLOW_GITHUB_ACTION_IDENTITY";
-    const executorBindings=bindings.filter(x=>[...legacyNames,identityName].includes(x.name));
-    invariant(executorBindings.length===1 && executorBindings[0].type==="plain_text",
-      "Workflow executor deployed baseline missing or ambiguous");
-    const deployed=executorBindings[0];
-    if (options.mode==="preflight") {
-      if(deployed.name===identityName)
-        parseVerifiedExecutorIdentity(deployed.text);
-      else {
-        let history;
-        try{history=JSON.parse(deployed.text);}
-        catch{throw Error("Workflow historical executor baseline invalid");}
-        invariant(Array.isArray(history)&&history.length<=16&&
-          history.every(x=>x&&typeof x==="object"&&!Array.isArray(x)&&
-            typeof x.repository==="string"&&
-            Number.isSafeInteger(x.repositoryId)&&x.repositoryId>0),
-          "Workflow historical executor baseline invalid");
-      }
-      if(options.workflowExecutorBaseline) invariant(
-        deployed.name===options.workflowExecutorBaseline.name &&
-        deployed.text===options.workflowExecutorBaseline.text,
-        "Workflow deployed executor baseline changed before publication");
-    } else if (options.mode==="readback") {
-      const expected=parseVerifiedExecutorIdentity(options.expectedWorkflowIdentity);
-      const actual=parseVerifiedExecutorIdentity(deployed.text);
-      invariant(deployed.name===identityName &&
-        JSON.stringify(actual)===JSON.stringify(expected),
-        "Workflow new executor identity differs from reviewed candidate");
-    }
-    const d1 = find("DB", "d1");
-    const liveD1=d1?.id || d1?.database_id;
-    invariant(liveD1==="a4a477cd-6339-478c-ab7c-f7d87bb0d772",
-      "Workflow production D1 runtime binding drift");
-    const flow = find("WORKFLOW", "workflow");
-    if(options.mode==="readback") {
-      invariant(flow?.workflow_name==="workflow-mcp-orchestrator" &&
-        flow?.class_name==="WorkflowOrchestrator", "Workflow native Workflow binding drift");
-    }
-    if (options.mode === "readback") {
-      invariant(find("WORKFLOW_MCP_PORTAL_ENDPOINT", "plain_text")?.text ===
-        "https://mcp-portal.lirtual.dpdns.org/mcp", "Pinned Workflow MCP Portal drift");
-      invariant(!bindings.some(x => ["GITHUB_EXECUTOR_REPOSITORY",
-        "GITHUB_EXECUTOR_REPOSITORY_ID","GITHUB_EXECUTOR_REF",
-        "GITHUB_EXECUTOR_AUDIENCE","GITHUB_TEST_WORKER_NAME",
-        "GITHUB_TEST_DEDICATED_EXECUTOR"].includes(x.name)),
-        "Retired fixed GitHub executor variables must be removed");
-      invariant(find("WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE","plain_text")?.text ===
-        "workflow-github-action", "Workflow Action OIDC audience drift");
-      for (const name of ["WORKFLOW_MCP_PORTAL_CLIENT_SECRET","WORKFLOW_GITHUB_DISPATCH_TOKEN"]) {
-        invariant(secretNames.has(name) && !!find(name,"secret_text"),
-          "Workflow runtime credential binding missing: " + name);
-      }
-      invariant(bindings.filter(x => x.name === "WORKFLOW_MCP_PORTAL_CLIENT_ID").length === 1 &&
-        typeof find("WORKFLOW_MCP_PORTAL_CLIENT_ID", "plain_text")?.text === "string" &&
-        find("WORKFLOW_MCP_PORTAL_CLIENT_ID", "plain_text").text.trim().length > 0 &&
-        !secretNames.has("WORKFLOW_MCP_PORTAL_CLIENT_ID"),
-        "Workflow Portal Client ID must be exactly one plaintext Variable");
-      const expectsConfigurationRpc=options.sourceConfig?.services?.some(x=>x.binding==='CONFIGURATION')??false;
-      invariant(bindings.filter(x=>x.type==='service').length===(expectsConfigurationRpc?3:2) &&
-        bindings.filter(x=>x.name==='ACTIONS'&&x.type==='service'&&
-          x.service==='cloudflare-actions'&&x.entrypoint==='ActionsEntrypoint').length===1 &&
-        bindings.filter(x=>x.name==='REMOTE_CONTROL_OWNER'&&x.type==='service'&&
-          x.service==='remote-control-mcp-worker'&&x.entrypoint==='WorkflowOwnerControl').length===1,
-        "Workflow reviewed ACTIONS Service Binding drift");
-      if(expectsConfigurationRpc)invariant(bindings.filter(x=>x.name==="CONFIGURATION"&&x.type==="service"&&x.service==="configuration-worker"&&x.entrypoint==="ConfigurationEntrypoint"&&(x.environment===undefined||x.environment==="production")).length===1,
-        "Workflow Configuration Service Binding missing or drifted");
-      // The old deployed Consumer can still carry its historic pin during
-      // first-cutover preflight. The *new* release readback must remove it.
-      invariant(!bindings.some(x => [
-        'ACTIONS_DEPLOYMENT_ID', 'WEIXIN_ACTION_DEPLOYMENT_ID',
-        'BARK_ACTION_DEPLOYMENT_ID'].includes(x.name)) &&
-        !secretNames.has('ACTIONS_DEPLOYMENT_ID'),
-        "Workflow legacy Provider deployment pin still present");
-      invariant(!bindings.some(x => ["MCP_PORTAL_CLIENT_ID", "MCP_PORTAL_ENDPOINT",
-        "GITHUB_ACTION_OIDC_AUDIENCE", "GITHUB_ACTION_APPROVED_REPOSITORIES"].includes(x.name)),
-        "Workflow unprefixed runtime Variable remains after publication");
-      invariant(!bindings.some(x => ["MCP_CALL_ENABLED","GITHUB_EXECUTION_ENABLED",
-        "MCP_DIRECT_TARGETS_ENABLED"].includes(x.name)),
-        "Obsolete stage flag present after release");
     }
   }
   if (worker === "github-actions-mcp-worker" && options.mode === "readback") {
@@ -410,16 +303,6 @@ export function verifyBindings(worker, settings, secrets, options = {}) {
       : worker === "ssh-mcp-worker" ? (options.mode === "preflight" ? ["EDGE_SSH_BROKER", "EDGE_SSH_DB", "SSH_OPERATIONS"] : ["EDGE_SSH_DB", "SSH_OPERATIONS"])
       : worker === "remote-control-mcp-worker"
         ? ["DEVICE_COORDINATOR", "WORKFLOW_SESSION_AUTHORIZATION"] : []);
-  if (worker === "workflow-mcp-worker" && options.mode === "readback") {
-    invariant(bindings.filter(x=>x.name === "ACTIONS").length === 1 &&
-      find("ACTIONS", "service")?.service === "cloudflare-actions" &&
-      find("ACTIONS", "service")?.entrypoint === "ActionsEntrypoint",
-      "Workflow unified Actions Service Binding missing or drifted after release");
-    invariant(bindings.filter(x=>x.name === "REMOTE_CONTROL_OWNER").length === 1 &&
-      find("REMOTE_CONTROL_OWNER", "service")?.service === "remote-control-mcp-worker" &&
-      find("REMOTE_CONTROL_OWNER", "service")?.entrypoint === "WorkflowOwnerControl",
-      "Workflow Owner control Service Binding missing or drifted after release");
-  }
   for (const item of bindings) {
     if (!["plain_text", "secret_text"].includes(item.type)) {
       // Source manifest controls the new bindings; a production preflight may
@@ -430,14 +313,12 @@ export function verifyBindings(worker, settings, secrets, options = {}) {
         invariant(allowed.has(item.name), "Unexpected production resource binding: " + item.name);
     }
   }
-  if (options.mode === "readback" && ["database-mcp-worker", "ssh-mcp-worker", "workflow-mcp-worker"].includes(worker)) {
+  if (options.mode === "readback" && ["database-mcp-worker", "ssh-mcp-worker"].includes(worker)) {
     const allowedSecrets = new Set([...REQUIRED_SECRETS[worker],
       ...(worker === "database-mcp-worker" ? references.secrets : [])]);
-    const allowedSecret=name=>allowedSecrets.has(name)||
-      (worker==='workflow-mcp-worker'&&workflowBusinessSecretName(name));
+    const allowedSecret=name=>allowedSecrets.has(name);
     invariant(secrets.every(b => allowedSecret(b.name) && !!find(b.name, "secret_text")) &&
-      bindings.filter(b => b.type === "secret_text").every(b => allowedSecret(b.name)) &&
-      (worker!=='workflow-mcp-worker'||bindings.every(b=>!workflowBusinessSecretName(b.name)||b.type==='secret_text')),
+      bindings.filter(b => b.type === "secret_text").every(b => allowedSecret(b.name)),
       "Unexpected runtime Secret name or type after publication");
 
   }
@@ -448,7 +329,7 @@ export function verifyBindings(worker, settings, secrets, options = {}) {
 export function verifyWorkflowReleaseConfig(conf) {
   invariant(conf?.name === "workflow-mcp-worker" && conf.main === "src/index.ts",
     "Workflow source identity drift");
-  invariant(conf.keep_vars === false && conf.workers_dev === false &&
+  invariant(conf.keep_vars === true && conf.workers_dev === false &&
     conf.preview_urls === false && conf.routes?.length === 1 &&
     conf.routes[0]?.pattern === "workflow.lirtual.dpdns.org" &&
     conf.routes[0]?.custom_domain === true, "Workflow reviewed public route drift");
@@ -464,18 +345,23 @@ export function verifyWorkflowReleaseConfig(conf) {
     conf.workflows[0]?.name === "workflow-mcp-orchestrator" &&
     conf.workflows[0]?.class_name === "WorkflowOrchestrator",
     "Workflow binding drift");
-  invariant(conf.services?.length === 3 &&
-    conf.services.some(x=>x?.binding === "CONFIGURATION" && x?.service === "configuration-worker" &&
-      x?.entrypoint === "ConfigurationEntrypoint" && Object.keys(x).sort().join(",")==="binding,entrypoint,service") &&
+  invariant(conf.services?.length === 2 &&
     conf.services.some(x=>x?.binding === "ACTIONS" && x?.service === "cloudflare-actions" &&
       x?.entrypoint === "ActionsEntrypoint" && Object.keys(x).sort().join(",")==="binding,entrypoint,service") &&
     conf.services.some(x=>x?.binding === "REMOTE_CONTROL_OWNER" && x?.service === "remote-control-mcp-worker" &&
       x?.entrypoint === "WorkflowOwnerControl" && Object.keys(x).sort().join(",")==="binding,entrypoint,service"),
     "Workflow reviewed Cloudflare Service Bindings drift");
-  invariant(JSON.stringify(conf.secrets?.required) === JSON.stringify(["MCP_ACCESS_TOKEN", "WORKFLOW_MCP_PORTAL_CLIENT_SECRET", "WORKFLOW_GITHUB_DISPATCH_TOKEN", "TUNNEL_API_TOKEN"]),
-    "Workflow Portal Secret declaration drift");
-  invariant(!conf.vars || Object.keys(conf.vars).length===0,
-    "Workflow MCP source cannot declare runtime feature flags");
+  invariant(JSON.stringify(conf.secrets?.required)===JSON.stringify(['MCP_ACCESS_TOKEN']),
+    'Workflow required Secret declaration drift');
+  invariant(JSON.stringify(canonical(conf.vars))===JSON.stringify(canonical({
+    WORKFLOW_MCP_PORTAL_ENDPOINT:'https://mcp-portal.lirtual.dpdns.org/mcp',
+    WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:'workflow-github-action',
+  })), 'Workflow source-owned Variables drift');
+  invariant(JSON.stringify(conf.triggers?.crons)===JSON.stringify(['* * * * *']),
+    'Workflow source cron declaration drift');
+  invariant(Object.keys(conf).every(k=>['$schema','name','main','compatibility_date','compatibility_flags',
+    'workers_dev','preview_urls','routes','keep_vars','observability','d1_databases','triggers','services','workflows','secrets','vars'].includes(k)),
+    'Workflow source has unsupported script configuration');
   invariant(!(conf.compatibility_flags || []).includes("global_fetch_strictly_public"),
     "Workflow must never enable or import MCP dynamic-target behavior");
   return true;
@@ -1053,8 +939,8 @@ export function readConfiguration(worker, content, reviewedManifest) {
   if (worker === "database-mcp-worker") verifyDatabaseCutoverSource(conf, reviewedManifest);
   invariant(conf.name === worker && conf.main === WORKER_ENTRIES[worker],
     "Worker script name or entry differs from selected target");
-  invariant(conf.keep_vars === false,
-    "GitHub/Wrangler must own all runtime Variables; keep_vars must be false");
+  invariant(conf.keep_vars === (worker==="workflow-mcp-worker"),
+    "Worker release ownership declaration mismatch");
   if (worker === "mcp-gateway-worker") {
     invariant(conf.workers_dev === false && conf.preview_urls === false &&
       gatewayOriginFromConfig(conf).startsWith("https://") &&
@@ -1071,7 +957,7 @@ export function readConfiguration(worker, content, reviewedManifest) {
     invariant(conf.observability?.logs?.invocation_logs === logs,
       "Source Invocation Logs setting differs from production");
   }
-  invariant(REQUIRED_SECRETS[worker].every((s) => conf.secrets?.required?.includes(s)),
+  invariant(worker==="workflow-mcp-worker"||REQUIRED_SECRETS[worker].every((s) => conf.secrets?.required?.includes(s)),
     "Source required Secret names changed unexpectedly");
   if (worker === "database-mcp-worker") {
     invariant(conf.ratelimits?.some((b) => b.name === "RATE_LIMITER" &&
@@ -1207,66 +1093,6 @@ function canonical(value){
   if(value&&typeof value==='object')return Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])]));
   return value;
 }
-// The one pre-tag production version is linked to its actual release run
-// 47055675020. Remove this transition case after the first tagged deployment.
-export function workflowDeployedSource(version){
-  const sha=version.annotations?.['workers/tag']??
-    (version.id==='2b22ecb6-d67a-4ff2-83c6-828d92017ccf'
-      ? 'ff4504dbe2fc34f2068167ea498f1536ee988565':undefined);
-  invariant(typeof sha==='string'&&/^[a-f0-9]{40}$/.test(sha),
-    'Workflow deployed source provenance unavailable; independent maintenance required');
-  return sha;
-}
-// The reviewed #1364 runtime change enables Temporal without changing the
-// compatibility date or adopting any other compatibility flags.
-function addsWorkflowTemporal(previous=[],requested=[]){
-  return Array.isArray(previous)&&previous.length===0&&
-    Array.isArray(requested)&&requested.length===1&&requested[0]==='temporal';
-}
-export function verifyWorkflowUnchangedDeclaration(sourceConfig,version,readSource=sha=>
-  execFileSync('git',['show',sha+':apps/workflow-mcp-worker/wrangler.jsonc'],{encoding:'utf8',stdio:['ignore','pipe','ignore']})){
-  // A previously published source may predate the reviewed Owner binding.
-  // Read its historical declaration without imposing the CURRENT schema on it.
-  const deployedConfig=JSON.parse(readSource(workflowDeployedSource(version)).replace(/^\s*\/\/.*$/gm,''));
-  const same=(left,right)=>JSON.stringify(canonical(left))===JSON.stringify(canonical(right));
-  invariant(same(version.compatibility_flags??[],deployedConfig.compatibility_flags??[]),
-    'Workflow active compatibility flags differ from deployed source declaration');
-  if(addsWorkflowTemporal(deployedConfig.compatibility_flags,sourceConfig.compatibility_flags))
-    deployedConfig.compatibility_flags=sourceConfig.compatibility_flags;
-  // The reviewed Named Tunnel credential is staged and read back by the
-  // existing release. Allow its exact declaration addition, not resource drift.
-  const required=REQUIRED_SECRETS['workflow-mcp-worker'];
-  if(same(sourceConfig.secrets?.required,required)&&
-    same(deployedConfig.secrets?.required,required.filter(name=>name!=='TUNNEL_API_TOKEN'))){
-    deployedConfig.secrets.required=required;
-  }
-  const reviewedBucket=[{binding:CONFIGURATION_R2.name,bucket_name:CONFIGURATION_R2.bucket_name}];
-  const activeLegacyConfiguration=legacyWorkflowConfigurationBindingGroup(version.bindings);
-  if(activeLegacyConfiguration){
-    invariant(same(deployedConfig.r2_buckets,reviewedBucket)&&!(sourceConfig.r2_buckets?.length),
-      'Workflow legacy Configuration storage declaration does not match exact retirement');
-    delete deployedConfig.r2_buckets;
-  }else{
-    invariant(!same(deployedConfig.r2_buckets,reviewedBucket)||same(sourceConfig.r2_buckets,reviewedBucket),
-      'Workflow legacy Configuration R2 declaration remains without its binding group');
-  }
-  const owner={binding:'REMOTE_CONTROL_OWNER',service:'remote-control-mcp-worker',
-    entrypoint:'WorkflowOwnerControl'};
-  const configuration={binding:'CONFIGURATION',service:'configuration-worker',entrypoint:'ConfigurationEntrypoint'};
-  // Only add the two exact reviewed private Service Bindings; all other
-  // declarations must match the actually deployed source.
-  const expectedAdditions=[owner,configuration];
-  const services=sourceConfig.services??[];
-  const additions=expectedAdditions.filter(expected=>
-    !deployedConfig.services?.some(item=>item.binding===expected.binding)&&
-    services.filter(item=>item.binding===expected.binding).length===1&&
-    same(services.find(item=>item.binding===expected.binding),expected));
-  const reviewedAddition=additions.length>0&&
-    same({...sourceConfig,services:services.filter(item=>!additions.some(a=>a.binding===item.binding))},deployedConfig);
-  invariant(same(sourceConfig,deployedConfig)||reviewedAddition,
-    'Workflow source declaration changed; independent configuration maintenance required');
-  return true;
-}
 export function configurationDigest(version){
   return createHash('sha256').update(JSON.stringify(canonical(workflowVersionConfig(version)))).digest('hex');
 }
@@ -1311,105 +1137,8 @@ export function workflowModulesDigest(modules){
   }).sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0);
   return createHash('sha256').update(JSON.stringify(digests)).digest('hex');
 }
-/** Use the *staged GitHub values* for the candidate; a previous active
- * Version supplies immutable resources, never stale GitHub-managed credentials.
- * Nothing is deployed by constructing this body. */
-export function pinnedWorkflowVersionBody(version,modules,sourceSha,staged,sourceConfig,{configurationSync=false}={}){
-  invariant(/^[a-f0-9-]{36}$/i.test(version?.id??'')&&/^[a-f0-9]{40}$/.test(sourceSha),
-    'Workflow exact active Version and reviewed source required');
-  invariant(Array.isArray(modules)&&modules.some(m=>m.name==='index.js'&&
-    m.content_type==='application/javascript+module'&&typeof m.content_base64==='string'),
-    'Workflow built main module missing');
-  const config=workflowVersionConfig(version);
-  // Only a reviewed code release may introduce the source-declared Temporal
-  // flag. Config sync copies active code and must retain its runtime flags.
-  if(sourceConfig&&!configurationSync){
-    const active=config.compatibility_flags??[];
-    const requested=sourceConfig.compatibility_flags??[];
-    invariant(JSON.stringify(active)===JSON.stringify(requested)||addsWorkflowTemporal(active,requested),
-      'Workflow compatibility flags changed; independent configuration maintenance required');
-    if(addsWorkflowTemporal(active,requested))config.compatibility_flags=requested;
-  }
-  invariant(staged&&typeof staged==='object'&&
-    staged.secrets&&typeof staged.secrets==='object'&&!Array.isArray(staged.secrets)&&
-    staged.variables&&typeof staged.variables==='object'&&!Array.isArray(staged.variables),
-    'Workflow GitHub configuration stage required');
-  const activeLegacyConfiguration=legacyWorkflowConfigurationBindingGroup(version.bindings);
-  invariant(!Object.hasOwn(staged.secrets,CONFIGURATION_SECRET)&&
-    !Object.hasOwn(staged.variables,CONFIGURATION_RECIPIENT),
-    'Workflow must not stage Configuration storage credentials');
-  invariant(!(sourceConfig?.r2_buckets?.length),
-    'Workflow source still declares legacy Configuration R2 storage');
-  invariant(!configurationSync||!activeLegacyConfiguration,
-    'Workflow legacy Configuration storage must be retired by a code release before configuration sync');
-  const secretNames=Object.keys(staged.secrets).sort();
-  const required=REQUIRED_SECRETS['workflow-mcp-worker'];
-  invariant(required.every(name=>secretNames.includes(name))&&
-    secretNames.every(name=>required.includes(name)||workflowBusinessSecretName(name))&&
-    secretNames.every(k=>typeof staged.secrets[k]==='string'&&staged.secrets[k].trim().length>0),
-    'Workflow GitHub Secrets missing, unexpected or empty');
-  const variableNames=Object.keys(staged.variables).sort();
-  const expectedNames=['CLERK_OWNER_USER_ID','WORKFLOW_MCP_PORTAL_CLIENT_ID','WORKFLOW_MCP_PORTAL_ENDPOINT',
-    'WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE','WORKFLOW_GITHUB_ACTION_IDENTITY','SESSION_DOMAIN','CLOUDFLARE_ACCOUNT_ID'];
-  invariant(JSON.stringify(variableNames)===JSON.stringify(expectedNames.sort())&&
-    variableNames.every(k=>typeof staged.variables[k]==='string'&&
-      staged.variables[k].trim().length>0),
-    'Workflow GitHub Variables missing, unexpected or empty');
-  invariant(validSessionDomain(staged.variables.SESSION_DOMAIN)&&/^[a-f0-9]{32}$/.test(staged.variables.CLOUDFLARE_ACCOUNT_ID), 'Invalid Session domain or Cloudflare account');
-  const previously=version.bindings.filter(b=>b.type==='secret_text').map(b=>b.name);
-  invariant(previously.every(k=>required.includes(k)||k===CONFIGURATION_SECRET||workflowBusinessSecretName(k))&&
-    version.bindings.every(b=>!workflowBusinessSecretName(b.name)||b.type==='secret_text'),
-    'Workflow unexpected active Secret requires independent maintenance');
-  const resourceBindings=version.bindings.filter(b=>!['secret_text','plain_text'].includes(b.type)&&
-    !(activeLegacyConfiguration&&b.name===CONFIGURATION_R2.name));
-  if(sourceConfig){
-    invariant(Array.isArray(sourceConfig.services),'Workflow source Service Bindings unavailable');
-    const known=new Set(resourceBindings.filter(b=>b.type==='service').map(b=>b.name));
-    for(const service of sourceConfig.services){
-      invariant(service&&typeof service.binding==='string'&&typeof service.service==='string'&&
-        typeof service.entrypoint==='string'&&Object.keys(service).sort().join(',')==='binding,entrypoint,service',
-        'Workflow source Service Binding invalid');
-      const index=resourceBindings.findIndex(b=>b.name===service.binding);
-      const expected={name:service.binding,type:'service',service:service.service,entrypoint:service.entrypoint};
-      invariant(service.binding!=='CONFIGURATION'||!configurationSync||index>=0,
-        'Configuration RPC introduction requires reviewed code release');
-      if(index>=0){
-        const existing={...resourceBindings[index]};
-        // Cloudflare's native Version describes the implicit production environment explicitly.
-        const environment=existing.environment;
-        delete existing.environment;
-        invariant((environment===undefined||environment==='production')&&
-          JSON.stringify(canonical(existing))===JSON.stringify(canonical(expected)),
-          'Workflow active Service Binding differs from source declaration');
-      }
-      resourceBindings[index>=0?index:resourceBindings.length]={...expected,environment:'production'};
-    }
-    invariant(resourceBindings.filter(b=>b.type==='service').every(b=>known.has(b.name)||
-      sourceConfig.services.some(service=>service.binding===b.name)),
-      'Workflow active Service Binding is outside source declaration');
-  }
-  const bindings=[
-    ...resourceBindings,
-    ...secretNames.map(name=>({name,type:'secret_text',text:staged.secrets[name]})),
-    ...variableNames.map(name=>({name,type:'plain_text',text:staged.variables[name]})),
-  ];
-  invariant(new Set(bindings.map(b=>b.name)).size===bindings.length,
-    'Workflow GitHub configuration conflicts with native resources');
-  return {...config,bindings,main_module:'index.js',modules,
-    annotations:{'workers/tag':sourceSha}};
-}
-/** Construct a new-code candidate from the exact active Version and the
- * reviewed source declaration. Inherit runtime values natively; the expected
- * readback contains only Secret identities, never Secret contents.
- * The migration of binding names is a separate, one-time native operation.
- */
-export function nativeWorkflowVersionCandidate(version,modules,sourceSha,sourceConfig){
-  invariant(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(version?.id??'')&&
-    /^[a-f0-9]{40}$/.test(sourceSha),'Workflow exact active Version and reviewed source required');
-  invariant(Array.isArray(modules)&&modules.some(m=>m.name==='index.js'&&
-    m.content_type==='application/javascript+module'),'Workflow built main module missing');
-  const config=workflowVersionConfig(version);
-  const sourceBindings=[
+function workflowSourceBindings(sourceConfig){
+  return [
     ...Object.entries(sourceConfig.vars??{}).map(([name,text])=>{
       invariant(typeof text==='string','Workflow source Variable must be text: '+name);
       return {name,type:'plain_text',text};
@@ -1422,8 +1151,54 @@ export function nativeWorkflowVersionCandidate(version,modules,sourceSha,sourceC
       name:binding,type:'workflow',workflow_name:name,class_name
     })),
   ];
+}
+export function verifyNativeWorkflowBindings(version,sourceConfig,options={}){
+  const config=workflowVersionConfig(version);
+  const names=new Map(config.bindings.map(binding=>[binding.name,binding]));
+  for(const name of sourceConfig.secrets?.required??[])
+    invariant(names.get(name)?.type==='secret_text','Required runtime Secret missing: '+name);
+  for(const [name,binding] of names){
+    if(name.startsWith('VAR_')||name.startsWith('SECRET_')){
+      const secret=name.startsWith('SECRET_');
+      const logical=name.slice(secret?7:4);
+      invariant(/^[A-Z][A-Z0-9_]{0,79}$/.test(logical)&&
+        binding.type===(secret?'secret_text':'plain_text')&&
+        !names.has((secret?'VAR_':'SECRET_')+logical),'Workflow business binding name/type conflict: '+name);
+    }
+  }
+  if(options.mode==='readback'){
+    const expected=workflowSourceBindings(sourceConfig);
+    const matches=b=>JSON.stringify(canonical(names.get(b.name)))===JSON.stringify(canonical(b));
+    invariant(expected.every(matches)&&config.bindings.filter(b=>!['plain_text','secret_text'].includes(b.type))
+      .every(b=>expected.some(wanted=>wanted.name===b.name)),
+      'Workflow source resource or Variable readback mismatch');
+    invariant(!config.bindings.some(b=>b.name.startsWith('WORKFLOW_SECRET_')),
+      'Retired Workflow business binding remains');
+  }
+  const identity=parseVerifiedExecutorIdentity(names.get('WORKFLOW_GITHUB_ACTION_IDENTITY')?.text);
+  invariant(names.get('WORKFLOW_GITHUB_ACTION_IDENTITY')?.type==='plain_text','Workflow active executor binding type invalid');
+  if(options.expectedWorkflowIdentity)
+    invariant(JSON.stringify(identity)===JSON.stringify(parseVerifiedExecutorIdentity(options.expectedWorkflowIdentity)),
+      'Workflow executor identity differs from reviewed baseline');
+  const account=names.get('CLOUDFLARE_ACCOUNT_ID');
+  if(account)invariant(account.type==='plain_text'&&/^[a-f0-9]{32}$/.test(account.text)&&
+    (!options.expectedCloudflareAccount||account.text===options.expectedCloudflareAccount),'Workflow account binding mismatch');
+  const session=names.get('SESSION_DOMAIN');
+  if(session)invariant(session.type==='plain_text'&&validSessionDomain(session.text),'Workflow Session domain binding invalid');
+  return true;
+}
+export function nativeWorkflowVersionCandidate(version,modules,sourceSha,sourceConfig){
+  invariant(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(version?.id??'')&&
+    /^[a-f0-9]{40}$/.test(sourceSha),'Workflow exact active Version and reviewed source required');
+  invariant(Array.isArray(modules)&&modules.some(m=>m.name==='index.js'&&
+    m.content_type==='application/javascript+module'),'Workflow built main module missing');
+  const config=workflowVersionConfig(version);
+  const sourceBindings=workflowSourceBindings(sourceConfig);
   const sourceNames=new Set(sourceBindings.map(b=>b.name));
   invariant(sourceNames.size===sourceBindings.length,'Duplicate Workflow source binding');
+  invariant(!version.bindings.some(b=>b.name.startsWith('WORKFLOW_SECRET_')||
+    [CONFIGURATION_SECRET,CONFIGURATION_RECIPIENT].includes(b.name)),
+    'Retired runtime bindings require completed migration');
   const runtime=version.bindings.filter(b=>b.type==='plain_text'||b.type==='secret_text');
   const runtimeByName=new Map(runtime.map(b=>[b.name,b]));
   for(const binding of sourceBindings){
@@ -1454,24 +1229,11 @@ export function reviewedWorkflowConfigDigest(body){
     ...Object.fromEntries(Object.entries(body).filter(([k])=>VERSION_CONFIG.has(k))),
     bindings:body.bindings});
 }
-export function readWorkflowStagedVariables(content){
-  const result={};
-  invariant(typeof content==='string'&&content.length<=65536,
-    'Workflow Repository Variable stage unavailable');
-  for(const line of content.trimEnd().split('\n')){
-    const index=line.indexOf(':');
-    invariant(index>0&&index<line.length-1,'Workflow staged Variable invalid');
-    const name=line.slice(0,index);
-    invariant(!Object.hasOwn(result,name),'Workflow duplicate Variable');
-    result[name]=line.slice(index+1);
-  }
-  return result;
-}
 export function verifyWorkflowCandidate(previous,version,expectedId,sourceSha){
   invariant(version?.id===expectedId&&version.annotations?.['workers/tag']===sourceSha,
     'Workflow candidate version or source SHA mismatch');
   invariant(configurationDigest(version)===previous.desiredWorkflowConfigDigest,
-    'Workflow candidate differs from staged GitHub configuration');
+    'Workflow candidate differs from native configuration');
   invariant(workflowModulesDigest(version?.modules)===previous.desiredWorkflowModuleDigest,
     'Workflow candidate code modules differ from staged source');
   return true;
@@ -1527,10 +1289,10 @@ async function verifyActiveBaseline(account,worker,token,previous){
 }
 export async function current(account, worker, token, options) {
   const [settings, secrets, deployments, scriptSettings] = await Promise.all([
-    cfGet(account, worker, token, "/settings"),
-    cfGet(account, worker, token, "/secrets"),
-    cfGet(account, worker, token, "/deployments?per_page=1"),
-    cfGet(account, worker, token, "/script-settings"),
+    worker==="workflow-mcp-worker"?null:cfGet(account,worker,token,"/settings"),
+    worker==="workflow-mcp-worker"?null:cfGet(account,worker,token,"/secrets"),
+    cfGet(account,worker,token,"/deployments?per_page=1"),
+    cfGet(account,worker,token,"/script-settings"),
   ]);
   let workflowExecutorBaseline,workflowConfigDigest,workflowSourceTag,workflowNativeWorkerId;
   if(worker==="workflow-mcp-worker") {
@@ -1545,22 +1307,8 @@ export async function current(account, worker, token, options) {
       ? await readNewWorkflowVersion(account,token,workflowNativeWorkerId,active.version_id,false)
       : await readNativeVersion(account,token,workflowNativeWorkerId,active.version_id);
     invariant(Array.isArray(version.bindings),'Workflow active Version bindings unavailable');
-    // Script Settings can belong to a staged but undeployed candidate. Verify
-    // the actual 100% active Version, never the latest uploaded candidate.
-    if(worker==='workflow-mcp-worker'&&options.configurationSync)
-      invariant(!legacyWorkflowConfigurationBindingGroup(version.bindings),
-        'Workflow legacy Configuration storage must be retired by a code release before configuration sync');
-    verifyBindings(worker,{
-      ...settings,bindings:version.bindings,
-      compatibility_date:version.compatibility_date,
-      compatibility_flags:version.compatibility_flags,
-      usage_model:version.usage_model,
-    },version.bindings.filter(b=>b.type==='secret_text').map(b=>({name:b.name})),options);
+    verifyNativeWorkflowBindings(version,options.sourceConfig,options);
     workflowExecutorBaseline=verifyWorkflowActiveExecutorBaseline(version.bindings,version.bindings);
-    // A non-active upload may change Script Settings without changing the live
-    // deployment. Always use the exact 100% active Version for baseline/code.
-    if(!options.configurationSync)
-      verifyWorkflowUnchangedDeclaration(options.sourceConfig,version,options.readSource);
     workflowConfigDigest=configurationDigest(version);
     workflowSourceTag=version.annotations?.['workers/tag'];
   }else verifyBindings(worker,settings,secrets,options);
@@ -1682,8 +1430,8 @@ export function workflowReleaseIO(env=process.env,request=fetch){
  };
  return {query,observe,observeRelated:(run,native,evidence)=>observeRelatedTaskFacts(run,native,evidence,
   (plan,a)=>{
-   invariant(env.WORKFLOW_GITHUB_DISPATCH_TOKEN,'Current Task physical read credential unavailable');
-   return observeGitHubTaskTerminalFact(plan,a,env.WORKFLOW_GITHUB_DISPATCH_TOKEN);
+   return observeGitHubTaskTerminalFact(plan,a,'',
+     (action,run,attempt,_credential,ref)=>inspectPublicGitHubActionRun(action,run,attempt,ref));
   }),sourceFiles:readdirSync(new URL('../apps/workflow-mcp-worker/migrations/',import.meta.url)),
   nativeDrain:ids=>checkNativeWorkflowRelease(account,headers,ids,request),
   maintenance:phase=>readOnlyPrepare(env,request,phase)};
@@ -1743,9 +1491,6 @@ async function main() {
   const token = process.env.CLOUDFLARE_API_TOKEN;
   const statePath = process.env.RELEASE_STATE_FILE;
   const sourceSha = process.env.GITHUB_SHA;
-  const operation=process.env.RELEASE_OPERATION??'release';
-  const configurationSync=operation==='sync';
-  invariant(['release','sync'].includes(operation),'Unknown Worker release operation');
   const configPath = join(process.cwd(), "apps", worker, "wrangler.jsonc");
   const rawConfig = await readFile(configPath, "utf8");
   const sourceConfig = readConfiguration(worker, rawConfig);
@@ -1768,41 +1513,20 @@ async function main() {
     const id=await workflowWorkerId(account,token);
     invariant(id===previous.workflowNativeWorkerId,'Workflow native Worker changed');
     if(mode==='candidate-upload'){
-      const version=await readNativeVersion(account,token,id,previous.version_id,configurationSync);
-      if(!configurationSync)verifyWorkflowUnchangedDeclaration(sourceConfig,version);
+      const version=await readNativeVersion(account,token,id,previous.version_id);
       invariant(configurationDigest(version)===previous.workflowConfigDigest,
         'Workflow active configuration changed before upload');
-      let modules;
-      if(configurationSync){
-        invariant(Array.isArray(version.modules)&&version.modules.length>0&&
-          version.modules.length<=16,'Workflow active modules unavailable');
-        modules=version.modules.map(module=>({
-          name:module.name,content_type:module.content_type,
-          content_base64:module.content_base64
-        }));
-        invariant(modules.every(m=>typeof m.name==='string'&&
-          typeof m.content_type==='string'&&typeof m.content_base64==='string'&&
-          m.content_base64.length>0),'Workflow active code cannot be copied exactly');
-      }else{
-        const dir=process.env.WORKFLOW_BUNDLE_DIR;
-        invariant(dir,'Workflow build directory missing');
-        const files=readdirSync(dir).sort();
-        invariant(files.every(f=>['README.md','index.js','index.js.map'].includes(f))&&files.includes('index.js'),
-          'Workflow unexpected build modules require review');
-        modules=await Promise.all(files.filter(f=>f!=='README.md').map(async name=>({
-          name,content_type:name.endsWith('.map')?'application/source-map':'application/javascript+module',
-          content_base64:(await readFile(join(dir,name))).toString('base64')
-        })));
-      }
-      const secretPath=process.env.WORKER_SECRETS_FILE;
-      const variablePath=process.env.WORKER_VARIABLES_FILE;
-      invariant(secretPath&&variablePath,'Workflow GitHub configuration stage paths missing');
-      const secrets=JSON.parse(await readFile(secretPath,'utf8'));
-      const variables=readWorkflowStagedVariables(await readFile(variablePath,'utf8'));
-      const activeSource=workflowDeployedSource(version);
-      const candidateSource=configurationSync?activeSource:sourceSha;
-      const body=pinnedWorkflowVersionBody(version,modules,candidateSource,{secrets,variables},sourceConfig,{configurationSync});
-      const desiredWorkflowConfigDigest=reviewedWorkflowConfigDigest(body);
+      const dir=process.env.WORKFLOW_BUNDLE_DIR;
+      invariant(dir,'Workflow build directory missing');
+      const files=readdirSync(dir).sort();
+      invariant(files.every(f=>['README.md','index.js','index.js.map'].includes(f))&&files.includes('index.js'),
+        'Workflow unexpected build modules require review');
+      const modules=await Promise.all(files.filter(f=>f!=='README.md').map(async name=>({
+        name,content_type:name.endsWith('.map')?'application/source-map':'application/javascript+module',
+        content_base64:(await readFile(join(dir,name))).toString('base64')
+      })));
+      const candidateSource=sourceSha;
+      const {body,desiredWorkflowConfigDigest}=nativeWorkflowVersionCandidate(version,modules,sourceSha,sourceConfig);
       const desiredWorkflowModuleDigest=workflowModulesDigest(modules);
       // No live config or source activation until an exact candidate readback.
       const created=await workflowVersionAPI(account,token,'workers/'+id+'/versions?deploy=false',body);
@@ -1810,17 +1534,16 @@ async function main() {
         'Workflow candidate upload outcome Unknown');
       await writeFile(statePath,JSON.stringify({...previous,
         desiredWorkflowConfigDigest,desiredWorkflowModuleDigest,candidateSource,
-        configurationSync,candidateId:created.id}),{mode:0o600});
+        candidateId:created.id}),{mode:0o600});
       console.log(created.id);
       return;
     }
     const candidate=process.env.EXPECTED_VERSION_ID;
     invariant(/^[a-f0-9-]{36}$/i.test(candidate??'')&&candidate!==previous.version_id&&
-      candidate===previous.candidateId&&configurationSync===previous.configurationSync,
+      candidate===previous.candidateId,
       'Invalid Workflow candidate version or operation');
     const version=await readNewWorkflowVersion(account,token,id,candidate,true);
     verifyWorkflowCandidate(previous,version,candidate,previous.candidateSource);
-    if(!configurationSync)verifyWorkflowUnchangedDeclaration(sourceConfig,version);
     await verifyActiveBaseline(account,worker,token,previous);
     // Deploy the exact candidate without Wrangler's script-settings patch.
     await workflowVersionAPI(account,token,'scripts/'+worker+'/deployments',
@@ -1829,40 +1552,19 @@ async function main() {
     return;
   }
   const exists = mode === "preflight" ? await scriptExists(account, worker, token) : true;
-  if(worker==="workflow-mcp-worker" && mode==="preflight") invariant(
-    process.env.CANONICAL_WORKFLOW_EXECUTOR_REPOSITORY &&
-    process.env.CANONICAL_WORKFLOW_EXECUTOR_REPOSITORY ===
-      process.env.WORKFLOW_GITHUB_ACTION_REPOSITORY,
-    "Workflow repository source differs from Repository-level CI baseline");
-  const workflowExecutorIdentity=worker==="workflow-mcp-worker"
-    ? ["preflight","identity-recheck"].includes(mode)
-      ? await verifyWorkflowGitHubExecutor(process.env.WORKFLOW_GITHUB_ACTION_REPOSITORY,
-          process.env.WORKFLOW_GITHUB_DISPATCH_TOKEN)
-      : previous?.workflowExecutorIdentity
-    : undefined;
-  if(worker==="workflow-mcp-worker") {
-    const identity=parseVerifiedExecutorIdentity(workflowExecutorIdentity);
-    invariant(identity.repository===process.env.WORKFLOW_GITHUB_ACTION_REPOSITORY,
-      "Workflow release repository source changed");
-    if(previous && mode==="identity-recheck") invariant(
-      JSON.stringify(identity)===JSON.stringify(previous.workflowExecutorIdentity),
-      "Workflow executor identity changed after preflight");
-  }
   if (mode === "preflight" && worker==="workflow-mcp-worker")
-    invariant(exists,"Ordinary release requires an existing configured Workflow Worker");
+    invariant(exists,"Initialize the Workflow Worker and its native configuration before ordinary release");
+  const workflowExecutorIdentity=previous?.workflowExecutorIdentity;
   const read = async () => {
     const observed = await current(account, worker, token, {
       mode: mode==="identity-recheck" ? "preflight" : mode,
-      sourceConfig,configurationSync,
+      sourceConfig,
       expectedVersionId: mode==="readback" ? process.env.EXPECTED_VERSION_ID : undefined,
       expectedSourceSha: sourceSha,
-      requireExistingSecrets: worker==="workflow-mcp-worker",
       databaseConnections: worker === "database-mcp-worker" ? process.env.DATABASE_CONNECTIONS : undefined,
       databaseVariables: {DB_HOST:process.env.DB_HOST},
       expectedDatabaseLimits: worker === "database-mcp-worker"
         ? expectedDatabaseLimits(sourceConfig) : undefined,
-      expectedWorkflowPortalClientId: worker === "workflow-mcp-worker"
-        ? process.env.WORKFLOW_MCP_PORTAL_CLIENT_ID : undefined,
       expectedConfigurationOwner: worker==="configuration-worker" && mode==="readback" ? releaseClerkIdentity(process.env).CLERK_OWNER_USER_ID : undefined,
       expectedConfigurationRecipient: worker==="configuration-worker" && mode==="readback" ? process.env.CONFIGURATION_RECOVERY_RECIPIENT : undefined,
       expectedConfigurationAccess: worker==="configuration-worker" && mode==="readback" &&
@@ -1871,8 +1573,6 @@ async function main() {
           CONFIGURATION_ACCESS_AUD:process.env.CONFIGURATION_ACCESS_AUD,
           CONFIGURATION_GATEWAY_CLIENT_ID:process.env.MCP_GATEWAY_PORTAL_CLIENT_ID,
         } : undefined,
-      expectedWorkflowOwnerId: worker === "workflow-mcp-worker"
-        ? releaseClerkIdentity(process.env).CLERK_OWNER_USER_ID : undefined,
       expectedSessionDomain: process.env.SESSION_DOMAIN,
       expectedCloudflareAccount: account,
       expectedWorkflowIdentity: workflowExecutorIdentity,
@@ -1882,13 +1582,22 @@ async function main() {
       expectedGatewayClerkIdentity: worker==="mcp-gateway-worker" && mode==="readback"
         ? releaseGatewayClerkIdentity(process.env) : undefined,
     });
+    if(worker==="workflow-mcp-worker" && ["preflight","identity-recheck"].includes(mode)){
+      const identity=parseVerifiedExecutorIdentity(observed.workflowExecutorBaseline.text);
+      const repository=mode==="preflight"?process.env.CANONICAL_WORKFLOW_EXECUTOR_REPOSITORY:previous.workflowExecutorIdentity.repository;
+      invariant(repository&&identity.repository===repository,
+        'Workflow active executor differs from the reviewed CI repository');
+      observed.workflowExecutorIdentity=await verifyPublicWorkflowGitHubExecutor(identity);
+      if(previous)invariant(JSON.stringify(observed.workflowExecutorIdentity)===JSON.stringify(previous.workflowExecutorIdentity),
+        'Workflow executor identity changed after preflight');
+    }
     // Compare active deployments inside the existing bounded retry loop.
     // Keep identity and binding drift failures fatal.
     if (mode === 'readback' && worker === 'workflow-mcp-worker') {
       verifyPublishedVersion(previous, observed, process.env.EXPECTED_VERSION_ID);
       invariant(observed.workflowSourceTag===previous.candidateSource&&
         observed.workflowConfigDigest===previous.desiredWorkflowConfigDigest,
-        "Workflow published source/configuration differs from GitHub staged candidate");
+        "Workflow published source/configuration differs from native candidate");
     }
     return observed;
   };
@@ -1907,7 +1616,7 @@ async function main() {
   }
   if (mode === "preflight") {
     await writeFile(statePath, JSON.stringify({ worker, sourceSha, ...observed,
-      ...(workflowExecutorIdentity ? {workflowExecutorIdentity} : {}) }), { mode: 0o600 });
+      ...(observed.workflowExecutorIdentity ? {workflowExecutorIdentity:observed.workflowExecutorIdentity} : {}) }), { mode: 0o600 });
     if (process.env.GITHUB_OUTPUT) {
       await appendFile(process.env.GITHUB_OUTPUT, "bootstrap=" + (!exists) + "\n");
     }

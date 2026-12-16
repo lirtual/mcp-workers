@@ -41,7 +41,7 @@ async function request(path, token, http, endpoint, options={}) {
     const method = options.method ?? 'GET';
     const headers = {
         accept: 'application/vnd.github+json',
-        authorization: 'Bearer ' + token,
+        ...(token?{authorization:'Bearer '+token}:{}),
         'x-github-api-version': '2026-03-10',
         'user-agent': 'workflow-mcp-executor-release',
       };
@@ -178,6 +178,20 @@ export async function verifyWorkflowGitHubDispatchPermission(repository, token,
     throw Error('GitHub executor permission probe exceeded the pre-claim rejection boundary');
   return Object.freeze({workflowRunId:result.workflow_run_id,
     result:'dispatch_and_status_permissions_verified',businessAttempt:'not_claimed'});
+}
+
+/** Release-only metadata proof. No runtime dispatch credential is needed for
+ * the reviewed public executor. A renamed/private/changed identity fails. */
+export async function verifyPublicWorkflowGitHubExecutor(identity,http=fetch){
+  const expected=parseVerifiedExecutorIdentity(identity);
+  const name=expected.repository;
+  const meta=await request('/repos/'+name,undefined,http,'repository_metadata');
+  if(meta.full_name!==name||meta.id!==expected.repositoryId||meta.private!==false||meta.default_branch!=='main')
+    throw Error('Workflow public executor repository identity mismatch');
+  const ci=await request('/repos/'+name+'/actions/workflows/ci.yml',undefined,http,'ci_workflow_metadata');
+  if(ci.id!==expected.ciWorkflowId||ci.path!=='.github/workflows/ci.yml'||ci.state!=='active')
+    throw Error('Workflow public executor CI identity mismatch');
+  return Object.freeze(expected);
 }
 
 /** A GitHub API redirect, renamed repository, inactive CI, or private repo

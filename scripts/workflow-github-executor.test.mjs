@@ -132,15 +132,11 @@ test('protected release preserves a separate environment-free Repository source 
   const validation=readFileSync(new URL('./manual-worker-release.mjs',import.meta.url),'utf8');
   assert.match(ci,/canonical_workflow_executor_repository:/);
   assert.match(ci,/validate-source "\$SOURCE_REPOSITORY"/);
-  assert.match(release,/CANONICAL_WORKFLOW_EXECUTOR_REPOSITORY: \$\{\{ inputs\.operation == 'sync' && vars\.WORKFLOW_GITHUB_ACTION_REPOSITORY \|\| needs\.checks\.outputs\.canonical_workflow_executor_repository \}\}/);
-  assert.match(validation,/CANONICAL_WORKFLOW_EXECUTOR_REPOSITORY ===/);
-  assert.match(release,/Verify Workflow GitHub permissions \(no Worker deployment\)/);
-  assert.match(release,/inputs\.deploy_to_production == false/);
-  assert.doesNotMatch(validation,/verifyWorkflowGitHubDispatchPermission/,
-    'a side-effecting permission probe must not gate ordinary release preflight');
-  const probeJob=release.match(/  verify-executor-permissions:\n([\s\S]*?)(?=\n  [a-z0-9-]+:|\n?$)/)?.[1];
-  assert.ok(probeJob);
-  assert.doesNotMatch(probeJob,/CLOUDFLARE_API_TOKEN|CLOUDFLARE_ACCOUNT_ID|wrangler|manual-worker-release\.mjs/);
+  assert.ok(release.includes('CANONICAL_WORKFLOW_EXECUTOR_REPOSITORY: '+String.fromCharCode(36)+'{{ needs.checks.outputs.canonical_workflow_executor_repository }}'));
+  assert.match(validation,/verifyPublicWorkflowGitHubExecutor\(identity\)/);
+  assert.doesNotMatch(release,/verify-executor-permissions|secrets.WORKFLOW_GITHUB_DISPATCH_TOKEN|inputs.operation/);
+  assert.doesNotMatch(validation,/verifyWorkflowGitHubDispatchPermission/);
+
 });
 
 
@@ -272,4 +268,17 @@ test('dispatch permission probe refuses changed sentinel before creating a Run',
   };
   await assert.rejects(verifyWorkflowGitHubDispatchPermission(repository,'token',http),
     /no longer rejects before OIDC/);
+});
+
+test('public release identity proof uses only reviewed immutable repository and CI metadata',async()=>{
+ const {verifyPublicWorkflowGitHubExecutor}=await import('./workflow-github-executor.mjs');
+ const identity={repository:valid,repositoryId:meta.id,ciWorkflowId:ci.id};
+ const {http,seen}=httpMock({meta:{...meta,private:false}});
+ assert.deepEqual(await verifyPublicWorkflowGitHubExecutor(identity,http),identity);
+ assert.equal(seen.length,2);
+ assert.ok(seen.every(r=>r.method==='GET'&&!r.headers.has('authorization')));
+ for(const change of [{meta:{...meta,private:true}},{meta:{...meta,private:false,id:2}},
+   {meta:{...meta,private:false},ci:{...ci,id:2}},{metaStatus:403}]){
+   await assert.rejects(verifyPublicWorkflowGitHubExecutor(identity,httpMock(change).http));
+ }
 });

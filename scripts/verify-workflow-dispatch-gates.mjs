@@ -23,7 +23,7 @@ export function verifyReleaseWorkers(source, expectedWorkers) {
   sameMembers(choices, expectedWorkers, 'manual release choices');
 
   const gate = job(source, 'deploy').gate.replace(/\s+/g, ' ').trim();
-  const prefix = dollar + "{{ always() && !cancelled() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'lirtual' && github.triggering_actor == 'lirtual' && inputs.deploy_to_production == true && (inputs.operation == 'sync' || (needs.checks.result == 'success' && needs.checks.outputs.release_ready == 'true')) && ";
+  const prefix = dollar + "{{ always() && !cancelled() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'lirtual' && github.triggering_actor == 'lirtual' && inputs.deploy_to_production == true && needs.checks.result == 'success' && needs.checks.outputs.release_ready == 'true' && ";
   assert.ok(gate.startsWith(prefix) && gate.endsWith(' }}'), 'Unsafe or unsupported release gate');
   const list = gate.slice(prefix.length, -3);
   assert.match(list, /^\(inputs\.worker == '[a-z0-9-]+'(?: \|\| inputs\.worker == '[a-z0-9-]+')*\)$/, 'Unsafe or unsupported Worker allowlist');
@@ -36,13 +36,13 @@ export function verifyReleaseWorkers(source, expectedWorkers) {
   const stageEnd=source.indexOf('      - name: Stage approved Worker variables',stageStart);
   assert.ok(stageStart>0 && stageEnd>stageStart, 'Missing selected Worker Secret staging boundary');
   const secretStage=source.slice(stageStart,stageEnd);
-  assert.doesNotMatch(secretStage,/if: inputs.worker != 'workflow-mcp-worker'/);
+  assert.match(secretStage,/if: inputs.worker != 'workflow-mcp-worker'/);
   for(const name of ['WORKFLOW_MCP_PORTAL_CLIENT_SECRET','WORKFLOW_GITHUB_DISPATCH_TOKEN'])
-    assert.ok(secretStage.includes('secrets.'+name),'Workflow GitHub Secret omitted: '+name);
+    assert.ok(!source.includes('secrets.'+name),'Workflow runtime Secret leaked into release: '+name);
   const variableStage=source.slice(stageEnd,source.indexOf('      - name: Pin the reviewed unified Actions Worker',stageEnd));
-  assert.doesNotMatch(variableStage,/if: inputs.worker != 'workflow-mcp-worker'/);
+  assert.match(variableStage,/if: inputs.worker != 'workflow-mcp-worker'/);
   for(const name of ['WORKFLOW_MCP_PORTAL_CLIENT_ID','WORKFLOW_GITHUB_ACTION_REPOSITORY'])
-    assert.ok(variableStage.includes('vars.'+name),'Workflow GitHub Variable omitted: '+name);
+    assert.ok(!variableStage.includes('vars.'+name),'Workflow runtime Variable staged: '+name);
 
   for(const [canonical,legacy,worker] of [
     ['SSH_ENCRYPTION_KEY','ENCRYPTION_KEY','ssh-mcp-worker'],
@@ -136,8 +136,8 @@ for (const clause of [
 assert.ok(RELEASE_WORKERS.every(worker => APPLICATIONS.includes(worker)), 'Releasable Worker missing from CI applications');
 const dispatchInputs = release.slice(release.indexOf('    inputs:'),release.indexOf('\npermissions:'));
 assert.deepEqual([...dispatchInputs.matchAll(/^      ([a-z][a-z0-9_]*):$/gm)].map(match=>match[1]).sort(),
-  ['deploy_to_production','expected_release_sha','operation','worker'],
-  'Release retains only selected Worker, operation, production approval and exact main SHA');
+  ['deploy_to_production','expected_release_sha','worker'],
+  'Release retains only selected Worker, production approval and exact main SHA');
 assert.doesNotMatch(release, /browser_access_readonly|browser-access-readonly|browser-mcp-worker|register-browser-portal/, 'Retired Browser release entry remains');
 
 // Completed destructive migrations must not regain a special publisher.
@@ -157,10 +157,7 @@ assert.doesNotMatch(release,/workflow_code_only|actions_gate_(?:freeze|reopen)|a
 assert.ok(deploy.gate.includes("github.actor == 'lirtual'") &&
   deploy.gate.includes("github.triggering_actor == 'lirtual'"),
   'Production release Owner dispatch and rerun gate missing');
-const executorProbe=job(release,'verify-executor-permissions');
-assert.ok(executorProbe.gate.includes("github.actor == 'lirtual'") &&
-  executorProbe.gate.includes("github.triggering_actor == 'lirtual'"),
-  'Workflow permission probe Owner rerun gate missing');
+assert.doesNotMatch(release,/verify-executor-permissions|inputs.operation|RELEASE_OPERATION/);
 assert.ok(deploy.content.includes('[[ "$GITHUB_SHA" == "$EXPECTED_RELEASE_SHA" ]]'),
   'Owner-reviewed release expected SHA gate missing');
 verifyReleaseWorkers(release, RELEASE_WORKERS);
@@ -175,18 +172,10 @@ for (const marker of [
   'Verify exact active version and required production bindings',
   'Check unauthenticated MCP surface without credentials',
 ]) assert.ok(deploy.content.includes(marker), 'Missing release safeguard: ' + marker);
-for (const key of ['WORKFLOW_GITHUB_DISPATCH_TOKEN','ACTIONS_GITHUB_DISPATCH_TOKENS']) {
-  assert.ok(deploy.content.includes(key + ': ' + dollar) && deploy.content.includes('secrets.' + key),
-    'Missing selected release Secret ' + key);
-}
-for (const key of ['WORKFLOW_MCP_PORTAL_CLIENT_ID']) {
-  assert.ok(deploy.content.includes(key + ': ' + dollar) && deploy.content.includes('vars.' + key),
-    'Missing selected release Variable ' + key);
-}
-assert.ok(smokeKeyPresent(release, 'WORKFLOW_GITHUB_DISPATCH_TOKEN', 'secrets'));
+assert.ok(deploy.content.includes('secrets.ACTIONS_GITHUB_DISPATCH_TOKENS'));
+assert.doesNotMatch(release,/secrets.WORKFLOW_GITHUB_DISPATCH_TOKEN|vars.WORKFLOW_MCP_PORTAL_CLIENT_ID/);
 assert.ok(smokeKeyPresent(acceptance, 'WORKFLOW_GITHUB_DISPATCH_TOKEN', 'secrets'));
 assert.ok(smokeKeyPresent(acceptance, 'WORKFLOW_MCP_PORTAL_CLIENT_ID', 'vars'));
-assert.ok(smokeKeyPresent(release, 'WORKFLOW_MCP_PORTAL_CLIENT_ID', 'vars'));
 for (const source of [release, acceptance]) {
   assert.ok(!smokeKeyPresent(source, 'WORKFLOW_MCP_PORTAL_CLIENT_ID', 'secrets'),
     'Portal Client ID incorrectly sourced from GitHub Secret');

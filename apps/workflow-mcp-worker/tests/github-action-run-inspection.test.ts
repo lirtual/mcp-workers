@@ -49,3 +49,14 @@ test('reads a renamed repository by the persisted numeric ID, without following 
  assert.equal(calls,1);
  await assert.rejects(inspectGitHubActionRun({...action,repositoryId:0},999,1,'token',ref),/inspection_invalid/);
 });
+
+test('public release proof checks the exact Run without runtime credentials',async()=>{
+ const {inspectPublicGitHubActionRun}=await import('../src/github-action-run-inspection.ts');
+ assert.deepEqual(await inspectPublicGitHubActionRun(action,999,1,ref,async request=>{
+  assert.equal(request.method,'GET');
+  assert.equal(request.headers.has('authorization'),false);
+  return Response.json(physical);
+ }),{state:'completed',conclusion:'success'});
+ assert.deepEqual(await inspectPublicGitHubActionRun(action,999,1,ref,async()=>new Response('',{status:404})),{state:'unknown'});
+ assert.deepEqual(await inspectPublicGitHubActionRun(action,999,1,ref,async()=>Response.json({...physical,run_attempt:2})),{state:'identity_mismatch'});
+});
