@@ -66,7 +66,7 @@ function page(): Response {
 const config=${config};
 const $=id=>document.getElementById(id),feedback=$('feedback'),status=$('status');
 let busy=false,selectedId='',selected=null,selectedRunId='',formSpec=null,dialogMode='';
-let refreshTimer=null,liveRead=null,visibleRun=null,inventorySnapshot=null,inventoryRequestSequence=0,inventoryLoadRequest=0,slotMarkerNodes=[],searchTimer=null;
+let refreshTimer=null,liveRead=null,visibleRun=null,inventorySnapshot=null,inventoryRequestSequence=0,inventoryLoadRequest=0,slotMarkerNodes=[],searchTimer=null,cronRefreshTimer=null,cronRefreshAt=null;
 const watches=new Map();
 const pendingStops=new Map();let stopFeedbackKey='';
 const api=(path,body={})=>Clerk.session.getToken().then(token=>fetch(config.api+path,{method:'POST',redirect:'manual',credentials:'omit',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(15000)}));
@@ -83,6 +83,54 @@ function timestamp(value){
  const today=new Date(),sameDay=date.toDateString()===today.toDateString();
  const time=date.toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'});
  return sameDay?'Today, '+time:date.toLocaleDateString(undefined,{...(date.getFullYear()===today.getFullYear()?{}:{year:'numeric'}),month:'short',day:'numeric'})+' · '+time;
+}
+function localCronDisplay(value){
+ const date=new Date(value);if(!Number.isFinite(date.getTime()))return null;
+ const today=new Date(Date.now()),sameDay=date.getFullYear()===today.getFullYear()&&date.getMonth()===today.getMonth()&&date.getDate()===today.getDate();
+ const time=new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit'}).format(date);
+ const dateLabel=sameDay?'':new Intl.DateTimeFormat(undefined,{month:'2-digit',day:'2-digit',...(date.getFullYear()===today.getFullYear()?{}:{year:'2-digit'})}).format(date);
+ const full=new Intl.DateTimeFormat(undefined,{year:'numeric',month:'long',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'}).format(date);
+ const zone=Intl.DateTimeFormat().resolvedOptions().timeZone;
+ return {text:[dateLabel,time].filter(Boolean).join(' '),title:'Next run: '+full+(zone?' ('+zone+')':'')};
+}
+function triggerShape(svg,tag,attributes){
+ const shape=document.createElementNS('http://www.w3.org/2000/svg',tag);
+ for(const [key,value] of Object.entries(attributes))shape.setAttribute(key,String(value));
+ svg.appendChild(shape);
+}
+function renderTriggerMarkers(parent,workflow){
+ const types=new Set(Array.isArray(workflow.trigger_types)?workflow.trigger_types:[]);
+ const ordered=['cron','webhook','github_event','email'].filter(type=>types.has(type));
+ if(!ordered.length)return;
+ const markers=node('span',undefined,'workflow-trigger-markers');
+ const labels={cron:'Cron trigger',webhook:'Webhook trigger',github_event:'GitHub event trigger',email:'Email trigger'};
+ for(const type of ordered){
+  const item=node('span',undefined,'workflow-trigger-item');item.dataset.triggerType=type;item.setAttribute('role','img');
+  const next=type==='cron'&&Number.isSafeInteger(workflow.next_cron_at)?localCronDisplay(workflow.next_cron_at):null;
+  const label=type==='cron'?(next?labels[type]+'. '+next.title:labels[type]+'. Next time unavailable'):labels[type];
+  item.setAttribute('aria-label',label);item.title=label;
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  svg.setAttribute('class','workflow-trigger-icon');svg.setAttribute('viewBox','0 0 16 16');
+  svg.setAttribute('fill','none');svg.setAttribute('stroke','currentColor');svg.setAttribute('stroke-width','1.6');
+  svg.setAttribute('stroke-linecap','round');svg.setAttribute('stroke-linejoin','round');
+  svg.setAttribute('aria-hidden','true');svg.setAttribute('focusable','false');
+  if(type==='cron'){
+   triggerShape(svg,'circle',{cx:8,cy:8,r:5.5});triggerShape(svg,'path',{d:'M8 4.8v3.4l2.2 1.4'});
+  }else if(type==='webhook'){
+   triggerShape(svg,'path',{d:'M6.4 9.6 5.1 10.9a2.2 2.2 0 0 1-3.1-3.1l2.3-2.3a2.2 2.2 0 0 1 3.1 0'});
+   triggerShape(svg,'path',{d:'m9.6 6.4 1.3-1.3a2.2 2.2 0 0 1 3.1 3.1l-2.3 2.3a2.2 2.2 0 0 1-3.1 0'});
+   triggerShape(svg,'path',{d:'m5.8 10.2 4.4-4.4'});
+  }else if(type==='github_event'){
+   triggerShape(svg,'circle',{cx:4,cy:3,r:1.5});triggerShape(svg,'circle',{cx:4,cy:13,r:1.5});triggerShape(svg,'circle',{cx:12,cy:3,r:1.5});
+   triggerShape(svg,'path',{d:'M4 4.5v6.5a2 2 0 0 0 2 2h.5'});triggerShape(svg,'path',{d:'M4 6h5a3 3 0 0 0 3-3'});
+  }else if(type==='email'){
+   triggerShape(svg,'rect',{x:2, y:3.5, width:12, height:9, rx:1.5});triggerShape(svg,'path',{d:'m2.8 4.7 5.2 4 5.2-4'});
+  }
+  item.appendChild(svg);
+  if(type==='cron'&&next){const time=node('span',next.text,'workflow-cron-time');time.setAttribute('aria-hidden','true');item.appendChild(time);}
+  markers.appendChild(item);
+ }
+ parent.appendChild(markers);
 }
 function runLabel(run){const created=timestamp(run.created_at),updated=timestamp(run.updated_at);return created||(updated?'Updated '+updated:'Time unavailable');}
 function rowButton(parent,label,subtitle){
@@ -159,9 +207,9 @@ function armLiveRefresh(){
   finally{if(liveRead===read){liveRead=null;if(inventorySnapshot&&!busy&&!document.hidden&&(!watching(watch)||[...watches.values()].some(w=>!w.finished&&!w.failed&&Date.now()>=w.until)))renderInventory(inventorySnapshot);}armLiveRefresh();}
  },12000);
 }
-document.addEventListener('visibilitychange',()=>{
- if(document.hidden)stopLiveRefresh();
- else armLiveRefresh();
+document.addEventListener('visibilitychange',async()=>{
+ if(document.hidden){stopLiveRefresh();stopCronRefresh();}
+ else{armLiveRefresh();await checkCronRefresh();}
 });
 function showDialog(mode){
  dialogMode=mode;
@@ -233,6 +281,7 @@ function updateAdmission(){
 }
 async function loadInventory(query=''){
  if(searchTimer!==null){clearTimeout(searchTimer);searchTimer=null;}
+ stopCronRefresh();
  const request=++inventoryRequestSequence;inventoryLoadRequest=request;
  let refreshed=false;
  const hasInventory=Boolean(inventorySnapshot);
@@ -250,11 +299,34 @@ async function loadInventory(query=''){
   status.textContent=result.truncated?'Showing the 100 most recently updated workflows. Search to find older workflows.':'';refreshed=true;
  }catch(e){
   if(request!==inventoryRequestSequence)return;
-  inventorySnapshot=null;status.textContent='Workflow inventory unavailable: '+String(e.message||e);$('inventory-retry').hidden=false;if(selected)updateAdmission();
+  inventorySnapshot=null;stopCronRefresh();cronRefreshAt=null;status.textContent='Workflow inventory unavailable: '+String(e.message||e);$('inventory-retry').hidden=false;if(selected)updateAdmission();
  }finally{
   if(request===inventoryRequestSequence){if(inventoryLoadRequest===request)inventoryLoadRequest=0;setBusy(false);}
  }
  if(refreshed&&request===inventoryRequestSequence&&dialogMode==='operation')await refreshVisibleRun();
+}
+function stopCronRefresh(){if(cronRefreshTimer!==null)clearTimeout(cronRefreshTimer);cronRefreshTimer=null;}
+function scheduleCronRefresh(){
+ stopCronRefresh();
+ if(document.hidden||cronRefreshAt===null)return;
+ const delay=Math.min(Math.max(0,cronRefreshAt-Date.now()+1000),2147483647);
+ cronRefreshTimer=setTimeout(()=>{
+  cronRefreshTimer=null;
+  if(document.hidden||cronRefreshAt===null)return;
+  if(Date.now()>=cronRefreshAt){cronRefreshAt=null;refreshInventoryProjection();}
+  else scheduleCronRefresh();
+ },delay);
+}
+function armCronRefresh(workflows){
+ stopCronRefresh();
+ const times=(workflows||[]).map(w=>w.next_cron_at).filter(value=>Number.isSafeInteger(value)&&value>0);
+ cronRefreshAt=times.length?Math.min(...times):null;
+ scheduleCronRefresh();
+}
+async function checkCronRefresh(){
+ if(document.hidden||cronRefreshAt===null)return;
+ if(Date.now()>=cronRefreshAt){stopCronRefresh();cronRefreshAt=null;await refreshInventoryProjection();}
+ else if(cronRefreshTimer===null)scheduleCronRefresh();
 }
 function slotTone(holder,now=Date.now()){
  if(!holder)return 'empty';
@@ -292,7 +364,7 @@ function renderInventory(result){
   if(!records.has(item.workflow_id))records.set(item.workflow_id,{workflow_id:item.workflow_id,name:item.name,runs:[],sessions:[]});
   records.get(item.workflow_id)[kind].push(item);
  }
- const rows=[...records.values()].sort((a,b)=>Number(Boolean(b.runs.length||b.sessions.length))-Number(Boolean(a.runs.length||a.sessions.length))||String(a.name).localeCompare(String(b.name)));
+ const rows=[...records.values()].sort((a,b)=>String(a.name).localeCompare(String(b.name))||String(a.workflow_id).localeCompare(String(b.workflow_id)));
  for(const w of rows){
   const held=w.sessions,runIds=[...new Set([...held,...w.runs].map(r=>r.run_id))],session=held.length===1?held[0]:null;
   const pending=session&&pendingStop(session.run_id,session);
@@ -308,7 +380,7 @@ function renderInventory(result){
   const row=node('div',undefined,'workflow-row surface');host.appendChild(row);
   const name=node('div',undefined,'workflow-name');name.dataset.workflowId=w.workflow_id;name.title=String(w.name).toUpperCase();
   const copy=node('span',undefined,'row-copy');copy.appendChild(node('span',String(w.name).toUpperCase(),'row-title'));
-  name.appendChild(copy);
+  name.appendChild(copy);renderTriggerMarkers(name,w);
   const slotSessions=held.filter(s=>Number.isSafeInteger(s.slot)).sort((a,b)=>a.slot-b.slot);
   if(slotSessions.length){
    const markers=node('span',undefined,'workflow-slot-markers');markers.setAttribute('aria-hidden','true');
@@ -343,10 +415,12 @@ function renderInventory(result){
  $('inventory-empty').hidden=rows.length!==0;
  $('inventory-meta').textContent=result.truncated?'Showing the latest 100; search spans all workflows.':$('search').value.trim()?'Search: '+$('search').value.trim()+(rows.some(w=>!w.state)?' · active work included':''):'';
  renderSlots(holders);
+ armCronRefresh(result.workflows||[]);
  armLiveRefresh();
 }
 async function refreshInventoryProjection(current=()=>true){
  if(!current())return;
+ stopCronRefresh();
  const request=++inventoryRequestSequence,inheritedLoadRequest=inventoryLoadRequest;
  try{
   const query=$('search').value.trim(),result=await call('/inventory',query?{query}:{});
@@ -355,7 +429,7 @@ async function refreshInventoryProjection(current=()=>true){
   if(inheritedLoadRequest)status.textContent=result.truncated?'Showing the 100 most recently updated workflows. Search to find older workflows.':'';
  }catch(e){
   if(request!==inventoryRequestSequence||!current())return;
-  inventorySnapshot=null;
+  inventorySnapshot=null;stopCronRefresh();cronRefreshAt=null;
   if(inheritedLoadRequest){
    status.textContent='Workflow inventory unavailable: '+String(e.message||e);$('inventory-retry').hidden=false;
   }
@@ -970,6 +1044,10 @@ dialog:not([open]){display:none}
 #workflow-list{display:flex;flex-direction:column;gap:4px}
 .workflow-row{display:flex;align-items:center;gap:8px;height:48px;padding-right:6px}
 .workflow-name{flex:1;min-width:0;display:flex;align-items:center;gap:8px;min-height:44px;padding:10px 8px}
+.workflow-trigger-markers{display:inline-flex;align-items:center;gap:6px;flex:none;white-space:nowrap;color:var(--muted)}
+.workflow-trigger-item{display:inline-flex;align-items:center;gap:3px;flex:none;height:16px;color:var(--muted)}
+.workflow-trigger-icon{display:block;flex:none;width:16px;height:16px;overflow:visible}
+.workflow-cron-time{font-size:12px;line-height:1;color:var(--muted);white-space:nowrap}
 .workflow-slot-markers{display:flex;align-items:center;gap:4px;flex:none}
 .workflow-slot-marker{width:8px;height:8px;flex:none;border-radius:50%;background:var(--control-border)}
 .workflow-slot-marker[data-tone=unknown]{background:var(--control-border)}

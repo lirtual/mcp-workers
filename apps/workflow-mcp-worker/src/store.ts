@@ -9,7 +9,7 @@ import {resolveWorkflowParameters,WorkflowInputError} from './workflow-parameter
 import {hasPublicGitHubInputs,resolvePublicGitHubInputs} from './github-action-public-inputs.ts';
 import {REVIEWED_DISPATCH_TOOL,reviewedDispatchReceipt,reviewedWriteArguments} from './mcp-write-contract.ts';
 import {asciiLower} from './discovery-query.ts';
-import {admittedTriggerType,cronScheduledAt} from './cron.ts';
+import {admittedTriggerType,cronScheduledAt,nextUtcCronAt} from './cron.ts';
 import {resolvePublicActionDefinition} from './public-action-definition.ts';
 import {needsExplicitCloudflareEffectGrant} from './action-catalog.ts';
 import {requestGitHubActionCancellation} from './github-action-cancel.ts';
@@ -389,11 +389,26 @@ export class WorkflowService {
         .bind(...extra).all<Pick<WorkflowRow,'id'|'name'|'draft_revision'|'active_version_id'|'state'>&{plan:string|null}>();
       visibleRows.push(...additional.results);
     }
+    const inventoryNow=Date.now();
     const workflows=visibleRows.map(row=>{
-      let is_singleton_session=false;
-      if(row.plan)try{is_singleton_session=isSingletonSessionPlan(JSON.parse(row.plan));}catch{}
+      let is_singleton_session=false,trigger_types:string[]=[],next_cron_at:number|null=null;
+      if(row.plan)try{
+        const plan=JSON.parse(row.plan) as Plan;
+        is_singleton_session=isSingletonSessionPlan(plan);
+        const triggers=Array.isArray(plan.triggers)?plan.triggers:[];
+        const types=new Set(triggers.map(trigger=>trigger.type));
+        const triggerOrder=['cron','webhook','github_event','email'] as const;
+        trigger_types=triggerOrder.filter(type=>types.has(type));
+        const nextTimes=triggers.flatMap(trigger=>{
+          if(trigger.type!=='cron')return [];
+          try{const next=nextUtcCronAt(trigger.schedule,inventoryNow);return next===null?[]:[next];}
+          catch{return [];}
+        });
+        if(nextTimes.length)next_cron_at=Math.min(...nextTimes);
+      }catch{/* An invalid historical Published Plan cannot establish trigger metadata. */}
       return {workflow_id:row.id,name:row.name,draft_revision:row.draft_revision,
-        published_version_id:row.active_version_id,state:row.state,is_singleton_session};
+        published_version_id:row.active_version_id,state:row.state,is_singleton_session,
+        trigger_types,next_cron_at};
     });
     return {workflows,active_runs:activeRuns,
       active_sessions:activeSessions.map(({fixed_key,...session})=>({...session,
