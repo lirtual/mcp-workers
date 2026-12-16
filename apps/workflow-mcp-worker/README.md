@@ -373,10 +373,11 @@ Without a configuration scope, literal `{secret: NAME}` in HTTP fields
 continues to resolve a Worker Secret named `WORKFLOW_SECRET_NAME` at execution.
 Names are uppercase letters, digits and underscores, starting with a letter.
 Use an explicit Configuration scope for new business values rather than
-adding more GitHub Repository Secrets. The former
-`WORKFLOW_SECRET_FEISHU_WEBHOOK` staging entry has been removed from the
-Release source, but its previously deployed Worker binding and GitHub
-Repository Secret remain until separately authorized production cleanup.
+adding more GitHub Repository Secrets. The former `WORKFLOW_SECRET_FEISHU_WEBHOOK` staging entry, GitHub Repository
+Secret and active Worker binding were retired under #1396. The authorized
+configuration-only [Release #49745860695](https://github.com/lirtual/mcp-workers/actions/runs/49745860695)
+preserved the existing Workflow code and Configuration RPC; the retired
+binding is absent from the active Cloudflare Worker version.
 Any genuinely remaining legacy consumer must retain an explicitly mapped
 same-name, Workflow-only Secret in the existing Release step until migrated;
 release or sync stages only mapped nonempty values and required platform
