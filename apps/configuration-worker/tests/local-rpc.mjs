@@ -15,7 +15,10 @@ delete provider.routes;delete provider.secrets;delete provider.$schema;
 provider.main=join(app,'src/index.ts');provider.vars=vars;
 const consumer={name:'configuration-fixture-consumer',main:join(app,'tests/fixtures/rpc-consumer.ts'),
  compatibility_date:provider.compatibility_date,vars,r2_buckets:provider.r2_buckets,
- services:[{binding:'CONFIGURATION',service:provider.name,entrypoint:'ConfigurationEntrypoint'}]};
+ services:[
+  {binding:'CONFIGURATION',service:provider.name,entrypoint:'ConfigurationEntrypoint'},
+  {binding:'CONFIGURATION_HTTP',service:provider.name},
+ ]};
 let child;
 const server=createServer();
 await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve));
