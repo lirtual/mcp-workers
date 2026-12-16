@@ -19,10 +19,11 @@ export default {async fetch(request:Request,env:Env){
   return Response.json({ok:response.ok,status:response.status,body:await response.json()});
  }
  if(path==='/http'){
-  // Only the service binding is passed to the actual Workflow HTTP resolver.
+  // Only CONFIGURATION is used by this scoped resolver path; other Workflow bindings are intentionally absent.
   const source=await request.json() as Record<string,unknown>;
+  const workflowEnv={CONFIGURATION:env.CONFIGURATION} as unknown as WorkflowEnv;
   try{
-   const result=await resolveRuntimeHttpFields(source,{CONFIGURATION:env.CONFIGURATION} as WorkflowEnv,()=>({secret:'OTHER'}));
+   const result=await resolveRuntimeHttpFields(source,workflowEnv,()=>({secret:'OTHER'}));
    return Response.json({ok:true,header:result.headers.get('authorization'),body:result.body,secrets:result.secrets});
   }catch(error){return Response.json({ok:false,code:error instanceof Error?error.message:'unknown'});}
  }
