@@ -157,3 +157,27 @@ test('Workflow-only Portal probe reads exclusively workflow_list after authentic
   assert.match(source, /if\(result\.isError\) throw new Error\('workflow_readonly_tool_error'\)/);
   assert.doesNotMatch(source,/toolSchemaDigest|workflow_run|workflow_publish/);
 });
+
+test('Configuration independent release has exactly its own resource and identity bindings', async()=>{
+  const {readConfiguration}=await import('./manual-worker-release.mjs');
+  const {readFileSync}=await import('node:fs');
+  const {collectWorkerVars}=await import('./worker-release-variables.mjs');
+  const worker='configuration-worker';
+  const owner='user_test',recipient='age1test';
+  const vars={CLERK_OWNER_USER_ID:owner,CONFIGURATION_RECOVERY_RECIPIENT:recipient,WORKFLOW_MCP_PORTAL_CLIENT_ID:'other'};
+  assert.deepEqual(collectWorkerVars(worker,vars),['CLERK_OWNER_USER_ID:'+owner,'CONFIGURATION_RECOVERY_RECIPIENT:'+recipient]);
+  assert.throws(()=>collectWorkerVars(worker,{...vars,CONFIGURATION_RECOVERY_RECIPIENT:''}),/recipient/);
+  const source=readFileSync(new URL('../apps/configuration-worker/wrangler.jsonc',import.meta.url),'utf8');
+  assert.ok(readConfiguration(worker,source));
+  assert.throws(()=>readConfiguration(worker,JSON.stringify({...JSON.parse(source),d1_databases:[{binding:'DB'}]})),/boundary/);
+  const id='CONFIGURATION_AGE_IDENTITY';
+  const bindings=[secret(id),plain('CLERK_OWNER_USER_ID',owner),
+    plain('CONFIGURATION_RECOVERY_RECIPIENT',recipient),
+    {name:'CONFIGURATION_BUCKET',type:'r2_bucket',bucket_name:'mcp-workers-configuration'}];
+  const options={mode:'readback',expectedConfigurationOwner:owner,expectedConfigurationRecipient:recipient};
+  const verify=bindings=>verifyBindings(worker,{bindings,observability:obs},[{name:id}],options);
+  assert.equal(verify(bindings),true);
+  assert.throws(()=>verify(bindings.slice(0,3)),/Configuration/);
+  assert.throws(()=>verify([...bindings,secret('MCP_ACCESS_TOKEN')]),/Configuration/);
+  assert.throws(()=>verify(bindings.map(x=>x.name==='CLERK_OWNER_USER_ID'?plain(x.name,'user_other'):x)),/ownership/);
+});

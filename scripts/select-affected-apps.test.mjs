@@ -291,7 +291,7 @@ test('the actual aggregate gate script admits only successful applicable checks'
 test('UI-only changes select the real Worker consumer, not native Agent builds', async () => {
   for (const file of ['packages/ui/src/index.ts', 'packages/ui/test/render.test.mjs', 'packages/ui/package.json']) {
     const selected = selectionDetails([file]);
-    assert.deepEqual(selected.apps, ['remote-control-mcp-worker','workflow-mcp-worker']);
+    assert.deepEqual(selected.apps, ['configuration-worker','remote-control-mcp-worker','workflow-mcp-worker']);
     assert.equal(selected.remoteControlChanged, true);
     assert.equal(selected.agentNativeChanged, false);
     assert.equal(selected.agentLegacyChanged, false);
@@ -434,7 +434,7 @@ esac
   await write('packages/ui/src/index.ts', 'updated UI\n');
   const ui = commit('shared UI');
   const uiScope = await main(ui, {prev: moved});
-  assert.equal(uiScope.apps, 'remote-control-mcp-worker workflow-mcp-worker');
+  assert.equal(uiScope.apps, 'configuration-worker remote-control-mcp-worker workflow-mcp-worker');
   assert.equal(uiScope.native_candidate_required, 'false');
 
   await write('apps/workflow-mcp-worker/src/session-device-admission.ts', 'changed service\n');
@@ -456,4 +456,9 @@ esac
   await write('unrelated.txt', 'unrelated\n');
   const unrelated = commit('non-ancestor');
   assert.equal((await main(local, {prev: unrelated})).apps, APPLICATIONS.join(' '));
+});
+
+test('Configuration source selects its transitional Workflow consumer; independent release selects only Configuration',()=>{
+  assert.deepEqual(selectAffectedApps(['apps/configuration-worker/src/configuration.ts']),['configuration-worker','workflow-mcp-worker']);
+  assert.deepEqual(selectionForEvent({EVENT_NAME:'workflow_dispatch',MANUAL_WORKER:'configuration-worker',MANUAL_REF:'refs/heads/main'}).selected,['configuration-worker']);
 });

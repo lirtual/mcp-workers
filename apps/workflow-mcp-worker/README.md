@@ -350,7 +350,7 @@ Request fields support ordinary expressions and previous dependency outputs:
 | timeout_ms | 1–25000, default 12000; inside the existing 30-second Step deadline |
 | redirect | manual (default; returns redirect status and headers), follow |
 
-A Step can explicitly select independent runtime Configuration:
+A Step can explicitly select independent runtime Configuration (see [Configuration Context](../configuration-worker/CONTEXT.md) for the staged deployment boundary):
 
 ```yaml
 with:

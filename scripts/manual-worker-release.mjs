@@ -42,9 +42,10 @@ function isHistoricalDubEnvshareBarkPair(steps) {
     Object.keys(note).length===1&&note.body==='Completed';
 }
 
-const WORKERS = new Set(["mcp-gateway-worker", "raindrop-mcp-worker", "database-mcp-worker", "ssh-mcp-worker", "transcript-mcp-worker", "remote-control-mcp-worker", "github-actions-mcp-worker", "workflow-mcp-worker"]);
+const WORKERS = new Set(["configuration-worker", "mcp-gateway-worker", "raindrop-mcp-worker", "database-mcp-worker", "ssh-mcp-worker", "transcript-mcp-worker", "remote-control-mcp-worker", "github-actions-mcp-worker", "workflow-mcp-worker"]);
 
 export const REQUIRED_SECRETS = {
+  "configuration-worker": ["CONFIGURATION_AGE_IDENTITY"],
   "mcp-gateway-worker": ["CLERK_SECRET_KEY", "CF_ACCESS_CLIENT_SECRET"],
   "raindrop-mcp-worker": ["MCP_ACCESS_TOKEN", "RAINDROP_ACCESS_TOKEN"],
   "database-mcp-worker": ["MCP_ACCESS_TOKEN"],
@@ -78,6 +79,7 @@ export function expectedDatabaseLimits(sourceConfig) {
 }
 
 const WORKER_ENTRIES = {
+  "configuration-worker": "src/index.ts",
   "mcp-gateway-worker": "src/worker.ts",
   "raindrop-mcp-worker": "src/worker.ts",
   "database-mcp-worker": "src/index.ts",
@@ -146,6 +148,17 @@ export function verifyBindings(worker, settings, secrets, options = {}) {
       invariant(secretNames.has(name), "Required runtime Secret missing: " + name);
       invariant(!!find(name, "secret_text"), "Required Secret binding missing: " + name);
     }
+  }
+  if (worker === "configuration-worker" && options.mode !== "preflight") {
+    invariant(configurationBindingGroup(bindings),"Configuration runtime binding group missing");
+    const owner=find("CLERK_OWNER_USER_ID","plain_text")?.text;
+    invariant(bindings.length===4 && secretNames.size===1 &&
+      /^user_[A-Za-z0-9]+$/.test(owner??"") &&
+      (options.expectedConfigurationOwner===undefined || owner===options.expectedConfigurationOwner),
+      "Configuration runtime ownership or binding inventory drift");
+    invariant(options.expectedConfigurationRecipient===undefined ||
+      find(CONFIGURATION_RECIPIENT,"plain_text")?.text===options.expectedConfigurationRecipient,
+      "Configuration recovery recipient differs from release source");
   }
   if (worker === "mcp-gateway-worker" && options.mode !== "preflight") {
     const expected = new Set([
@@ -395,6 +408,7 @@ export function verifyBindings(worker, settings, secrets, options = {}) {
   }
   const allowed = new Set(worker === "workflow-mcp-worker"
     ? (options.mode === "preflight" ? ["DB", "WORKFLOW", "WORKFLOW_LEGACY", "WEIXIN_ACTION_PROVIDER", "BARK_ACTION_PROVIDER", "ACTIONS", "REMOTE_CONTROL_OWNER", CONFIGURATION_R2.name] : ["DB", "WORKFLOW", "ACTIONS", "REMOTE_CONTROL_OWNER", CONFIGURATION_R2.name]) :
+    worker === "configuration-worker" ? [CONFIGURATION_R2.name] :
     worker === "database-mcp-worker"
       ? ["RATE_LIMITER", ...(options.mode === "preflight" ? ["SETUP_RATE_LIMITER", "DB"] : []), ...((options.sourceConfig?.hyperdrive ?? []).map(x => x.binding))]
       : worker === "ssh-mcp-worker" ? (options.mode === "preflight" ? ["EDGE_SSH_BROKER", "EDGE_SSH_DB", "SSH_OPERATIONS"] : ["EDGE_SSH_DB", "SSH_OPERATIONS"])
@@ -1029,6 +1043,14 @@ export function verifyPublishedVersion(previous, observed, expected) {
 
 export function readConfiguration(worker, content, reviewedManifest) {
   const conf = JSON.parse(content.replace(/^\s*\/\/.*$/gm, ""));
+  if (worker === "configuration-worker") {
+    invariant(conf.workers_dev===false && conf.preview_urls===false &&
+      JSON.stringify(conf.routes)===JSON.stringify([{pattern:"configuration.lirtual.dpdns.org",custom_domain:true}]) &&
+      JSON.stringify(conf.r2_buckets)===JSON.stringify([{binding:"CONFIGURATION_BUCKET",bucket_name:"mcp-workers-configuration"}]) &&
+      JSON.stringify(conf.secrets?.required)===JSON.stringify(["CONFIGURATION_AGE_IDENTITY"]) &&
+      !conf.vars && !conf.d1_databases && !conf.services && !conf.workflows && !conf.durable_objects && !conf.triggers,
+      "Configuration source ownership boundary drift");
+  }
   if (worker === "workflow-mcp-worker") verifyWorkflowReleaseConfig(conf);
   if (worker === "database-mcp-worker") verifyDatabaseCutoverSource(conf, reviewedManifest);
   invariant(conf.name === worker && conf.main === WORKER_ENTRIES[worker],
@@ -1781,6 +1803,8 @@ async function main() {
         ? expectedDatabaseLimits(sourceConfig) : undefined,
       expectedWorkflowPortalClientId: worker === "workflow-mcp-worker"
         ? process.env.WORKFLOW_MCP_PORTAL_CLIENT_ID : undefined,
+      expectedConfigurationOwner: worker==="configuration-worker" && mode==="readback" ? releaseClerkIdentity(process.env).CLERK_OWNER_USER_ID : undefined,
+      expectedConfigurationRecipient: worker==="configuration-worker" && mode==="readback" ? process.env.CONFIGURATION_RECOVERY_RECIPIENT : undefined,
       expectedWorkflowOwnerId: worker === "workflow-mcp-worker"
         ? releaseClerkIdentity(process.env).CLERK_OWNER_USER_ID : undefined,
       expectedSessionDomain: process.env.SESSION_DOMAIN,
