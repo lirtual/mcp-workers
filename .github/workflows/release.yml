@@ -184,7 +184,6 @@ jobs:
         env:
           # Repository Secrets and Variables are staged only for the selected Worker.
           MCP_ACCESS_TOKEN: ${{ inputs.worker != 'configuration-worker' && secrets.MCP_ACCESS_TOKEN || '' }}
-          WORKFLOW_SECRET_FEISHU_WEBHOOK: ${{ inputs.worker == 'workflow-mcp-worker' && secrets.WORKFLOW_SECRET_FEISHU_WEBHOOK || '' }}
           CONFIGURATION_AGE_IDENTITY: ${{ inputs.worker == 'configuration-worker' && secrets.CONFIGURATION_AGE_IDENTITY || '' }}
           WORKFLOW_MCP_PORTAL_CLIENT_SECRET: ${{ inputs.worker == 'workflow-mcp-worker' && secrets.WORKFLOW_MCP_PORTAL_CLIENT_SECRET || '' }}
           WORKFLOW_GITHUB_DISPATCH_TOKEN: ${{ inputs.worker == 'workflow-mcp-worker' && secrets.WORKFLOW_GITHUB_DISPATCH_TOKEN || '' }}
