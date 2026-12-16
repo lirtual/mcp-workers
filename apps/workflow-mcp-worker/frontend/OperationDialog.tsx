@@ -14,7 +14,8 @@ export function OperationDialog({controller:c,state:p}:{controller:PortalControl
   const record=r?records.get(r.run_id):undefined;
   const starting=r?.sessions&&(!sessions.length&&['queued','running','waiting','starting'].includes(state)||sessions.some(s=>['queued','starting'].includes(s.recorded_state)));
   const elapsed=starting&&record?.created_at?Math.max(0,Math.floor((p.now-record.created_at)/1000)):null;
-  const steps=(r?.steps??[]).filter(s=>!sessions.some(a=>a.step_id===s.step_id)&&!['succeeded','failed','cancelled','indeterminate'].includes(state)&&['waiting','waiting_approval','running'].includes(s.status));
+  const known=state!=='unknown'&&state!=='start_unknown';
+  const steps=(r?.steps??[]).filter(s=>!sessions.some(a=>a.step_id===s.step_id)&&known&&!['succeeded','failed','cancelled','indeterminate'].includes(state)&&['waiting','waiting_approval','running'].includes(s.status));
   return <Dialog open={p.mode==='operation'||p.mode==='loading'} onOpenChange={open=>{if(!open&&!p.busy)c.close();}}>
     {(p.mode==='operation'||p.mode==='loading')&&<DialogContent initialFocus={title} showCloseButton={!p.busy} className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
       <DialogHeader><DialogTitle ref={title} tabIndex={-1} className="text-xl">{w?.name.toUpperCase()??'Workflow'}</DialogTitle>
@@ -46,12 +47,12 @@ export function OperationDialog({controller:c,state:p}:{controller:PortalControl
               {s.recorded_state==='ready'&&!pending&&<Button variant="outline" className="min-h-11" disabled={p.busy} onClick={()=>void c.stop(key)}>Stop</Button>}
               {intent&&<Button variant="outline" className="min-h-11" disabled={p.busy} onClick={()=>void c.stop(key,true)}>Check stop result</Button>}
             </div>:<p className="text-sm text-destructive">Normal Stop unavailable. Refresh to check the Session.</p>):
-            !pending&&['queued','starting','ready','uncertain'].includes(s.recorded_state)&&<Button variant="outline" className="min-h-11" disabled={p.busy} onClick={()=>void c.cancel(r.run_id,s.step_id,singleton&&s.recorded_state==='ready'?key:undefined)}>{s.recorded_state==='ready'?'Stop':s.recorded_state==='uncertain'?'Request cancellation':'Cancel'}</Button>}
+            known&&!pending&&['queued','starting','ready','uncertain'].includes(s.recorded_state)&&<Button variant="outline" className="min-h-11" disabled={p.busy} onClick={()=>void c.cancel(r.run_id,s.step_id,singleton&&s.recorded_state==='ready'?key:undefined)}>{s.recorded_state==='ready'?'Stop':s.recorded_state==='uncertain'?'Request cancellation':'Cancel'}</Button>}
           </div>;
         })}
         {typeof r.task_report?.result?.summary==='string'&&r.task_report.result.summary.trim()&&<p className="whitespace-pre-wrap break-words text-sm">{r.task_report.result.summary}</p>}
         {(r.steps??[]).filter(s=>s.error_code).map(s=><p key={s.step_id} className="text-sm text-destructive">{friendlyState(s.error_code)}</p>)}
-        {steps.length>0&&<details><summary className="cursor-pointer text-sm">Steps ({steps.length})</summary><div className="mt-2 space-y-2">
+        {steps.length>0&&<details key={r.run_id}><summary className="cursor-pointer text-sm">Steps ({steps.length})</summary><div className="mt-2 space-y-2">
           {steps.map(s=><div key={s.step_id} className="flex items-center justify-between gap-2">
             <div className="min-w-0 text-sm"><div className="break-words">{s.step_id.replaceAll('_',' ')}</div><div className="text-muted-foreground">{friendlyState(s.status)}</div></div>
             <Button variant="outline" disabled={p.busy} className="min-h-11" onClick={()=>void c.cancel(r.run_id,s.step_id)}>Cancel</Button>

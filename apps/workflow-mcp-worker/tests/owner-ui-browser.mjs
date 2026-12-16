@@ -6,7 +6,7 @@ import { mkdtemp, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ownerPortalResponse } from '../src/owner-portal.ts';
+import { handleOwnerUi } from '../src/owner-ui.ts';
 
 const task = (id, name, extra = {}) => ({
   workflow_id: id, name, state: 'active', published_version_id: 'fixture-version',
@@ -60,6 +60,7 @@ const stopSession={workflow_id:'ubuntu',name:'Ubuntu',run_id:'held-ubuntu',step_
  recorded_state:'ready',session_mode:'fixed',attempt_id:'fixture-attempt',github_run_id:42,github_run_attempt:1,
  deadline_at:Date.now()+3600000};
 const stopCommands=[];
+let detailScenario="",detailCancelled=false;const detailCalls=[];
 let reads = 0;
 const submitted=[];
 const server = createServer(async (req, res) => {
@@ -70,11 +71,11 @@ const server = createServer(async (req, res) => {
     }
     if (req.url === '/favicon.ico') { res.writeHead(204); return res.end(); }
     if (req.url.startsWith('/assets/')) {
-      const asset=ownerPortalResponse(new Request('https://workflow.lirtual.dpdns.org'+req.url));
+      const asset=await handleOwnerUi(new Request('https://workflow.lirtual.dpdns.org'+req.url),{});
       res.writeHead(asset.status,Object.fromEntries(asset.headers));return res.end(Buffer.from(await asset.arrayBuffer()));
     }
     if (req.url === '/') {
-      const page = ownerPortalResponse(new Request('https://workflow.lirtual.dpdns.org'+req.url));
+      const page = await handleOwnerUi(new Request('https://workflow.lirtual.dpdns.org'+req.url),{});
       let html = (await page.text()).replace(/"sdk":"[^"]+"/, '"sdk":"/mock-clerk.js"');
       assert.ok(html.includes('"sdk":"/mock-clerk.js"'));
       if(staleAsset)html=html.replace(/src="\/assets\/[^"\s]+\.js"/,'src="/assets/index-obsolete-fixture.js"');
@@ -83,6 +84,20 @@ const server = createServer(async (req, res) => {
     let raw = ''; for await (const chunk of req) raw += chunk;
     const body = JSON.parse(raw || '{}');
     let result;
+    if(detailScenario){
+      const run={run_id:"detail-run",recorded_outcome:"running",start_state:"started",created_at:Date.now()-60000};
+      const workflow=task("details","Report",{active_runs:detailCancelled?[]:[run],recent_runs:[{run_id:"old-history",recorded_outcome:"succeeded",created_at:1}]});
+      detailCalls.push({path:req.url,body});
+      if(req.url==="/owner-api/inventory")result={workflows:[workflow],active_runs:workflow.active_runs.map(r=>({...r,workflow_id:"details",name:"Report"})),active_sessions:[]};
+      else if(req.url==="/owner-api/workflow")result=workflow;
+      else if(req.url==="/owner-api/status"){
+        assert.equal(body.run_id,run.run_id);
+        result=detailScenario==="failed"?{run_id:run.run_id,status:"failed",error_code:"fixture_error",task_report:{result:{summary:"Fixture task report: upload rejected"}},steps:[{step_id:"task",status:"failed"}]}:
+          {run_id:run.run_id,status:detailCancelled?"cancelled":"running",steps:[{step_id:"task",status:detailCancelled?"cancelled":"running"}]};
+      }else if(req.url==="/owner-api/cancel"){assert.deepEqual(body,{run_id:run.run_id,step_id:"task"});detailCancelled=true;result={cancellation:"requested"};}
+      else throw Error("Unexpected detail fixture path "+req.url);
+      res.writeHead(200,{"content-type":"application/json"});return res.end(JSON.stringify(result));
+    }
     if(stopScenario){
       if(req.method!=='POST')throw Error('Unexpected Stop fixture request');
       if(req.url==='/owner-api/inventory')result={workflows:[stopWorkflow],active_runs:[],active_sessions:terminated?[]:[stopSession]};
@@ -372,6 +387,27 @@ try {
   assert.deepEqual(stopCommands.map(c=>c.action),['request-stop','operation-status','read-output']);
   assert.ok(stopCommands.every(c=>c.attempt_id===stopSession.attempt_id&&c.operation_id===original.operation_id));
   console.log('Direct Stop and exact original-operation recovery after reload PASS');
+  stopScenario=false;detailScenario="failed";
+  await call('/url','POST',{url});
+  await eventually(()=>js('return !!document.querySelector("[data-control-workflow=details]")'),'failed Run fixture');
+  await click('[data-control-workflow=details]');
+  await eventually(()=>js('return document.querySelector("[role=dialog]")?.textContent.includes("Fixture task report: upload rejected")'),'original terminal Task report');
+  assert.ok(await js('return document.querySelector("[role=dialog]").textContent.includes("Failed")'));
+  assert.equal(await js('return [...document.querySelectorAll("[role=dialog] button")].some(b=>b.textContent==="Cancel")'),false);
+  assert.equal(await js('return document.querySelector("[role=dialog]").textContent.includes("old-history")'),false);
+  detailScenario="running";await call('/url','POST',{url});
+  await eventually(()=>js('return !!document.querySelector("[data-control-workflow=details]")'),'active Run fixture');
+  await click('[data-control-workflow=details]');
+  await eventually(()=>js('return !!document.querySelector("[role=dialog] details")'),'active Steps disclosure');
+  assert.equal(await js('return document.querySelector("[role=dialog] details").open'),false);
+  await click('[role=dialog] summary');assert.equal(await js('return document.querySelector("[role=dialog] details").open'),true);
+  const cancel=Object.values(await call('/element','POST',{using:'xpath',value:'//*[@role="dialog"]//button[normalize-space(.)="Cancel"]'}))[0];
+  await call('/element/'+cancel+'/click','POST',{});
+  await eventually(()=>js('return !document.querySelector("[role=dialog]")'),'cancelled Run confirmed');
+  assert.deepEqual(detailCalls.filter(c=>c.path==="/owner-api/cancel").map(c=>c.body),[{run_id:"detail-run",step_id:"task"}]);
+  assert.equal(detailCalls.some(c=>c.path==="/owner-api/result"||c.body.run_id==="old-history"),false);
+  console.log('Terminal Task summary and exact active Step cancellation PASS');
+
   console.log('8/8 Workflow Chromium cases passed');
   console.log('8/8 real Workflow Chromium cases passed in '+((performance.now()-started)/1000).toFixed(2)+'s; screenshots: '+output);
 } finally {

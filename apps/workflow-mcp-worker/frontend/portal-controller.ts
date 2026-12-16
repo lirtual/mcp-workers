@@ -1,5 +1,5 @@
 import type {OwnerCall} from './owner-api.ts';
-import {projectInventory,sessionIdentity,type InventorySnapshot,type InventoryRow,type WorkflowControl} from './inventory.ts';
+import {projectInventory,sessionIdentity,friendlyState,type InventorySnapshot,type InventoryRow,type WorkflowControl} from './inventory.ts';
 import {activeRunIds,heldSession,entryMode,readAdmission,submitAdmission,type Admission} from './admission.ts';
 import {storedRunIntent,type IntentStorage} from './run-intent.ts';
 import {executeStop,storedStopIntent,stopTarget,stopKey,type SessionAttempt} from './stop-intent.ts';
@@ -85,6 +85,8 @@ export class PortalController {
       if(this.state.busy||this.disposed||this.hidden)return;
       const id=[...this.watches.keys()].find(key=>this.watching(key));if(!id){this.project();return;}
       const watch=this.watches.get(id)!;this.watches.delete(id);this.watches.set(id,watch);
+      const workflowId=this.state.inventory.active_runs.find(r=>r.run_id===id)?.workflow_id??this.state.inventory.active_sessions.find(r=>r.run_id===id)?.workflow_id;
+      const name=this.state.selectedRunId===id?this.state.admission?.workflow.name:this.state.inventory.workflows.find(w=>w.workflow_id===workflowId)?.name;
       this.liveRead=true;const sequence=this.selectionSequence;
       try{
         const result=await this.call<RunStatus>('/status',{run_id:id});
@@ -95,6 +97,10 @@ export class PortalController {
           if(this.disposed||this.hidden||this.state.busy||sequence!==this.selectionSequence)return;
         }else this.recordObservation(result);
         if(this.inventoryChanged(result))await this.refreshInventory();
+        if(this.disposed||this.hidden||this.state.busy||sequence!==this.selectionSequence)return;
+        if(!this.state.mode&&['failed','indeterminate'].includes(result.status??'')){
+          this.showFailedRun(result,name);
+        }
         this.finishOperationView();
       }catch(e){if(sequence===this.selectionSequence&&!this.state.busy&&!this.hidden){watch.failed=true;this.set({status:'Run status unavailable. Use the workflow control to check it.'});}}
       finally{this.liveRead=false;this.project();}
@@ -106,7 +112,7 @@ export class PortalController {
   }
   visibilityChanged(hidden:boolean){
     this.hidden=hidden;
-    if(hidden){if(this.liveRead&&!this.state.busy)++this.selectionSequence;++this.inventorySequence;clearTimeout(this.liveTimer);this.liveTimer=undefined;clearTimeout(this.clockTimer);this.clockTimer=undefined;}
+    if(hidden){if(!this.state.busy){++this.selectionSequence;++this.inventorySequence;}clearTimeout(this.liveTimer);this.liveTimer=undefined;clearTimeout(this.clockTimer);this.clockTimer=undefined;}
     else{
       const overdue=this.state.inventory.workflows.some(w=>w.state==='active'&&typeof w.next_cron_at==='number'&&w.next_cron_at<=Date.now());
       if(overdue&&!this.state.busy)void this.refreshInventory();else this.project();
@@ -199,7 +205,7 @@ export class PortalController {
         const preferred=control.runId;
         if(preferred&&ids.includes(preferred)){
           const result=await this.loadRun(preferred);
-          const s=result?.status!=='unknown'?result?.sessions?.find(s=>s.recorded_state==='ready'&&sessionIdentity(preferred,s)===control.sessionIdentity&&this.currentSingletonTarget(preferred,s)):undefined;
+          const s=result&&!['unknown','start_unknown'].includes(result.status??'')&&result.start_state!=='start_unknown'?result.sessions?.find(s=>s.recorded_state==='ready'&&sessionIdentity(preferred,s)===control.sessionIdentity&&this.currentSingletonTarget(preferred,s)):undefined;
           if(s&&!this.pendingStop(preferred,s)){
             if(w.is_fixed_ubuntu&&s.session_mode==='fixed'){
               if(this.normalStopTarget(control.sessionIdentity??'')){await this.stopWithin(s,'request-stop');return;}
@@ -214,7 +220,7 @@ export class PortalController {
     finally{this.end();this.finishOperationView();}
   };
   submit=async(inputs:RunInputs)=>{
-    const a=this.state.admission;if(!a||!this.begin())return;
+    const a=this.state.admission;if(this.state.mode!=='parameters'||!a||!this.begin())return;
     try{await this.submitWithin(a,inputs);}finally{this.end();}
   };
   private async submitWithin(a:Admission,inputs:RunInputs){
@@ -275,9 +281,9 @@ export class PortalController {
   }
   private inventoryChanged(result:RunStatus){
     const snapshot=this.state.inventory,prior=snapshot.active_runs.find(r=>r.run_id===result.run_id);
-    if(Boolean(prior)!==(active(result.status)||result.start_state==='start_unknown')||prior&&result.start_state&&prior.start_state!==result.start_state)return true;
+    if(this.state.inventoryUnavailable||Boolean(prior)!==(active(result.status)||result.start_state==='start_unknown')||prior&&result.start_state&&prior.start_state!==result.start_state)return true;
     if(!result.sessions)return false;
-    const projection=(sessions:SessionAttempt[])=>JSON.stringify(sessions.filter(s=>s.recorded_state!=='terminated').map(s=>[s.step_id,s.recorded_state]).sort((a,b)=>a[0]!.localeCompare(b[0]!)));
+    const projection=(sessions:SessionAttempt[])=>JSON.stringify(sessions.filter(s=>s.recorded_state!=='terminated').map(s=>[sessionIdentity(result.run_id,s),s.recorded_state]).sort((a,b)=>a[0]!.localeCompare(b[0]!)));
     return projection(snapshot.active_sessions.filter(s=>s.run_id===result.run_id))!==projection(result.sessions);
   }
   private applyObservation(result:RunStatus){
@@ -300,6 +306,7 @@ export class PortalController {
       next.active_runs=terminal(state)&&result.start_state!=='start_unknown'?remaining:[{...record,run_id:result.run_id,recorded_outcome:state,...(result.start_state?{start_state:result.start_state}:{})},...remaining];
     }
     this.set({run:result,admission:{...a,workflow:next,admissible:a.admissible&&!heldSession(next)}});
+
   }
   private async observeRun(result:RunStatus,current=()=>!this.disposed){
     if(!current())return;
@@ -309,6 +316,10 @@ export class PortalController {
     }
     if(current())this.applyObservation(result);
   }
+  private showFailedRun(result:RunStatus,name?:string){
+    const error=result.error_code||result.steps?.find(s=>s.error_code)?.error_code;
+    this.set({message:(name??'Run')+': '+friendlyState(result.status)+(error?' · '+friendlyState(error):'')});
+  }
   private async loadRun(id:string){
     this.set({selectedRunId:id,...(this.state.run?.run_id!==id?{run:null}:{})});
     try{
@@ -316,7 +327,7 @@ export class PortalController {
       const w=this.state.admission?.workflow;
       await this.observeRun(result);
       if(this.inventoryChanged(result))await this.refreshInventory();
-      if(!this.state.mode&&['failed','indeterminate'].includes(result.status??''))this.set({message:(w?.name??'Run')+': '+result.status+(result.error_code?' · '+result.error_code:'')});
+      if(!this.state.mode&&['failed','indeterminate'].includes(result.status??''))this.showFailedRun(result,w?.name);
       return this.state.run??undefined;
     }catch(e){
       const prior=this.state.admission?.workflow.session_runs?.find(r=>r.run_id===id);
@@ -421,7 +432,7 @@ export class PortalController {
   }
   cancel=async(runId:string,stepId:string,identity?:string)=>{
     const result=this.state.run,w=this.state.admission?.workflow;
-    if(!result||!w||result.run_id!==runId||!this.begin())return;
+    if(!result||!w||result.run_id!==runId||['unknown','start_unknown'].includes(result.status??'')||result.start_state==='start_unknown'||!this.begin())return;
     try{
       const s=result.sessions?.find(x=>x.step_id===stepId);
       if(s&&!['queued','starting','ready','uncertain'].includes(s.recorded_state))return;
