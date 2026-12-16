@@ -1,6 +1,6 @@
 import type {OwnerCall} from './owner-api.ts';
 import {projectInventory,sessionIdentity,friendlyState,type InventorySnapshot,type InventoryRow,type WorkflowControl} from './inventory.ts';
-import {activeRunIds,heldSession,entryMode,readAdmission,submitAdmission,type Admission} from './admission.ts';
+import {activeRunIds,heldSession,entryMode,readAdmission,submitAdmission,type Admission,type WorkflowDetails} from './admission.ts';
 import {storedRunIntent,type IntentStorage} from './run-intent.ts';
 import {executeStop,storedStopIntent,stopTarget,stopKey,type SessionAttempt} from './stop-intent.ts';
 import {initialValues,type RunInputs} from './run-form.ts';
@@ -102,7 +102,14 @@ export class PortalController {
           this.showFailedRun(result,name);
         }
         this.finishOperationView();
-      }catch(e){if(sequence===this.selectionSequence&&!this.state.busy&&!this.hidden){watch.failed=true;this.set({status:'Run status unavailable. Use the workflow control to check it.'});}}
+      }catch(e){
+        if(sequence===this.selectionSequence&&!this.state.busy&&!this.hidden){
+          watch.failed=true;
+          if(this.state.selectedRunId===id&&this.state.mode==='operation'){
+            this.unavailableRun(id,'Run status unavailable. Check the original Run. '+messageOf(e));
+          }else this.set({status:'Run status unavailable. Use the workflow control to check it.'});
+        }
+      }
       finally{this.liveRead=false;this.project();}
     },12000);
   }
@@ -176,6 +183,13 @@ export class PortalController {
     this.set({admission:{...a,values:{...a.values,[key]:{text:value,supplied:true}},
       ...(a.invalidField===key?{invalidField:undefined,message:''}:{})},...(a.invalidField===key?{message:''}:{})});
   };
+  private recoveryTarget(w:WorkflowDetails):{runId?:string}|undefined{
+    const intent=storedRunIntent(this.storage,w.workflow_id);
+    // An unresolved admission is distinct from other current Runs. A receipt
+    // or a previously acknowledged exact Run ID is the only recovery target.
+    if(w.run_recovery)return {runId:w.run_recovery.run_id};
+    if(intent&&['unknown','rejected'].includes(intent.state))return {runId:intent.run_id};
+  }
   private async readSelection(id:string,resolveSuperseded=false,current=()=>true){
     const seq=this.selectionSequence;
     const a=await readAdmission(this.storage,this.call,id,()=>!this.disposed&&seq===this.selectionSequence&&current(),resolveSuperseded);
@@ -193,7 +207,8 @@ export class PortalController {
     try{
       const a=await this.readSelection(control.workflowId);if(!a)return;
       const w=a.workflow,ids=activeRunIds(w);
-      const runId=w.run_recovery?.run_id||(ids.length===1?ids[0]:ids.length===0?control.runId:undefined);
+      const recovery=this.recoveryTarget(w);
+      const runId=recovery?recovery.runId:ids.length===1?ids[0]:ids.length===0?control.runId:undefined;
       if(control.mode==='start'){
         const entry=entryMode(this.storage,a);
         if(entry==='direct'){await this.submitWithin(a,{});return;}
@@ -306,7 +321,6 @@ export class PortalController {
       next.active_runs=terminal(state)&&result.start_state!=='start_unknown'?remaining:[{...record,run_id:result.run_id,recorded_outcome:state,...(result.start_state?{start_state:result.start_state}:{})},...remaining];
     }
     this.set({run:result,admission:{...a,workflow:next,admissible:a.admissible&&!heldSession(next)}});
-
   }
   private async observeRun(result:RunStatus,current=()=>!this.disposed){
     if(!current())return;
@@ -319,6 +333,11 @@ export class PortalController {
   private showFailedRun(result:RunStatus,name?:string){
     const error=result.error_code||result.steps?.find(s=>s.error_code)?.error_code;
     this.set({message:(name??'Run')+': '+friendlyState(result.status)+(error?' · '+friendlyState(error):'')});
+  }
+  private unavailableRun(id:string,message:string){
+    const prior=this.state.admission?.workflow.session_runs?.find(r=>r.run_id===id);
+    // Preserve exact resource identity as a hint, not a fresh observation.
+    this.set({run:{run_id:id,status:'unknown',sessions:prior?.sessions,steps:[]},message});
   }
   private async loadRun(id:string){
     this.set({selectedRunId:id,...(this.state.run?.run_id!==id?{run:null}:{})});
@@ -370,7 +389,9 @@ export class PortalController {
         }
       }
       await this.refreshInventory();
-      const ids=activeRunIds(a.workflow),id=a.workflow.run_recovery?.run_id||(a.workflow.is_singleton_session&&ids.length===1?ids[0]:this.state.selectedRunId);
+      const ids=activeRunIds(a.workflow),recovery=this.recoveryTarget(a.workflow);
+      const id=recovery?recovery.runId:a.workflow.is_singleton_session&&ids.length===1?ids[0]:this.state.selectedRunId;
+      if(recovery&&!id)this.set({run:null,selectedRunId:''});
       if(id)await this.loadRun(id);
       else if(!ids.length&&!['unknown','rejected'].includes(storedRunIntent(this.storage,w.workflow_id)?.state??''))this.set({mode:''});
     }catch(e){this.set({message:'Refresh failed: '+messageOf(e)});}

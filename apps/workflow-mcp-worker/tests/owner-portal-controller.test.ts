@@ -453,3 +453,43 @@ test('paused, unpublished, unsupported and file interfaces do not expose new Run
   c.dispose();
  }
 });
+
+test('reloading an unresolved admission never automatically displays another active Run as its result',async t=>{
+ for(const known of [false,true]){
+  const s=storage(),prior={run_id:'prior',recorded_outcome:'running',start_state:'started'};
+  s.setItem('workflow-owner-run:w',JSON.stringify({key:'original',published_version_id:'v',state:'unknown',...(known?{run_id:'original-run'}:{inputs:{}})}));
+  const statuses:string[]=[];
+  const c=new PortalController((async(path,body)=>{
+   if(path==='/inventory')return {...inventory(),active_runs:[{...prior,workflow_id:'w',name:'Report'}]};
+   if(path==='/workflow'){assert.equal(body?.idempotency_key,'original');return {...normal,active_runs:[prior],run_recovery:null};}
+   if(path==='/status'){statuses.push(String(body?.run_id));return {run_id:body?.run_id,status:'start_unknown',steps:[]};}
+   throw Error(path);
+  }) as OwnerCall,s);t.after(()=>c.dispose());
+  await c.search();await c.select(c.getSnapshot().rows[0]!.control);
+  assert.equal(c.getSnapshot().mode,'operation');
+  assert.equal(c.getSnapshot().run?.run_id,known?'original-run':undefined);
+  await c.check();
+  assert.equal(c.getSnapshot().run?.run_id,known?'original-run':undefined);
+  assert.ok(statuses.every(id=>id==='original-run'));assert.equal(storedRunIntent(s,'w')?.key,'original');
+  c.dispose();
+ }
+});
+
+test('failed background read cannot leave the previous Run status as current in an open operation dialog',async t=>{
+ t.mock.timers.enable({apis:['setTimeout','Date'],now:Date.now()});
+ const record={run_id:'r',recorded_outcome:'running',start_state:'started'};
+ let reads=0,mutations=0;
+ const c=new PortalController((async(path,body)=>{
+  if(path==='/inventory')return {...inventory(),active_runs:[{...record,workflow_id:'w',name:'Report'}]};
+  if(path==='/workflow')return {...normal,active_runs:[record]};
+  if(path==='/status'){if(++reads>1)throw Error('offline');return {run_id:body?.run_id,status:'running',steps:[{step_id:'step',status:'running'}]};}
+  if(path==='/cancel')mutations++;
+  throw Error(path);
+ }) as OwnerCall,storage());t.after(()=>c.dispose());
+ await c.search();await c.select(c.getSnapshot().rows[0]!.control);
+ assert.equal(c.getSnapshot().run?.status,'running');
+ t.mock.timers.tick(12000);await new Promise(r=>setImmediate(r));
+ assert.match(c.getSnapshot().message,/Run status unavailable/);
+ assert.equal(c.getSnapshot().run?.status,'unknown');
+ await c.cancel('r','step');assert.equal(mutations,0);
+});
