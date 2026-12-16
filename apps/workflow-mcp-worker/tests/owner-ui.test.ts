@@ -732,6 +732,30 @@ test('automatic triggers use restrained accessible line icons and show Cron time
  assert.equal(unavailableItem.children.length,1,'an uncomputable Cron does not fabricate a visible time');
 });
 
+test('paused Cron keeps its published trigger icon without suggesting or refreshing a next run',async()=>{
+ const next=Date.now()+60000;let paused=false;
+ const page=await runPage(async url=>{
+  if(url.endsWith('/inventory'))return Response.json({workflows:[{
+   ...workflow,state:paused?'paused':'active',trigger_types:['cron'],next_cron_at:paused?null:next,
+  }],active_runs:[],active_sessions:[],truncated:false});
+  throw Error(url);
+ });
+ const cron=()=>page.elements.get('workflow-list')!.children[0]!.children[0]!.children.find(
+  item=>item.className==='workflow-trigger-markers')!.children[0]!;
+ assert.equal(page.timers.size,1,'an active Cron schedules its next one-shot display refresh');
+ assert.equal(cron().children.length,2,'the active Cron displays a local time');
+ paused=true;
+ await page.inventory.refreshInventoryProjection();
+ assert.equal(page.timers.size,0,'pausing removes the expired-time refresh timer');
+ assert.equal(cron().children.length,1,'the published Cron icon remains but its next time is hidden');
+ assert.match(cron().attributes['aria-label'],/Paused/);
+ assert.doesNotMatch(cron().attributes['aria-label'],/Next run:|Next time unavailable/);
+ paused=false;
+ await page.inventory.refreshInventoryProjection();
+ assert.equal(page.timers.size,1,'resuming restores the one-shot display refresh');
+ assert.equal(cron().children.length,2,'resuming restores the local next-run time');
+});
+
 test('initial inventory failure exposes Retry; successful retry clears only read errors',async()=>{
   let reads=0;
   const page=await runPage(async(url)=>{

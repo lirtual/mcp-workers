@@ -230,6 +230,15 @@ test('Owner inventory exposes safe automatic trigger summaries from the Publishe
   assert.equal(nextCronAt,expected,'the earliest of all published Cron sources is projected');
   assert.doesNotMatch(JSON.stringify(entry),/a{64}|workflow@example[.]com|lirtual[/]mcp-workers/,
     'trigger credentials and routing details never enter the Owner inventory');
+  await s.service.pause(mixed.workflow_id);
+  const pausedEntry=(await s.service.ownerUiInventory()).workflows.find(row=>row.workflow_id===mixed.workflow_id)!;
+  assert.equal(pausedEntry.state,'paused');
+  assert.deepEqual(pausedEntry.trigger_types,entry.trigger_types,'the current Published trigger types remain visible while paused');
+  assert.equal(pausedEntry.next_cron_at,null,'a paused Workflow must not claim an upcoming Cron execution');
+  await s.service.resume(mixed.workflow_id);
+  const resumedEntry=(await s.service.ownerUiInventory()).workflows.find(row=>row.workflow_id===mixed.workflow_id)!;
+  assert.equal(resumedEntry.state,'active');
+  assert.equal(typeof resumedEntry.next_cron_at,'number','resuming restores the next scheduled Cron time');
   const manualEntry=inventory.workflows.find(row=>row.workflow_id===manual.workflow_id)!;
   assert.deepEqual(manualEntry.trigger_types,[]);
   assert.equal(manualEntry.next_cron_at,null);

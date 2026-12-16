@@ -106,8 +106,9 @@ function renderTriggerMarkers(parent,workflow){
  const labels={cron:'Cron trigger',webhook:'Webhook trigger',github_event:'GitHub event trigger',email:'Email trigger'};
  for(const type of ordered){
   const item=node('span',undefined,'workflow-trigger-item');item.dataset.triggerType=type;item.setAttribute('role','img');
-  const next=type==='cron'&&Number.isSafeInteger(workflow.next_cron_at)?localCronDisplay(workflow.next_cron_at):null;
-  const label=type==='cron'?(next?labels[type]+'. '+next.title:labels[type]+'. Next time unavailable'):labels[type];
+  const paused=workflow.state==='paused';
+  const next=type==='cron'&&!paused&&Number.isSafeInteger(workflow.next_cron_at)?localCronDisplay(workflow.next_cron_at):null;
+  const label=type==='cron'?(paused?labels[type]+'. Paused':next?labels[type]+'. '+next.title:labels[type]+'. Next time unavailable'):labels[type];
   item.setAttribute('aria-label',label);item.title=label;
   const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
   svg.setAttribute('class','workflow-trigger-icon');svg.setAttribute('viewBox','0 0 16 16');
