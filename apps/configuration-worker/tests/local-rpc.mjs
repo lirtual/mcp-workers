@@ -36,6 +36,7 @@ try{
   try{await call(request);ready=true;}catch{await new Promise(r=>setTimeout(r,250));}
  }
  assert.ok(ready,'local Workers did not start: '+log.replaceAll(identity,'[synthetic identity]'));
+ assert.deepEqual(await call({},'/health'),{ok:true,status:200,body:{status:'healthy'}});
  assert.deepEqual(await call(request),{ok:false,code:'configuration_missing'});
  assert.deepEqual(await call({},'/seed'),{ok:true});
  assert.deepEqual(await call(request),{ok:true,values:{REGION:'test',KEY:'synthetic'}});
@@ -48,7 +49,7 @@ try{
   headers:{authorization:{concat:['Bearer ',{secret:'KEY'}]}},body:{region:{variable:'REGION'},caller:{ref:'inputs.caller'}}};
  assert.deepEqual(await call(http,'/http'),{ok:true,header:'Bearer synthetic',body:JSON.stringify({region:'test',caller:{secret:'OTHER'}}),secrets:['synthetic']});
  assert.deepEqual(await call({...http,headers:{authorization:{secret:'NOT_PRESENT'}}},'/http'),{ok:false,code:'configuration_key_missing'});
- console.log('Local Wrangler two-Worker RPC: selected values, missing, wrong scope/kind, invalid selection and actual Workflow HTTP resolver passed');
+ console.log('Local Wrangler two-Worker RPC and HTTP: selected values, errors, Owner health route and Workflow HTTP resolver passed');
 }finally{
  if(child&&child.exitCode===null){child.kill('SIGTERM');await new Promise(resolve=>child.once('exit',resolve));}
  await rm(dir,{recursive:true,force:true});
