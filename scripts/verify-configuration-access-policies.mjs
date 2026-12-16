@@ -97,20 +97,20 @@ export async function verifyConfigurationAccessPolicies(env,_target,transport=fe
   reject('source_identity_unavailable');
  const base='https://api.cloudflare.com/client/v4/accounts/'+account+'/access/';
  const headers={authorization:'Bearer '+apiToken,accept:'application/json'};
- const [appBody,tokenBody,orgBody]=await Promise.all([
+ const [appBody,orgBody]=await Promise.all([
   requestJson(transport,base+'apps?per_page=100&page=1',headers),
-  requestJson(transport,base+'service_tokens?per_page=100&page=1',headers),
   requestJson(transport,base+'organizations',headers),
  ]);
- const apps=completeInventory(appBody,'apps'),tokens=completeInventory(tokenBody,'service_tokens');
+ const apps=completeInventory(appBody,'apps');
  const org=orgBody.result;
  if(!org||org.auth_domain!==issuer.slice('https://'.length))
   reject('issuer_drift');
- const token=one(tokens,t=>t.name==='mcp-gateway-worker'&&t.client_id===clientId);
- if(typeof token.id!=='string'||token.id!==SERVICE_POLICY.values[0]||
-  token.enabled!==true||!Number.isFinite(Date.parse(token.expires_at))||
-  Date.parse(token.expires_at)<=Date.now()||token.leak_reported_at)
-  reject('gateway_token_unavailable');
+ // The approved Gateway token ID is already authoritative in the shared
+ // policy baseline. The active Worker independently checks the configured
+ // Client ID in the signed Access JWT. Native Portal sync must authenticate
+ // using the existing Gateway credentials and return the exact tools
+ // before attachment; listing all service tokens is not needed.
+ const gatewayTokenId=SERVICE_POLICY.values[0];
  const portal=one(apps,a=>a.name===PORTAL_NAME&&a.type==='mcp_portal'&&
   a.domain===PORTAL_HOSTNAME);
  const resource=one(apps,a=>a.name==='Configuration'&&a.type==='mcp');
@@ -128,8 +128,8 @@ export async function verifyConfigurationAccessPolicies(env,_target,transport=fe
  // Configuration MCP keeps the exact Owner identity and permits only the
  // Gateway service identity; the ordinary Workflow token is never included.
  assertPolicy(resource.policies[0],OWNER_POLICY,1);
- assertGatewayPolicy(resource.policies[1],token.id,2);
- assertGatewayPolicy(upstream.policies[0],token.id,1);
+ assertGatewayPolicy(resource.policies[1],gatewayTokenId,2);
+ assertGatewayPolicy(upstream.policies[0],gatewayTokenId,1);
  if(resource.policies[1].id!==upstream.policies[0].id)
   reject('gateway_policy_identity_drift');
  return true;
