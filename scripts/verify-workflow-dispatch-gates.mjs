@@ -223,8 +223,14 @@ const registration = job(acceptance, 'workflow-portal-register');
 assert.ok(registration.gate.includes("needs.checks.result == 'success'"));
 assert.ok(registration.gate.includes("needs.checks.outputs.release_ready == 'true'"));
 assert.ok(registration.gate.includes('inputs.confirm_portal_write == true'));
-assert.ok(registration.content.includes('group: worker-release-workflow-mcp-worker'));
+assert.ok(registration.content.includes('group: mcp-portal-registration'));
 assert.ok(registration.content.includes('run: node scripts/register-workflow-portal.mjs'));
+const transcriptRegistration=job(acceptance,'transcript-portal-register');
+assert.ok(transcriptRegistration.content.includes('group: mcp-portal-registration'));
+assert.ok(configRegistration.content.includes('group: mcp-portal-registration'));
+assert.equal([registration,transcriptRegistration,configRegistration].filter(x=>
+  x.content.includes('group: mcp-portal-registration')).length,3,
+  'All Portal mapping writes must share one concurrency lock');
 assert.ok(ci.includes('run: node --test scripts/register-workflow-portal.test.mjs'));
 const configRegistration=job(acceptance,'configuration-portal-register');
 for(const fragment of [
@@ -235,7 +241,7 @@ for(const fragment of [
   "github.actor == 'lirtual'",
   "github.triggering_actor == 'lirtual'",
 ])assert.ok(configRegistration.gate.includes(fragment),'Configuration Portal write not fully gated: '+fragment);
-assert.ok(configRegistration.content.includes('group: worker-release-configuration-worker'));
+assert.ok(configRegistration.content.includes('group: mcp-portal-registration'));
 assert.ok(configRegistration.content.includes('run: node scripts/register-configuration-portal.mjs'));
 assert.ok(configRegistration.content.includes('CLERK_OWNER_USER_ID:'));
 assert.ok(configRegistration.content.includes('CONFIGURATION_RECOVERY_RECIPIENT:'));

@@ -163,7 +163,7 @@ jobs:
           needs.checks.outputs.release_ready == 'true' }}
     runs-on: ubuntu-latest
     concurrency:
-      group: worker-release-workflow-mcp-worker
+      group: mcp-portal-registration
       cancel-in-progress: false
     permissions:
       contents: read
@@ -201,7 +201,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     concurrency:
-      group: worker-release-transcript-mcp-worker
+      group: mcp-portal-registration
       cancel-in-progress: false
     permissions:
       contents: read
@@ -251,7 +251,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     concurrency:
-      group: worker-release-configuration-worker
+      group: mcp-portal-registration
       cancel-in-progress: false
     permissions:
       contents: read
