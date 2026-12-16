@@ -71,8 +71,13 @@ const server = createServer(async (req, res) => {
     if (req.method === 'POST' && req.url === '/owner-api/inventory') {
       reads++;
       result = { workflows: workflows.filter(w => !body.query || w.name.toLowerCase().includes(body.query.toLowerCase())), active_runs, active_sessions };
-    } else if (req.method === 'POST' && req.url === '/owner-api/workflow' && ['ubuntu','download'].includes(body.workflow_id)) {
+    } else if (req.method === 'POST' && req.url === '/owner-api/workflow' && ['ubuntu','download','long'].includes(body.workflow_id)) {
       reads++; result = {...workflows.find(w => w.workflow_id === body.workflow_id),...(body.idempotency_key?{run_recovery:null}:{})};
+    } else if(req.method==='POST'&&req.url==='/owner-api/run'&&body.workflow_id==='long'){
+      await new Promise(resolve=>setTimeout(resolve,500));
+      result={run_id:'fixture-long',status:'queued'};
+    } else if(req.method==='POST'&&req.url==='/owner-api/status'&&body.run_id==='fixture-long'){
+      result={run_id:'fixture-long',status:'succeeded',steps:[],sessions:[]};
     } else if(req.method==='POST'&&req.url==='/owner-api/run'&&body.workflow_id==='download'){
       submitted.push(body);
       if(submitted.length%2===1){res.writeHead(422,{'content-type':'application/json'});return res.end(JSON.stringify({error:'invalid_input_constraint',field:'urls'}));}
@@ -170,6 +175,16 @@ try {
     const before = reads;
     await click('[data-workflow-id=long]');
     assert.equal(reads,before,'workflow name must be inert');
+    const listTop=await js('return document.querySelector("#workflow-list").getBoundingClientRect().top');
+    await click('[data-control-workflow=long]');
+    await eventually(()=>js('return document.querySelector("[data-control-workflow=long]").disabled'),'direct task submission');
+    assert.equal(await js('return document.querySelector("#workflow-list").getBoundingClientRect().top'),listTop,'direct task submission must not shift inventory');
+    assert.equal(await js('return document.querySelector("[data-control-workflow=long]").dataset.pending'),'true','direct task control shows pending');
+    assert.equal(await js('return document.querySelector("#workflow-detail").open'),false,'no parameter dialog for parameterless task');
+    await eventually(()=>js('return !document.querySelector("[data-control-workflow=long]").disabled && document.querySelector("[data-control-workflow=long]").dataset.pending!=="true"'),'direct task completion');
+    assert.equal(await js('return document.querySelector("#workflow-list").getBoundingClientRect().top'),listTop,'direct task completion must not shift inventory');
+    assert.equal(await js('return document.querySelector("#feedback").textContent'),'','no duplicate success feedback');
+
     if (width < 768) {
       const point = await js('const r=document.querySelector("[data-control-workflow=ubuntu]").getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};');
       await cdp('Input.dispatchTouchEvent', {type:'touchStart',touchPoints:[point]});

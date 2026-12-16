@@ -637,11 +637,14 @@ async function submitRun(event){
  else if(!intent.inputs)intent={...intent,inputs};
  sessionStorage.setItem(storageKey,JSON.stringify(intent));
  renderOriginalInputs(selected,form);
- selectRun();setBusy(true);show('Submitting Run…');
+ selectRun();setBusy(true);
+ const directControl=!$('workflow-detail').open&&Array.from(document.querySelectorAll('button[data-control-workflow]')).find(b=>b.dataset.controlWorkflow===selectedId);
+ if(directControl)directControl.dataset.pending='true';
+ else show('Submitting Run…');
  try{const result=await call('/run',{workflow_id:selected.workflow_id,inputs:intent.inputs??inputs,idempotency_key:intent.key,expected_published_version_id:intent.published_version_id});
   if(result.status==='existing_session'){sessionStorage.removeItem(storageKey);intent.run_id=result.run_id;intent.state='accepted';selectedRunId=result.run_id;show('Existing fixed Ubuntu Session reused.');}
   else{if(result.run_id){selectedRunId=result.run_id;intent.run_id=result.run_id;intent.state=result.status==='start_unknown'?'unknown':'accepted';delete intent.inputs;sessionStorage.setItem(storageKey,JSON.stringify(intent));}
-  show(result.status==='start_unknown'?'Run outcome is unknown. The same intent is retained.':'Run submitted.');}
+  show(result.status==='start_unknown'?'Run outcome is unknown. The same intent is retained.':'');}
   if(result.run_id)closeDialog();
  }catch(e){
   if(e.status===422&&selected?.published_run_interface?.undeclared_input_policy==='reject'){
@@ -653,7 +656,7 @@ async function submitRun(event){
    show('The Published Version changed. Checking whether the original intent created a Run before allowing another.');
   }else show('Run result may be unknown. Refresh before retrying; the original intent is retained. '+String(e.message||''));
  }
- finally{setBusy(false);await refreshSelected();await refreshInventoryProjection();}
+ finally{if(directControl)directControl.dataset.pending='false';setBusy(false);await refreshSelected();await refreshInventoryProjection();}
  const admitted=selected?.run_recovery?.run_id||intent?.run_id;
  if(admitted&&selected){
   if(intent?.state==='accepted'||selected.run_recovery&&storedRunIntent(selectedId)?.state!=='unknown')show('');
