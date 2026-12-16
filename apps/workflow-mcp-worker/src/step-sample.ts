@@ -72,7 +72,7 @@ export async function evaluateStepSample(plan:Plan,sample:StepSample,limit:<T>(v
    const action=step.with.action as {type:string;inputs:Record<string,unknown>};
    const contract=plan.github_dynamic_input_contracts?.[step.id];
    if(!contract)return unverified('sample_step_unsupported');
-   const mapped=hasPublicGitHubInputs(plan,step)?mapPublicGitHubInputs(plan,step,inputs):
+   const mapped=hasPublicGitHubInputs(plan,step)?mapPublicGitHubInputs(plan,step,inputs,steps):
     action.type==='session'?resolveSessionActionInputs(action.inputs,plan.inputs,inputs):
     encodeLiteralTaskInputs(action.inputs);
    return limit({...base,status:'checked' as const,inputs:mapped});

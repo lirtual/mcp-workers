@@ -64,8 +64,9 @@ export class GitHubActionInputError extends Error{
 export function validateGitHubActionInputs(
   action: DiscoveredAction,
   supplied: Record<string, unknown>,
+  deferred?: (value:unknown)=>boolean,
 ): Record<string, string> {
-  return validateAndEncodeGitHubActionInputs(action,supplied);
+  return validateAndEncodeGitHubActionInputs(action,supplied,deferred);
 }
 
 function validateAndEncodeGitHubActionInputs(
@@ -143,8 +144,18 @@ export function validateForeachTaskInputTemplate(
 }
 
 
-/** Only exact declared public values may vary a top-level Task's arguments. */
-export function validatePublicGitHubInputTemplate(action:DiscoveredAction,inputs:Record<string,unknown>,parameters:ParameterContract):void{
+/** Direct business output of a declared dependency, never execution identity. */
+export function taskStepOutputReference(value:unknown):string|null{
+ if(!value||typeof value!=='object'||Array.isArray(value))return null;
+ const ref=(value as {ref?:unknown}).ref;
+ if(Object.keys(value).length!==1||typeof ref!=='string'||
+    !/^steps\.[A-Za-z][A-Za-z0-9_-]{0,63}\.output(?:\.[A-Za-z][A-Za-z0-9_-]{0,63}){0,4}$/.test(ref)||
+    ref.split('.').some(p=>['constructor','prototype','__proto__'].includes(p)))return null;
+ return ref;
+}
+
+/** Only exact public parameters and direct dependency outputs may vary a Task's arguments. */
+export function validatePublicGitHubInputTemplate(action:DiscoveredAction,inputs:Record<string,unknown>,parameters:ParameterContract,needs:readonly string[]=[]):void{
  if(!inputs||typeof inputs!=='object'||Array.isArray(inputs))
    throw Error('github_action_invalid_publication');
  const schema=githubActionInputSchema(action);
@@ -159,8 +170,11 @@ export function validatePublicGitHubInputTemplate(action:DiscoveredAction,inputs
      const merged=intersectParameterRule(name,constraint,field);
      if(!sameParameterRule(field,merged))throw Error('github_action_parameter_constraint_mismatch');
    }else if(value!==null&&typeof value==='object'&&!Array.isArray(value)){
-     throw Error('github_action_invalid_dynamic_input');
+     const ref=taskStepOutputReference(value);
+     if(action.type!=='task'||!ref||!needs.includes(ref.split('.')[1]!))
+       throw Error('github_action_invalid_dynamic_input');
    }
  }
- validateAndEncodeGitHubActionInputs(action,inputs,value=>publicInputReference(value)!==null);
+ validateAndEncodeGitHubActionInputs(action,inputs,value=>publicInputReference(value)!==null||
+   (action.type==='task'&&taskStepOutputReference(value)!==null));
 }

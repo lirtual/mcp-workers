@@ -8,8 +8,8 @@ import {cloudflareActionManifest,TRUSTED_BARK_SESSION_WORKFLOW_PATHS,TRUSTED_WEI
 import {parseUtcCron, type CronTrigger} from './cron.ts';
 import { publicMcpEndpoint } from './mcp-public-fetch.ts';
 import {reviewedWriteArguments,reviewedDispatchCallback} from './mcp-write-contract.ts';
-import {isForeachTaskInputRef,isSessionDurationInputRef} from './github-action-inputs.ts';
-import type {DiscoveredAction} from './github-action-contract.ts';
+import {isForeachTaskInputRef,isSessionDurationInputRef,taskStepOutputReference} from './github-action-inputs.ts';
+import {githubActionInputSchema,type DiscoveredAction} from './github-action-contract.ts';
 import {isDynamicMainAction} from './github-action-main.ts';
 import {isWellFormedWorkflowGitHubRepository} from './workflow-github-executor.ts';
 
@@ -226,7 +226,24 @@ export async function validateStaticOutputReferences(steps:Step[],trustedManifes
     const path='/steps/'+index;
     if(s.uses==='result.emit'){visit(s.with.data,path+'/with/data');if(s.with.require!==undefined)visit(s.with.require,path+'/with/require');}
     else if(s.uses==='mcp.call')visit(s.with.arguments,path+'/with/arguments');
-    else if(s.uses==='github.run')visit((s.with.action as Record<string,unknown>).inputs,path+'/with/action/inputs');
+    else if(s.uses==='github.run'){
+      const inputs=(s.with.action as {inputs:Record<string,unknown>}).inputs;
+      visit(inputs,path+'/with/action/inputs');
+      const contract=trustedGitHubContracts[s.id];
+      if(contract?.type==='task'){
+        const properties=githubActionInputSchema(contract).properties as Record<string,{type?:string}>;
+        for(const [key,value] of Object.entries(inputs)){
+          const ref=taskStepOutputReference(value);
+          if(!ref)continue;
+          const fieldPath=path+'/with/action/inputs/'+key;
+          const known=knownRef(ref,fieldPath);
+          const expected=properties[key]?.type;
+          if(known.known&&expected&&known.type!==expected&&
+             !(['integer','number'].includes(known.type)&&['integer','number'].includes(expected)))
+            throw new PlanError('incompatible_output_type',fieldPath);
+        }
+      }
+    }
     else if(s.uses==='flow.child')visit(s.with.inputs,path+'/with/inputs');
     else if(s.uses==='http.request')visit(s.with,path+'/with');
     else if(s.uses==='action.run'){
