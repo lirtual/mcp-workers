@@ -266,8 +266,8 @@ async function verifyFileHandoffCompositions(){
    const published=await service.publishReviewed(wf.workflow_id,1,{approved_actions:validation.required_action_approvals});
    const plan=JSON.parse(sqlite.prepare('SELECT plan FROM workflow_versions WHERE id=?').get(published.published_version_id).plan);
    const contracts=plan.github_dynamic_input_contracts;
-   assert.deepEqual(contracts.produce.configuration.keys.map(k=>k.name).sort(),['R2_ENDPOINT','R2_UPLOAD_ACCESS_KEY_ID','R2_UPLOAD_SECRET_ACCESS_KEY']);
-   assert.deepEqual(contracts.consume.configuration.keys.map(k=>k.name).sort(),['R2_ENDPOINT','R2_READ_ACCESS_KEY_ID','R2_READ_SECRET_ACCESS_KEY']);
+   assert.deepEqual(contracts.produce.configuration,{variables:['R2_ENDPOINT'],secrets:['R2_UPLOAD_ACCESS_KEY_ID','R2_UPLOAD_SECRET_ACCESS_KEY']});
+   assert.deepEqual(contracts.consume.configuration,{variables:['R2_ENDPOINT'],secrets:['R2_READ_ACCESS_KEY_ID','R2_READ_SECRET_ACCESS_KEY']});
    assert.equal(checkedTaskOutput(contracts.produce,JSON.stringify(output)).status,'succeeded');
    const consumer=plan.steps.find(s=>s.id==='consume');
    const start=await service.start(wf.workflow_id,{});
