@@ -41,6 +41,9 @@ test('Owner UI routing does not capture the existing MCP endpoint', () => {
   assert.equal(isOwnerUiPath('/'), true);
   assert.equal(isOwnerUiPath('/owner-api/inventory'), true);
   assert.equal(isOwnerUiPath('/mcp'), false);
+  assert.equal(isOwnerUiPath('/configuration'), false);
+  assert.equal(isOwnerUiPath('/owner-api/configuration'), false);
+  assert.equal(isOwnerUiPath('/owner-api/configuration/inventory'), false);
 });
 
 class Element {

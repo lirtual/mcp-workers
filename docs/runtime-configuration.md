@@ -18,7 +18,9 @@ Spec #392 生产 Workflow 发布的单记录历史例外：仅对 2026-10-26 的
 
 ## Worker-scoped configuration
 
-Configuration #1404 transition: the independent Worker is deployed at https://config.lirtual.dpdns.org and shares the existing R2 bucket and age identity. The compatibility code selects scoped HTTP and GitHub Task configuration through the private CONFIGURATION Service Binding. Release the compatible Configuration provider before switching Workflow. Keep the old management routes and R2/age bindings until production consumer verification and approved retirement; source merge alone does not switch production. See [Configuration Context](../apps/configuration-worker/CONTEXT.md) and [#1404](https://github.com/lirtual/mcp-workers/issues/1404).
+Configuration #1404 transition: the independent Worker (5a083b1a) and Workflow RPC consumer (f614c30a) are active at 100%; Workflow reads scoped HTTP and GitHub Task configuration through the private CONFIGURATION Service Binding. #1396 independently verified the current ciphertext/initialization ETags, 15 previous snapshots and 30-day lifecycle. Provider RPC CPU was 14/17 ms, above the Free 10 ms budget; the actual account plan is unknown.
+
+The coordinated source retirement removes Workflow's old Configuration management routes, direct R2/age bindings and release staging in one code Release. Production still retains the old bindings until that separately authorized Release completes and is read back. The prior Workflow Version remains a rollback candidate. Do not delete the shared R2 bucket, encrypted history, Configuration runtime identity or offline recovery identity. The generic WORKFLOW_SECRET_<NAME> HTTP fallback is a separate #1396 consumer contract and is not retired by removing Workflow's Configuration storage path. Workflow active-code sync remains supported after the legacy Configuration binding group has been removed by a code Release; it fails closed before then. See [Configuration Context](../apps/configuration-worker/CONTEXT.md) and [#1404](https://github.com/lirtual/mcp-workers/issues/1404).
 
 | Worker | Additional Repository Secrets | Repository Variables |
 | --- | --- | --- |
@@ -192,12 +194,12 @@ Clerk 的固定域名、Issuer 与公开 Publishable Key 由 [portal-auth 的公
 
 ## Configuration 独立运行时配置（#1396，已上线，验收进行中）
 
-Configuration 是独立业务配置领域，由现有 Workflow Worker 承载管理入口和可信运行时访问。不改变执行授权。实际消费者切换前，既有生产配置契约仍有效。
+Configuration 是独立业务配置领域，由 configuration-worker 独立承载管理、R2/age 存储与恢复身份；Workflow 只通过私有 Service Binding RPC 读取最小授权集合，不改变执行授权。#1396 继续拥有配置产品行为、数据模型、加密原件和业务消费者迁移的唯一权威；#1404 只负责运行时及部署边界。
 
 - 一个私有 R2 Bucket 与运行时 age 解密身份代表一个信任边界；Project / Environment 是逻辑范围，并非密码学隔离。当前对象为 `configuration/current.age`，标准 age 密文解密后为 JSON（schema: 1，projects 数组，每个 Project 含 name 与 environments，每个 Environment 含 name、variables 与 secrets 字符串键值对象）。同一范围不允许同名 Variable 与 Secret。Secret 非空，Variable 可空，换行原样保存。文档上限 256 KiB；实际线上 CPU/容量边界仍待验证。
 - 首次使用须明确初始化，仅创建空文档。先通过 R2 条件创建有效的当前密文，再记录永久的 `configuration/initialized` 标记；两者完成才确认初始化成功。首次密文写入失败且无已初始化证据时可重试；已写入空文档而标记或响应失败时，重试只补齐标记并返回现有 ETag，不覆盖密文。首次业务修改前必须补齐标记，后续修改复用它。当前对象缺失且标记或历史密文存在时，视为配置丢失，禁止自动初始化。未确认的首次初始化最多留下空文档，不会丢失已提交业务值。整个 Bucket 丢失时依靠独立备份与部署记录判断是否需恢复，不能凭空 Bucket 证明从未初始化。
 - 每次覆盖前备份上一份有效密文到 `configuration/previous/<etag>.age`，再以原生 ETag 条件更新当前对象；冲突不得自动重放。生产 R2 已启用原生生命周期规则，仅对 `configuration/previous/` 保留 30 天，当前对象与初始化标记不设置过期。无需定时清理 Worker。过期后依赖独立保存的加密导出；旧密文可能包含已轮换凭据，按恢复需要管理访问和保存期限。规则已于 2026-12-15 配置，后续发布后独立回读仍启用。
-- 独立 Configuration 根页面 https://config.lirtual.dpdns.org 使用既有 Clerk 身份；切换期间 Workflow 旧 /configuration 管理路由仅用于兼容与恢复，待消费者验收后退役。列表不返回 Secret 明文；Secret 编辑明确替换，拒绝空值；批量导入限于选定范围。加密导出返回原始 age 密文，配置更新后应按恢复目标独立保存。
+- 独立 Configuration 根页面 https://config.lirtual.dpdns.org 使用既有 Clerk 身份。生产 Configuration 5a083b1a 与 Workflow RPC 消费者 f614c30a 均已由 Cloudflare 独立回读为 100%；Workflow 通过 CONFIGURATION -> configuration-worker#ConfigurationEntrypoint 读取。生产 Workflow 版本仍暂留旧 /configuration 管理路由及旧 R2/age 绑定，待 #1404 一次协调的 Workflow 代码 Release 退役；源码合并本身不改变生产。列表不返回 Secret 明文；Secret 编辑明确替换，拒绝空值；批量导入限于选定范围。加密导出返回原始 age 密文，配置更新后应按恢复目标独立保存。
 - 独立恢复：至少将有效 age 加密导出与独立恢复私钥分别保存在无需原 Configuration 实例及其内部凭据即可访问的位置。恢复前暂停受影响消费者，核实原件来源及有效配置，不能恢复已撤销凭据。先恢复基础设施、认证与可用运行时身份。若原运行时私钥仍可用，验证其能解密原件后可恢复原密文；若丢失或需要更换，生成新的运行时 age 身份，仅将新的运行时身份按现有 Release/Sync 契约配置到 Worker，恢复私钥仍独立保管。用标准 age CLI 在可信私有临时目录重新加密（以下变量是本地私有文件路径或公开接收者，使用 Bash 的 pipefail；不可输出明文）：
 
   ```bash
@@ -208,7 +210,7 @@ Configuration 是独立业务配置领域，由现有 Workflow Worker 承载管�
   ```
 
   任一步失败即丢弃未确认输出，不上传。独立验证新旧密文解密后的完整 JSON 与预期配置一致、两位新密文接收者均可解密；必要的已撤销值在可信环境移除或替换后再加密。经独立授权操作 R2：当前不存在时仅条件创建，存在时先独立保存原密文，再用准确 ETag 条件替换；不得无条件覆盖。成功写入后补齐初始化标记（不存在时条件创建），读回密文、用新运行时身份验证实际读取及范围内消费后才恢复业务。处理临时文件及明文，不把私钥或解密内容放入日志、聊天、仓库或 Artifact。恢复私钥不可用时先解决恢复条件，不通过重新初始化覆盖原件。
-- Release/Sync 仅管理平台身份与资源：CONFIGURATION_BUCKET（私有 mcp-workers-configuration）、CONFIGURATION_AGE_IDENTITY（Repository Secret，运行时身份）、CONFIGURATION_RECOVERY_RECIPIENT（Repository Variable，独立恢复身份的公开接收者）。两项身份须一起配置；首次启用必须通过 reviewed code release，后续 sync 保留实际活动代码与绑定，拒绝静默移除配置绑定。业务配置不进入 Release/Sync。真实 Bucket、身份、生命周期与生产变更须另行授权。
+- Configuration Worker 的 Release 仅管理其平台身份与资源：CONFIGURATION_BUCKET（私有 mcp-workers-configuration）、CONFIGURATION_AGE_IDENTITY（Repository Secret，运行时身份）、CONFIGURATION_RECOVERY_RECIPIENT（Repository Variable，独立恢复身份的公开接收者）。Workflow Release 不再暂存这两项身份或直接绑定该 Bucket；当前生产 Workflow 版本仍保留旧绑定，待 #1404 协调代码 Release 一次移除。Workflow 的 active-code sync 继续保留，但旧绑定仍在活跃版本时 fail closed，避免同步配置时意外破坏仍依赖旧存储的代码。业务配置不进入 Release/Sync。真实 Bucket、身份、生命周期与生产变更须另行授权。
 - HTTP Step 的 with.configuration 明确指定 project 与 environment；该范围内使用 {secret: NAME} 和 {variable: NAME}。执行时读取一次快照，不回退旧 Worker Secret；未声明 configuration 的历史 HTTP Step 保持原语义。GitHub Task 通过 WORKFLOW_ACTION_CONFIGURATION 静态声明 project、environment、keys（kind 为 variable 或 secret）；声明纳入 Action 审查摘要。已 Claim 的实际物理 Attempt 通过已有 OIDC 身份领取仅含获准键的快照，不接受任意调用方范围。Task 使用一次读取的本地临时快照，结束清理。
-- Notion Backup 候选消费者使用 notion-backup / Production 下的 NOTION_BACKUP_CONFIG（Variable）与 NOTION_BACKUP_PASSWORD（Secret）。共享 RCLONE_CONFIG 仍以现有 Repository Secret 为唯一权威，待其全部实际消费者迁移时再切换，不复制双写。历史 FEISHU Worker Secret 与 Notion Repository 配置在消费者实际切换、验证和退役授权前保留。
-- 跨仓发布需先具备兼容 Worker 与经验证的配置，再协调 Actions main 与 Published Plan 更新；Action 声明改变审查摘要，旧 Plan 不会自动获得新配置授权。真实 R2、线上 CPU、实际 GitHub-hosted 消费、Owner 页面与独立恢复验收未完成前，不宣称生产交付完成。
+- Notion Backup 已有真实 GitHub Run 49712358974 成功及目的地读回校验；上游和执行 Fork 源码均不再消费 NOTION_BACKUP_CONFIG / NOTION_BACKUP_PASSWORD。GitHub 设置元数据 API 返回 403，旧项是否仍存在为 Unknown，不据源码删除推定设置已清理。RCLONE_CONFIG 仍由现有 Repository Secret 唯一提供，当前有 8 个工作流消费者，保持原唯一来源，不复制双写。WORKFLOW_SECRET_FEISHU_WEBHOOK 及 Workflow 运行时绑定仍存在，消费者退役与 #1404 最终切换协调；不得在未核实 Plan 引用前删除。
+- 跨仓发布已完成必要的 Actions Provider 同步（上游与执行 Fork main 均为 807d5ef；无需重复同步）。Configuration 数据连续性 Pass：current.age 与初始化标记 ETag 未变化，保留 15 份历史密文，30 天生命周期仍生效。HTTP 合成读取通过；GitHub Task RPC 已被调用且授权拒绝路径通过，但其旧固定快照断言导致验收 Run failed，尚不能将该 Run 记为新值正向 Pass。Provider RPC CPU 14/17 ms，高于 Free 10 ms 预算；账户套餐未知。AC5 当前完整生产 age 导出是否已长期独立保存仍 Unknown；AC9 空环境首次初始化与重复 Release 的完整组合证据仍 Partial。

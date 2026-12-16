@@ -382,7 +382,7 @@ test("SSH release requires EdgeSSH D1, own DO and scoped key", () => {
   assert.throws(() => verifyBindings(worker, settings, secrets.slice(0, 1)), /Secret missing/);
 });
 
-test("Workflow release stages GitHub credentials, while config sync copies active modules",async()=>{
+test("Workflow release retires direct Configuration storage and preserves active-code sync",async()=>{
  const {configurationDigest,reviewedWorkflowConfigDigest,workflowModulesDigest,
   verifyWorkflowCandidate,pinnedWorkflowVersionBody,readWorkflowStagedVariables}=
   await import('./manual-worker-release.mjs');
@@ -390,8 +390,10 @@ test("Workflow release stages GitHub credentials, while config sync copies activ
  const releaseSource=readFileSync(new URL('./manual-worker-release.mjs',import.meta.url),'utf8');
  assert.match(releaseSource,/const version=await readNewWorkflowVersion\(account,token,id,candidate,true\);/);
  assert.match(workflow,/inputs.operation == 'sync'/);
+ assert.match(releaseSource,/configurationSync/);
+ assert.match(releaseSource,/Workflow legacy Configuration storage must be retired by a code release before configuration sync/);
  assert.match(workflow,/always\(\) && !cancelled\(\)/);
- assert.match(workflow,/\?include=modules|RELEASE_OPERATION/);
+ assert.match(releaseSource,/\?include=modules/);
  const publish=workflow.slice(workflow.indexOf('      - name: Publish exactly selected Worker'));
  assert.ok(publish.includes('versions upload --dry-run --outdir "$bundle"'));
  assert.ok(publish.indexOf('candidate-upload workflow-mcp-worker')<
@@ -415,34 +417,38 @@ test("Workflow release stages GitHub credentials, while config sync copies activ
    {name:'WORKFLOW_MCP_PORTAL_CLIENT_ID',type:'plain_text',text:'old-client'},
    {name:'DB',type:'d1',database_id:'db'},
    {name:'ACTIONS',type:'service',service:'actions',entrypoint:'Entrypoint',environment:'production'},
+   {name:'CONFIGURATION',type:'service',service:'configuration-worker',entrypoint:'ConfigurationEntrypoint',environment:'production'},
    {name:'WORKFLOW',type:'workflow',workflow_name:'orchestrator',class_name:'Runner'}],
    compatibility_date:'2026-09-10',compatibility_flags:[],usage_model:'standard',
    limits:{cpu_ms:50},placement:{mode:'smart'},cache_options:{enabled:false}};
  const sourceConfig={services:[
    {binding:'ACTIONS',service:'actions',entrypoint:'Entrypoint'},
+   {binding:'CONFIGURATION',service:'configuration-worker',entrypoint:'ConfigurationEntrypoint'},
    {binding:'REMOTE_CONTROL_OWNER',service:'remote-control-mcp-worker',entrypoint:'WorkflowOwnerControl'},
  ]};
  const body=pinnedWorkflowVersionBody(version,modules,sha,{secrets,variables},sourceConfig);
- const configuredSource={...sourceConfig,r2_buckets:[{binding:'CONFIGURATION_BUCKET',bucket_name:'mcp-workers-configuration'}]};
- const configuredSecrets={...secrets,CONFIGURATION_AGE_IDENTITY:'AGE-SECRET-KEY-1FIXTURE'};
- const configuredVariables={...variables,CONFIGURATION_RECOVERY_RECIPIENT:'age1fixture'};
- const stage={secrets:configuredSecrets,variables:configuredVariables};
- const rpcSource={...configuredSource,services:[...configuredSource.services,
-   {binding:'CONFIGURATION',service:'configuration-worker',entrypoint:'ConfigurationEntrypoint'}]};
- const rpcCandidate=pinnedWorkflowVersionBody(version,modules,sha,stage,rpcSource);
- assert.deepEqual(rpcCandidate.bindings.find(b=>b.name==='CONFIGURATION'),
+ const legacyBindings=[
+   {name:'CONFIGURATION_BUCKET',type:'r2_bucket',bucket_name:'mcp-workers-configuration'},
+   {name:'CONFIGURATION_AGE_IDENTITY',type:'secret_text'},
+   {name:'CONFIGURATION_RECOVERY_RECIPIENT',type:'plain_text',text:'age1fixture'},
+ ];
+ const legacyVersion={...version,bindings:[...version.bindings,...legacyBindings]};
+ const retiredCandidate=pinnedWorkflowVersionBody(legacyVersion,modules,sha,{secrets,variables},sourceConfig);
+ assert.equal(retiredCandidate.bindings.some(b=>['CONFIGURATION_BUCKET','CONFIGURATION_AGE_IDENTITY','CONFIGURATION_RECOVERY_RECIPIENT'].includes(b.name)),false);
+ assert.deepEqual(retiredCandidate.bindings.find(b=>b.name==='CONFIGURATION'),
    {name:'CONFIGURATION',type:'service',service:'configuration-worker',entrypoint:'ConfigurationEntrypoint',environment:'production'});
- const provisioned=pinnedWorkflowVersionBody(version,modules,sha,stage,configuredSource);
- assert.deepEqual(provisioned.bindings.find(b=>b.name==='CONFIGURATION_BUCKET'),
-   {name:'CONFIGURATION_BUCKET',type:'r2_bucket',bucket_name:'mcp-workers-configuration'});
- assert.throws(()=>pinnedWorkflowVersionBody(version,modules,sha,stage,configuredSource,{configurationSync:true}),/reviewed code release/);
- assert.throws(()=>pinnedWorkflowVersionBody(version,modules,sha,{secrets:configuredSecrets,variables},configuredSource),/staged together/);
- const configuredVersion={...version,bindings:provisioned.bindings.map(b=>b.type==='secret_text'?{name:b.name,type:b.type}:b)};
- assert.throws(()=>pinnedWorkflowVersionBody(configuredVersion,modules,sha,stage,rpcSource,{configurationSync:true}),/reviewed code release/);
- const synced=pinnedWorkflowVersionBody(configuredVersion,modules,sha,stage,configuredSource,{configurationSync:true});
- assert.deepEqual(synced.bindings,provisioned.bindings);
- assert.throws(()=>pinnedWorkflowVersionBody(configuredVersion,modules,sha,{secrets,variables},configuredSource),/silently removed/);
- assert.throws(()=>pinnedWorkflowVersionBody({...configuredVersion,bindings:configuredVersion.bindings.map(b=>b.name==='CONFIGURATION_BUCKET'?{...b,bucket_name:'wrong'}:b)},modules,sha,stage,configuredSource),/binding inventory invalid/);
+ assert.throws(()=>pinnedWorkflowVersionBody({...legacyVersion,bindings:legacyVersion.bindings.filter(b=>b.name!=='CONFIGURATION_RECOVERY_RECIPIENT')},
+   modules,sha,{secrets,variables},sourceConfig),/binding group incomplete/);
+ assert.throws(()=>pinnedWorkflowVersionBody(legacyVersion,modules,sha,
+   {secrets:{...secrets,CONFIGURATION_AGE_IDENTITY:'AGE-SECRET-KEY-1FIXTURE'},variables},sourceConfig),/must not stage/);
+ assert.throws(()=>pinnedWorkflowVersionBody(legacyVersion,modules,sha,
+   {secrets,variables:{...variables,CONFIGURATION_RECOVERY_RECIPIENT:'age1fixture'}},sourceConfig),/must not stage/);
+ assert.throws(()=>pinnedWorkflowVersionBody(version,modules,sha,{secrets,variables},
+   {...sourceConfig,r2_buckets:[{binding:'CONFIGURATION_BUCKET',bucket_name:'mcp-workers-configuration'}]}),/source still declares/);
+ assert.throws(()=>pinnedWorkflowVersionBody({...legacyVersion,bindings:legacyVersion.bindings.map(b=>
+   b.name==='CONFIGURATION_BUCKET'?{...b,bucket_name:'wrong'}:b)},modules,sha,{secrets,variables},sourceConfig),/binding inventory invalid|binding group incomplete/);
+ assert.throws(()=>pinnedWorkflowVersionBody(legacyVersion,modules,sha,{secrets,variables},sourceConfig,
+   {configurationSync:true}),/retired by a code release before configuration sync/);
  assert.equal(body.bindings.find(b=>b.name==='WORKFLOW_GITHUB_DISPATCH_TOKEN').text,
    secrets.WORKFLOW_GITHUB_DISPATCH_TOKEN);
  assert.deepEqual(body.bindings.find(b=>b.name==='DB'),version.bindings.find(b=>b.name==='DB'));
@@ -476,12 +482,14 @@ test("Workflow release stages GitHub credentials, while config sync copies activ
    'native Version API may omit empty compatibility flags');
  assert.equal(temporalBody.compatibility_date,version.compatibility_date);
  assert.deepEqual({...temporalBody,compatibility_flags:body.compatibility_flags},body);
+ const syncBody=pinnedWorkflowVersionBody(version,modules,sha,{secrets,variables},temporalSource,{configurationSync:true});
+ assert.deepEqual(syncBody.bindings,body.bindings,'configuration sync must preserve the active RPC binding set');
+ assert.deepEqual(syncBody.compatibility_flags,version.compatibility_flags,
+   'configuration sync must preserve active runtime flags rather than apply source changes');
  const temporalExpected={...previous,desiredWorkflowConfigDigest:reviewedWorkflowConfigDigest(temporalBody)};
  const temporalCandidate={...candidate,compatibility_flags:['temporal']};
  assert.equal(verifyWorkflowCandidate(temporalExpected,temporalCandidate,candidateId,sha),true);
  assert.throws(()=>verifyWorkflowCandidate(temporalExpected,candidate,candidateId,sha),/candidate/);
- const syncBody=pinnedWorkflowVersionBody(version,modules,sha,{secrets,variables},temporalSource,{configurationSync:true});
- assert.deepEqual(syncBody,body,'configuration sync must retain the active runtime flags');
  assert.deepEqual(pinnedWorkflowVersionBody({...version,compatibility_flags:['temporal']},modules,sha,
    {secrets,variables},temporalSource).compatibility_flags,['temporal']);
  for(const flags of [['nodejs_compat'],['temporal','nodejs_compat'],['temporal','temporal']])
@@ -599,7 +607,7 @@ test("Workflow ordinary release refuses any unmaintained source declaration chan
  const raw=readFileSync(new URL('../apps/workflow-mcp-worker/wrangler.jsonc',import.meta.url),'utf8');
  const config=readConfiguration('workflow-mcp-worker',raw);
  const legacy={id:'2b22ecb6-d67a-4ff2-83c6-828d92017ccf',annotations:{}};
- const sha='b'.repeat(40),tagged={id:'candidate',annotations:{'workers/tag':sha},compatibility_flags:['temporal']};
+ const sha='b'.repeat(40),tagged={id:'candidate',bindings:[],annotations:{'workers/tag':sha},compatibility_flags:['temporal']};
  assert.equal(workflowDeployedSource(legacy),'ff4504dbe2fc34f2068167ea498f1536ee988565');
  assert.throws(()=>workflowDeployedSource({id:'unknown'}),/provenance unavailable/);
  assert.equal(verifyWorkflowUnchangedDeclaration(config,tagged,observed=>{assert.equal(observed,sha);return raw;}),true);
@@ -648,6 +656,26 @@ test("Workflow ordinary release refuses any unmaintained source declaration chan
  assert.throws(()=>verifyWorkflowUnchangedDeclaration(wrongRpc,tagged,()=>JSON.stringify(beforeRpc)),/declaration changed/);
  assert.equal(verifyWorkflowUnchangedDeclaration(config,tagged,()=>JSON.stringify(beforeOwner)),true,
    'only the reviewed new Owner binding may differ from the prior deployed source');
+ const beforeStorageRetirement=structuredClone(config);
+ beforeStorageRetirement.r2_buckets=[{binding:'CONFIGURATION_BUCKET',bucket_name:'mcp-workers-configuration'}];
+ const legacyStorageVersion={...tagged,bindings:[
+   {name:'CONFIGURATION_BUCKET',type:'r2_bucket',bucket_name:'mcp-workers-configuration'},
+   {name:'CONFIGURATION_AGE_IDENTITY',type:'secret_text'},
+   {name:'CONFIGURATION_RECOVERY_RECIPIENT',type:'plain_text',text:'age1fixture'},
+ ]};
+ assert.equal(verifyWorkflowUnchangedDeclaration(config,legacyStorageVersion,
+   ()=>JSON.stringify(beforeStorageRetirement)),true,
+   'the exact former Workflow R2/age group may be removed after RPC consumer acceptance');
+ assert.throws(()=>verifyWorkflowUnchangedDeclaration(config,
+   {...legacyStorageVersion,bindings:legacyStorageVersion.bindings.slice(0,2)},
+   ()=>JSON.stringify(beforeStorageRetirement)),/binding group incomplete/);
+ assert.throws(()=>verifyWorkflowUnchangedDeclaration(config,
+   {...legacyStorageVersion,bindings:legacyStorageVersion.bindings.map(b=>
+     b.name==='CONFIGURATION_BUCKET'?{...b,bucket_name:'unexpected'}:b)},
+   ()=>JSON.stringify(beforeStorageRetirement)),/binding group incomplete/);
+ assert.throws(()=>verifyWorkflowUnchangedDeclaration(config,tagged,
+   ()=>JSON.stringify(beforeStorageRetirement)),/R2 declaration remains without its binding group/,
+   'the old storage declaration cannot disappear without the exact live legacy binding group');
  for(const mutate of [
    c=>c.services[0].service='unexpected-provider',
    c=>c.services[0].entrypoint='WrongEntrypoint',
@@ -875,6 +903,7 @@ function workflowReadbackFixture(){
     {name:"DB",type:"d1",id:"a4a477cd-6339-478c-ab7c-f7d87bb0d772"},
     {name:"WORKFLOW",type:"workflow",workflow_name:"workflow-mcp-orchestrator",class_name:"WorkflowOrchestrator"},
     {name:"ACTIONS",type:"service",service:"cloudflare-actions",entrypoint:"ActionsEntrypoint"},
+    {name:"CONFIGURATION",type:"service",service:"configuration-worker",entrypoint:"ConfigurationEntrypoint"},
     {name:"REMOTE_CONTROL_OWNER",type:"service",service:"remote-control-mcp-worker",entrypoint:"WorkflowOwnerControl"},
     {name:"CLERK_OWNER_USER_ID",type:"plain_text",text:"user_fixture"},
     {name:"WORKFLOW_MCP_PORTAL_ENDPOINT",type:"plain_text",text:"https://mcp-portal.lirtual.dpdns.org/mcp"},
@@ -883,16 +912,18 @@ function workflowReadbackFixture(){
   const settings={bindings,observability:{enabled:true,logs:{invocation_logs:true}}};
   const secrets=["MCP_ACCESS_TOKEN","WORKFLOW_MCP_PORTAL_CLIENT_SECRET",
     "WORKFLOW_GITHUB_DISPATCH_TOKEN","TUNNEL_API_TOKEN"].map(name=>({name}));
-  return {bindings,settings,secrets};
+  const sourceConfig=readConfiguration('workflow-mcp-worker',
+    readFileSync(new URL('../apps/workflow-mcp-worker/wrangler.jsonc',import.meta.url),'utf8'));
+  return {bindings,settings,secrets,sourceConfig};
 }
 
 test("Workflow release observes the same candidate before and after activation despite 404 at both reads",async t=>{
   const {current,readNewWorkflowVersion,configurationDigest}=await import('./manual-worker-release.mjs');
-  const {bindings,settings,secrets}=workflowReadbackFixture();
+  const {bindings,settings,secrets,sourceConfig}=workflowReadbackFixture();
   const candidate='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
   const old='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
   const account='c'.repeat(32),worker='d'.repeat(32),sha='a'.repeat(40);
-  const version={id:candidate,bindings,compatibility_date:'2026-09-10',annotations:{'workers/tag':sha}};
+  const version={id:candidate,bindings,compatibility_date:'2026-09-10',compatibility_flags:['temporal'],annotations:{'workers/tag':sha}};
   let active=old,preReads=0,postReads=0,oldReads=0,postflight=false;
   const calls=[];
   t.mock.method(globalThis,'fetch',async(url,options)=>{
@@ -913,7 +944,7 @@ test("Workflow release observes the same candidate before and after activation d
     throw Error('unexpected request '+p.pathname);
   });
   t.mock.timers.enable({apis:['setTimeout']});
-  const opts={mode:'readback',expectedVersionId:candidate,configurationSync:true,expectedWorkflowIdentity:executorIdentity};
+  const opts={mode:'readback',expectedVersionId:candidate,expectedWorkflowIdentity:executorIdentity,sourceConfig,readSource:()=>JSON.stringify(sourceConfig)};
   const prev={mode:'update',version_id:old,deployment_id:'old-deployment'};
   await readNewWorkflowVersion(account,'fixture-token',worker,candidate,true,async()=>{});
   assert.equal(preReads,2);
@@ -939,9 +970,9 @@ test("Workflow release observes the same candidate before and after activation d
 });
 
 test("Workflow readback verifies one integrated runtime, GitHub Action audience and Portal",()=>{
-  const {bindings,settings,secrets}=workflowReadbackFixture();
+  const {bindings,settings,secrets,sourceConfig}=workflowReadbackFixture();
   const check=(list=bindings,ss=secrets)=>
-    verifyBindings("workflow-mcp-worker",{...settings,bindings:list},ss,{mode:"readback",expectedWorkflowIdentity:executorIdentity});
+    verifyBindings("workflow-mcp-worker",{...settings,bindings:list},ss,{mode:"readback",expectedWorkflowIdentity:executorIdentity,sourceConfig});
   assert.equal(check(),true);
   const configBindings=[
     {name:'CONFIGURATION_BUCKET',type:'r2_bucket',bucket_name:'mcp-workers-configuration'},
@@ -949,8 +980,11 @@ test("Workflow readback verifies one integrated runtime, GitHub Action audience 
     {name:'CONFIGURATION_RECOVERY_RECIPIENT',type:'plain_text',text:'age1fixture'},
   ];
   const configSecrets=[...secrets,{name:'CONFIGURATION_AGE_IDENTITY'}];
-  assert.equal(check([...bindings,...configBindings],configSecrets),true);
-  assert.throws(()=>check([...bindings,...configBindings],secrets),/Configuration runtime Secret missing/);
+  assert.throws(()=>check([...bindings,...configBindings],configSecrets),/legacy Configuration storage bindings remain/);
+  const preflight=(list=bindings)=>verifyBindings("workflow-mcp-worker",
+    {...settings,bindings:list},secrets,{mode:"preflight",sourceConfig});
+  assert.equal(preflight([...bindings,...configBindings]),true,
+    'preflight may read the exact prior topology so the release can remove it');
   assert.throws(()=>check([...bindings,...configBindings.slice(0,2)],configSecrets),/binding group incomplete/);
   assert.throws(()=>check([...bindings,...configBindings.map(b=>b.type==='r2_bucket'?{...b,bucket_name:'wrong'}:b)],configSecrets),/binding group incomplete/);
   const name='WORKFLOW_SECRET_WEBHOOK';
@@ -958,10 +992,6 @@ test("Workflow readback verifies one integrated runtime, GitHub Action audience 
   assert.throws(()=>check([...bindings,{name,type:'plain_text',text:'fixture'}]),/Unexpected runtime Secret/);
   const malformed='WORKFLOW_SECRET_invalid';
   assert.throws(()=>check([...bindings,{name:malformed,type:'secret_text'}],[...secrets,{name:malformed}]),/Unexpected runtime Secret/);
-  // Configuration sync may repair an old, drifted value without requiring
-  // that the old running Worker already matches GitHub.
-  const preflight=(list=bindings)=>verifyBindings("workflow-mcp-worker",
-    {...settings,bindings:list},secrets,{mode:"preflight"});
   assert.equal(preflight(),true);
   for(const value of ["workflow-github-action:production",""]){
     assert.equal(preflight(bindings.map(binding=>
@@ -1027,7 +1057,11 @@ test("Workflow canonical GitHub Secrets/Variables are staged, not inherited",()=
  assert.doesNotMatch(stage,/if: inputs.worker != 'workflow-mcp-worker'/);
  assert.doesNotMatch(stage,/secrets.SESSION_RUNTIME_DATA_KEY|vars.MCP_PORTAL_CLIENT_ID/);
  assert.ok(release.includes('RELEASE_OPERATION:'));
- assert.ok(release.includes("if [[ \"$RELEASE_OPERATION\" == \"sync\""));
+ assert.ok(release.includes('if [[ "$RELEASE_OPERATION" == "sync"'));
+ assert.ok(stage.includes("CONFIGURATION_AGE_IDENTITY: ${{ inputs.worker == 'configuration-worker' && secrets.CONFIGURATION_AGE_IDENTITY || '' }}"));
+ assert.ok(stage.includes("CONFIGURATION_RECOVERY_RECIPIENT: ${{ inputs.worker == 'configuration-worker' && vars.CONFIGURATION_RECOVERY_RECIPIENT || '' }}"));
+ assert.doesNotMatch(stage,/CONFIGURATION_AGE_IDENTITY: \$\{\{ inputs\.worker == 'workflow-mcp-worker'/);
+ assert.doesNotMatch(stage,/CONFIGURATION_RECOVERY_RECIPIENT: \$\{\{ inputs\.worker == 'workflow-mcp-worker'/);
 });
 
 test("Workflow release pins the exact Portal and rejects target drift",()=>{
@@ -1037,6 +1071,7 @@ test("Workflow release pins the exact Portal and rejects target drift",()=>{
     {name:"DB",type:"d1",id:"a4a477cd-6339-478c-ab7c-f7d87bb0d772"},
     {name:"WORKFLOW",type:"workflow",workflow_name:"workflow-mcp-orchestrator",class_name:"WorkflowOrchestrator"},
     {name:"ACTIONS",type:"service",service:"cloudflare-actions",entrypoint:"ActionsEntrypoint"},
+    {name:"CONFIGURATION",type:"service",service:"configuration-worker",entrypoint:"ConfigurationEntrypoint"},
     {name:"REMOTE_CONTROL_OWNER",type:"service",service:"remote-control-mcp-worker",entrypoint:"WorkflowOwnerControl"},
     {name:"CLERK_OWNER_USER_ID",type:"plain_text",text:"user_fixture"},
     {name:"WORKFLOW_MCP_PORTAL_ENDPOINT",type:"plain_text",text:"https://mcp-portal.lirtual.dpdns.org/mcp"},
@@ -1045,7 +1080,8 @@ test("Workflow release pins the exact Portal and rejects target drift",()=>{
   const settings={observability:{enabled:true,logs:{invocation_logs:true}}};
   const secrets=["MCP_ACCESS_TOKEN","WORKFLOW_MCP_PORTAL_CLIENT_SECRET",
     "WORKFLOW_GITHUB_DISPATCH_TOKEN","TUNNEL_API_TOKEN"].map(name=>({name}));
-  const check=(updated)=>verifyBindings("workflow-mcp-worker",{...settings,bindings:updated},secrets,{mode:"readback",expectedWorkflowIdentity:executorIdentity});
+  const sourceConfig=JSON.parse(readFileSync(new URL("../apps/workflow-mcp-worker/wrangler.jsonc",import.meta.url),"utf8"));
+  const check=(updated)=>verifyBindings("workflow-mcp-worker",{...settings,bindings:updated},secrets,{mode:"readback",expectedWorkflowIdentity:executorIdentity,sourceConfig});
   assert.equal(check(bindings),true);
   assert.throws(()=>check(bindings.map(x=>x.name==="WORKFLOW_MCP_PORTAL_ENDPOINT"
     ?{...x,text:"https://retired.example.org/mcp"}:x)),/pinned Workflow MCP Portal|Pinned Workflow MCP Portal/);
@@ -1065,6 +1101,7 @@ test("Workflow production readback rejects retired fixed executor pins",()=>{
     {name:"DB",type:"d1",id:"a4a477cd-6339-478c-ab7c-f7d87bb0d772"},
     {name:"WORKFLOW",type:"workflow",workflow_name:"workflow-mcp-orchestrator",class_name:"WorkflowOrchestrator"},
     {name:"ACTIONS",type:"service",service:"cloudflare-actions",entrypoint:"ActionsEntrypoint"},
+    {name:"CONFIGURATION",type:"service",service:"configuration-worker",entrypoint:"ConfigurationEntrypoint"},
     {name:"REMOTE_CONTROL_OWNER",type:"service",service:"remote-control-mcp-worker",entrypoint:"WorkflowOwnerControl"},
     {name:"CLERK_OWNER_USER_ID",type:"plain_text",text:"user_fixture"},
     {name:"WORKFLOW_MCP_PORTAL_ENDPOINT",type:"plain_text",text:"https://mcp-portal.lirtual.dpdns.org/mcp"},
@@ -1072,7 +1109,8 @@ test("Workflow production readback rejects retired fixed executor pins",()=>{
   ];
   const secrets=["MCP_ACCESS_TOKEN","WORKFLOW_MCP_PORTAL_CLIENT_SECRET","WORKFLOW_GITHUB_DISPATCH_TOKEN","TUNNEL_API_TOKEN"].map(name=>({name}));
   const settings={observability:{enabled:true,logs:{invocation_logs:true}}};
-  const verify=list=>verifyBindings("workflow-mcp-worker",{...settings,bindings:list},secrets,{mode:"readback",expectedWorkflowIdentity:executorIdentity});
+  const sourceConfig=JSON.parse(readFileSync(new URL("../apps/workflow-mcp-worker/wrangler.jsonc",import.meta.url),"utf8"));
+  const verify=list=>verifyBindings("workflow-mcp-worker",{...settings,bindings:list},secrets,{mode:"readback",expectedWorkflowIdentity:executorIdentity,sourceConfig});
   assert.equal(verify(bindings),true);
   for(const name of ["GITHUB_EXECUTOR_REPOSITORY","GITHUB_EXECUTOR_REPOSITORY_ID","GITHUB_EXECUTOR_REF","GITHUB_EXECUTOR_AUDIENCE"])
     assert.throws(()=>verify([...bindings,{name,type:"plain_text",text:"obsolete"}]),/Retired fixed GitHub executor variables/);
@@ -1891,10 +1929,9 @@ test('Workflow RPC cutover readback requires exact Configuration service',()=>{
  const {bindings,settings,secrets}=workflowReadbackFixture();
  const sourceConfig=JSON.parse(readFileSync(new URL('../apps/workflow-mcp-worker/wrangler.jsonc',import.meta.url),'utf8'));
  const options={mode:'readback',sourceConfig,expectedWorkflowIdentity:executorIdentity};
- const rpc={name:'CONFIGURATION',type:'service',service:'configuration-worker',entrypoint:'ConfigurationEntrypoint',environment:'production'};
  const check=items=>verifyBindings('workflow-mcp-worker',{...settings,bindings:items},secrets,options);
- assert.equal(check([...bindings,rpc]),true);
- assert.throws(()=>check(bindings),/Service Binding/);
- assert.throws(()=>check([...bindings,{...rpc,service:'other'}]),/Service Binding/);
- assert.throws(()=>check([...bindings,{...rpc,environment:'staging'}]),/Service Binding/);
+ assert.equal(check(bindings),true);
+ assert.throws(()=>check(bindings.filter(b=>b.name!=='CONFIGURATION')),/Service Binding/);
+ assert.throws(()=>check(bindings.map(b=>b.name==='CONFIGURATION'?{...b,service:'other'}:b)),/Service Binding/);
+ assert.throws(()=>check(bindings.map(b=>b.name==='CONFIGURATION'?{...b,environment:'staging'}:b)),/Service Binding/);
 });

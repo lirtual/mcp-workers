@@ -3,36 +3,20 @@
 // environment names select values within that document, not cryptographic grants.
 import {Decrypter,Encrypter,identityToRecipient} from 'age-encryption';
 import {z} from 'zod';
+import {configurationScopeName,configurationEntryName,ConfigurationError,type ConfigurationScope,type ConfigurationKey} from './contract.ts';
+export * from './contract.ts';
 
 const MAX_DOCUMENT_BYTES=256*1024;
 const CURRENT='configuration/current.age';
 const INITIALIZED='configuration/initialized';
 const PREVIOUS='configuration/previous/';
-export const configurationScopeName=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/);
-export const configurationEntryName=z.string().regex(/^[A-Z_][A-Z0-9_]{0,127}$/);
 const entries=z.record(configurationEntryName,z.string());
 const secrets=z.record(configurationEntryName,z.string().min(1));
 const environment=z.strictObject({name:configurationScopeName,variables:entries,secrets});
 const project=z.strictObject({name:configurationScopeName,environments:z.array(environment)});
 const documentSchema=z.strictObject({schema:z.literal(1),projects:z.array(project)});
 export type ConfigurationDocument=z.infer<typeof documentSchema>;
-export type ConfigurationScope={project:string;environment:string};
-export type ConfigurationKey={kind:'variable'|'secret';name:string};
-export const taskConfigurationSchema=z.strictObject({
- project:configurationScopeName,environment:configurationScopeName,
- keys:z.array(z.strictObject({kind:z.enum(['variable','secret']),name:configurationEntryName})).min(1).max(32),
-}).refine(value=>new Set(value.keys.map(key=>key.name)).size===value.keys.length);
-export type TaskConfiguration=z.infer<typeof taskConfigurationSchema>;
-
-type ErrorCode='configuration_invalid'|'configuration_missing'|'configuration_scope_missing'|
- 'configuration_key_missing'|'configuration_conflict'|'configuration_storage_unavailable'|
- 'configuration_decrypt_failed'|'configuration_encrypt_failed'|'configuration_backup_failed'|
- 'configuration_identity_invalid'|'configuration_name_conflict'|'configuration_lost'|'configuration_not_initialized';
-export class ConfigurationError extends Error {
- readonly code:ErrorCode;
- constructor(code:ErrorCode){super(code);this.code=code;this.name='ConfigurationError';}
-}
-const fail=(code:ErrorCode):never=>{throw new ConfigurationError(code);};
+const fail=(code:ConfigurationError['code']):never=>{throw new ConfigurationError(code);};
 const unique=(names:string[])=>new Set(names).size===names.length;
 function parseDocument(value:unknown):ConfigurationDocument{
  const result=documentSchema.safeParse(value);

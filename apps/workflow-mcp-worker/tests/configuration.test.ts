@@ -1,93 +1,67 @@
-import {MemoryBucket} from './configuration-fixture.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {generateX25519Identity,identityToRecipient,Decrypter} from 'age-encryption';
-import {ConfigurationStore,configurationInventory,selectConfiguration, type ConfigurationDocument} from '../src/configuration.ts';
-
-const initial:ConfigurationDocument={schema:1,projects:[{name:'personal',environments:[
- {name:'Development',variables:{REGION:'dev'},secrets:{WEBHOOK:'dev-hook',RCLONE:'[remote]\ntype = webdav\n中文'}},
- {name:'Production',variables:{REGION:'prod'},secrets:{WEBHOOK:'prod-hook'}},
-]}]};
-async function setup(){
- const runtime=await generateX25519Identity(), recovery=await generateX25519Identity();
- const recipient=await identityToRecipient(recovery),bucket=new MemoryBucket();
- const store=new ConfigurationStore(bucket as unknown as R2Bucket,runtime,recipient);
- return {store,bucket,runtime,recovery,recipient};
-}
-async function seed(store:ConfigurationStore,document:ConfigurationDocument=initial){
- const {etag}=await store.initialize();
- return store.save(document,etag);
-}
-import {readConfiguration,type ConfigurationReadRequest} from '../../configuration-worker/src/read.ts';
+import {type ConfigurationReadRequest} from '../../configuration-worker/src/contract.ts';
 const code=(expected:string)=>(error:unknown)=>error instanceof Error&&error.message===expected;
-test('existing Owner route rejects unauthorized configuration requests before R2 access',async()=>{
- const {handleOwnerUi}=await import('../src/owner-ui.ts');
- const {bucket,runtime,recipient}=await setup();bucket.failRead=true;
- const env={CONFIGURATION_BUCKET:bucket,CONFIGURATION_AGE_IDENTITY:runtime,CONFIGURATION_RECOVERY_RECIPIENT:recipient} as unknown as import('../src/store.ts').Env;
- const origin='https://workflow.lirtual.dpdns.org';
- const call=(requestOrigin:string)=>handleOwnerUi(new Request(origin+'/owner-api/configuration/inventory',{method:'POST',headers:{origin:requestOrigin,'content-type':'application/json'},body:'{}'}),env);
- assert.equal((await call('https://example.com')).status,403);
- assert.equal((await call(origin)).status,401);
-});
 
-test('Configuration page shares Owner Portal authentication and does not embed configuration values',async()=>{
+test('retired Configuration management routes are absent from Workflow',async()=>{
  const {handleOwnerUi,isOwnerUiPath}=await import('../src/owner-ui.ts');
- const {Script}=await import('node:vm');
+ const env={} as import('../src/store.ts').Env;
  const origin='https://workflow.lirtual.dpdns.org';
- const response=await handleOwnerUi(new Request(origin+'/configuration'),{} as import('../src/store.ts').Env);
- assert.equal(response.status,200);assert.equal(isOwnerUiPath('/configuration'),true);
- assert.equal(response.headers.get('cache-control'),'no-store');
- assert.match(response.headers.get('content-security-policy')||'',/frame-ancestors 'none'/);
- const html=await response.text();
- assert.match(html,/Configuration/);assert.match(html,/id="project"/);assert.match(html,/id="environment"/);
- assert.match(html,/Export encrypted file/);assert.match(html,/Sign in with Clerk/);
- const script=html.match(/<script[^>]*>([\s\S]*?)<\/script>/)?.[1];
- assert.ok(script);assert.doesNotThrow(()=>new Script(script));
- assert.equal((await handleOwnerUi(new Request('https://example.com/configuration'),{} as import('../src/store.ts').Env)).status,404);
+ assert.equal(isOwnerUiPath('/configuration'),false);
+ assert.equal(isOwnerUiPath('/owner-api/configuration/inventory'),false);
+ assert.equal((await handleOwnerUi(new Request(origin+'/configuration'),env)).status,404);
+ assert.equal((await handleOwnerUi(new Request(origin+'/owner-api/configuration',{method:'POST'}),env)).status,404);
+ assert.equal((await handleOwnerUi(new Request(origin+'/owner-api/configuration/inventory',{method:'POST'}),env)).status,404);
+ const html=await (await handleOwnerUi(new Request(origin+'/'),env)).text();
+ assert.doesNotMatch(html,/portal-nav|href="\/configuration"/);
 });
 
-test('scoped HTTP resolves a single current configuration snapshot without legacy fallback',async()=>{
+test('scoped HTTP resolves one RPC snapshot and never falls back to Workflow secrets',async()=>{
  const {resolveRuntimeHttpFields}=await import('../src/http-action.ts');
- const {store,bucket,runtime,recipient}=await setup();
- const {etag}=await seed(store);
  const calls:ConfigurationReadRequest[]=[];
- const provider={CONFIGURATION_BUCKET:bucket as unknown as R2Bucket,CONFIGURATION_AGE_IDENTITY:runtime,CONFIGURATION_RECOVERY_RECIPIENT:recipient};
- const env={CONFIGURATION:{read(input:ConfigurationReadRequest){calls.push(input);return readConfiguration(provider,input);}},
-  WORKFLOW_SECRET_WEBHOOK:'legacy-value',MCP_ACCESS_TOKEN:'platform-value'} as unknown as import('../src/store.ts').Env;
+ let values:Record<string,string>={REGION:'prod',WEBHOOK:'prod-hook'},unavailable=false;
+ const read=async(input:ConfigurationReadRequest)=>{
+  calls.push(input);
+  if(unavailable)return {ok:false as const,code:'configuration_storage_unavailable' as const};
+  if(input.project!=='personal'||input.environment!=='Production')
+   return {ok:false as const,code:'configuration_scope_missing' as const};
+  const selected=Object.fromEntries(input.keys.filter(key=>Object.hasOwn(values,key.name)).map(key=>[key.name,values[key.name]!]));
+  if(Object.keys(selected).length!==input.keys.length)
+   return {ok:false as const,code:'configuration_key_missing' as const};
+  return {ok:true as const,values:selected};
+ };
+ const env={CONFIGURATION:{read},WORKFLOW_SECRET_WEBHOOK:'legacy-value',MCP_ACCESS_TOKEN:'platform-value'} as unknown as import('../src/store.ts').Env;
  const scope={project:'personal',environment:'Production'};
  const source={url:'https://example.com',method:'POST',configuration:scope,
   headers:{authorization:{concat:['Bearer ',{secret:'WEBHOOK'}]}},
   body:{region:{variable:'REGION'},caller:{ref:'inputs.caller'}}};
- const evalValue=()=>({secret:'WEBHOOK'});
- const first=await resolveRuntimeHttpFields(source,env,evalValue);
+ const first=await resolveRuntimeHttpFields(source,env,()=>({caller:'fixture'}));
  assert.equal(first.headers.get('authorization'),'Bearer prod-hook');
- assert.deepEqual(JSON.parse(first.body!),{region:'prod',caller:{secret:'WEBHOOK'}});
+ assert.deepEqual(JSON.parse(first.body!),{region:'prod',caller:{caller:'fixture'}});
  assert.deepEqual(first.secrets,['prod-hook']);
  assert.deepEqual(calls,[{...scope,keys:[{kind:'secret',name:'WEBHOOK'},{kind:'variable',name:'REGION'}]}]);
  const repeated={...source,body:{region:{variable:'REGION'},again:{secret:'WEBHOOK'},caller:{ref:'inputs.caller'}}};
  let evaluations=0;
- await resolveRuntimeHttpFields(repeated,env,()=>{evaluations++;return {secret:'UNSELECTED'};});
+ await resolveRuntimeHttpFields(repeated,env,()=>{evaluations++;return {caller:'fixture'};});
  assert.equal(evaluations,1);assert.equal(calls.length,2);assert.deepEqual(calls[1],calls[0]);
- await assert.rejects(resolveRuntimeHttpFields(source,{...env,CONFIGURATION:undefined},evalValue),code('configuration_storage_unavailable'));
- await assert.rejects(resolveRuntimeHttpFields(source,{...env,CONFIGURATION:{read:async()=>{throw Error('synthetic transport error');}}},evalValue),code('configuration_storage_unavailable'));
- await assert.rejects(resolveRuntimeHttpFields(source,{...env,CONFIGURATION:{read:async()=>({ok:true,values:{REGION:'prod',WEBHOOK:'hook',UNSELECTED:'unexpected'}})}},evalValue),code('configuration_storage_unavailable'));
- await assert.rejects(resolveRuntimeHttpFields(source,{...env,CONFIGURATION:{read:async()=>null}} as unknown as typeof env,evalValue),code('configuration_storage_unavailable'));
- await assert.rejects(resolveRuntimeHttpFields({...source,body:{variable:'WEBHOOK'}},env,evalValue),code('configuration_key_missing'));
- const empty=await resolveRuntimeHttpFields({url:'https://example.com',configuration:scope},env,evalValue);
+ await assert.rejects(resolveRuntimeHttpFields(source,{...env,CONFIGURATION:undefined},()=>({})),code('configuration_storage_unavailable'));
+ await assert.rejects(resolveRuntimeHttpFields(source,{...env,CONFIGURATION:{read:async()=>{throw Error('synthetic transport error');}}},()=>({})),code('configuration_storage_unavailable'));
+ await assert.rejects(resolveRuntimeHttpFields(source,{...env,CONFIGURATION:{read:async()=>({ok:true,values:{REGION:'prod',WEBHOOK:'hook',UNSELECTED:'unexpected'}})}},()=>({})),code('configuration_storage_unavailable'));
+ await assert.rejects(resolveRuntimeHttpFields(source,{...env,CONFIGURATION:{read:async()=>null}} as unknown as typeof env,()=>({})),code('configuration_storage_unavailable'));
+ await assert.rejects(resolveRuntimeHttpFields({...source,body:{variable:'WEBHOOK'}},env,()=>({})),code('configuration_key_missing'));
+ const empty=await resolveRuntimeHttpFields({url:'https://example.com',configuration:scope},env,()=>({}));
  assert.equal(empty.url.href,'https://example.com/');
  assert.deepEqual(calls.at(-1),{...scope,keys:[]});
- const updated=structuredClone(initial);updated.projects[0]!.environments[1]!.secrets.WEBHOOK='new-hook';
- await store.save(updated,etag);
- assert.equal((await resolveRuntimeHttpFields(source,env,evalValue)).headers.get('authorization'),'Bearer new-hook');
- await assert.rejects(resolveRuntimeHttpFields({...source,configuration:{...scope,environment:'Staging'}},env,evalValue),code('configuration_scope_missing'));
- await assert.rejects(resolveRuntimeHttpFields({...source,headers:{authorization:{secret:'MCP_ACCESS_TOKEN'}}},env,evalValue),code('configuration_key_missing'));
- bucket.failRead=true;
- await assert.rejects(resolveRuntimeHttpFields(source,env,evalValue),code('configuration_storage_unavailable'));
- bucket.failRead=false;bucket.objects.delete('configuration/current.age');
- await assert.rejects(resolveRuntimeHttpFields(source,env,evalValue),code('configuration_lost'));
- const legacy=await resolveRuntimeHttpFields({url:'https://example.com',headers:{authorization:{secret:'WEBHOOK'}}},env,evalValue);
+ values={...values,WEBHOOK:'new-hook'};
+ assert.equal((await resolveRuntimeHttpFields(source,env,()=>({}))).headers.get('authorization'),'Bearer new-hook');
+ await assert.rejects(resolveRuntimeHttpFields({...source,configuration:{...scope,environment:'Staging'}},env,()=>({})),code('configuration_scope_missing'));
+ await assert.rejects(resolveRuntimeHttpFields({...source,headers:{authorization:{secret:'MCP_ACCESS_TOKEN'}}},env,()=>({})),code('configuration_key_missing'));
+ unavailable=true;
+ await assert.rejects(resolveRuntimeHttpFields(source,env,()=>({})),code('configuration_storage_unavailable'));
+ const legacy=await resolveRuntimeHttpFields({url:'https://example.com',headers:{authorization:{secret:'WEBHOOK'}}},env,()=>({}));
  assert.equal(legacy.headers.get('authorization'),'legacy-value');
 });
+
 test('scoped HTTP compiler pins literal scope and rejects configuration references in operators',async()=>{
  const {compilePlan}=await import('../src/plan-compiler.ts');
  const {resolveHttpFields}=await import('../src/http-action.ts');
@@ -110,9 +84,6 @@ test('signed claimed Task gets only reviewed configuration; cancellation and cha
  const {generateKeyPair,SignJWT}=await import('jose');
  const {reviewedGitHubAction}=await import('../src/github-action-review.ts');
  const {handleGithubActionClaimRequest}=await import('../src/github-action-ingress.ts');
- const {store,bucket,runtime,recipient}=await setup();
- const doc=structuredClone(initial);doc.projects[0]!.environments[1]!.secrets.RCLONE='[remote]\ntype=webdav\n中文';
- const {etag}=await seed(store,doc);
  const repository='lirtual/actions',repositoryId=123,workflowId=45,commitSha='a'.repeat(40),
   workflowPath='.github/workflows/notion-backup.yml',ref='refs/heads/main',workflowRef=repository+'/'+workflowPath+'@'+ref,
   attemptId='11111111-1111-4111-8111-111111111111',audience='workflow-github-action-claim';
@@ -131,15 +102,18 @@ test('signed claimed Task gets only reviewed configuration; cancellation and cha
  sqlite.prepare('INSERT INTO workflow_versions VALUES (?,?)').run('version',JSON.stringify(plan));
  sqlite.prepare('INSERT INTO step_attempts VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(attemptId,'run','backup','claimed','github.action',repository,String(repositoryId),workflowRef,ref,commitSha,42,1,42,1);
  const db={prepare(sql:string){return {bind(...values:any[]){return {first:async()=>sqlite.prepare(sql).get(...values)??null};}};}} as unknown as D1Database;
- const provider={CONFIGURATION_BUCKET:bucket as unknown as R2Bucket,CONFIGURATION_AGE_IDENTITY:runtime,CONFIGURATION_RECOVERY_RECIPIENT:recipient};
  const calls:ConfigurationReadRequest[]=[];
- let cancelDuringRead=false;
+ let currentValues:Record<string,string>={REGION:'prod',RCLONE:'[remote]\ntype=webdav\n中文'};
+ let unavailable=false,cancelDuringRead=false;
  const env={DB:db,CONFIGURATION:{async read(input:ConfigurationReadRequest){
-  calls.push(input);const result=await readConfiguration(provider,input);
+  calls.push(input);
+  if(unavailable)return {ok:false as const,code:'configuration_storage_unavailable' as const};
+  const selected=Object.fromEntries(input.keys.filter(key=>Object.hasOwn(currentValues,key.name)).map(key=>[key.name,currentValues[key.name]!]));
+  if(Object.keys(selected).length!==input.keys.length)return {ok:false as const,code:'configuration_key_missing' as const};
+  const result={ok:true as const,values:selected};
   if(cancelDuringRead)sqlite.prepare('INSERT INTO github_action_cancellations VALUES (?)').run(attemptId);
   return result;
  }},
-
   WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:audience,WORKFLOW_GITHUB_ACTION_IDENTITY:JSON.stringify({repository,repositoryId,ciWorkflowId:77}),WORKFLOW_GITHUB_DISPATCH_TOKEN:'synthetic'} as unknown as import('../src/store.ts').Env;
  const {privateKey,publicKey}=await generateKeyPair('RS256');
  const claims={repository,repository_id:String(repositoryId),workflow_ref:workflowRef,ref,sha:commitSha,event_name:'workflow_dispatch',run_id:'42',run_attempt:'1'};
@@ -150,7 +124,7 @@ test('signed claimed Task gets only reviewed configuration; cancellation and cha
  const good=await call();assert.equal(good.status,200);assert.equal(good.headers.get('cache-control'),'no-store');
  assert.deepEqual(await good.json(),{result:'configuration',values:{REGION:'prod',RCLONE:'[remote]\ntype=webdav\n中文'}});
  assert.deepEqual(calls,[contract.configuration]);
- const updated=structuredClone(doc);updated.projects[0]!.environments[1]!.variables.REGION='new';await store.save(updated,etag);
+ currentValues.REGION='new';
  assert.deepEqual((await (await call()).json() as any).values.REGION,'new');
  assert.equal((await call(jwt,{attemptId,keys:['WEBHOOK']})).status,400);
  assert.equal((await call(jwt,{attemptId:'22222222-2222-4222-8222-222222222222'})).status,403);
@@ -164,7 +138,7 @@ test('signed claimed Task gets only reviewed configuration; cancellation and cha
  sqlite.prepare('UPDATE workflow_versions SET plan=?').run(JSON.stringify(changed));assert.equal((await call()).status,403);
  sqlite.prepare('UPDATE workflow_versions SET plan=?').run(JSON.stringify(plan));
  assert.equal(calls.length,2,'unauthorized requests must not call Configuration');
- bucket.failRead=true;assert.equal((await call()).status,503);bucket.failRead=false;
+ unavailable=true;assert.equal((await call()).status,503);unavailable=false;
  cancelDuringRead=true;
  const duringRead=await call();
  assert.equal(duringRead.status,403);assert.deepEqual(await duringRead.json(),{result:'configuration_access_denied'});

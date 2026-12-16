@@ -93,11 +93,6 @@ export function collectWorkerVars(worker, env, options = {}) {
   }
   if (worker === "workflow-mcp-worker") {
     releaseClerkIdentity(env);
-    if(env.CONFIGURATION_RECOVERY_RECIPIENT){
-      if(!/^age1[a-z0-9]+$/.test(env.CONFIGURATION_RECOVERY_RECIPIENT))
-        throw Error("Invalid Configuration recovery recipient");
-      variables.push("CONFIGURATION_RECOVERY_RECIPIENT:"+env.CONFIGURATION_RECOVERY_RECIPIENT);
-    }
     variables.push(
       "WORKFLOW_MCP_PORTAL_ENDPOINT:https://mcp-portal.lirtual.dpdns.org/mcp",
       "WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:workflow-github-action"

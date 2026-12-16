@@ -185,7 +185,7 @@ jobs:
           # Repository Secrets and Variables are staged only for the selected Worker.
           MCP_ACCESS_TOKEN: ${{ inputs.worker != 'configuration-worker' && secrets.MCP_ACCESS_TOKEN || '' }}
           WORKFLOW_SECRET_FEISHU_WEBHOOK: ${{ inputs.worker == 'workflow-mcp-worker' && secrets.WORKFLOW_SECRET_FEISHU_WEBHOOK || '' }}
-          CONFIGURATION_AGE_IDENTITY: ${{ (inputs.worker == 'workflow-mcp-worker' || inputs.worker == 'configuration-worker') && secrets.CONFIGURATION_AGE_IDENTITY || '' }}
+          CONFIGURATION_AGE_IDENTITY: ${{ inputs.worker == 'configuration-worker' && secrets.CONFIGURATION_AGE_IDENTITY || '' }}
           WORKFLOW_MCP_PORTAL_CLIENT_SECRET: ${{ inputs.worker == 'workflow-mcp-worker' && secrets.WORKFLOW_MCP_PORTAL_CLIENT_SECRET || '' }}
           WORKFLOW_GITHUB_DISPATCH_TOKEN: ${{ inputs.worker == 'workflow-mcp-worker' && secrets.WORKFLOW_GITHUB_DISPATCH_TOKEN || '' }}
           TUNNEL_API_TOKEN: ${{ inputs.worker == 'workflow-mcp-worker' && secrets.TUNNEL_API_TOKEN || '' }}
@@ -209,7 +209,7 @@ jobs:
           SESSION_DOMAIN: ${{ (inputs.worker == 'workflow-mcp-worker' || inputs.worker == 'remote-control-mcp-worker') && vars.SESSION_DOMAIN || '' }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLERK_OWNER_USER_ID: ${{ (inputs.worker == 'mcp-gateway-worker' || inputs.worker == 'remote-control-mcp-worker' || inputs.worker == 'workflow-mcp-worker' || inputs.worker == 'configuration-worker') && vars.CLERK_OWNER_USER_ID || '' }}
-          CONFIGURATION_RECOVERY_RECIPIENT: ${{ (inputs.worker == 'workflow-mcp-worker' || inputs.worker == 'configuration-worker') && vars.CONFIGURATION_RECOVERY_RECIPIENT || '' }}
+          CONFIGURATION_RECOVERY_RECIPIENT: ${{ inputs.worker == 'configuration-worker' && vars.CONFIGURATION_RECOVERY_RECIPIENT || '' }}
           WORKFLOW_MCP_PORTAL_CLIENT_ID: ${{ inputs.worker == 'workflow-mcp-worker' && vars.WORKFLOW_MCP_PORTAL_CLIENT_ID || '' }}
           WORKFLOW_GITHUB_ACTION_REPOSITORY: ${{ inputs.worker == 'workflow-mcp-worker' && vars.WORKFLOW_GITHUB_ACTION_REPOSITORY || '' }}
           MCP_GATEWAY_PORTAL_CLIENT_ID: ${{ inputs.worker == 'mcp-gateway-worker' && vars.MCP_GATEWAY_PORTAL_CLIENT_ID || '' }}

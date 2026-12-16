@@ -1,12 +1,6 @@
-import {configuredStore,ConfigurationError,configurationScopeName,configurationEntryName,selectConfiguration,type ConfigurationEnv} from './configuration.ts';
-import {z} from 'zod';
-
-// HTTP Steps may reference more keys than GitHub Task's independent 32-key declaration limit.
-const requestSchema=z.strictObject({project:configurationScopeName,environment:configurationScopeName,
- keys:z.array(z.strictObject({kind:z.enum(['variable','secret']),name:configurationEntryName}))
-}).refine(x=>new Set(x.keys.map(k=>k.kind+':'+k.name)).size===x.keys.length);
-export type ConfigurationReadRequest=z.infer<typeof requestSchema>;
-export type ConfigurationReadResult={ok:true;values:Record<string,string>}|{ok:false;code:ConfigurationError['code']};
+import {configuredStore,selectConfiguration,type ConfigurationEnv} from './configuration.ts';
+import {ConfigurationError,requestSchema,type ConfigurationReadResult} from './contract.ts';
+export type {ConfigurationReadRequest,ConfigurationReadResult} from './contract.ts';
 
 /** Only trusted bound consumers call this. Execution authorization belongs to the consumer. */
 export async function readConfiguration(env:ConfigurationEnv,input:unknown):Promise<ConfigurationReadResult>{
