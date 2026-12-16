@@ -346,6 +346,9 @@ jobs:
             # Other Workers retain the existing configuration staging contract.
             test -s "$RUNNER_TEMP/mcp-worker-secrets.json"
             deploy_args=(--secrets-file "$RUNNER_TEMP/mcp-worker-secrets.json")
+            if [[ "$SELECTED_WORKER" == "configuration-worker" ]]; then
+              deploy_args+=(--tag "$GITHUB_SHA")
+            fi
             test -f "$RUNNER_TEMP/mcp-worker-variables.txt"
             while IFS= read -r variable_pair; do
               deploy_args+=(--var "$variable_pair")

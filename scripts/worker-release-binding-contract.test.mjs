@@ -243,3 +243,13 @@ test('production release and configuration sync require the Owner for dispatch a
   assert.match(validate,/TRIGGERING_ACTOR: \$\{\{ github\.triggering_actor \}\}/);
   assert.match(validate,/GITHUB_ACTOR.*TRIGGERING_ACTOR/s);
 });
+
+test('Configuration release attaches reviewed source tag and independently verifies it',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const workflow=readFileSync('.github/workflows/release.yml','utf8');
+ const release=readFileSync('scripts/manual-worker-release.mjs','utf8');
+ assert.ok(workflow.includes('if [[ "$SELECTED_WORKER" == "configuration-worker" ]]; then\n              deploy_args+=(--tag "$GITHUB_SHA")'));
+ assert.ok(release.includes("if(worker==='configuration-worker'&&options.mode==='readback')"));
+ assert.ok(release.includes("version.annotations?.['workers/tag']===options.expectedSourceSha"));
+ assert.ok(release.includes('expectedSourceSha: sourceSha'));
+});

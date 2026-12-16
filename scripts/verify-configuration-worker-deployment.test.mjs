@@ -47,6 +47,20 @@ function transport({
 test('active Configuration Worker has exact Access identity and storage binding contract',async()=>{
  assert.equal(await verifyConfigurationWorkerDeployment(env,transport(),()=>source),true);
 });
+test('route-local Access verification admits the lazy MCP handler only after successful verification',async()=>{
+ const lazy={...source,
+  mcp:source.mcp+' export async function configurationMcpFetchAfterVerifiedAccess(request:Request,env:Env):Promise<Response>{ return handleConfigurationMcpRequest(request,env); }',
+  owner:"if(url.pathname==='/mcp'){ if(!accessConfigured(env))return failure(503,'configuration_auth_unavailable'); const {verifyConfigurationAccess}=await import('./access.ts'); if(!await verifyConfigurationAccess(request,env))return failure(403,'unauthorized'); const {configurationMcpFetchAfterVerifiedAccess}=await import('./mcp.ts'); return configurationMcpFetchAfterVerifiedAccess(request,env); }",
+ };
+ assert.equal(await verifyConfigurationWorkerDeployment(env,transport(),()=>lazy),true);
+ for(const missing of [
+  "if(!accessConfigured(env))return failure(503,'configuration_auth_unavailable');",
+  "if(!await verifyConfigurationAccess(request,env))return failure(403,'unauthorized');",
+ ]){
+  await assert.rejects(verifyConfigurationWorkerDeployment(env,transport(),
+   ()=>({...lazy,owner:lazy.owner.replace(missing,'')})),/configuration_worker_admission_runtime_source_not_deployed/);
+ }
+});
 test('missing, split or partial active Worker deployment fails closed',async()=>{
  for(const active of [
   [],

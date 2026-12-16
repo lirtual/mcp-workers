@@ -45,7 +45,12 @@ export async function verifyConfigurationWorkerDeployment(
   !source.mcp.includes("if(!accessConfigured(env))return Response.json({error:'configuration_auth_unavailable'},{status:503,headers});")||
   !source.mcp.includes('if(!await verify(request,env))')||
   !source.owner.includes("url.pathname==='/mcp'")||
-  !source.owner.includes('configurationMcpFetch(request,env)'))
+  !(
+   source.owner.includes('configurationMcpFetch(request,env)')||
+   /if\(url\.pathname==='\/mcp'\)\{\s*(?:\/\/[^\n]*\n\s*)?if\(!accessConfigured\(env\)\)return failure\(503,'configuration_auth_unavailable'\);\s*const \{verifyConfigurationAccess\}=await import\('\.\/access\.ts'\);\s*if\(!await verifyConfigurationAccess\(request,env\)\)return failure\(403,'unauthorized'\);\s*const \{configurationMcpFetchAfterVerifiedAccess\}=await import\('\.\/mcp\.ts'\);\s*return configurationMcpFetchAfterVerifiedAccess\(request,env\);\s*\}/.test(source.owner)
+   &&source.mcp.includes('export async function configurationMcpFetchAfterVerifiedAccess(request:Request,env:Env):Promise<Response>{')
+   &&source.mcp.includes('return handleConfigurationMcpRequest(request,env);')
+  ))
   reject('runtime_source_not_deployed');
  const bindings=version.resources?.bindings;
  if(!Array.isArray(bindings))reject('bindings_unverifiable');
