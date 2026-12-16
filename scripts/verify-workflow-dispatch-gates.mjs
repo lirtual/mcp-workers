@@ -115,6 +115,7 @@ assert.doesNotMatch(release,/^  (?:workflow-uu-table-retirement|legacy-secret-cl
 assert.doesNotMatch(release,/workflow-prepare|workflow-backfill|workflow-cutover-recheck|wrangler d1 migrations apply workflow-mcp-db/,'Completed v23 migration must not regain an execution path');
 assert.doesNotMatch(release,/secrets\.SESSION_RUNTIME_DATA_KEY/);
 const maintenance=read('workflow-maintenance');
+assert.doesNotMatch(maintenance,/secrets\.WORKFLOW_GITHUB_DISPATCH_TOKEN/,'Read-only maintenance must not receive the runtime dispatch credential');
 const prepare=job(maintenance,'workflow-actions-gate-freeze');
 assert.ok(prepare.gate.includes("inputs.operation == 'freeze'")&&
   prepare.gate.includes("github.actor == 'lirtual'"),'Gate-freeze authorization missing');
