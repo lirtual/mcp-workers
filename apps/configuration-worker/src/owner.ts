@@ -4,7 +4,7 @@ import {configurationPage} from './configuration-page.ts';
 import {handleConfigurationAdmin} from './configuration-admin.ts';
 import type {ConfigurationEnv} from './configuration.ts';
 
-export const CONFIGURATION_ORIGIN='https://configuration.lirtual.dpdns.org';
+export const CONFIGURATION_ORIGIN='https://config.lirtual.dpdns.org';
 export type Env=ConfigurationEnv&ClerkOwnerConfig;
 const headers={'cache-control':'no-store','referrer-policy':'no-referrer','x-content-type-options':'nosniff','x-frame-options':'DENY'};
 const failure=(status:number,error:string)=>Response.json({error},{status,headers});

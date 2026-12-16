@@ -3,7 +3,7 @@ import {CLERK_BROWSER_SDK,CLERK_PUBLISHABLE_KEY} from '@mcp-workers/portal-auth/
 
 export function configurationPage(nonce:string,signIn:string,legacyNavigation?:{html:string;styles:string}){
  const config=JSON.stringify({sdk:CLERK_BROWSER_SDK,key:CLERK_PUBLISHABLE_KEY,signIn,api:'/owner-api/configuration/'});
- return renderPage({title:'Configuration',label:'Portal',heading:'Configuration',width:'wide',nonce,noReferrer:true,
+ return renderPage({title:'Configuration',heading:'Configuration',width:'wide',nonce,noReferrer:true,
  styles:`
  ${legacyNavigation?.styles??''}
  body{padding-top:24px}.wide main{max-width:560px}${legacyNavigation?'body>main>header{display:none}':''}

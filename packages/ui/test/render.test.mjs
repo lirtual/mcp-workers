@@ -39,3 +39,10 @@ test('shared task surfaces, actions and form controls provide consistent geometr
   assert.match(html, /\.button\.primary:hover:not\(:disabled\)\{background:var\(--fg\);opacity:\.85\}/);
   assert.match(html, /select,summary\):focus-visible/);
 });
+
+test('a standalone page can omit the optional label and its spacing', () => {
+  const html=renderPage({title:'Configuration',heading:'Configuration',content:'<p>Body</p>'});
+  assert.match(html, /<header><h1>Configuration<\/h1><\/header>/);
+  assert.doesNotMatch(html, /<span class="page-label">/);
+  assert.match(html, /header>h1:first-child\{margin-top:0\}/);
+});

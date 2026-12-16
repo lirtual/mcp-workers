@@ -8,7 +8,7 @@ test('Configuration has an independent root page without Workflow navigation or 
  assert.equal(response.headers.get('cache-control'),'no-store');
  assert.match(response.headers.get('content-security-policy')??'',/frame-ancestors 'none'/);
  const html=await response.text();
- assert.match(html,/Configuration/);assert.match(html,/id="project"/);
+ assert.match(html,/<header><h1>Configuration<\/h1><\/header>/);assert.doesNotMatch(html,/<span class="page-label">/);assert.match(html,/id="project"/);
  assert.match(html,/Export encrypted file/);assert.match(html,/Sign in with Clerk/);
  assert.doesNotMatch(html,/class="portal-nav"|workflow\.lirtual\.dpdns\.org/);
  const script=html.match(/<script[^>]*>([\s\S]*?)<\/script>/)?.[1];assert.ok(script);new Script(script);
@@ -16,8 +16,11 @@ test('Configuration has an independent root page without Workflow navigation or 
 test('HTTP management requires exact-origin Owner and does not expose the RPC method',async()=>{
  const api='/owner-api/configuration/inventory';
  const call=(origin:string)=>handleConfigurationRequest(new Request(CONFIGURATION_ORIGIN+api,{method:'POST',headers:{origin,'content-type':'application/json'},body:'{}'}),{});
+ assert.equal(CONFIGURATION_ORIGIN,'https://config.lirtual.dpdns.org');
+ assert.equal((await call('https://configuration.lirtual.dpdns.org')).status,403);
  assert.equal((await call('https://workflow.lirtual.dpdns.org')).status,403);
  assert.equal((await call(CONFIGURATION_ORIGIN)).status,401);
  for(const path of ['/mcp','/read','/configuration'])assert.equal((await handleConfigurationRequest(new Request(CONFIGURATION_ORIGIN+path),{})).status,404);
  assert.equal((await handleConfigurationRequest(new Request('https://example.org/'),{})).status,404);
+ assert.equal((await handleConfigurationRequest(new Request('https://configuration.lirtual.dpdns.org/'),{})).status,404);
 });

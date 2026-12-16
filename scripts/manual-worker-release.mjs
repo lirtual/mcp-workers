@@ -1045,7 +1045,7 @@ export function readConfiguration(worker, content, reviewedManifest) {
   const conf = JSON.parse(content.replace(/^\s*\/\/.*$/gm, ""));
   if (worker === "configuration-worker") {
     invariant(conf.workers_dev===false && conf.preview_urls===false &&
-      JSON.stringify(conf.routes)===JSON.stringify([{pattern:"configuration.lirtual.dpdns.org",custom_domain:true}]) &&
+      JSON.stringify(conf.routes)===JSON.stringify([{pattern:"config.lirtual.dpdns.org",custom_domain:true}]) &&
       JSON.stringify(conf.r2_buckets)===JSON.stringify([{binding:"CONFIGURATION_BUCKET",bucket_name:"mcp-workers-configuration"}]) &&
       JSON.stringify(conf.secrets?.required)===JSON.stringify(["CONFIGURATION_AGE_IDENTITY"]) &&
       !conf.vars && !conf.d1_databases && !conf.services && !conf.workflows && !conf.durable_objects && !conf.triggers,

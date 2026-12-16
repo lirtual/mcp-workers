@@ -406,7 +406,7 @@ jobs:
           if [[ "$SELECTED_WORKER" == "workflow-mcp-worker" ]]; then
             health_endpoint="https://workflow.lirtual.dpdns.org/health"
           elif [[ "$SELECTED_WORKER" == "configuration-worker" ]]; then
-            health_endpoint="https://configuration.lirtual.dpdns.org/health"
+            health_endpoint="https://config.lirtual.dpdns.org/health"
           fi
           max_attempts=1
           if [[ ( "$SELECTED_WORKER" == "workflow-mcp-worker" || "$SELECTED_WORKER" == "configuration-worker" ) && "$FIRST_DEPLOY" == "true" ]]; then
@@ -434,7 +434,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          origin=https://configuration.lirtual.dpdns.org
+          origin=https://config.lirtual.dpdns.org
           status="$(curl --silent --show-error --max-time 12 --output /dev/null --write-out '%{http_code}' --header "Origin: $origin" --header 'Content-Type: application/json' --data '{}' "$origin/owner-api/configuration/inventory")"
           [[ "$status" == "401" ]]
           status="$(curl --silent --show-error --max-time 12 --output /dev/null --write-out '%{http_code}' "$origin/mcp")"
