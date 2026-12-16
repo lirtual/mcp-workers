@@ -1,3 +1,6 @@
+import { themeStyles } from './theme.ts';
+export { themeStyles } from './theme.ts';
+
 /** Shared presentation only. Content, styles and script are trusted application source.
  * Escape dynamic text/attributes; browser data must use textContent.
  * Routes own headers, CSP and authorization. */
@@ -18,11 +21,11 @@ export function escapeHtml(value: string): string {
 }
 const styles = `
 :root{
-  color-scheme:light;
-  font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
-  --bg:#fff;--fg:#151515;--muted:#666;--surface:#f4f4f5;
-  --border:#e5e5e5;--control-border:#85858b;
-  --warning:#8a3100;--radius:16px;--space:20px;
+  font-family:var(--geist-font);
+  --bg:var(--geist-background);--fg:var(--geist-foreground);
+  --muted:var(--geist-muted-foreground);--surface:var(--geist-muted);
+  --border:var(--geist-border);--control-border:var(--geist-input);
+  --warning:var(--geist-warning);--radius:var(--geist-surface-radius);--space:20px;
 }
 *{box-sizing:border-box}
 [hidden]{display:none!important}
@@ -61,9 +64,6 @@ textarea.field{min-height:76px;resize:vertical}
 .status{font-size:.9rem;line-height:1.5}
 .status:empty{display:none}
 :where(button,a,input,textarea,select,summary):focus-visible{outline:2px solid var(--fg);outline-offset:3px}
-@media(prefers-color-scheme:dark){
-  :root{color-scheme:dark;--bg:#121316;--fg:#f4f4f5;--muted:#b9b9c0;--surface:#2a2c33;--border:#404047;--control-border:#86868e;--warning:#ffc38f}
-}
 @media(max-width:520px){
   body{padding:24px var(--space) 32px;padding-top:max(24px,env(safe-area-inset-top));min-height:100svh}
   .page-label{font-size:10px}
@@ -77,7 +77,7 @@ export function renderPage(page: Page): string {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 ${page.noReferrer ? '<meta name="referrer" content="no-referrer">' : ""}<title>${escapeHtml(page.title)}</title>
-<style${attr}>${styles}${page.styles ?? ""}</style></head>
+<style${attr}>${themeStyles}${styles}${page.styles ?? ""}</style></head>
 <body class="${page.width === "wide" ? "wide" : "compact"}"><main><header>${page.label ? '<span class="page-label">' + escapeHtml(page.label) + '</span>' : ""}<h1>${escapeHtml(page.heading)}</h1></header>
 ${page.content}
 </main>${page.script ? `<script${attr}>${page.script}</script>` : ""}</body></html>`;

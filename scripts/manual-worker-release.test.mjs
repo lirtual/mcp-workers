@@ -1125,6 +1125,9 @@ test('Workflow release uses native active-version inheritance and exact candidat
 test('Workflow version release refuses unsupported script-level source changes',()=>{
  const config=readConfiguration('workflow-mcp-worker',readFileSync(new URL('../apps/workflow-mcp-worker/wrangler.jsonc',import.meta.url),'utf8'));
  for(const mutate of [
+  c=>delete c.build,
+  c=>c.build={command:'pnpm other'},
+  c=>c.build={...c.build,cwd:'../other'},
   c=>c.triggers.crons=['*/5 * * * *'],
   c=>c.routes[0].pattern='unexpected.example',
   c=>c.workers_dev=true,

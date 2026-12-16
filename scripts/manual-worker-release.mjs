@@ -127,6 +127,8 @@ export function verifyDatabaseCutoverSource(conf, reviewedManifest) {
 export function verifyWorkflowReleaseConfig(conf) {
   invariant(conf?.name === "workflow-mcp-worker" && conf.main === "src/index.ts",
     "Workflow source identity drift");
+  invariant(JSON.stringify(canonical(conf.build))===JSON.stringify({command:"pnpm build:portal"}),
+    "Workflow Portal build command drift");
   invariant(conf.keep_vars === true && conf.workers_dev === false &&
     conf.preview_urls === false && conf.routes?.length === 1 &&
     conf.routes[0]?.pattern === "workflow.lirtual.dpdns.org" &&
@@ -157,7 +159,7 @@ export function verifyWorkflowReleaseConfig(conf) {
   })), 'Workflow source-owned Variables drift');
   invariant(JSON.stringify(conf.triggers?.crons)===JSON.stringify(['* * * * *']),
     'Workflow source cron declaration drift');
-  invariant(Object.keys(conf).every(k=>['$schema','name','main','compatibility_date','compatibility_flags',
+  invariant(Object.keys(conf).every(k=>['$schema','name','main','build','compatibility_date','compatibility_flags',
     'workers_dev','preview_urls','routes','keep_vars','observability','d1_databases','triggers','services','workflows','secrets','vars'].includes(k)),
     'Workflow source has unsupported script configuration');
   invariant(!(conf.compatibility_flags || []).includes("global_fetch_strictly_public"),
