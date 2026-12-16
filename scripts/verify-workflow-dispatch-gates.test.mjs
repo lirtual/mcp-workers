@@ -10,38 +10,13 @@ test('current production release choices, guarded allowlist and releasable Worke
   assert.doesNotThrow(() => verifyReleaseWorkers(release, RELEASE_WORKERS));
 });
 
-test('canonical SSH GitHub Secret inputs are scoped, single-source and reject legacy names',()=>{
-  assert.doesNotThrow(()=>verifyReleaseWorkers(release,RELEASE_WORKERS));
-  for(const [canonical,legacy,worker] of [
-    ['SSH_ENCRYPTION_KEY','ENCRYPTION_KEY','ssh-mcp-worker'],
-  ]) {
-    assert.throws(()=>verifyReleaseWorkers(
-      release.replace('secrets.'+canonical, 'secrets.'+legacy),RELEASE_WORKERS),
-      /Wrong GitHub Secret source|Legacy GitHub Secret source forbidden/);
-    assert.throws(()=>verifyReleaseWorkers(
-      release.replace("inputs.worker == '"+worker+"' && secrets."+canonical,
-        "inputs.worker == 'raindrop-mcp-worker' && secrets."+canonical),RELEASE_WORKERS),
-      /Wrong GitHub Secret source/);
-    assert.throws(()=>verifyReleaseWorkers(
-      release.replace('          '+canonical+':',
-        '          '+legacy+': ${{ secrets.'+legacy+' }}\n          '+canonical+':'),RELEASE_WORKERS),
-      /Legacy GitHub Secret source forbidden|Legacy runtime binding forbidden/);
+test('native release rejects reintroduced runtime configuration staging',()=>{
+  for(const name of ['SSH_ENCRYPTION_KEY','ENCRYPTION_KEY','RAINDROP_ACCESS_TOKEN','ACTIONS_GITHUB_DISPATCH_TOKENS']){
+    assert.throws(()=>verifyReleaseWorkers(release+'\n'+name+': '+String.fromCharCode(36)+'{{ secrets.'+name+' }}',RELEASE_WORKERS),
+      /must not stage Worker runtime Secrets/);
   }
-});
-
-test('Repository-scoped Secret staging rejects any unscoped selected-Worker input', () => {
-  for (const [name,worker] of [
-    ['RAINDROP_ACCESS_TOKEN','raindrop-mcp-worker'],
-    ['ACTIONS_GITHUB_DISPATCH_TOKENS','github-actions-mcp-worker'],
-  ]) {
-    const scoped = name + ': ' + '$' +
-      "{{ inputs.worker == '" + worker + "' && secrets." + name + " || '' }}";
-    const unscoped = name + ': ' + '$' + '{{ secrets.' + name + ' }}';
-    const stageStart = release.indexOf('      - name: Stage selected Worker Secrets for every release');
-    const changed = release.slice(0,stageStart) + release.slice(stageStart).replace(scoped,unscoped);
-    assert.throws(() => verifyReleaseWorkers(changed,RELEASE_WORKERS),
-      /Selected Worker staging leaked or omitted/);
-  }
+  assert.throws(()=>verifyReleaseWorkers(release.replace('wrangler deploy --tag','wrangler deploy --secrets-file config --tag'),RELEASE_WORKERS),
+    /Retired release configuration mechanism/);
 });
 
 test('static workflow references reject restored job-level Environments', () => {
@@ -138,7 +113,7 @@ test('retired Weixin publishing is impossible through the old manual release', (
   assert.ok(!RELEASE_WORKERS.includes('weixin-mcp-worker'), 'Retire Weixin as an old release target');
   assert.doesNotMatch(release, /weixin-mcp-worker/, 'No Weixin Worker target, D1 migration, or smoke step in old release');
   assert.match(release, /GITHUB_SHA.*git ls-remote origin refs\/heads\/main/, 'Historical reruns must compare to current main');
-  assert.match(release, /Stage selected Worker Secrets for every release/);
+  assert.match(release, /baseline-recheck/);
 });
 
 test('completed UU and Secret cleanup have no executable release or acceptance entry',()=>{

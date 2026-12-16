@@ -113,7 +113,7 @@ export async function recordGitHubTaskTerminalFact(
 export const NATIVE_PROOF_HOURLY_LIMIT=12;
 const NATIVE_PROOF_RECENT_MS=3*24*60*60_000;
 export async function collectNativeTerminalProofs(
- env:{DB:Pick<D1Database,'prepare'>;WORKFLOW:WorkflowLookup;WORKFLOW_GITHUB_DISPATCH_TOKEN?:string},scheduledTime:number,now=Date.now(),
+ env:{DB:Pick<D1Database,'prepare'>;WORKFLOW:WorkflowLookup;GITHUB_DISPATCH_TOKEN?:string},scheduledTime:number,now=Date.now(),
  inspectTask=observeGitHubTaskTerminalFact,
 ):Promise<{checked:number;recorded:number;unavailable:number;conflicts:number}>{
  const stats={checked:0,recorded:0,unavailable:0,conflicts:0};
@@ -122,7 +122,7 @@ export async function collectNativeTerminalProofs(
  // Reserve actual unresolved Task candidates before allocating the native
  // share. A Task API outage cannot consume the entire native budget, and
  // repeated native failures cannot starve these already-observed Tasks.
- const token=env.WORKFLOW_GITHUB_DISPATCH_TOKEN;
+ const token=env.GITHUB_DISPATCH_TOKEN;
  let tasks:TaskProofCandidate[]=[];
  if(token)try{
   ({results:tasks}=await env.DB.prepare(`SELECT r.id,r.instance_id,r.version_id,r.execution_terminal_proof,

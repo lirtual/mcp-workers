@@ -12,7 +12,7 @@ test('the generated entry and all same-version assets are served with the existi
  assert.doesNotMatch(csp,/unsafe-inline|unsafe-eval/);
  assert.equal(page.headers.get('cache-control'),'no-store');
  assert.match(html,/id="portal-assets-error"/);assert.match(html,/href="\/">Reload page/);
- assert.doesNotMatch(html,/MCP_ACCESS_TOKEN|WORKFLOW_GITHUB_DISPATCH_TOKEN|CLOUDFLARE_API_TOKEN/);
+ assert.doesNotMatch(html,/MCP_ACCESS_TOKEN|GITHUB_DISPATCH_TOKEN|CLOUDFLARE_API_TOKEN/);
  const entries=[...html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map(m=>m[1]!);
  assert.equal(entries.length,2);
  const css=entries.find(e=>e.endsWith('.css'))!;

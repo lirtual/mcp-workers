@@ -275,7 +275,7 @@ test('single Step sample verifies representative email logic without execution o
 
 test('HTTP sample prepares real request syntax but cannot resolve runtime credentials',async()=>{
  const env={DB:{prepare(){throw Error('unexpected D1');}}} as unknown as Env;
- Object.defineProperty(env,'WORKFLOW_SECRET_SAMPLE',{get(){throw Error('Secret read');}});
+ Object.defineProperty(env,'SECRET_SAMPLE',{get(){throw Error('Secret read');}});
  const service=new WorkflowService(env);
  const definition=(headers:unknown)=>JSON.stringify({version:1,name:'HTTP sample',steps:[
   {id:'request',uses:'http.request',with:{url:'https://example.com/orders',method:'POST',headers,body:{message:{ref:'inputs.message'}}}}

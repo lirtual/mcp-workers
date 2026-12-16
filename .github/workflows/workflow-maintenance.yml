@@ -70,7 +70,6 @@ jobs:
       - name: Verify strict Workflow execution drain before gate freeze (read-only)
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          WORKFLOW_GITHUB_DISPATCH_TOKEN: ${{ secrets.WORKFLOW_GITHUB_DISPATCH_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           ACTIONS_INGRESS_QUIESCED: ${{ inputs.actions_ingress_quiesced }}
         run: node scripts/manual-worker-release.mjs workflow-freeze-check workflow-mcp-worker
@@ -147,7 +146,6 @@ jobs:
       - name: Verify strict v23 execution readiness before gate-only recovery (read-only)
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          WORKFLOW_GITHUB_DISPATCH_TOKEN: ${{ secrets.WORKFLOW_GITHUB_DISPATCH_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           ACTIONS_INGRESS_QUIESCED: ${{ inputs.actions_ingress_quiesced }}
         run: node scripts/manual-worker-release.mjs workflow-maintenance-check workflow-mcp-worker

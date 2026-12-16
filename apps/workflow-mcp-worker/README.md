@@ -37,7 +37,7 @@ remains a manual, independent GitHub entry. No automatic replay or force cancell
 
 - Validate a definition before creating or updating a Draft. Publish and trigger changes require independent review of the actual effects and explicit authorization. Action approvals use one public contract: review `workflow_validate.reviewed_actions`, then submit only exact required candidates from `workflow_validate.required_action_approvals` as `workflow_publish.approved_actions`. This includes GitHub source approvals and only Cloudflare effects that need explicit Owner approval; automatically derived Cloudflare grants are not submitted. A missing/unconfirmed deployment or changed contract requires fresh review, not a guessed grant.
 - Reviewed Portal `github-actions_workflow_dispatch` can dispatch an explicitly approved literal repository, workflow, ref and bounded string inputs, including from Cron. It reuses the existing exact schema grant, write approval, connection generation and one-shot call fence. A successful Workflow MCP step records dispatch acceptance, not the GitHub job outcome; reconcile the returned Run ID with GitHub before claiming execution or retrying an unknown effect. No new PAT or executor repository is required.
-- Owner-only Configuration MCP tools (`configuration_*`) are excluded from Workflow Portal discovery, plan compilation and runtime dispatch, including read-only inventory. Workflow holds a shared Portal service token; Portal forwards upstream using its stored Gateway identity, so an upstream Gateway-only Access policy alone does **not** prevent Workflow from acting as a confused deputy. Do not remove this three-layer exclusion without replacing that trust boundary. The Configuration Portal registration preflight also checks the active Workflow Worker guard and Configuration Worker source/bindings before attaching; both Workers must be separately released from main.
+- During the #1431 cutover, the old Owner-only Configuration tools remain denied at Portal discovery, plan compilation and runtime dispatch. Remove this temporary exclusion only after the old live Portal registration and management ingress are independently confirmed retired. No new registration path exists in this repository.
 - Narrow Scrape Relay release exception: only fixed `ray-workspace/scrape_relay` / `release.yml` / `main` may use one of two exact bindings: the legacy trio `sha/version/message` (all three same-name Run input references), or the single `bump:{ref:"inputs.bump"}` version level. The new level is strictly `patch|minor|major`, and the Workflow parameter must default to `patch` so a normal manual run has no required inputs. Mixing the two modes, using other references, or adding extra dynamic inputs is rejected. Both modes preserve the Owner's pinned Portal write grant, callback identity and one-shot call fence; other GitHub dispatches remain literal-only. For a legacy manual release, the existing gate still requires the three old inputs.
 - Reviewed dispatch Steps may set `callback_step` to the single native `wait_event` Step in the same Plan. The wait must follow dispatch or join it in a common downstream Step; it cannot precede dispatch. The runner adds the reserved string input `workflow_event_path=/events/{run_id}/{step_id}` from its own Run identity, never from caller inputs. The target workflow must declare this input; the path is not authentication. The existing bearer hash, event identity, byte limit and cancellation fence apply. An acknowledged event is not a confirmed dispatch or email.
 - Top-level Step conditions may reference `trigger.type` (`cron`, `email`, `manual`, or `other`) and `trigger.utc_date` (the UTC calendar date of the verified scheduled minute, Cron only), derived from the pinned Plan and server admission record. Caller inputs cannot create Cron provenance. No arbitrary Run context or dynamic write input is exposed. A callback-enabled dispatch exposes `steps.<id>.output.workflow_run_id` as a decimal string from the reviewed receipt; an unrecognized receipt is indeterminate, never a confirmed dispatch. Use top-level `result.emit` with optional `with.require` (same condition grammar) to explicitly fail a required result check: a false, invalid or unresolved condition fails the Step and blocks successors. Ordinary `if` and result emission without `require` keep their prior semantics.
@@ -351,41 +351,27 @@ Request fields support ordinary expressions and previous dependency outputs:
 | timeout_ms | 1–25000, default 12000; inside the existing 30-second Step deadline |
 | redirect | manual (default; returns redirect status and headers), follow |
 
-A Step can explicitly select independent runtime Configuration (see [Configuration Context](../configuration-worker/CONTEXT.md) for the staged deployment boundary):
+A Step references native Workflow Worker business Variables and Secrets by name:
 
 ```yaml
 with:
-  configuration: {project: workflow, environment: Production}
   url: {secret: FEISHU_WEBHOOK}
   method: POST
   body: {message: {variable: MESSAGE}}
 ```
 
-The literal scope and references are frozen in the Published Plan. The executing
-Step reads one snapshot of only its referenced keys through the private
-Configuration Service Binding RPC; it never falls back to another scope or a legacy
-Worker Secret. Configuration names are case-sensitive ASCII identifiers: 1–128 characters, letters or underscore first, then letters, digits or underscores (for example, `user`, `apiKey` and `API_KEY`). Configuration references cannot be used as executable
-expressions or supplied by callers. Without configuration, the existing
-legacy secret reference contract below remains available for compatibility.
-All currently published Feishu HTTP consumers select Configuration explicitly
-and no longer require the former GitHub-staged FEISHU_WEBHOOK binding.
-
-Without a configuration scope, literal `{secret: NAME}` in HTTP fields
-continues to resolve a Worker Secret named `WORKFLOW_SECRET_NAME` at execution.
-Names are uppercase letters, digits and underscores, starting with a letter.
-Use an explicit Configuration scope for new business values rather than
-adding more GitHub Repository Secrets. The former `WORKFLOW_SECRET_FEISHU_WEBHOOK` staging entry, GitHub Repository
-Secret and active Worker binding were retired under #1396. The authorized
-configuration-only [Release #49745860695](https://github.com/lirtual/mcp-workers/actions/runs/49745860695)
-preserved the existing Workflow code and Configuration RPC; the retired
-binding is absent from the active Cloudflare Worker version.
-Any genuinely remaining legacy consumer must retain an explicitly mapped
-same-name, Workflow-only Secret in the existing Release step until migrated;
-release or sync stages only mapped nonempty values and required platform
-credentials. Do not configure business credentials directly on Cloudflare.
-Sync preserves the active code version; publish compatible code before
-using newly supported bindings.
-Platform tokens and caller-supplied secret-shaped data are not resolved.
+Configure `SECRET_FEISHU_WEBHOOK` as a Worker Secret and `VAR_MESSAGE` as a
+plain-text Variable. Business names are 1–80 uppercase ASCII letters, digits
+or underscores, beginning with a letter. The two namespaces must not share a
+logical name. Binding types are verified at the configuration/release boundary;
+the executing Worker can only verify that selected bindings contain strings.
+The published Step freezes its literal references and resolves each selected
+value once during execution. Missing or ambiguous bindings and empty Secrets fail the
+dependent Step. Internal platform bindings and caller-supplied reference-shaped
+data are not resolved. Secrets are redacted from HTTP response evidence.
+Old scoped definitions must be updated and republished before new execution.
+Existing instances follow Cloudflare's native binding lifecycle; no live refresh
+or fallback to old storage is provided.
 General text expressions work in conditions and ordinary expression values,
 including HTTP requests and result projections. A single-key object named
 `matches`, `extract` or `concat` is an expression, not a literal JSON object:
@@ -608,14 +594,23 @@ emit is validated before dependent Steps. Legacy Plans without an explicit
 output retain their original result behavior during migration.
 
 GitHub Tasks may declare a literal JSON `WORKFLOW_ACTION_CONFIGURATION`
-with project, environment, and keys (each has a case-sensitive Configuration name
-and kind: variable or secret). This declaration changes the reviewed Action digest; republish the
-Plan through the existing authorization path. The existing OIDC Claim must
-succeed before the exact live Attempt can read its approved keys. The request
-contains only the Attempt ID. Workflow reads the approved keys in one
-private Configuration Service Binding RPC and rechecks the cancellation
-fence before returning the values, not a dispatch parameter or Task output. See
-[Configuration operations](../../docs/runtime-configuration.md).
+with `variables` and `secrets` arrays of business names. For example:
+
+```yaml
+env:
+  WORKFLOW_ACTION_CONFIGURATION: '{"variables":["REGION"],"secrets":["API_KEY"]}'
+```
+
+Both arrays are required; either may be empty, but together they must contain
+1–32 unique names, with no duplicates across types. These are logical names, not
+binding names: the Worker resolves `VAR_REGION` and `SECRET_API_KEY`.
+The declaration participates in the reviewed Action digest; changed declarations
+require re-review and republication of the dependent Plan. The existing OIDC
+Claim must succeed before the exact live Attempt can obtain the approved names.
+The request contains only the Attempt ID. Workflow reads the selected values once
+and rechecks cancellation before returning the snapshot; values are not dispatch
+parameters or Task outputs. Runner-owned execution and shared-asset configuration
+remains in the responsible execution environment.
 
 GitHub Tasks can declare `WORKFLOW_ACTION_OUTPUT_KIND: structured` and a
 literal JSON `WORKFLOW_ACTION_OUTPUT_SCHEMA` using the same closed object

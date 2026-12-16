@@ -38,7 +38,7 @@ function githubMock(requests:string[],mode:'public'|'private'='public',actualNam
 }
 const discoveryEnv={WORKFLOW_GITHUB_ACTION_IDENTITY:JSON.stringify({
     repository:'lirtual/github-actions',repositoryId:1430925009,ciWorkflowId:777,
-  }),WORKFLOW_GITHUB_DISPATCH_TOKEN:'test-token'};
+  }),GITHUB_DISPATCH_TOKEN:'test-token'};
 test('catalog exposes one current main candidate and never resolves a Tag',async()=>{
  const requests:string[]=[];
  const found=await listAvailableGitHubActions(discoveryEnv,githubMock(requests));
@@ -63,7 +63,7 @@ test('only explicitly declared trusted main Actions are visible',async()=>{
  const differentRepo=await listAvailableGitHubActions({
    WORKFLOW_GITHUB_ACTION_IDENTITY:JSON.stringify({
      repository:'other/actions',repositoryId:1430925009,ciWorkflowId:777,
-   }),WORKFLOW_GITHUB_DISPATCH_TOKEN:'test-token',
+   }),GITHUB_DISPATCH_TOKEN:'test-token',
  },async req=>{const u=new URL(req.url);
    if(u.pathname.endsWith('/commits/main'))return new Response(headSha);
    if(u.pathname.endsWith('/actions/workflows'))return Response.json({workflows:[{id:100,path:'.github/workflows/task.yml',state:'active'}]});

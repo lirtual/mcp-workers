@@ -17,7 +17,7 @@ function normalizedDefinition(parsed:Record<string,unknown>){
  return JSON.parse(json) as Record<string,unknown>;
 }
 export async function resolvePublicActionDefinition(definition:string,env:Pick<Env,
- 'ACTIONS'|'WORKFLOW_GITHUB_ACTION_IDENTITY'|'WORKFLOW_GITHUB_DISPATCH_TOKEN'>){
+ 'ACTIONS'|'WORKFLOW_GITHUB_ACTION_IDENTITY'|'GITHUB_DISPATCH_TOKEN'>){
  if(new TextEncoder().encode(definition).byteLength>PLAN_LIMITS.definitionBytes)
    throw new PlanError('definition_too_large');
  let parsed:unknown;

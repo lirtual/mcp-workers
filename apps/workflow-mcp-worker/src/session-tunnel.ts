@@ -120,8 +120,8 @@ export async function readSessionTunnelCredentials(env:Env,attemptId:string,jwt:
  const origin=sessionEntryOrigin(action.workflowPath,env.SESSION_DOMAIN);
  const account=env.CLOUDFLARE_ACCOUNT_ID,apiToken=env.TUNNEL_API_TOKEN;
  if(!origin||!account||!/^[a-f0-9]{32}$/.test(account)||!apiToken||/\s/.test(apiToken)||
-    !env.WORKFLOW_GITHUB_DISPATCH_TOKEN)return {status:503,code:'tunnel_unconfigured'};
- const physical=await inspect(env.DB,attemptId,env.WORKFLOW_GITHUB_DISPATCH_TOKEN);
+    !env.GITHUB_DISPATCH_TOKEN)return {status:503,code:'tunnel_unconfigured'};
+ const physical=await inspect(env.DB,attemptId,env.GITHUB_DISPATCH_TOKEN);
  if(physical.state!=='running')return physical.state==='unknown'||physical.state==='queued'?
    {status:503,code:'tunnel_physical_unconfirmed'}:denied;
  try{
@@ -132,7 +132,7 @@ export async function readSessionTunnelCredentials(env:Env,attemptId:string,jwt:
   const timing=await resolvePublishedSessionTiming(plan,step,supplied);
   const frozen=holder.rca_duration_minutes;
   if(holder.state==='ready'&&(frozen===null||(durationMinutes!==undefined&&durationMinutes!==frozen)))return denied;
-  const started=await jobStart(action,row.owner_run_id,row.owner_run_attempt,env.WORKFLOW_GITHUB_DISPATCH_TOKEN);
+  const started=await jobStart(action,row.owner_run_id,row.owner_run_attempt,env.GITHUB_DISPATCH_TOKEN);
   if(started===null)return {status:503,code:'tunnel_physical_unconfirmed'};
   const deadline=resolveSessionDeadline(timing,started,frozen??durationMinutes);
   if(deadline===null||deadline<=Date.now())return denied;

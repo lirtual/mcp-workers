@@ -325,15 +325,20 @@ test('explicit Session duration rules use the ordinary declaration and validatio
   (await reviewedGitHubAction({...source,contract:legacy})).contractDigest);
 });
 
-test('Task configuration declaration is literal, scoped, part of review digest, and cannot be shadowed',async()=>{
+test('Task configuration declaration is literal, flat, part of review digest, and cannot be shadowed',async()=>{
  const task=valid.replace('WORKFLOW_ACTION_TYPE: session','WORKFLOW_ACTION_TYPE: task');
- const declaration={project:'notion-backup',environment:'Production',keys:[{kind:'secret',name:'apiKey'},{kind:'variable',name:'USER'}]};
+ const declaration={variables:['USER'],secrets:['API_KEY']};
  const withConfig=task.replace('WORKFLOW_ACTION_TYPE: task','WORKFLOW_ACTION_TYPE: task\n  WORKFLOW_ACTION_CONFIGURATION: '+JSON.stringify(JSON.stringify(declaration)));
  const contract=parseGitHubAction(withConfig);
  assert.deepEqual(contract.configuration,declaration);
+ for(const invalid of [{variables:['SAME'],secrets:['SAME']},{variables:['USER','USER'],secrets:[]},{variables:[],secrets:[]},{variables:['lowercase'],secrets:[]},{project:'old',environment:'Production',keys:[]}]){
+  const yaml=task.replace('WORKFLOW_ACTION_TYPE: task','WORKFLOW_ACTION_TYPE: task\n  WORKFLOW_ACTION_CONFIGURATION: '+JSON.stringify(JSON.stringify(invalid)));
+  assert.throws(()=>parseGitHubAction(yaml),/invalid_configuration_declaration/);
+ }
+
  const source={repository:'lirtual/actions',repositoryId:123,workflowId:12,workflowPath:'.github/workflows/backup.yml',commitSha:'a'.repeat(40)};
  assert.notEqual((await reviewedGitHubAction({...source,contract})).contractDigest,(await reviewedGitHubAction({...source,contract:parseGitHubAction(task)})).contractDigest);
  assert.throws(()=>parseGitHubAction(withConfig.replace('WORKFLOW_ACTION_TYPE: task','WORKFLOW_ACTION_TYPE: session')),/invalid_configuration_declaration/);
- assert.throws(()=>parseGitHubAction(withConfig.replace('Production','\x24{{ inputs.environment }}')),/invalid_configuration_declaration/);
+ assert.throws(()=>parseGitHubAction(withConfig.replace('API_KEY','\x24{{ inputs.environment }}')),/invalid_configuration_declaration/);
  assert.throws(()=>parseGitHubAction(withConfig.replace('- run: echo hello','- run: echo hello\n        env:\n          WORKFLOW_ACTION_CONFIGURATION: other')),/shadowed_type/);
 });

@@ -15,7 +15,7 @@ test('Owner page is a same-origin generic workflow manager with no Chrome-specif
   assert.match(html, /<script type="module"[^>]+src="\/assets\/[^"]+\.js"/);
   assert.match(html, /id="owner-config"/);
   assert.doesNotMatch(html, /browser-open|browser-status|browser-close|Open Chrome|Close Chrome|const config=/);
-  assert.doesNotMatch(html, /MCP_ACCESS_TOKEN|WORKFLOW_GITHUB_DISPATCH_TOKEN|CLOUDFLARE_API_TOKEN/);
+  assert.doesNotMatch(html, /MCP_ACCESS_TOKEN|GITHUB_DISPATCH_TOKEN|CLOUDFLARE_API_TOKEN/);
 });
 
 test('Owner API rejects cross-origin and unauthenticated requests before touching services', async () => {

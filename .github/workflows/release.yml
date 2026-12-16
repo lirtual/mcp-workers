@@ -16,15 +16,6 @@ on:
           - remote-control-mcp-worker
           - github-actions-mcp-worker
           - workflow-mcp-worker
-          - configuration-worker
-      operation:
-        description: Publish reviewed code/config or sync config onto actual active code
-        required: true
-        type: choice
-        default: release
-        options:
-          - release
-          - sync
       expected_release_sha:
         description: Exact Owner-reviewed main commit SHA
         required: true
@@ -46,45 +37,13 @@ jobs:
   checks:
     name: Pre-release checks
     if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
-      inputs.deploy_to_production == true && inputs.operation == 'release' }}
+      inputs.deploy_to_production == true }}
     uses: ./.github/workflows/ci.yml
     permissions:
       contents: read
       actions: read
     with:
       worker: ${{ inputs.worker }}
-
-  verify-executor-permissions:
-    name: Verify Workflow GitHub permissions (no Worker deployment)
-    if: >-
-      ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
-          github.actor == 'lirtual' && github.triggering_actor == 'lirtual' &&
-          inputs.worker == 'workflow-mcp-worker' &&
-          inputs.operation == 'sync' && inputs.deploy_to_production == false }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          fetch-depth: 0
-      - name: Verify the exact main baseline
-        env:
-          EXPECTED_RELEASE_SHA: ${{ inputs.expected_release_sha }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          [[ "$GITHUB_SHA" == "$(git rev-parse HEAD)" ]]
-          [[ "$GITHUB_SHA" == "$(git ls-remote origin refs/heads/main | cut -f1)" ]]
-          [[ "$EXPECTED_RELEASE_SHA" =~ ^[a-f0-9]{40}$ && "$GITHUB_SHA" == "$EXPECTED_RELEASE_SHA" ]]
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 24
-      - name: Probe configured PAT dispatch and status permissions without business execution
-        env:
-          WORKFLOW_GITHUB_ACTION_REPOSITORY: ${{ vars.WORKFLOW_GITHUB_ACTION_REPOSITORY }}
-          WORKFLOW_GITHUB_DISPATCH_TOKEN: ${{ secrets.WORKFLOW_GITHUB_DISPATCH_TOKEN }}
-        run: node scripts/workflow-github-executor.mjs permission-probe
 
   deploy:
     name: Manual selected Worker release
@@ -97,16 +56,15 @@ jobs:
           github.actor == 'lirtual' &&
           github.triggering_actor == 'lirtual' &&
           inputs.deploy_to_production == true &&
-          (inputs.operation == 'sync' || (needs.checks.result == 'success' &&
-          needs.checks.outputs.release_ready == 'true')) && (inputs.worker == 'raindrop-mcp-worker' ||
+          needs.checks.result == 'success' &&
+          needs.checks.outputs.release_ready == 'true' && (inputs.worker == 'raindrop-mcp-worker' ||
            inputs.worker == 'mcp-gateway-worker' ||
            inputs.worker == 'transcript-mcp-worker' ||
            inputs.worker == 'database-mcp-worker' ||
            inputs.worker == 'ssh-mcp-worker' ||
            inputs.worker == 'remote-control-mcp-worker' ||
            inputs.worker == 'github-actions-mcp-worker' ||
-           inputs.worker == 'workflow-mcp-worker' ||
-           inputs.worker == 'configuration-worker') }}
+           inputs.worker == 'workflow-mcp-worker') }}
     runs-on: ubuntu-latest
     # Only reviewed manual dispatch on main can publish the selected Worker.
     concurrency:
@@ -118,7 +76,6 @@ jobs:
     env:
       SELECTED_WORKER: ${{ inputs.worker }}
       RELEASE_STATE_FILE: /tmp/worker-release-state.json
-      RELEASE_OPERATION: ${{ inputs.operation }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -126,7 +83,6 @@ jobs:
 
       - name: Validate current trusted main without deployment credentials
         env:
-          DATABASE_CONNECTIONS: ${{ inputs.worker == 'database-mcp-worker' && vars.DATABASE_CONNECTIONS || '' }}
           EXPECTED_RELEASE_SHA: ${{ inputs.expected_release_sha }}
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
         shell: bash
@@ -143,10 +99,6 @@ jobs:
             echo 'Release source differs from Owner-reviewed SHA' >&2
             exit 1
           }
-          if [[ "$RELEASE_OPERATION" == "sync" && "$SELECTED_WORKER" != "workflow-mcp-worker" ]]; then
-            echo 'Active-code configuration sync is not implemented for this Worker' >&2
-            exit 1
-          fi
 
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
@@ -172,63 +124,8 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          WORKFLOW_MCP_PORTAL_CLIENT_ID: ${{ inputs.worker == 'workflow-mcp-worker' && vars.WORKFLOW_MCP_PORTAL_CLIENT_ID || '' }}
-          CLERK_OWNER_USER_ID: ${{ inputs.worker == 'workflow-mcp-worker' && vars.CLERK_OWNER_USER_ID || '' }}
-          WORKFLOW_GITHUB_ACTION_REPOSITORY: ${{ inputs.worker == 'workflow-mcp-worker' && vars.WORKFLOW_GITHUB_ACTION_REPOSITORY || '' }}
-          WORKFLOW_GITHUB_DISPATCH_TOKEN: ${{ inputs.worker == 'workflow-mcp-worker' && secrets.WORKFLOW_GITHUB_DISPATCH_TOKEN || '' }}
-          CANONICAL_WORKFLOW_EXECUTOR_REPOSITORY: ${{ inputs.operation == 'sync' && vars.WORKFLOW_GITHUB_ACTION_REPOSITORY || needs.checks.outputs.canonical_workflow_executor_repository }}
-          DATABASE_CONNECTIONS: ${{ inputs.worker == 'database-mcp-worker' && vars.DATABASE_CONNECTIONS || '' }}
-          DB_HOST: ${{ inputs.worker == 'database-mcp-worker' && vars.DB_HOST || '' }}
+          CANONICAL_WORKFLOW_EXECUTOR_REPOSITORY: ${{ needs.checks.outputs.canonical_workflow_executor_repository }}
         run: node scripts/manual-worker-release.mjs preflight "$SELECTED_WORKER"
-
-      # All selected Workers stage their GitHub Repository configuration.
-      - name: Stage selected Worker Secrets for every release
-        shell: bash
-        env:
-          # Repository Secrets and Variables are staged only for the selected Worker.
-          MCP_ACCESS_TOKEN: ${{ inputs.worker != 'configuration-worker' && secrets.MCP_ACCESS_TOKEN || '' }}
-          CONFIGURATION_AGE_IDENTITY: ${{ inputs.worker == 'configuration-worker' && secrets.CONFIGURATION_AGE_IDENTITY || '' }}
-          WORKFLOW_MCP_PORTAL_CLIENT_SECRET: ${{ inputs.worker == 'workflow-mcp-worker' && secrets.WORKFLOW_MCP_PORTAL_CLIENT_SECRET || '' }}
-          WORKFLOW_GITHUB_DISPATCH_TOKEN: ${{ inputs.worker == 'workflow-mcp-worker' && secrets.WORKFLOW_GITHUB_DISPATCH_TOKEN || '' }}
-          TUNNEL_API_TOKEN: ${{ inputs.worker == 'workflow-mcp-worker' && secrets.TUNNEL_API_TOKEN || '' }}
-          RAINDROP_ACCESS_TOKEN: ${{ inputs.worker == 'raindrop-mcp-worker' && secrets.RAINDROP_ACCESS_TOKEN || '' }}
-          CLERK_SECRET_KEY: ${{ inputs.worker == 'mcp-gateway-worker' && secrets.CLERK_SECRET_KEY || '' }}
-          MCP_GATEWAY_PORTAL_CLIENT_SECRET: ${{ inputs.worker == 'mcp-gateway-worker' && secrets.MCP_GATEWAY_PORTAL_CLIENT_SECRET || '' }}
-          SSH_ENCRYPTION_KEY: ${{ inputs.worker == 'ssh-mcp-worker' && secrets.SSH_ENCRYPTION_KEY || '' }}
-          ACTIONS_GITHUB_DISPATCH_TOKENS: ${{ inputs.worker == 'github-actions-mcp-worker' && secrets.ACTIONS_GITHUB_DISPATCH_TOKENS || '' }}
-          DATABASE_CONNECTIONS: ${{ inputs.worker == 'database-mcp-worker' && vars.DATABASE_CONNECTIONS || '' }}
-          DB_HOST: ${{ inputs.worker == 'database-mcp-worker' && vars.DB_HOST || '' }}
-          DATABASE_B2B_PASSWORD: ${{ inputs.worker == 'database-mcp-worker' && secrets.DATABASE_B2B_PASSWORD || '' }}
-          DATABASE_SCRAPE_RELAY_PASSWORD: ${{ inputs.worker == 'database-mcp-worker' && secrets.DATABASE_SCRAPE_RELAY_PASSWORD || '' }}
-        run: |
-          set -euo pipefail
-          umask 077
-          node scripts/bootstrap-worker-secrets.mjs "$SELECTED_WORKER" "$RUNNER_TEMP/mcp-worker-secrets.json"
-
-      - name: Stage approved Worker variables
-        shell: bash
-        env:
-          SESSION_DOMAIN: ${{ (inputs.worker == 'workflow-mcp-worker' || inputs.worker == 'remote-control-mcp-worker') && vars.SESSION_DOMAIN || '' }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          CLERK_OWNER_USER_ID: ${{ (inputs.worker == 'mcp-gateway-worker' || inputs.worker == 'remote-control-mcp-worker' || inputs.worker == 'workflow-mcp-worker' || inputs.worker == 'configuration-worker') && vars.CLERK_OWNER_USER_ID || '' }}
-          CONFIGURATION_RECOVERY_RECIPIENT: ${{ inputs.worker == 'configuration-worker' && vars.CONFIGURATION_RECOVERY_RECIPIENT || '' }}
-          CONFIGURATION_ACCESS_ISSUER: ${{ inputs.worker == 'configuration-worker' && vars.CONFIGURATION_ACCESS_ISSUER || '' }}
-          CONFIGURATION_ACCESS_AUD: ${{ inputs.worker == 'configuration-worker' && vars.CONFIGURATION_ACCESS_AUD || '' }}
-          WORKFLOW_MCP_PORTAL_CLIENT_ID: ${{ inputs.worker == 'workflow-mcp-worker' && vars.WORKFLOW_MCP_PORTAL_CLIENT_ID || '' }}
-          WORKFLOW_GITHUB_ACTION_REPOSITORY: ${{ inputs.worker == 'workflow-mcp-worker' && vars.WORKFLOW_GITHUB_ACTION_REPOSITORY || '' }}
-          MCP_GATEWAY_PORTAL_CLIENT_ID: ${{ (inputs.worker == 'mcp-gateway-worker' || inputs.worker == 'configuration-worker') && vars.MCP_GATEWAY_PORTAL_CLIENT_ID || '' }}
-          # The Provider pin is resolved read-only after the existing Owner/main preflight,
-          # not copied from a stale manually maintained GitHub Variable.
-          # GitHub reserves GITHUB_* variable names; translate our reviewed
-          # Repository variable into the selected Worker's runtime binding.
-          DATABASE_CONNECTIONS: ${{ inputs.worker == 'database-mcp-worker' && vars.DATABASE_CONNECTIONS || '' }}
-          DB_HOST: ${{ inputs.worker == 'database-mcp-worker' && vars.DB_HOST || '' }}
-          DATABASE_B2B_PASSWORD: ${{ inputs.worker == 'database-mcp-worker' && secrets.DATABASE_B2B_PASSWORD || '' }}
-          DATABASE_SCRAPE_RELAY_PASSWORD: ${{ inputs.worker == 'database-mcp-worker' && secrets.DATABASE_SCRAPE_RELAY_PASSWORD || '' }}
-        run: |
-          set -euo pipefail
-          umask 077
-          node scripts/worker-release-variables.mjs "$SELECTED_WORKER" "$RUNNER_TEMP/mcp-worker-variables.txt"
 
       - name: Pin the reviewed unified Actions Worker (read-only)
         if: inputs.worker == 'workflow-mcp-worker'
@@ -265,10 +162,6 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          WORKFLOW_GITHUB_ACTION_REPOSITORY: ${{ vars.WORKFLOW_GITHUB_ACTION_REPOSITORY }}
-          WORKFLOW_GITHUB_DISPATCH_TOKEN: ${{ secrets.WORKFLOW_GITHUB_DISPATCH_TOKEN }}
-          WORKFLOW_MCP_PORTAL_CLIENT_ID: ${{ vars.WORKFLOW_MCP_PORTAL_CLIENT_ID }}
-          CLERK_OWNER_USER_ID: ${{ vars.CLERK_OWNER_USER_ID }}
         run: node scripts/manual-worker-release.mjs identity-recheck "$SELECTED_WORKER"
 
       - name: Recheck unified Actions Worker before Workflow publication (read-only)
@@ -280,7 +173,7 @@ jobs:
 
       # Verify the current unified Provider and the existing gate; this is not a drain proof.
       - name: Verify current unified Actions binding and gate (read-only)
-        if: inputs.worker == 'workflow-mcp-worker' && inputs.operation == 'release'
+        if: inputs.worker == 'workflow-mcp-worker'
         shell: bash
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -295,13 +188,9 @@ jobs:
         id: publish
         shell: bash
         env:
-          WORKER_SECRETS_FILE: ${{ runner.temp }}/mcp-worker-secrets.json
-          WORKER_VARIABLES_FILE: ${{ runner.temp }}/mcp-worker-variables.txt
-          DATABASE_CONNECTIONS: ${{ inputs.worker == 'database-mcp-worker' && vars.DATABASE_CONNECTIONS || '' }}
           EXPECTED_RELEASE_SHA: ${{ inputs.expected_release_sha }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          WORKFLOW_GITHUB_DISPATCH_TOKEN: ${{ inputs.worker == 'workflow-mcp-worker' && secrets.WORKFLOW_GITHUB_DISPATCH_TOKEN || '' }}
         run: |
           set -euo pipefail
           [[ "$GITHUB_ACTOR" == 'lirtual' && "$GITHUB_REF" == 'refs/heads/main' ]]
@@ -309,7 +198,7 @@ jobs:
           [[ "$EXPECTED_RELEASE_SHA" =~ ^[a-f0-9]{40}$ ]]
           [[ "$GITHUB_SHA" == "$EXPECTED_RELEASE_SHA" ]]
           case "$SELECTED_WORKER" in
-            mcp-gateway-worker|raindrop-mcp-worker|transcript-mcp-worker|database-mcp-worker|ssh-mcp-worker|remote-control-mcp-worker|github-actions-mcp-worker|workflow-mcp-worker|configuration-worker) ;;
+            mcp-gateway-worker|raindrop-mcp-worker|transcript-mcp-worker|database-mcp-worker|ssh-mcp-worker|remote-control-mcp-worker|github-actions-mcp-worker|workflow-mcp-worker) ;;
             *) echo "Invalid Worker target" >&2; exit 1 ;;
           esac
           log="$(mktemp)"
@@ -323,38 +212,22 @@ jobs:
             exit 1
           }
           if [[ "$SELECTED_WORKER" == "workflow-mcp-worker" ]]; then
-            test -s "$WORKER_SECRETS_FILE"
-            test -s "$WORKER_VARIABLES_FILE"
-            bundle=""
-            if [[ "$RELEASE_OPERATION" == "release" ]]; then
-              node scripts/manual-worker-release.mjs workflow-check workflow-mcp-worker
-              bundle="$(mktemp -d)"
-              trap '[[ -z "$bundle" ]] || rm -rf "$bundle"; cleanup' EXIT
-              if ! (cd "apps/$SELECTED_WORKER" && pnpm exec wrangler versions upload --dry-run --outdir "$bundle") >"$log" 2>&1; then
-                node scripts/manual-worker-release.mjs diagnostic "$log" prepare
-                exit 1
-              fi
+            node scripts/manual-worker-release.mjs workflow-check workflow-mcp-worker
+            bundle="$(mktemp -d)"
+            trap 'rm -rf "$bundle"; cleanup' EXIT
+            if ! (cd "apps/$SELECTED_WORKER" && pnpm exec wrangler versions upload --dry-run --outdir "$bundle") >"$log" 2>&1; then
+              node scripts/manual-worker-release.mjs diagnostic "$log" prepare
+              exit 1
             fi
             deployed_version="$(WORKFLOW_BUNDLE_DIR="$bundle" node scripts/manual-worker-release.mjs candidate-upload workflow-mcp-worker)"
-            if [[ "$RELEASE_OPERATION" == "release" ]]; then
-              node scripts/manual-worker-release.mjs workflow-check workflow-mcp-worker
-            fi
+            node scripts/manual-worker-release.mjs workflow-check workflow-mcp-worker
             node scripts/reviewed-actions-provider-pin.mjs recheck
             [[ "$GITHUB_SHA" == "$(git ls-remote origin refs/heads/main | cut -f1)" ]]
             EXPECTED_VERSION_ID="$deployed_version" node scripts/manual-worker-release.mjs candidate-activate workflow-mcp-worker
           else
-            # Other Workers retain the existing configuration staging contract.
-            test -s "$RUNNER_TEMP/mcp-worker-secrets.json"
-            deploy_args=(--secrets-file "$RUNNER_TEMP/mcp-worker-secrets.json")
-            if [[ "$SELECTED_WORKER" == "configuration-worker" ]]; then
-              deploy_args+=(--tag "$GITHUB_SHA")
-            fi
-            test -f "$RUNNER_TEMP/mcp-worker-variables.txt"
-            while IFS= read -r variable_pair; do
-              deploy_args+=(--var "$variable_pair")
-            done < "$RUNNER_TEMP/mcp-worker-variables.txt"
+            node scripts/manual-worker-release.mjs baseline-recheck "$SELECTED_WORKER"
             [[ "$GITHUB_SHA" == "$(git ls-remote origin refs/heads/main | cut -f1)" ]]
-            if ! (cd "apps/$SELECTED_WORKER" && pnpm exec wrangler deploy "${deploy_args[@]}") >"$log" 2>&1; then
+            if ! (cd "apps/$SELECTED_WORKER" && pnpm exec wrangler deploy --tag "$GITHUB_SHA") >"$log" 2>&1; then
               node scripts/manual-worker-release.mjs diagnostic "$log"
               exit 1
             fi
@@ -363,26 +236,11 @@ jobs:
           echo "version_id=$deployed_version" >> "$GITHUB_OUTPUT"
           echo "Wrangler reported a version ID; verifying Cloudflare active deployment next"
 
-      - name: Remove temporary deployment configuration
-        if: always()
-        shell: bash
-        run: rm -f "$RUNNER_TEMP/mcp-worker-secrets.json" "$RUNNER_TEMP/mcp-worker-variables.txt"
-
       - name: Verify exact active version and required production bindings
         env:
-          SESSION_DOMAIN: ${{ (inputs.worker == 'workflow-mcp-worker' || inputs.worker == 'remote-control-mcp-worker') && vars.SESSION_DOMAIN || '' }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           EXPECTED_VERSION_ID: ${{ steps.publish.outputs.version_id }}
-          CLERK_OWNER_USER_ID: ${{ (inputs.worker == 'mcp-gateway-worker' || inputs.worker == 'remote-control-mcp-worker' || inputs.worker == 'workflow-mcp-worker' || inputs.worker == 'configuration-worker') && vars.CLERK_OWNER_USER_ID || '' }}
-          CONFIGURATION_RECOVERY_RECIPIENT: ${{ inputs.worker == 'configuration-worker' && vars.CONFIGURATION_RECOVERY_RECIPIENT || '' }}
-          CONFIGURATION_ACCESS_ISSUER: ${{ inputs.worker == 'configuration-worker' && vars.CONFIGURATION_ACCESS_ISSUER || '' }}
-          CONFIGURATION_ACCESS_AUD: ${{ inputs.worker == 'configuration-worker' && vars.CONFIGURATION_ACCESS_AUD || '' }}
-          MCP_GATEWAY_PORTAL_CLIENT_ID: ${{ inputs.worker == 'configuration-worker' && vars.MCP_GATEWAY_PORTAL_CLIENT_ID || '' }}
-          WORKFLOW_MCP_PORTAL_CLIENT_ID: ${{ inputs.worker == 'workflow-mcp-worker' && vars.WORKFLOW_MCP_PORTAL_CLIENT_ID || '' }}
-          WORKFLOW_GITHUB_ACTION_REPOSITORY: ${{ inputs.worker == 'workflow-mcp-worker' && vars.WORKFLOW_GITHUB_ACTION_REPOSITORY || '' }}
-          DATABASE_CONNECTIONS: ${{ inputs.worker == 'database-mcp-worker' && vars.DATABASE_CONNECTIONS || '' }}
-          DB_HOST: ${{ inputs.worker == 'database-mcp-worker' && vars.DB_HOST || '' }}
         run: node scripts/manual-worker-release.mjs readback "$SELECTED_WORKER"
 
       - name: Verify Workflow pin matches deployed Actions Worker (read-only)
@@ -404,10 +262,8 @@ jobs:
         run: node scripts/verify-database-hyperdrive.mjs
 
       - name: Check existing public health endpoint
-        if: inputs.worker == 'raindrop-mcp-worker' || inputs.worker == 'workflow-mcp-worker' || inputs.worker == 'transcript-mcp-worker' || inputs.worker == 'configuration-worker'
+        if: inputs.worker == 'raindrop-mcp-worker' || inputs.worker == 'workflow-mcp-worker' || inputs.worker == 'transcript-mcp-worker'
         shell: bash
-        env:
-          FIRST_DEPLOY: ${{ steps.preflight.outputs.bootstrap }}
         run: |
           set -euo pipefail
           response="$(mktemp)"
@@ -415,13 +271,8 @@ jobs:
           health_endpoint="https://${SELECTED_WORKER}.aiyaya.workers.dev/health"
           if [[ "$SELECTED_WORKER" == "workflow-mcp-worker" ]]; then
             health_endpoint="https://workflow.lirtual.dpdns.org/health"
-          elif [[ "$SELECTED_WORKER" == "configuration-worker" ]]; then
-            health_endpoint="https://config.lirtual.dpdns.org/health"
           fi
-          max_attempts=1
-          if [[ ( "$SELECTED_WORKER" == "workflow-mcp-worker" || "$SELECTED_WORKER" == "configuration-worker" ) && "$FIRST_DEPLOY" == "true" ]]; then
-            max_attempts=12
-          fi
+          max_attempts=12
           for ((attempt=1; attempt<=max_attempts; attempt++)); do
             status="$(curl --silent --show-error --max-time 12 --output "$response" --write-out '%{http_code}' "$health_endpoint")"
             if [[ "$status" == 404 && "$attempt" -lt "$max_attempts" ]]; then
@@ -439,49 +290,15 @@ jobs:
           ' "$response" "$SELECTED_WORKER" || { echo "Health check failed (invalid response)" >&2; exit 1; }
           echo "Existing health endpoint verified (HTTP 200)"
 
-      - name: Verify Configuration HTTP authorization boundary
-        if: inputs.worker == 'configuration-worker'
-        shell: bash
-        env:
-          CONFIGURATION_ACCESS_ISSUER: ${{ vars.CONFIGURATION_ACCESS_ISSUER || '' }}
-          CONFIGURATION_ACCESS_AUD: ${{ vars.CONFIGURATION_ACCESS_AUD || '' }}
-          MCP_GATEWAY_PORTAL_CLIENT_ID: ${{ vars.MCP_GATEWAY_PORTAL_CLIENT_ID || '' }}
-        run: |
-          set -euo pipefail
-          origin=https://config.lirtual.dpdns.org
-          status="$(curl --silent --show-error --max-time 12 --output /dev/null --write-out '%{http_code}' --header "Origin: $origin" --header 'Content-Type: application/json' --data '{}' "$origin/owner-api/configuration/inventory")"
-          [[ "$status" == "401" ]] || { echo "Unauthenticated Configuration Owner API request was not rejected (HTTP $status)" >&2; exit 1; }
-          if [[ "$CONFIGURATION_ACCESS_ISSUER" =~ ^https://[a-z0-9-]+\.cloudflareaccess\.com$ && -n "$CONFIGURATION_ACCESS_AUD" && -n "$MCP_GATEWAY_PORTAL_CLIENT_ID" ]]; then
-            expected_mcp_status=403
-          elif [[ -z "$CONFIGURATION_ACCESS_ISSUER" && -z "$CONFIGURATION_ACCESS_AUD" ]]; then
-            expected_mcp_status=503
-          else
-            echo "Configuration Access settings are incomplete" >&2
-            exit 1
-          fi
-          status="$(curl --silent --show-error --max-time 12 --output /dev/null --write-out '%{http_code}' "$origin/mcp")"
-          [[ "$status" == "$expected_mcp_status" ]] || { echo "Unauthenticated Configuration MCP request was not fail-closed (HTTP $status; expected $expected_mcp_status)" >&2; exit 1; }
       - name: Check unauthenticated MCP surface without credentials
-        if: inputs.worker != 'configuration-worker'
         shell: bash
-        env:
-          FIRST_DEPLOY: ${{ steps.preflight.outputs.bootstrap }}
         run: |
           set -euo pipefail
           response="$(mktemp)"
           trap 'rm -f "$response"' EXIT
           # A new public route may briefly return 404 after the first publish.
           # Do not retry any non-404 status or hide a persistent routing failure.
-          max_attempts=1
-          if [[ "$SELECTED_WORKER" == "workflow-mcp-worker" && "$FIRST_DEPLOY" == "true" ]]; then
-            max_attempts=12
-          fi
-          if [[ "$SELECTED_WORKER" == "github-actions-mcp-worker" && "$FIRST_DEPLOY" == "true" ]]; then
-            max_attempts=12
-          fi
-          if [[ "$SELECTED_WORKER" == "mcp-gateway-worker" && "$FIRST_DEPLOY" == "true" ]]; then
-            max_attempts=12
-          fi
+          max_attempts=12
           mcp_endpoint="https://${SELECTED_WORKER}.aiyaya.workers.dev/mcp"
           if [[ "$SELECTED_WORKER" == "workflow-mcp-worker" ]]; then
             mcp_endpoint="https://workflow.lirtual.dpdns.org/mcp"
@@ -489,9 +306,8 @@ jobs:
             # Read the same single reviewed Wrangler route used to derive GATEWAY_ORIGIN.
             mcp_endpoint="$(node --input-type=module -e '
               import { readFileSync } from "node:fs";
-              import { gatewayOriginFromConfig } from "./scripts/worker-release-variables.mjs";
               const config = JSON.parse(readFileSync("apps/mcp-gateway-worker/wrangler.jsonc", "utf8"));
-              process.stdout.write(gatewayOriginFromConfig(config) + "/mcp/raindrop");
+              process.stdout.write(config.vars.GATEWAY_ORIGIN + "/mcp/raindrop");
             ')"
           fi
           for ((attempt=1; attempt<=max_attempts; attempt++)); do

@@ -34,21 +34,13 @@ export function verifyConsumerBinding(settings){
     ['REMOTE_CONTROL_OWNER',{service:'remote-control-mcp-worker',entrypoint:'WorkflowOwnerControl'}],
   ]);
   const services=Array.isArray(b)?b.filter(x=>x.type==='service'):[];
-  // During the Configuration cutover both the previous and new exact
-  // topologies are valid for the Actions provider's independent gate.
-  const configuration=Array.isArray(b)?b.filter(x=>x.name==='CONFIGURATION'):[];
-  if(configuration.length){
-    if(configuration.length!==1||configuration[0].type!=='service')
-      fail('trusted Workflow Configuration binding drift');
-    expected.set('CONFIGURATION',{service:'configuration-worker',entrypoint:'ConfigurationEntrypoint'});
-  }
   if(!Array.isArray(b)||services.length!==expected.size||
      new Set(services.map(x=>x.name)).size!==expected.size||
      services.some(x=>{
        const reviewed=expected.get(x.name);
        return !reviewed||x.service!==reviewed.service||x.entrypoint!==reviewed.entrypoint||
          (x.environment!==undefined&&x.environment!=='production');
-     })||b.some(x=>x.name===PIN_NAME))
+     })||b.some(x=>x.name===PIN_NAME||x.name==='CONFIGURATION'))
     fail('trusted unified Workflow Service Bindings missing, changed or retired pin present');
   return true;
 }

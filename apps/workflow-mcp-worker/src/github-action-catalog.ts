@@ -6,7 +6,7 @@ import {githubActionInputSchema} from './github-action-contract.ts';
 import {GITHUB_ACTION_ID} from './action-contract.ts';
 
 export type ActionCatalogEnv = {
-  WORKFLOW_GITHUB_DISPATCH_TOKEN?: string;
+  GITHUB_DISPATCH_TOKEN?: string;
   /** Release-generated identity, never set by a Workflow caller. */
   WORKFLOW_GITHUB_ACTION_IDENTITY?: string;
 };
@@ -36,7 +36,7 @@ async function describeSource(source:GitHubActionSource){
 export async function listAvailableGitHubActions(env:ActionCatalogEnv,http:Http=fetch){
   const grant=currentExecutorRepository(env.WORKFLOW_GITHUB_ACTION_IDENTITY);
   if(!grant)return {actions:[]};
-  const token=env.WORKFLOW_GITHUB_DISPATCH_TOKEN;
+  const token=env.GITHUB_DISPATCH_TOKEN;
   if(!token)throw Error('github_action_catalog_token_missing');
   const current=await discoverGitHubActions({...grant,token},http);
   const actions:Awaited<ReturnType<typeof describeSource>>[]=[];

@@ -4,7 +4,6 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export const APPLICATIONS = [
-  'configuration-worker',
   'database-mcp-worker',
   'github-actions-mcp-worker',
   'mcp-gateway-worker',
@@ -28,8 +27,7 @@ function requiresAllApps(file) {
     || ['ci.yml', 'release.yml', 'acceptance.yml'].some(name => file === '.github/workflows/' + name)
     || file.startsWith('scripts/select-affected-apps')
     || file.startsWith('scripts/manual-worker-release')
-    || file.startsWith('scripts/bootstrap-worker-secrets')
-    || file.startsWith('scripts/worker-release-variables');
+    || file.startsWith('scripts/native-worker-release');
 }
 
 const MAIN_SCOPE_CONTRACT = [
@@ -63,15 +61,13 @@ function selectsRemoteControl(file) {
 }
 
 function selectsWorkflow(file) {
-  return file.startsWith('apps/workflow-mcp-worker/') || file.startsWith('apps/configuration-worker/src/') || file.startsWith('apps/configuration-worker/tests/configuration-fixture.ts') || file.startsWith('packages/ui/');
+  return file.startsWith('apps/workflow-mcp-worker/') || file.startsWith('packages/ui/');
 }
 
 export function selectAffectedApps(changedFiles) {
   if (changedFiles.some(requiresAllApps)) return [...APPLICATIONS];
   return APPLICATIONS.filter(app => changedFiles.some(file =>
     file.startsWith(`apps/${app}/`)
-    || (app === 'configuration-worker' && (file.startsWith('packages/ui/') ||
-      ['http-action.ts','configuration-read.ts','configuration.ts'].some(name=>file === 'apps/workflow-mcp-worker/src/'+name)))
     || (app === 'workflow-mcp-worker' && selectsWorkflow(file))
     || (app === 'remote-control-mcp-worker' && selectsRemoteControl(file))));
 }

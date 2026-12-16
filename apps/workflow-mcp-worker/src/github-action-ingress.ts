@@ -143,9 +143,9 @@ export async function handleGithubActionClaimRequest(
       env.WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE);
    return pending?result(503,'claim_pending'):result(403,'claim_denied');
   }
-  if(!env.WORKFLOW_GITHUB_DISPATCH_TOKEN)return result(503,'ready_unavailable');
+  if(!env.GITHUB_DISPATCH_TOKEN)return result(503,'ready_unavailable');
   const ready=await recordSignedSessionReady(env.DB,attemptId,credential,
-    env.WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE,env.WORKFLOW_GITHUB_DISPATCH_TOKEN,keys,inspect,
+    env.WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE,env.GITHUB_DISPATCH_TOKEN,keys,inspect,
     sessionUrl,sessionDurationMinutes,sessionDeadlineAt,env.SESSION_DOMAIN);
   if(ready==='physical_unconfirmed')return result(503,'physical_unconfirmed');
   if(ready==='denied')return result(403,'ready_denied');

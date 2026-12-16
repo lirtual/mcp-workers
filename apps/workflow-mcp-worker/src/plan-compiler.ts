@@ -3,7 +3,7 @@ import {cloudflareBusinessInput} from './cloudflare-public-inputs.ts';
 import {normalizeParameterContract,normalizePublicOutputSchema,publicInputReference,type ParameterContract} from './workflow-parameters.ts';
 import {validateJsonActionInput} from './action-input-schema.ts';
 import YAML from 'yaml';
-import {HTTP_FIELDS,isHttpSecretRef,isHttpVariableRef,isHttpConfigurationScope,prepareHttp} from './http-action.ts';
+import {HTTP_FIELDS,isHttpSecretRef,isHttpVariableRef,prepareHttp} from './http-action.ts';
 import {cloudflareActionManifest,TRUSTED_BARK_SESSION_WORKFLOW_PATHS,TRUSTED_WEIXIN_SESSION_WORKFLOW_PATHS,isRetiredWeixinAction} from './cloudflare-action-contract.ts';
 import {parseUtcCron, type CronTrigger} from './cron.ts';
 import { publicMcpEndpoint } from './mcp-public-fetch.ts';
@@ -306,8 +306,7 @@ function checkGitHubActionWith(withData:Record<string,unknown>,path:string,param
 // references and string concatenation for URL/header composition.
 function httpExpression(value:unknown,step:Step,path:string,extended=false):void{
   let dynamic=false;
-  const scope=step.with.configuration;
-  if(scope!==undefined&&!isHttpConfigurationScope(scope))throw new PlanError('http_invalid_configuration_scope',path);
+  const variables=new Set<string>(),secrets=new Set<string>();
   const walk=(v:unknown,depth=0,inOperator=false):unknown=>{
     if(depth>15)throw new PlanError('expression_too_deep',path);
     if(Array.isArray(v))return v.map(x=>walk(x,depth+1,inOperator));
@@ -315,12 +314,12 @@ function httpExpression(value:unknown,step:Step,path:string,extended=false):void
     const o=v as Record<string,unknown>;
     const names=Object.keys(o);
     if(names.length===1&&names[0]==='secret'){
-      if(inOperator||!isHttpSecretRef(o,scope!==undefined))throw new PlanError('invalid_http_secret_reference',path);
-      dynamic=true;return null;
+      if(inOperator||!isHttpSecretRef(o))throw new PlanError('invalid_http_secret_reference',path);
+      secrets.add(o.secret);dynamic=true;return null;
     }
-    if(scope!==undefined&&names.length===1&&names[0]==='variable'){
+    if(names.length===1&&names[0]==='variable'){
       if(inOperator||!isHttpVariableRef(o))throw new PlanError('invalid_http_variable_reference',path);
-      dynamic=true;return null;
+      variables.add(o.variable);dynamic=true;return null;
     }
     if(names.length===1&&names[0]==='concat'){
       if(!Array.isArray(o.concat)||!o.concat.length||o.concat.length>100)throw new PlanError('invalid_http_concat',path);
@@ -332,6 +331,7 @@ function httpExpression(value:unknown,step:Step,path:string,extended=false):void
     return Object.fromEntries(Object.entries(o).map(([k,x])=>[k,walk(x,depth+1,inOperator||operator)]));
   };
   const walked=walk(value);
+  if([...variables].some(name=>secrets.has(name)))throw new PlanError('configuration_name_conflict',path);
   validateExpression(walked,step,0,true,false,path,true,false,extended);
   if(!dynamic){
     try{prepareHttp(value as Record<string,unknown>);}

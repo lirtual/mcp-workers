@@ -80,8 +80,8 @@ function setup(t:test.TestContext){
   }
   const env={
     WORKFLOW_MCP_PORTAL_ENDPOINT:'https://mcp-portal.lirtual.dpdns.org/mcp',
-    WORKFLOW_MCP_PORTAL_CLIENT_ID:'test-id',
-    WORKFLOW_MCP_PORTAL_CLIENT_SECRET:'test-secret',
+    MCP_PORTAL_CLIENT_ID:'test-id',
+    MCP_PORTAL_CLIENT_SECRET:'test-secret',
     DB:{prepare,async batch(statements:{run:()=>Promise<unknown>}[]){
       sqlite.exec('BEGIN IMMEDIATE');
       try{const results=[];for(const stmt of statements)results.push(await stmt.run());sqlite.exec('COMMIT');return results;}
@@ -1175,7 +1175,7 @@ test('GitHub Task foreach routes each child through physical Attempt; first fail
  plan.github_action_approvals=[identity];
  sqlite.prepare('UPDATE workflow_versions SET plan=? WHERE id=(SELECT version_id FROM runs WHERE id=?)')
    .run(JSON.stringify(plan),start.run_id);
- env.WORKFLOW_GITHUB_DISPATCH_TOKEN='test-token';
+ env.GITHUB_DISPATCH_TOKEN='test-token';
  env.WORKFLOW_GITHUB_ACTION_IDENTITY=JSON.stringify({
   repository:'lirtual/github-actions',repositoryId:123,ciWorkflowId:999
  });
@@ -1313,7 +1313,7 @@ test('late invalid dynamic Task choice is rejected before any per-item GitHub di
  plan.github_dynamic_input_contracts={each:contract};
  sqlite.prepare('UPDATE workflow_versions SET plan=? WHERE id=(SELECT version_id FROM runs WHERE id=?)')
   .run(JSON.stringify(plan),start.run_id);
- env.WORKFLOW_GITHUB_DISPATCH_TOKEN='test-token';
+ env.GITHUB_DISPATCH_TOKEN='test-token';
  env.WORKFLOW_GITHUB_ACTION_IDENTITY=JSON.stringify({
   repository:'lirtual/github-actions',repositoryId:123,ciWorkflowId:999
  });
@@ -1359,7 +1359,7 @@ test('valid reviewed item-typed Task reaches one dispatch checkpoint after bound
  plan.github_dynamic_input_contracts={each:contract};
  sqlite.prepare('UPDATE workflow_versions SET plan=? WHERE id=(SELECT version_id FROM runs WHERE id=?)')
   .run(JSON.stringify(plan),start.run_id);
- env.WORKFLOW_GITHUB_DISPATCH_TOKEN='test-token';
+ env.GITHUB_DISPATCH_TOKEN='test-token';
  env.WORKFLOW_GITHUB_ACTION_IDENTITY=JSON.stringify({
   repository:'lirtual/github-actions',repositoryId:1430925009,ciWorkflowId:999
  });
@@ -1509,7 +1509,7 @@ test('emit → Task → emit: physical Task failure halts item pipeline and next
  plan.github_execution_approved=true;plan.github_action_approvals=[identity];
  sqlite.prepare('UPDATE workflow_versions SET plan=? WHERE id=(SELECT version_id FROM runs WHERE id=?)')
   .run(JSON.stringify(plan),started.run_id);
- env.WORKFLOW_GITHUB_DISPATCH_TOKEN='test-token';
+ env.GITHUB_DISPATCH_TOKEN='test-token';
  env.WORKFLOW_GITHUB_ACTION_IDENTITY=JSON.stringify({
   repository:'lirtual/github-actions',repositoryId:123,ciWorkflowId:999
  });
@@ -1600,7 +1600,7 @@ test('mixed MCP reads and two staged Tasks deliver signed OIDC receipts in stric
  plan.mcp_target_risks_accepted=true;plan.mcp_approvals=[ECHO_GRANT];
  sqlite.prepare('UPDATE workflow_versions SET plan=? WHERE id=(SELECT version_id FROM runs WHERE id=?)')
   .run(JSON.stringify(plan),started.run_id);
- env.WORKFLOW_GITHUB_DISPATCH_TOKEN='test-token';
+ env.GITHUB_DISPATCH_TOKEN='test-token';
  env.WORKFLOW_GITHUB_ACTION_IDENTITY=JSON.stringify({
   repository:'lirtual/github-actions',repositoryId:123,ciWorkflowId:999
  });
@@ -3040,7 +3040,7 @@ test('static string arrays use reviewed JSON encoding in direct Task and Foreach
  const urls=['https://example.test/a','https://example.test/b'];
  const tag='refs/tags/task-v1';
  const task={id:'task',uses:'github.run',with:{capability:'github.action',action:{...approved,ref:tag,inputs:{urls}}}};
- env.WORKFLOW_GITHUB_DISPATCH_TOKEN='test-token';
+ env.GITHUB_DISPATCH_TOKEN='test-token';
  env.WORKFLOW_GITHUB_ACTION_IDENTITY=JSON.stringify({repository:identity.repository,repositoryId:123,ciWorkflowId:999});
  env.WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE='workflow-github-action';
  let calls=0;
@@ -3139,7 +3139,7 @@ test('signed Task result contract separates physical success from unusable outpu
  const identity={repository:'lirtual/github-actions',repositoryId:123,
   workflowId:456,workflowPath:'.github/workflows/task.yml',commitSha:'a'.repeat(40)};
  const tag='refs/tags/task-v1',audience='workflow-github-action';
- env.WORKFLOW_GITHUB_DISPATCH_TOKEN='test-token';
+ env.GITHUB_DISPATCH_TOKEN='test-token';
  env.WORKFLOW_GITHUB_ACTION_IDENTITY=JSON.stringify({repository:identity.repository,repositoryId:123,ciWorkflowId:999});
  env.WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE=audience;
  const {privateKey,publicKey}=await generateKeyPair('RS256');
@@ -3292,7 +3292,7 @@ test('independent HTTP branches preserve real responses and never repeat a compl
  const {service,env,sqlite,admit,run}=setup(t);
  const prior=globalThis.fetch;
  const calls:Array<{url:string;method:string;body:string|null;token:string|null}>=[];
- Object.assign(env,{WORKFLOW_SECRET_FIXTURE:'synthetic-test-credential'});
+ Object.assign(env,{SECRET_FIXTURE:'synthetic-test-credential'});
  globalThis.fetch=(async(input:RequestInfo|URL,init?:RequestInit)=>{
    const target=new URL(String(input));
    calls.push({url:target.pathname+target.search,method:init!.method!,body:init?.body as string??null,token:new Headers(init?.headers).get('x-test')});
