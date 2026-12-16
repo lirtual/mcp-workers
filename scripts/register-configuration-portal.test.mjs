@@ -32,7 +32,6 @@ function preflightResponse(path,data,json=responseJson){
  if(path.endsWith('/organizations'))
   return json({auth_domain:'synthetic.cloudflareaccess.com'});
  if(path.endsWith('/apps'))return json(data.apps);
- if(path.endsWith('/service_tokens'))return json(data.tokens);
  if(path.endsWith('/workers/scripts/workflow-mcp-worker/deployments'))
   return json({deployments:[{id:'workflow-active',versions:[{version_id:'workflow-version',percentage:100}]}]});
  if(path.endsWith('/workers/scripts/workflow-mcp-worker/versions/workflow-version'))
@@ -72,12 +71,6 @@ function fixtures(){
    {name:'Configuration MCP Upstream',type:'self_hosted',
     domain:'config.lirtual.dpdns.org/mcp',aud:env.CONFIGURATION_ACCESS_AUD,
     policies:[gateway()]},
-  ],
-  tokens:[
-   {name:'mcp-gateway-worker',id:gatewayId,client_id:env.MCP_GATEWAY_PORTAL_CLIENT_ID,
-    enabled:true,expires_at:'2126-10-21T05:10:38Z'},
-   {name:'workflow-mcp-worker',id:'workflow-id',client_id:'workflow.access',
-    enabled:true,expires_at:'2126-09-27T10:30:50Z'},
   ],
  };
 }
@@ -177,7 +170,7 @@ test('Access accepts documented complete count metadata when total_pages is omit
  const transport=async request=>{
   const path=new URL(request.url).pathname;
   if(path.endsWith('/organizations'))return responseJson({auth_domain:'synthetic.cloudflareaccess.com'});
-  const result=path.endsWith('/apps')?data.apps:data.tokens;
+  const result=data.apps;
   return Response.json({success:true,result,result_info:{page:1,per_page:100,count:result.length,total_count:result.length}});
  };
  assert.equal(await verifyConfigurationAccessPolicies(env,{},transport),true);
@@ -185,24 +178,36 @@ test('Access accepts documented complete count metadata when total_pages is omit
 test('Access inventory rejects missing, contradictory and partial completeness evidence',async()=>{
  const data=fixtures();
  for(const result_info of [
-  {},{page:1,per_page:100,count:2},{page:2,total_pages:1},
+  {},{page:1,per_page:100,count:3},{page:2,total_pages:1},
   {page:1,total_pages:2},{page:1,total_pages:1,total_count:99},
   {page:1,total_pages:1,count:0},{page:1,total_count:99},
-  {page:1,total_pages:0,total_count:2},
+  {page:1,total_pages:0,total_count:3},
  ]){
   const transport=async request=>{
    const path=new URL(request.url).pathname;
    if(path.endsWith('/organizations'))return responseJson({auth_domain:'synthetic.cloudflareaccess.com'});
-   if(path.endsWith('/apps'))return responseJson(data.apps);
-   return Response.json({success:true,result:data.tokens,result_info});
+   return Response.json({success:true,result:data.apps,result_info});
   };
   await assert.rejects(verifyConfigurationAccessPolicies(env,{},transport),/configuration_access_inventory_unverifiable/);
  }
 });
+test('Access policy proof does not depend on Service Token inventory visibility',async()=>{
+ const data=fixtures();
+ const calls=[];
+ const transport=async request=>{
+  const path=new URL(request.url).pathname;
+  calls.push(path);
+  if(path.endsWith('/service_tokens'))
+   return Response.json({success:true,result:[],result_info:{page:1,per_page:100,count:0,total_count:0,total_pages:0}});
+  return preflightResponse(path,data);
+ };
+ assert.equal(await verifyConfigurationAccessPolicies(env,{},transport),true);
+ assert.ok(!calls.some(path=>path.endsWith('/service_tokens')));
+});
 test('exact Owner, shared Portal and Gateway-only upstream Access policies pass',async()=>{
  const seen=[];
  assert.equal(await verifyConfigurationAccessPolicies(env,{},api(fixtures(),seen)),true);
- assert.equal(seen.length,3);
+ assert.equal(seen.length,2);
  assert.ok(seen.every(x=>x.method==='GET'));
 });
 test('privilege expansion, Owner drift, wrong issuer/audience and incomplete inventories fail closed',async()=>{
@@ -222,11 +227,7 @@ test('privilege expansion, Owner drift, wrong issuer/audience and incomplete inv
   x=>{x.apps[1].policies[1].id=SERVICE_POLICY.id;x.apps[2].policies[0].id=SERVICE_POLICY.id;},
   x=>{x.apps[0].policies[1].id='different-owner-policy-id';},
   x=>{x.apps[2].policies[0].include=[{everyone:{}}];},
-  x=>{x.tokens=x.tokens.filter(t=>t.name!=='mcp-gateway-worker');},
-  x=>{x.tokens[0].enabled=false;},
-  x=>{x.tokens[0].id='unexpected-token-id';},
-  x=>{x.tokens[0].expires_at='2020-01-01T00:00:00Z';},
-  x=>{x.tokens[0].leak_reported_at='2026-12-16T00:00:00Z';},
+  x=>{x.apps[1].policies[1].include=[{service_token:{token_id:'workflow-id'}}];x.apps[2].policies[0].include=[{service_token:{token_id:'workflow-id'}}];},
   x=>{x.apps.push({...x.apps[1]});},
  ];
  for(const change of scenarios){
@@ -234,7 +235,7 @@ test('privilege expansion, Owner drift, wrong issuer/audience and incomplete inv
   await assert.rejects(check(value),/configuration_access_/);
  }
  for(const modified of [
-  {...env,MCP_GATEWAY_PORTAL_CLIENT_ID:'workflow.access'},
+  {...env,MCP_GATEWAY_PORTAL_CLIENT_ID:''},
   {...env,CONFIGURATION_ACCESS_AUD:''},
   {...env,CONFIGURATION_ACCESS_ISSUER:'https://other.cloudflareaccess.com'},
   {...env,CLOUDFLARE_API_TOKEN:''},
@@ -247,9 +248,9 @@ test('Configuration preflight fails before Portal create/sync or attachment',asy
  await assert.rejects(
   attachFixedPortalServer(env,target,api(bad,operations)),/configuration_access_/);
  assert.equal(operations.every(x=>x.method==='GET'),true);
- assert.equal(operations.length,3);
+ assert.equal(operations.length,2);
 });
-test('synthetic Portal enrollment works with the real eight-server inventory',async()=>{
+for(const syncAllowed of [true,false])test(syncAllowed?'synthetic Portal enrollment works with the real eight-server inventory':'native upstream sync rejection cannot attach Configuration',async()=>{
  const source=fixtures();
  let portalServers=['workflow','database','raindrop','transcript','ssh','remote-control','github-actions','git-guardian']
   .map(server_id=>({server_id,on_behalf:false,default_disabled:false}));
@@ -260,7 +261,6 @@ test('synthetic Portal enrollment works with the real eight-server inventory',as
   const admitted=preflightResponse(path,source,json);
   if(admitted)return admitted;
   if(path.endsWith('/access/apps'))return json(source.apps);
-  if(path.endsWith('/access/service_tokens'))return json(source.tokens);
   if(path.endsWith('/access/organizations'))
    return json({auth_domain:'synthetic.cloudflareaccess.com'});
   if(path.endsWith('/portals/mcp-portal')&&method==='GET')return json({
@@ -280,6 +280,7 @@ test('synthetic Portal enrollment works with the real eight-server inventory',as
   }
   if(path.endsWith('/servers/configuration/sync')&&method==='POST'){
    assert.ok(saved.includes('server-created'));
+   if(!syncAllowed)return json({status:'error'});
    saved.push('server-synced');
    return json({status:'ready'});
   }
@@ -300,10 +301,11 @@ test('synthetic Portal enrollment works with the real eight-server inventory',as
  const log=console.log,messages=[];
  try{
   console.log=(...args)=>messages.push(args.join(' '));
-  assert.equal(await attachFixedPortalServer(env,target,transport),true);
+  if(syncAllowed)assert.equal(await attachFixedPortalServer(env,target,transport),true);
+  else await assert.rejects(attachFixedPortalServer(env,target,transport),/portal_configuration_sync_failed/);
  }finally{console.log=log}
- assert.deepEqual(saved,['server-created','server-synced','portal-attached']);
- assert.ok(portalServers.some(s=>s.server_id==='configuration'));
+ assert.deepEqual(saved,syncAllowed?['server-created','server-synced','portal-attached']:['server-created']);
+ assert.equal(portalServers.some(s=>s.server_id==='configuration'),syncAllowed);
  assert.ok(!messages.join(' ').includes(env.MCP_GATEWAY_PORTAL_CLIENT_SECRET));
 });
 test('incomplete existing Portal server inventory blocks before creating a target',async()=>{
@@ -317,7 +319,6 @@ test('incomplete existing Portal server inventory blocks before creating a targe
   const admitted=preflightResponse(path,source,json);
   if(admitted)return admitted;
   if(path.endsWith('/access/apps'))return json(source.apps);
-  if(path.endsWith('/access/service_tokens'))return json(source.tokens);
   if(path.endsWith('/access/organizations'))return json({auth_domain:'synthetic.cloudflareaccess.com'});
   if(path.endsWith('/portals/mcp-portal'))return json({
    id:'mcp-portal',name:'MCP Portal',hostname:'mcp-portal.lirtual.dpdns.org',
@@ -341,7 +342,6 @@ test('Configuration Portal alias drift blocks registration before server sync or
   const admitted=preflightResponse(path,source,json);
   if(admitted)return admitted;
   if(path.endsWith('/access/apps'))return json(source.apps);
-  if(path.endsWith('/access/service_tokens'))return json(source.tokens);
   if(path.endsWith('/access/organizations'))
    return json({auth_domain:'synthetic.cloudflareaccess.com'});
   if(path.endsWith('/portals/mcp-portal'))return json({
@@ -368,7 +368,7 @@ test('missing deployed Workflow guard blocks before any Portal lookup or write',
  await assert.rejects(
   attachFixedPortalServer(env,guardedTarget,api(fixtures(),operations)),
   /workflow_configuration_guard_not_deployed/);
- assert.equal(operations.length,5);
+ assert.equal(operations.length,4);
  assert.ok(operations.every(x=>x.method==='GET'));
  assert.ok(!operations.some(x=>x.path.includes('/portals/')||x.path.endsWith('/servers')));
 });
@@ -389,7 +389,7 @@ test('Configuration Worker binding drift blocks before any Portal lookup or writ
  await assert.rejects(
   attachFixedPortalServer(env,target,transport),
   /configuration_worker_admission_binding_contract_failed/);
- assert.ok(operations.length>=8);
+ assert.ok(operations.some(x=>x.path.endsWith('/workers/scripts/configuration-worker/settings')));
  assert.ok(operations.every(x=>x.method==='GET'));
  assert.ok(!operations.some(x=>x.path.includes('/portals/')||x.path.endsWith('/servers')));
 });
