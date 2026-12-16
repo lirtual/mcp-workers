@@ -30,7 +30,8 @@ export async function attachFixedPortalServer(env, target, transport = fetch) {
     'portal_tools_invalid');
   const account = env.CLOUDFLARE_ACCOUNT_ID;
   const cfToken = env.CLOUDFLARE_API_TOKEN;
-  const workerToken = env.MCP_ACCESS_TOKEN;
+  const workerToken = typeof target.authCredentials === 'function'
+    ? target.authCredentials(env) : env.MCP_ACCESS_TOKEN;
   assert.match(account ?? '', /^[a-f0-9]{32}$/, 'portal_account_invalid');
   assert.ok(typeof cfToken === 'string' && cfToken.length > 0, 'portal_admin_token_missing');
   assert.ok(typeof workerToken === 'string' && workerToken.length > 0 &&
@@ -49,6 +50,10 @@ export async function attachFixedPortalServer(env, target, transport = fetch) {
     if (json?.success !== true || json.result == null) throw Error('portal_api_unavailable');
     return json.result;
   };
+  // Configuration has a narrower Access trust boundary than ordinary MCPs.
+  // Verify it before any server creation, sync or Portal mutation.
+  if (typeof target.verifyAccessPolicies === 'function')
+    await target.verifyAccessPolicies(env, { id, name }, transport);
   const before = portalPlan(await request('GET', '/portals/' + PORTAL_ID));
   assert.ok(before.servers.filter(x => x.server_id === id).length <= 1,
     'portal_duplicate_' + id);
@@ -85,7 +90,8 @@ export async function attachFixedPortalServer(env, target, transport = fetch) {
   // Never attach a new server to MCP Portal when its Access application lacks
   // the same reusable service-token and owner policies as MCP Portal itself.
   // This check is read-only and deliberately fails closed; no broad grant.
-  await verifyMcpAccessPolicies(env, { id, name }, transport);
+  await (target.verifyAccessPolicies ?? verifyMcpAccessPolicies)(
+    env, { id, name }, transport);
   console.log(id.toUpperCase() + '_ACCESS_POLICIES_VERIFIED');
   console.log(id.toUpperCase() + '_PORTAL_TOOLS_SYNCED');
   const fresh = portalPlan(await request('GET', '/portals/' + PORTAL_ID));

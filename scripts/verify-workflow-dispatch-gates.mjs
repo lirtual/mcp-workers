@@ -226,6 +226,17 @@ assert.ok(registration.gate.includes('inputs.confirm_portal_write == true'));
 assert.ok(registration.content.includes('group: worker-release-workflow-mcp-worker'));
 assert.ok(registration.content.includes('run: node scripts/register-workflow-portal.mjs'));
 assert.ok(ci.includes('run: node --test scripts/register-workflow-portal.test.mjs'));
+const configRegistration=job(acceptance,'configuration-portal-register');
+for(const fragment of [
+  "inputs.test_type == 'configuration-portal-register'",
+  'inputs.confirm_portal_write == true',
+  "needs.checks.result == 'success'",
+  "needs.checks.outputs.release_ready == 'true'",
+  "github.actor == 'lirtual'",
+])assert.ok(configRegistration.gate.includes(fragment),'Configuration Portal write not fully gated: '+fragment);
+assert.ok(configRegistration.content.includes('group: worker-release-configuration-worker'));
+assert.ok(configRegistration.content.includes('run: node scripts/register-configuration-portal.mjs'));
+assert.ok(ci.includes('scripts/register-configuration-portal.test.mjs'));
 for (const src of [ci, release, acceptance])
   assert.doesNotMatch(src, /wip\/workflow-mcp-public-readonly|wip\/workflow-github-executor/);
 // Narrow operator-documentation contracts: prevent unsafe release examples and
