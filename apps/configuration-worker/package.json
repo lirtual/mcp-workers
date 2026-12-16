@@ -9,6 +9,7 @@
     "check": "pnpm --filter @mcp-workers/ui check && pnpm run typecheck && pnpm test && pnpm run test:rpc && pnpm run test:mcp-runtime && pnpm run deploy:dry-run",
     "deploy:dry-run": "wrangler deploy --dry-run --outdir .build/configuration",
     "test:rpc": "node tests/local-rpc.mjs",
+    "test:browser": "node --harmony-temporal --experimental-strip-types tests/owner-ui-browser.mjs",
     "test:mcp-runtime": "node tests/local-mcp.mjs"
   },
   "dependencies": {
