@@ -4,7 +4,7 @@
 export interface Page {
   title: string;
   heading: string;
-  label: string;
+  label?: string;
   width?: "wide" | "compact";
   content: string;
   styles?: string;
@@ -32,6 +32,7 @@ main{width:100%;max-width:460px;margin:0 auto;min-width:0}
 .wide main{max-width:650px}
 .page-label{display:block;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
 h1{font-size:clamp(28px,4vw,40px);line-height:1.2;font-weight:650;letter-spacing:-.045em;margin:20px 0 12px}
+header>h1:first-child{margin-top:0}
 h2{font-size:1.15rem;line-height:1.4;margin:0 0 16px}
 p{color:var(--muted);font-size:15px;line-height:1.65;margin:0 0 18px;max-width:56ch}
 small,summary{color:var(--muted);font-size:.875rem}
@@ -77,7 +78,7 @@ export function renderPage(page: Page): string {
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 ${page.noReferrer ? '<meta name="referrer" content="no-referrer">' : ""}<title>${escapeHtml(page.title)}</title>
 <style${attr}>${styles}${page.styles ?? ""}</style></head>
-<body class="${page.width === "wide" ? "wide" : "compact"}"><main><header><span class="page-label">${escapeHtml(page.label)}</span><h1>${escapeHtml(page.heading)}</h1></header>
+<body class="${page.width === "wide" ? "wide" : "compact"}"><main><header>${page.label ? '<span class="page-label">' + escapeHtml(page.label) + '</span>' : ""}<h1>${escapeHtml(page.heading)}</h1></header>
 ${page.content}
 </main>${page.script ? `<script${attr}>${page.script}</script>` : ""}</body></html>`;
 }
