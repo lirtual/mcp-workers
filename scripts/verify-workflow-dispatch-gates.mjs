@@ -23,7 +23,7 @@ export function verifyReleaseWorkers(source, expectedWorkers) {
   sameMembers(choices, expectedWorkers, 'manual release choices');
 
   const gate = job(source, 'deploy').gate.replace(/\s+/g, ' ').trim();
-  const prefix = dollar + "{{ always() && !cancelled() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'lirtual' && inputs.deploy_to_production == true && (inputs.operation == 'sync' || (needs.checks.result == 'success' && needs.checks.outputs.release_ready == 'true')) && ";
+  const prefix = dollar + "{{ always() && !cancelled() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'lirtual' && github.triggering_actor == 'lirtual' && inputs.deploy_to_production == true && (inputs.operation == 'sync' || (needs.checks.result == 'success' && needs.checks.outputs.release_ready == 'true')) && ";
   assert.ok(gate.startsWith(prefix) && gate.endsWith(' }}'), 'Unsafe or unsupported release gate');
   const list = gate.slice(prefix.length, -3);
   assert.match(list, /^\(inputs\.worker == '[a-z0-9-]+'(?: \|\| inputs\.worker == '[a-z0-9-]+')*\)$/, 'Unsafe or unsupported Worker allowlist');
@@ -154,7 +154,13 @@ assert.ok(prepare.gate.includes("inputs.operation == 'freeze'")&&
 assert.doesNotMatch(maintenance,/wrangler (?:versions )?deploy|wrangler d1 migrations apply/);
 assert.ok(prepare.content.includes('manual-worker-release.mjs workflow-freeze-check'));
 assert.doesNotMatch(release,/workflow_code_only|actions_gate_(?:freeze|reopen)|actions_ingress_quiesced|UPDATE cloudflare_action_gate/);
-assert.ok(deploy.gate.includes("github.actor == 'lirtual'"), 'Production release Owner gate missing');
+assert.ok(deploy.gate.includes("github.actor == 'lirtual'") &&
+  deploy.gate.includes("github.triggering_actor == 'lirtual'"),
+  'Production release Owner dispatch and rerun gate missing');
+const executorProbe=job(release,'verify-executor-permissions');
+assert.ok(executorProbe.gate.includes("github.actor == 'lirtual'") &&
+  executorProbe.gate.includes("github.triggering_actor == 'lirtual'"),
+  'Workflow permission probe Owner rerun gate missing');
 assert.ok(deploy.content.includes('[[ "$GITHUB_SHA" == "$EXPECTED_RELEASE_SHA" ]]'),
   'Owner-reviewed release expected SHA gate missing');
 verifyReleaseWorkers(release, RELEASE_WORKERS);
@@ -223,9 +229,47 @@ const registration = job(acceptance, 'workflow-portal-register');
 assert.ok(registration.gate.includes("needs.checks.result == 'success'"));
 assert.ok(registration.gate.includes("needs.checks.outputs.release_ready == 'true'"));
 assert.ok(registration.gate.includes('inputs.confirm_portal_write == true'));
-assert.ok(registration.content.includes('group: worker-release-workflow-mcp-worker'));
+assert.ok(registration.gate.includes("github.actor == 'lirtual'"));
+assert.ok(registration.gate.includes("github.triggering_actor == 'lirtual'"));
+assert.ok(registration.content.includes('group: mcp-portal-registration'));
 assert.ok(registration.content.includes('run: node scripts/register-workflow-portal.mjs'));
+const transcriptRegistration=job(acceptance,'transcript-portal-register');
+const configRegistration=job(acceptance,'configuration-portal-register');
+for(const [name,registrationJob] of [
+ ['Transcript',transcriptRegistration],['Configuration',configRegistration],
+]){
+ assert.ok(registrationJob.gate.includes("github.actor == 'lirtual'"),name+' Portal write Owner gate missing');
+ assert.ok(registrationJob.gate.includes("github.triggering_actor == 'lirtual'"),name+' Portal write rerun Owner gate missing');
+}
+assert.ok(transcriptRegistration.content.includes('group: mcp-portal-registration'));
+assert.ok(configRegistration.content.includes('group: mcp-portal-registration'));
+assert.equal([registration,transcriptRegistration,configRegistration].filter(x=>
+  x.content.includes('group: mcp-portal-registration')).length,3,
+  'All Portal mapping writes must share one concurrency lock');
 assert.ok(ci.includes('run: node --test scripts/register-workflow-portal.test.mjs'));
+for(const fragment of [
+  "inputs.test_type == 'configuration-portal-register'",
+  'inputs.confirm_portal_write == true',
+  "needs.checks.result == 'success'",
+  "needs.checks.outputs.release_ready == 'true'",
+  "github.actor == 'lirtual'",
+  "github.triggering_actor == 'lirtual'",
+])assert.ok(configRegistration.gate.includes(fragment),'Configuration Portal write not fully gated: '+fragment);
+assert.ok(configRegistration.content.includes('group: mcp-portal-registration'));
+assert.ok(configRegistration.content.includes('run: node scripts/register-configuration-portal.mjs'));
+assert.ok(configRegistration.content.includes('CLERK_OWNER_USER_ID:'));
+assert.ok(configRegistration.content.includes('CONFIGURATION_RECOVERY_RECIPIENT:'));
+assert.doesNotMatch(configRegistration.content,/pnpm\/action-setup|pnpm install/,
+  'Configuration admission preflight must stay dependency-free');
+for(const variable of [
+  'MCP_GATEWAY_PORTAL_CLIENT_ID:',
+  'MCP_GATEWAY_PORTAL_CLIENT_SECRET:',
+  'CONFIGURATION_ACCESS_ISSUER:',
+  'CONFIGURATION_ACCESS_AUD:',
+])assert.ok(configRegistration.content.includes(variable),'Configuration admission input missing: '+variable);
+assert.ok(ci.includes('scripts/register-configuration-portal.test.mjs'));
+assert.ok(ci.includes('scripts/verify-workflow-configuration-guard.test.mjs'));
+assert.ok(ci.includes('scripts/verify-configuration-worker-deployment.test.mjs'));
 for (const src of [ci, release, acceptance])
   assert.doesNotMatch(src, /wip\/workflow-mcp-public-readonly|wip\/workflow-github-executor/);
 // Narrow operator-documentation contracts: prevent unsafe release examples and

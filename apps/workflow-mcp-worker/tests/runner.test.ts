@@ -3670,3 +3670,37 @@ test('pending Cloudflare cancellation fences new event receipts but allows an ad
  assert.equal((await handleWaitEvent(signalRequest(started.run_id),env)).status,200);
  assert.equal(calls,1);
 });
+
+test('Workflow runtime blocks Configuration tools even when a published Plan is tampered to approve them',async t=>{
+ const {service,admit,run,sqlite}=setup(t);
+ const started=await admit([echoStep('read',{value:'placeholder'})],{},[ECHO_GRANT]);
+ const version=sqlite.prepare('SELECT version_id FROM runs WHERE id=?')
+  .get(started.run_id) as {version_id:string};
+ const row=sqlite.prepare('SELECT plan FROM workflow_versions WHERE id=?')
+  .get(version.version_id) as {plan:string};
+ const plan=JSON.parse(row.plan);
+ const input_schema={type:'object',properties:{
+  project:{type:'string'},environment:{type:'string'},
+ },required:['project','environment'],additionalProperties:false};
+ const schema_digest=await toolSchemaDigest(input_schema);
+ const grant={endpoint:ECHO_GRANT.endpoint,tool:'configuration_inventory',
+  scope:'read',schema_digest};
+ plan.steps[0].with={...plan.steps[0].with,...grant,input_schema,
+  arguments:{project:'Workflow',environment:'Production'}};
+ plan.mcp_approvals=[grant];
+ plan.mcp_target_risks_accepted=true;
+ sqlite.prepare('UPDATE workflow_versions SET plan=? WHERE id=?')
+  .run(JSON.stringify(plan),version.version_id);
+ const previous=globalThis.fetch;
+ let networkCalls=0;
+ globalThis.fetch=(async()=>{networkCalls++;throw Error('Configuration Portal must not be contacted');}) as typeof fetch;
+ try{await run(started.run_id);}finally{globalThis.fetch=previous;}
+ const result=await service.result(started.run_id);
+ assert.equal(result.status,'failed',JSON.stringify(result));
+ assert.equal(result.steps[0].status,'failed');
+ // The public Run surface deliberately maps internal guard errors to a
+ // generic safe failure; the zero-network assertion proves the guard ran
+ // before the Portal service token could be used.
+ assert.equal(result.steps[0].error_code,'step_execution_failed');
+ assert.equal(networkCalls,0);
+});

@@ -6,13 +6,13 @@
 export const PORTAL_ID = 'mcp-portal';
 export const PORTAL_NAME = 'MCP Portal';
 export const PORTAL_HOSTNAME = 'mcp-portal.lirtual.dpdns.org';
-const SERVICE_POLICY = {
+export const SERVICE_POLICY = {
   id:'b3dcac1d-c37e-40f0-b201-1d5f08f81577',
   name:'MCP Gateway Service Auth',decision:'non_identity',
   selector:'service_token',field:'token_id',
   values:['93f24170-6bf8-4a06-bf97-fb11bd9268bf','8624dd66-918c-41bf-9637-676da2503524'],
 };
-const OWNER_POLICY = {
+export const OWNER_POLICY = {
   id:'659d043c-e957-4c91-9f33-2416c52ecbe5',
   name:'Default Allow Rule',decision:'allow',selector:'email',field:'email',
   values:['lirtual@qq.com','lirtual@outlook.com','lirtual@gmail.com'],

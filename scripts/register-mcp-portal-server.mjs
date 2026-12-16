@@ -30,7 +30,8 @@ export async function attachFixedPortalServer(env, target, transport = fetch) {
     'portal_tools_invalid');
   const account = env.CLOUDFLARE_ACCOUNT_ID;
   const cfToken = env.CLOUDFLARE_API_TOKEN;
-  const workerToken = env.MCP_ACCESS_TOKEN;
+  const workerToken = typeof target.authCredentials === 'function'
+    ? target.authCredentials(env) : env.MCP_ACCESS_TOKEN;
   assert.match(account ?? '', /^[a-f0-9]{32}$/, 'portal_account_invalid');
   assert.ok(typeof cfToken === 'string' && cfToken.length > 0, 'portal_admin_token_missing');
   assert.ok(typeof workerToken === 'string' && workerToken.length > 0 &&
@@ -49,11 +50,25 @@ export async function attachFixedPortalServer(env, target, transport = fetch) {
     if (json?.success !== true || json.result == null) throw Error('portal_api_unavailable');
     return json.result;
   };
+  // Configuration has a narrower production trust boundary: exact Access
+  // policy, active Workflow exclusion and active Configuration bindings.
+  // Verify all of it before any Portal read, server creation or mutation.
+  if (typeof target.verifyPreflight === 'function')
+    await target.verifyPreflight(env, { id, name }, transport);
   const before = portalPlan(await request('GET', '/portals/' + PORTAL_ID));
   assert.ok(before.servers.filter(x => x.server_id === id).length <= 1,
     'portal_duplicate_' + id);
+  const previousTargetMapping = before.servers.find(x => x.server_id === id);
+  if (previousTargetMapping && typeof target.verifyPortalMapping === 'function')
+    target.verifyPortalMapping(previousTargetMapping);
   const existing = await request('GET', '/servers');
-  assert.ok(Array.isArray(existing) && existing.length >= 9, 'portal_inventory_incomplete');
+  assert.ok(Array.isArray(existing) && existing.length >= before.servers.length,
+    'portal_inventory_incomplete');
+  const existingServerIds = existing.map(server => server?.id);
+  const existingIds = new Set(existingServerIds);
+  assert.equal(existingIds.size, existingServerIds.length, 'portal_duplicate_server');
+  for (const mapping of before.servers)
+    assert.ok(existingIds.has(mapping.server_id), 'portal_inventory_incomplete');
   let server = existing.find(x => x.id === id);
   if (server) {
     assert.equal(server.hostname, origin, 'portal_' + id + '_endpoint_drift');
@@ -85,7 +100,8 @@ export async function attachFixedPortalServer(env, target, transport = fetch) {
   // Never attach a new server to MCP Portal when its Access application lacks
   // the same reusable service-token and owner policies as MCP Portal itself.
   // This check is read-only and deliberately fails closed; no broad grant.
-  await verifyMcpAccessPolicies(env, { id, name }, transport);
+  await (target.verifyPreflight ?? verifyMcpAccessPolicies)(
+    env, { id, name }, transport);
   console.log(id.toUpperCase() + '_ACCESS_POLICIES_VERIFIED');
   console.log(id.toUpperCase() + '_PORTAL_TOOLS_SYNCED');
   const fresh = portalPlan(await request('GET', '/portals/' + PORTAL_ID));
@@ -100,6 +116,9 @@ export async function attachFixedPortalServer(env, target, transport = fetch) {
   const priorIds = new Set(before.servers.map(x => x.server_id));
   assertSamePortalMappings(before.servers, after.servers.filter(x => priorIds.has(x.server_id)));
   assert.equal(after.servers.filter(x => x.server_id === id).length, 1, 'portal_' + id + '_attach_failed');
+  const finalTargetMapping = after.servers.find(x => x.server_id === id);
+  if (typeof target.verifyPortalMapping === 'function')
+    target.verifyPortalMapping(finalTargetMapping);
   assert.equal(after.servers.length, before.servers.length +
     (before.servers.some(x => x.server_id === id) ? 0 : 1), 'portal_count_drift');
   assert.equal(after.code_mode, before.code_mode, 'portal_code_mode_changed');
