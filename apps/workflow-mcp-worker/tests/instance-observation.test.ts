@@ -154,7 +154,7 @@ test('#1046 current Task physical observations reuse the same bounded proof with
  const d1={prepare(sql:string){let args:any[]=[];return {bind(...v:any[]){args=v;return this;},
   async run(){return {meta:{changes:Number(db.prepare(sql).run(...args).changes)}};},
   async first(){return db.prepare(sql).get(...args)??null;},async all(){return {results:db.prepare(sql).all(...args)};}}}};
- const env={DB:d1,WORKFLOW_GITHUB_DISPATCH_TOKEN:'test-only',WORKFLOW:{async get(){throw Error('native evidence is already persisted');}}} as unknown as Parameters<typeof collectNativeTerminalProofs>[0];
+ const env={DB:d1,GITHUB_DISPATCH_TOKEN:'test-only',WORKFLOW:{async get(){throw Error('native evidence is already persisted');}}} as unknown as Parameters<typeof collectNativeTerminalProofs>[0];
  const inspect:typeof observeGitHubTaskTerminalFact=(p,a,tok)=>observeGitHubTaskTerminalFact(p,a,tok,
   (reviewed,run,attempt,token,expectedRef)=>inspectGitHubActionRun(reviewed,run,attempt,token,expectedRef,async request=>{
    seen.push(run);

@@ -31,8 +31,8 @@ export async function readGitHubTaskConfiguration(env:Env,attemptId:string,jwt:s
   workflowPath:raw.workflowPath,commitSha:raw.commitSha,type:raw.type,contractDigest:raw.contractDigest};
  if(!isPublishedGitHubActionApproved([await reviewedGitHubAction({...identity,contract})],identity)||
     !isPublishedGitHubActionApproved(plan.github_action_approvals,identity))return denied;
- if(!env.WORKFLOW_GITHUB_DISPATCH_TOKEN)return {status:503,code:'configuration_physical_unconfirmed'};
- const physical=await inspect(env.DB,attemptId,env.WORKFLOW_GITHUB_DISPATCH_TOKEN);
+ if(!env.GITHUB_DISPATCH_TOKEN)return {status:503,code:'configuration_physical_unconfirmed'};
+ const physical=await inspect(env.DB,attemptId,env.GITHUB_DISPATCH_TOKEN);
  if(physical.state!=='running')return physical.state==='queued'||physical.state==='unknown'?
   {status:503,code:'configuration_physical_unconfirmed'}:denied;
  try{

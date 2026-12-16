@@ -47,7 +47,7 @@ export async function runPublishedGitHubActionTask(
  const executorIdentity=readWorkflowGitHubExecutor(env.WORKFLOW_GITHUB_ACTION_IDENTITY);
  if(!isCurrentWorkflowGitHubAction(executorIdentity,identity))
   return {status:'failed',error_code:'github_action_executor_changed'};
- if(!env.WORKFLOW_GITHUB_DISPATCH_TOKEN||!env.WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE)
+ if(!env.GITHUB_DISPATCH_TOKEN||!env.WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE)
   return {status:'failed',error_code:'github_action_executor_not_configured'};
  if(typeof raw.ref!=='string'||!(
     raw.ref.startsWith('refs/tags/')||
@@ -74,7 +74,7 @@ export async function runPublishedGitHubActionTask(
  let contract:Awaited<ReturnType<typeof taskOutputContract>>;
  try{contract=await taskOutputContract(plan,stepPlan);}
  catch{return {status:'failed',error_code:'github_action_output_contract_changed'};}
- const db=env.DB,token=env.WORKFLOW_GITHUB_DISPATCH_TOKEN;
+ const db=env.DB,token=env.GITHUB_DISPATCH_TOKEN;
  const dispatched=await step.do('github-action-dispatch-'+stepPlan.id,{
   retries:{limit:0,delay:'1 second'},timeout:'45 seconds',
  },async()=>{

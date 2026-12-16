@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {nativeRuntimeDigest,verifyOrdinaryNativeBindings,verifyNativeBaseline} from './native-worker-release.mjs';
+import {nativeRuntimeDigest,verifyOrdinaryNativeBindings,verifyNativeBaseline,verifyRenamedBindings} from './native-worker-release.mjs';
 
 const plain=(name,text)=>({name,type:'plain_text',text});
 const secret=name=>({name,type:'secret_text'});
@@ -74,4 +74,27 @@ test('native latest must be the exact active version and baseline before Wrangle
   assert.throws(()=>verifyNativeBaseline(active,{id:'undeployed'}),/Latest Worker Version differs/);
   assert.throws(()=>verifyNativeBaseline({...active,version_id:'new'},{id:'new'},active),/baseline changed/);
   assert.throws(()=>verifyNativeBaseline({...active,deployment_id:'different'},{id:'active'},active),/baseline changed/);
+});
+
+test('one-time name cutover rejects legacy-only configuration and wrong types, without requiring optional values',()=>{
+  for(const [worker,oldName,newName] of [
+    ['ssh-mcp-worker','SSH_ENCRYPTION_KEY','ENCRYPTION_KEY'],
+    ['github-actions-mcp-worker','ACTIONS_GITHUB_DISPATCH_TOKENS','GITHUB_DISPATCH_TOKENS'],
+    ['workflow-mcp-worker','WORKFLOW_GITHUB_DISPATCH_TOKEN','GITHUB_DISPATCH_TOKEN'],
+    ['workflow-mcp-worker','WORKFLOW_MCP_PORTAL_CLIENT_SECRET','MCP_PORTAL_CLIENT_SECRET'],
+  ]){
+    assert.doesNotThrow(()=>verifyRenamedBindings(worker,[]));
+    assert.throws(()=>verifyRenamedBindings(worker,[secret(oldName)]),/migration incomplete/);
+    assert.throws(()=>verifyRenamedBindings(worker,[plain(newName,'fixture')]),/type mismatch/);
+    assert.doesNotThrow(()=>verifyRenamedBindings(worker,[secret(oldName),secret(newName)]));
+    assert.doesNotThrow(()=>verifyRenamedBindings(worker,[secret(newName)]));
+  }
+  for(const [worker,oldName,newName] of [
+    ['database-mcp-worker','DATABASE_CONNECTIONS','CONNECTIONS'],
+    ['workflow-mcp-worker','WORKFLOW_MCP_PORTAL_CLIENT_ID','MCP_PORTAL_CLIENT_ID'],
+  ]){
+    assert.throws(()=>verifyRenamedBindings(worker,[plain(oldName,'one')]),/migration incomplete/);
+    assert.throws(()=>verifyRenamedBindings(worker,[plain(oldName,'one'),plain(newName,'two')]),/value mismatch/);
+    assert.doesNotThrow(()=>verifyRenamedBindings(worker,[plain(oldName,'one'),plain(newName,'one')]));
+  }
 });

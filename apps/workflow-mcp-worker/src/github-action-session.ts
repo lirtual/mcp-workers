@@ -322,14 +322,14 @@ export async function runPublishedGitHubActionSession(
  const executorIdentity=readWorkflowGitHubExecutor(env.WORKFLOW_GITHUB_ACTION_IDENTITY);
  if(!isCurrentWorkflowGitHubAction(executorIdentity,identity))
   return {status:'failed',error_code:'github_action_executor_changed'};
- if(!env.WORKFLOW_GITHUB_DISPATCH_TOKEN||!env.WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE)
+ if(!env.GITHUB_DISPATCH_TOKEN||!env.WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE)
   return {status:'failed',error_code:'github_action_executor_not_configured'};
  if(typeof raw.ref!=='string'||!(
     raw.ref.startsWith('refs/tags/')||
     isDynamicMainAction(identity,raw.ref,plan.name))||
     !raw.inputs||typeof raw.inputs!=='object'||Array.isArray(raw.inputs))
   return {status:'failed',error_code:'github_action_invalid_publication'};
- const db=env.DB,token=env.WORKFLOW_GITHUB_DISPATCH_TOKEN;
+ const db=env.DB,token=env.GITHUB_DISPATCH_TOKEN;
  let inputs:Record<string,string>;
  try{
   const row=await db.prepare('SELECT inputs FROM runs WHERE id=?')

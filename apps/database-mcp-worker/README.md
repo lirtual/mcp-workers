@@ -10,7 +10,7 @@ Errors retain their existing public `error.code` and `error.message`. When avail
 
 ## Connection configuration (Spec #760)
 
-GitHub Repository Variable `DATABASE_CONNECTIONS` is the sole logical catalog: a flat JSON object containing zero to ten unique IDs. Each value is one Direct URI (`mysql://` or `postgresql://`) or `hyperdrive://HYPERDRIVE_BINDING`. IDs use 1–64 ASCII letters/digits/underscore/hyphen, starting with a letter or digit. Removed IDs fail deterministically; multiple IDs require explicit selection.
+Cloudflare Worker Variable `CONNECTIONS` is the sole logical catalog: a flat JSON object containing zero to ten unique IDs. Each value is one Direct URI (`mysql://` or `postgresql://`) or `hyperdrive://HYPERDRIVE_BINDING`. IDs use 1–64 ASCII letters/digits/underscore/hyphen, starting with a letter or digit. Removed IDs fail deterministically; multiple IDs require explicit selection.
 
 ```json
 {"b2b":"mysql://user:${DATABASE_B2B_PASSWORD}@#{DB_HOST}:3306/b2b"}
@@ -18,7 +18,7 @@ GitHub Repository Variable `DATABASE_CONNECTIONS` is the sole logical catalog: a
 
 This is a synthetic example. Passwords must be a whole `${NAME}` Secret reference, never a literal. `#{NAME}` is a nonsecret Variable reference. Resolution is single-pass, component-aware and nonrecursive; URI-reserved password characters are encoded safely. Missing/empty/unapproved references, query options, fragments, duplicate IDs and unsupported schemes fail closed. Neither expanded URIs nor credentials are returned or logged.
 
-Approved references live in `connection-references.json`. The existing selected-Worker release explicitly maps `DATABASE_B2B_PASSWORD` and `DATABASE_SCRAPE_RELAY_PASSWORD` as independent Secrets, and `DB_HOST` as a Variable. Only referenced names are staged. Adding a name requires reviewing that allowlist **and** its explicit GitHub Actions expression in both staging steps. `MCP_ACCESS_TOKEN` remains required; SQL limit Variables retain their `DATABASE_*` names from #733. #760 supersedes #733 only for Database Setup/D1/encryption/dispatch configuration; other Workers and shared Repository settings retain their own contracts.
+Approved references live in `connection-references.json`. Configure the referenced passwords as independent native Worker Secrets and `DB_HOST`, when used, as a native Variable. A new reference requires review of the parser allowlist, not a GitHub Release mapping. `MCP_ACCESS_TOKEN` remains the required ingress Secret; SQL limit Variables remain source-owned.
 
 Direct connections retain the existing explicit plaintext TCP policy and public DNS/IP admission with pinned dial addresses. This change adds no Direct TLS or private-network capability.
 
@@ -28,9 +28,9 @@ Hyperdrive configs, credentials, TLS and rotations are managed natively in Cloud
 
 Source changes are not production acceptance. Before a separately authorized release, independently inspect main/CI, active Worker version/bindings, actual logical IDs/transports/permissions, old Registry and unfinished Hyperdrive operations. Stop for Unknown operations or missing rollback dependencies. Compare intended inventory with current production; preserve `b2b` and `scrape_relay` if still active. Historical README inventories are not current evidence.
 
-The Owner manually supplies existing Direct passwords as the independent GitHub Repository Secrets through a separately authorized configuration action. No D1 password extraction, rotation or generated replacement is provided. Secret metadata does not prove byte equality.
+The Owner supplies existing Direct passwords as independent native Worker Secrets through a separately authorized configuration action. No D1 password extraction, rotation or generated replacement is provided. Secret metadata does not prove byte equality.
 
-Use only existing protected **Release Worker**, selecting `database-mcp-worker` with exact `expected_release_sha` and production authorization. Staging validates the entire catalog before deploy, retaining unresolved Secret references in the plain Variable and placing each credential in `secret_text`. Verify exact active version, catalog, binding IDs/types and referenced Variables after publication. Normal Wrangler releases preserve omitted legacy Secrets; their presence is recovery compatibility, not cleanup success.
+Use the protected **Release Worker**, selecting `database-mcp-worker` with exact `expected_release_sha` and production authorization. Release preserves active runtime values and applies reviewed source resources. Verify the exact active Version, catalog and referenced bindings and validate actual connection behavior separately. During migration, provision `CONNECTIONS` with the identical catalog before switching the consumer; remove the former binding only after actual verification.
 
 After an authorized release, independently verify authenticated `list_connections`, health and bounded `SELECT 1` for reviewed active connections, plus Portal/auth denial semantics. Record code/CI, protected release, real DB and Portal statuses separately. No business-data write is required.
 
@@ -40,9 +40,9 @@ Applied `migrations/` remain historical. Preserve external D1 ciphertext, old en
 
 ## Local development
 
-The pinned Wrangler filters `.dev.vars` to declared Secrets when `secrets.required` is present. Production intentionally requires only `MCP_ACCESS_TOKEN`; `deploy --secrets-file` can upload additional referenced passwords. A password placed in `.dev.vars` alone is therefore insufficient for local `wrangler dev`.
+The pinned Wrangler filters `.dev.vars` to declared Secrets when `secrets.required` is present. Production intentionally requires only `MCP_ACCESS_TOKEN`; configure referenced passwords as native Worker Secrets. A password placed in `.dev.vars` alone is therefore insufficient for local `wrangler dev`.
 
-For local Direct connections, copy `wrangler.jsonc` to the ignored `wrangler.local.jsonc` in this app directory. Set its synthetic/development `vars.DATABASE_CONNECTIONS` and referenced nonsecret Variables. In **that local file only**, extend `secrets.required` with exactly the approved password names referenced by your local catalog, for example `["MCP_ACCESS_TOKEN", "DATABASE_B2B_PASSWORD"]`. Put the corresponding values in ignored `.dev.vars`, then run `pnpm exec wrangler dev --local --config wrangler.local.jsonc`. Keep password values out of the config and CLI arguments. Do not change production's required list or require unused connection passwords. Default `pnpm dev` retains the empty source catalog. Public-endpoint admission remains enforced in local development.
+For local Direct connections, copy `wrangler.jsonc` to the ignored `wrangler.local.jsonc` in this app directory. Set its synthetic/development `vars.CONNECTIONS` and referenced nonsecret Variables. In **that local file only**, extend `secrets.required` with exactly the approved password names referenced by your local catalog, for example `["MCP_ACCESS_TOKEN", "DATABASE_B2B_PASSWORD"]`. Put the corresponding values in ignored `.dev.vars`, then run `pnpm exec wrangler dev --local --config wrangler.local.jsonc`. Keep password values out of the config and CLI arguments. Do not change production's required list or require unused connection passwords. Default `pnpm dev` has no configured connection catalog. Public-endpoint admission remains enforced in local development.
 
 The runtime regression derives its fixture from the actual source config: it first proves that an undeclared optional `.dev.vars` password is rejected, then verifies this local-only declaration. Its production dry-run separately verifies extra Secrets in `--secrets-file`. The real database MCP integration exercises the new catalog/admission/tool path with actual PostgreSQL/MySQL SQL; only synthetic public-address TCP destinations are mapped to isolated loopback fixtures at the driver boundary. This does not prove public networking or deployed Workers database connectivity.
 

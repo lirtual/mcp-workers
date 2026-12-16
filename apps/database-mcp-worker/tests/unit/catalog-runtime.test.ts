@@ -7,7 +7,7 @@ import worker from '../../src/index.js';
 import type {Env} from '../../src/types.js';
 
 async function clientFor(catalog: string, extra: Record<string,unknown> = {}) {
-  const env = {DATABASE_CONNECTIONS:catalog, MCP_ACCESS_TOKEN:'synthetic-token',
+  const env = {CONNECTIONS:catalog, MCP_ACCESS_TOKEN:'synthetic-token',
     DATABASE_B2B_PASSWORD:'synthetic@/%:password', RATE_LIMITER:{limit:async()=>({success:true})}, ...extra} as Env;
   const transport = new StreamableHTTPClientTransport(new URL('https://synthetic.invalid/mcp'),{
     requestInit:{headers:{Authorization:'Bearer synthetic-token'}},

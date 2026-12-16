@@ -80,7 +80,7 @@ test('ordinary release actually reads native latest before publication and exact
   const old='11111111-1111-4111-8111-111111111111';
   const next='22222222-2222-4222-8222-222222222222';
   const sha='a'.repeat(40);
-  const bindings=[secret('MCP_ACCESS_TOKEN'),secret('SSH_ENCRYPTION_KEY'),plain('CUSTOM','native'),
+  const bindings=[secret('MCP_ACCESS_TOKEN'),secret('ENCRYPTION_KEY'),plain('CUSTOM','native'),
     {name:'EDGE_SSH_DB',type:'d1',database_id:source.d1_databases[0].database_id},
     {name:'SSH_OPERATIONS',type:'durable_object_namespace',class_name:'SshOperationsDO',namespace_id:'existing-namespace'}];
   let active=old,latest=old,deployment='before',observed=bindings,tag=sha;
@@ -110,7 +110,7 @@ test('ordinary release actually reads native latest before publication and exact
   const readback=()=>current('test-account',worker,'synthetic',{mode:'readback',sourceConfig:source,expectedVersionId:next,expectedSourceSha:sha,previous});
   assert.equal((await readback()).version_id,next);
   assert.ok(calls.some(p=>p.endsWith('/versions/'+next)));
-  observed=bindings.filter(b=>b.name!=='SSH_ENCRYPTION_KEY');
+  observed=bindings.filter(b=>b.name!=='ENCRYPTION_KEY');
   await assert.rejects(readback(),/configuration changed/);
   observed=bindings;tag='b'.repeat(40);
   await assert.rejects(readback(),/published source tag/);

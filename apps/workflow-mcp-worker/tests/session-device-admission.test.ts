@@ -97,7 +97,7 @@ const goodServices={
   approval:()=>true,
 };
 const env=(row:unknown)=>({DB:fakeDb(row),
-  WORKFLOW_GITHUB_DISPATCH_TOKEN:'server-token',
+  GITHUB_DISPATCH_TOKEN:'server-token',
   WORKFLOW_GITHUB_ACTION_IDENTITY:JSON.stringify({repository:action.repository,repositoryId:action.repositoryId,ciWorkflowId:999}),
   WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:'workflow-github-abcde'} as any);
 test('current approved ready Session may admit, with a deadline fixed to the physical job start',async()=>{

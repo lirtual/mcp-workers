@@ -80,7 +80,7 @@ test('signed claimed Task gets only reviewed configuration; cancellation and cha
   get VAR_REGION(){reads++;return region;},
   get SECRET_BACKUP_CONFIG(){reads++;if(cancelDuringRead)sqlite.prepare('INSERT INTO github_action_cancellations VALUES (?)').run(attemptId);return unavailable?undefined:'[remote]\ntype=webdav\n中文';},
   SECRET_UNSELECTED:'unselected',
-  WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:audience,WORKFLOW_GITHUB_ACTION_IDENTITY:JSON.stringify({repository,repositoryId,ciWorkflowId:77}),WORKFLOW_GITHUB_DISPATCH_TOKEN:'synthetic'} as unknown as import('../src/store.ts').Env;
+  WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:audience,WORKFLOW_GITHUB_ACTION_IDENTITY:JSON.stringify({repository,repositoryId,ciWorkflowId:77}),GITHUB_DISPATCH_TOKEN:'synthetic'} as unknown as import('../src/store.ts').Env;
  const {privateKey,publicKey}=await generateKeyPair('RS256');
  const claims={repository,repository_id:String(repositoryId),workflow_ref:workflowRef,ref,sha:commitSha,event_name:'workflow_dispatch',run_id:'42',run_attempt:'1'};
  const sign=(changed:Record<string,unknown>={})=>new SignJWT({...claims,...changed}).setProtectedHeader({alg:'RS256'}).setIssuer('https://token.actions.githubusercontent.com').setAudience(audience).setIssuedAt().setExpirationTime('5m').sign(privateKey);

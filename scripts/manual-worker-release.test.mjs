@@ -349,9 +349,9 @@ test("Workflow active executor source must match the immutable 100 percent Versi
 function workflowReadbackFixture(){
   const bindings=[executorBinding,
     {name:"MCP_ACCESS_TOKEN",type:"secret_text"},
-    {name:"WORKFLOW_MCP_PORTAL_CLIENT_ID",type:"plain_text",text:"test-id"},
-    {name:"WORKFLOW_MCP_PORTAL_CLIENT_SECRET",type:"secret_text"},
-    {name:"WORKFLOW_GITHUB_DISPATCH_TOKEN",type:"secret_text"},{name:"TUNNEL_API_TOKEN",type:"secret_text"},
+    {name:"MCP_PORTAL_CLIENT_ID",type:"plain_text",text:"test-id"},
+    {name:"MCP_PORTAL_CLIENT_SECRET",type:"secret_text"},
+    {name:"GITHUB_DISPATCH_TOKEN",type:"secret_text"},{name:"TUNNEL_API_TOKEN",type:"secret_text"},
     {name:"DB",type:"d1",database_id:"a4a477cd-6339-478c-ab7c-f7d87bb0d772"},
     {name:"WORKFLOW",type:"workflow",workflow_name:"workflow-mcp-orchestrator",class_name:"WorkflowOrchestrator"},
     {name:"ACTIONS",type:"service",service:"cloudflare-actions",entrypoint:"ActionsEntrypoint",environment:"production"},
@@ -361,8 +361,8 @@ function workflowReadbackFixture(){
     {name:"WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE",type:"plain_text",text:"workflow-github-action"},{name:"SESSION_DOMAIN",type:"plain_text",text:"sessions.example.invalid"},{name:"CLOUDFLARE_ACCOUNT_ID",type:"plain_text",text:"a".repeat(32)},
   ];
   const settings={bindings,observability:{enabled:true,logs:{invocation_logs:true}}};
-  const secrets=["MCP_ACCESS_TOKEN","WORKFLOW_MCP_PORTAL_CLIENT_SECRET",
-    "WORKFLOW_GITHUB_DISPATCH_TOKEN","TUNNEL_API_TOKEN"].map(name=>({name}));
+  const secrets=["MCP_ACCESS_TOKEN","MCP_PORTAL_CLIENT_SECRET",
+    "GITHUB_DISPATCH_TOKEN","TUNNEL_API_TOKEN"].map(name=>({name}));
   const sourceConfig=readConfiguration('workflow-mcp-worker',
     readFileSync(new URL('../apps/workflow-mcp-worker/wrangler.jsonc',import.meta.url),'utf8'));
   return {bindings,settings,secrets,sourceConfig};
@@ -443,20 +443,18 @@ test("Workflow ordinary release and independently authorized maintenance use sep
 
 
 
-test("current MCP token runbook lists canonical SSH/Workflow Secret sources", () => {
-  const runbook = readFileSync(new URL("../docs/mcp-shared-token-runbook.md", import.meta.url), "utf8");
-  const rows = runbook.split("\n");
-  for (const [worker, expected, retired] of [
-    ["ssh-mcp-worker", "SSH_ENCRYPTION_KEY", "ENCRYPTION_KEY"],
-    ["workflow-mcp-worker", "WORKFLOW_MCP_PORTAL_CLIENT_SECRET", "MCP_PORTAL_CLIENT_SECRET"],
-  ]) {
-    const row = rows.find(line => line.startsWith("| `" + worker + "` |"));
-    assert.ok(row?.includes("`" + expected + "`"), worker + " must document the current source");
-    assert.ok(!row.includes("`" + retired + "`"), worker + " must not document retired sources");
+test("current MCP token runbook identifies native binding names and independent consumers",()=>{
+  const doc=readFileSync(new URL("../docs/mcp-shared-token-runbook.md",import.meta.url),"utf8");
+  for(const [worker,expected,retired] of [
+    ["ssh-mcp-worker","ENCRYPTION_KEY","SSH_ENCRYPTION_KEY"],
+    ["workflow-mcp-worker","MCP_PORTAL_CLIENT_SECRET","WORKFLOW_MCP_PORTAL_CLIENT_SECRET"],
+    ["github-actions-mcp-worker","GITHUB_DISPATCH_TOKENS","ACTIONS_GITHUB_DISPATCH_TOKENS"],
+  ]){
+    const row=doc.split("\n").find(line=>line.startsWith("| `"+worker+"` |"));
+    assert.ok(row?.includes("`"+expected+"`")&&!row.includes("`"+retired+"`"),worker);
   }
-  assert.match(runbook, /`WORKFLOW_MCP_PORTAL_CLIENT_ID`/);
-  assert.doesNotMatch(runbook, /`MCP_PORTAL_CLIENT_ID`/);
-  assert.match(runbook, /`DB_HOST` is optional/);
+  assert.match(doc,/`MCP_PORTAL_CLIENT_ID`/);
+  assert.match(doc,/`DB_HOST` is optional/);
 });
 
 test("Database Hyperdrive mapping requires exactly matching unique Wrangler IDs", () => {
@@ -1141,7 +1139,7 @@ test('native Workflow verifies required bindings, reviewed identity, types and e
  const verify=(rows,options={})=>verifyNativeWorkflowBindings({...base,bindings:rows},sourceConfig,
   {mode:'readback',expectedWorkflowIdentity:executorIdentity,...options});
  assert.equal(verify(bindings),true);
- assert.equal(verify(bindings.filter(b=>!['WORKFLOW_GITHUB_DISPATCH_TOKEN','WORKFLOW_MCP_PORTAL_CLIENT_SECRET','TUNNEL_API_TOKEN'].includes(b.name))),true);
+ assert.equal(verify(bindings.filter(b=>!['GITHUB_DISPATCH_TOKEN','MCP_PORTAL_CLIENT_SECRET','TUNNEL_API_TOKEN'].includes(b.name))),true);
  assert.equal(verify([...bindings,{name:'VAR_REGION',type:'plain_text',text:'fixture'},{name:'SECRET_WEBHOOK',type:'secret_text'}]),true);
  assert.throws(()=>verify(bindings.filter(b=>b.name!=='MCP_ACCESS_TOKEN')),/Required runtime Secret missing/);
  assert.throws(()=>verify([...bindings,{name:'VAR_REGION',type:'secret_text'}]),/name.type conflict/);

@@ -57,7 +57,7 @@ function fixture(onRead?: (readCount:number)=>void){
     },
   })})} as unknown as D1Database;
   const env={DB:adapter,WORKFLOW_GITHUB_ACTION_IDENTITY:JSON.stringify({repository:action.repository,repositoryId:action.repositoryId,ciWorkflowId:999}),
-    WORKFLOW_GITHUB_DISPATCH_TOKEN:'test-token',
+    GITHUB_DISPATCH_TOKEN:'test-token',
     WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:'test-audience',
     SESSION_DOMAIN:'sessions.example.invalid'} as Env;
   const services={oidc:async()=>true,physical:async()=>({state:'running' as const}),

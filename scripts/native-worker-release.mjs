@@ -57,11 +57,37 @@ function matches(actual,wanted){
   return false;
 }
 
+/** Temporary #1431 cutover guard: existing native values must have their
+ * new names provisioned before code changes consumers. Both names may exist
+ * during the authorized migration window; no runtime fallback is provided.
+ * Remove this guard after migration and old-name cleanup are verified. */
+export function verifyRenamedBindings(worker,bindings){
+  const names=inventory(bindings);
+  const pairs={
+    'ssh-mcp-worker':[['SSH_ENCRYPTION_KEY','ENCRYPTION_KEY','secret_text']],
+    'database-mcp-worker':[['DATABASE_CONNECTIONS','CONNECTIONS','plain_text']],
+    'github-actions-mcp-worker':[['ACTIONS_GITHUB_DISPATCH_TOKENS','GITHUB_DISPATCH_TOKENS','secret_text']],
+    'workflow-mcp-worker':[
+      ['WORKFLOW_GITHUB_DISPATCH_TOKEN','GITHUB_DISPATCH_TOKEN','secret_text'],
+      ['WORKFLOW_MCP_PORTAL_CLIENT_ID','MCP_PORTAL_CLIENT_ID','plain_text'],
+      ['WORKFLOW_MCP_PORTAL_CLIENT_SECRET','MCP_PORTAL_CLIENT_SECRET','secret_text'],
+    ],
+  }[worker]??[];
+  for(const [oldName,newName,type] of pairs){
+    const old=names.get(oldName),next=names.get(newName);
+    require(!old||next,'Native binding migration incomplete: '+oldName+' -> '+newName);
+    require(!next||next.type===type,'Native binding type mismatch: '+newName);
+    if(old&&next&&type==='plain_text')
+      require(old.type===type&&old.text===next.text,'Native Variable migration value mismatch: '+newName);
+  }
+}
+
 /** Wranglers preserve native Variables/Secrets, while code owns declared values
  * and resource bindings. Keep only digests and persistent resource identities. */
 export function verifyOrdinaryNativeBindings(version,source,{mode='preflight',previous}={}){
   const bindings=version?.bindings;
   const names=inventory(bindings);
+  verifyRenamedBindings(source.name,bindings);
   const expected=sourceResources(source);
   const sourceNames=[...Object.keys(source.vars??{}),...expected.map(b=>b.name),...(source.secrets?.required??[])];
   require(new Set(sourceNames).size===sourceNames.length,'Duplicate source binding');

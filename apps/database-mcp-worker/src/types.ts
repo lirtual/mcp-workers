@@ -15,7 +15,7 @@ export interface RateLimitBinding {
 }
 
 export interface Env {
-  DATABASE_CONNECTIONS?: string;
+  CONNECTIONS?: string;
   MCP_ACCESS_TOKEN?: string;
   DATABASE_MAX_ROWS?: string;
   DATABASE_MAX_RESULT_BYTES?: string;
