@@ -72,7 +72,7 @@ export function applyChange(document:ConfigurationDocument,operation:Change,stri
    if(strictImportMode==='replace'&&!exists)return err('configuration_key_missing');
   }
  }
- for(const item of updates)values(item.kind)[item.name]=item.value;
+ for(const item of updates)Object.defineProperty(values(item.kind),item.name,{value:item.value,writable:true,enumerable:true,configurable:true});
  return document;
 }
 export async function mutateConfiguration(input:unknown,env:ConfigurationEnv){

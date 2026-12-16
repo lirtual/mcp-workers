@@ -656,3 +656,29 @@ test('text expressions filter and extract fields and concatenate text through co
   for(const data of [{matches:[ref,'[']},{extract:[ref,{ref:'inputs.pattern'}]},{extract:[ref,'x','g']},{concat:[]}])
     await assert.rejects(()=>compilePlan({version:1,name:'Bad text',steps:[{id:'emit',uses:'result.emit',with:{data}}]}),PlanError);
 });
+
+test('Workflow plan compiler rejects Owner-only Configuration tools in direct, loop, and both Foreach template shapes',async()=>{
+ const endpoint='https://mcp-portal.lirtual.dpdns.org/mcp';
+ const withConfig={endpoint,tool:'configuration_inventory',scope:'read',
+  input_schema:{type:'object',properties:{project:{type:'string'}}},
+  arguments:{project:'Production'}};
+ const rejected=(error:unknown)=>error instanceof PlanError&&
+  error.message==='portal_tool_not_available';
+ await assert.rejects(()=>compilePlan({version:1,name:'Owner-only direct',
+  steps:[{id:'read',uses:'mcp.call',with:withConfig}]}),rejected);
+ await assert.rejects(()=>compilePlan({version:1,name:'Owner-only loop',
+  steps:[{id:'loop',flow:'until',max_iterations:2,
+   condition:{eq:[{ref:'item.index'},1]},
+   template:{uses:'mcp.call',with:withConfig}}]}),rejected);
+ await assert.rejects(()=>compilePlan({version:1,name:'Owner-only Foreach',
+  inputs:{items:['Production']},
+  steps:[{id:'each',flow:'foreach',items:{ref:'inputs.items'},max_items:2,
+   template:{steps:[{id:'read',uses:'mcp.call',with:withConfig}]}}]}),rejected);
+ await assert.rejects(()=>compilePlan({version:1,name:'Owner-only multi-step Foreach',
+  inputs:{items:['Production']},
+  steps:[{id:'each',flow:'foreach',items:{ref:'inputs.items'},max_items:2,
+   template:{steps:[
+    {id:'emit',uses:'result.emit',with:{data:'before'}},
+    {id:'read',uses:'mcp.call',with:withConfig},
+   ]}}]}),rejected);
+});

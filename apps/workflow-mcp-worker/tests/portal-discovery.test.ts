@@ -38,3 +38,18 @@ test('Portal read discovery exposes exact read contract without granting or exec
  assert.equal(exact[0].schema_digest,await toolSchemaDigest(read.inputSchema,read.outputSchema));
  assert.deepEqual(exact[0].arguments,{});
 });
+
+test('Workflow discovery excludes owner-only Configuration tools even when inventory is read-only',async()=>{
+ const inventory={name:'configuration_inventory',inputSchema:{type:'object',properties:{}},
+  annotations:{readOnlyHint:true,destructiveHint:false}};
+ const mutate={name:'configuration_mutate',inputSchema:{type:'object',properties:{}},
+  annotations:{readOnlyHint:false,destructiveHint:false}};
+ const imported={name:'configuration_import',inputSchema:{type:'object',properties:{}},
+  annotations:{readOnlyHint:false,destructiveHint:false}};
+ const ordinary={name:'database_lookup',inputSchema:{type:'object',properties:{}},
+  annotations:{readOnlyHint:true,destructiveHint:false}};
+ const read=await reviewedPortalReadTools([inventory,ordinary]);
+ assert.deepEqual(read.map(x=>x.tool),['database_lookup']);
+ const write=await reviewedPortalWriteTools([dispatch,mutate,imported]);
+ assert.deepEqual(write.map(x=>x.tool),[REVIEWED_DISPATCH_TOOL]);
+});

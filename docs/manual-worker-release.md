@@ -7,6 +7,7 @@
 ## 发布准入
 
 - 仅由 GitHub Actions → Release Worker → `workflow_dispatch` 在当前 `main` 触发；PR 和 push CI 只运行检查，不执行发布。
+- 生产发布与配置同步仅允许 Owner 首次触发及 Owner 重新触发；重新运行时再次校验 `github.triggering_actor`，不继承原始触发者的授权。
 - 只能选择一个明确白名单 Worker。数据库必须通过真正的 PostgreSQL/MySQL 集成检查；其他 Worker 不得被数据库集成步骤错误阻挡。
 - 平台配置统一使用 Repository Variables / Secrets。Release 仅向选中 Worker 的暂存步骤提供实际需要的配置；不绑定、创建或恢复旧 GitHub Environment。
 - Repository 提供 `CLOUDFLARE_API_TOKEN`、共享 `MCP_ACCESS_TOKEN` 以及 `CLOUDFLARE_ACCOUNT_ID`；各 Worker 的现行额外输入见 [配置指南](./MANUAL-WORKER-BOOTSTRAP.md)。秘密值不得出现在代码、日志或 PR 中。

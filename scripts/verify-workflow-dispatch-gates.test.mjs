@@ -65,7 +65,8 @@ test('a missing or duplicated manual Worker choice fails', () => {
 test('a missing allowed Worker or an unsafe gate bypass fails', () => {
   assert.throws(() => verifyReleaseWorkers(release.replace("           inputs.worker == 'github-actions-mcp-worker' ||\n", ''), RELEASE_WORKERS), /Mismatched release allowlist/);
   assert.throws(() => verifyReleaseWorkers(release.replace("(inputs.worker == 'raindrop-mcp-worker' ||", "(true || inputs.worker == 'raindrop-mcp-worker' ||"), RELEASE_WORKERS), /Unsafe or unsupported Worker allowlist/);
-  assert.throws(() => verifyReleaseWorkers(release.replace("github.actor == 'lirtual' &&\n          inputs.deploy_to_production == true &&", "github.actor == 'lirtual' &&\n          true &&"), RELEASE_WORKERS), /Unsafe or unsupported release gate/);
+  assert.throws(() => verifyReleaseWorkers(release.replace("github.triggering_actor == 'lirtual' &&\n          inputs.deploy_to_production == true &&", "true &&\n          inputs.deploy_to_production == true &&"), RELEASE_WORKERS), /Unsafe or unsupported release gate/);
+  assert.throws(() => verifyReleaseWorkers(release.replace("github.triggering_actor == 'lirtual' &&\n          inputs.deploy_to_production == true &&", "github.triggering_actor == 'lirtual' &&\n          true &&"), RELEASE_WORKERS), /Unsafe or unsupported release gate/);
 });
 
 test('retired HTTP MCP cannot enter the release allowlist', () => {

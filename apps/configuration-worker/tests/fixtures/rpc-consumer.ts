@@ -12,7 +12,7 @@ export default {async fetch(request:Request,env:Env){
  if(path==='/seed'){
   const store=new ConfigurationStore(env.CONFIGURATION_BUCKET!,env.CONFIGURATION_AGE_IDENTITY!,env.CONFIGURATION_RECOVERY_RECIPIENT!);
   const {etag}=await store.initialize();
-  await store.save({schema:1,projects:[{name:'fixture',environments:[{name:'local',variables:{REGION:'test'},secrets:{KEY:'synthetic',OTHER:'unselected'}}]}]},etag);
+  await store.save({schema:1,projects:[{name:'fixture',environments:[{name:'local',variables:{REGION:'test',region:'lower',['__proto__']:'literal'},secrets:{KEY:'synthetic',apiKey:'lower-secret',OTHER:'unselected'}}]}]},etag);
   return Response.json({ok:true});
  }
  if(path==='/health'){

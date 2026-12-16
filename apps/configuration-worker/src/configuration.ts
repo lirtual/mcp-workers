@@ -3,15 +3,24 @@
 // environment names select values within that document, not cryptographic grants.
 import {Decrypter,Encrypter,identityToRecipient} from 'age-encryption';
 import {z} from 'zod';
-import {configurationScopeName,configurationEntryName,ConfigurationError,type ConfigurationScope,type ConfigurationKey} from './contract.ts';
+import {configurationScopeName,configurationEntryNamePattern,ConfigurationError,type ConfigurationScope,type ConfigurationKey} from './contract.ts';
 export * from './contract.ts';
 
 const MAX_DOCUMENT_BYTES=256*1024;
 const CURRENT='configuration/current.age';
 const INITIALIZED='configuration/initialized';
 const PREVIOUS='configuration/previous/';
-const entries=z.record(configurationEntryName,z.string());
-const secrets=z.record(configurationEntryName,z.string().min(1));
+// Zod's record parser drops __proto__. Validate literal own keys without
+// treating configuration names as JavaScript object properties.
+function entryRecord(requireNonempty:boolean){
+ return z.custom<Record<string,string>>(value=>value!==null&&typeof value==='object'&&
+  (Object.getPrototypeOf(value)===Object.prototype||Object.getPrototypeOf(value)===null)&&
+  Object.entries(value).every(([name,entry])=>configurationEntryNamePattern.test(name)&&
+   typeof entry==='string'&&(!requireNonempty||entry.length>0)))
+  .transform(value=>Object.fromEntries(Object.entries(value)));
+}
+const entries=entryRecord(false);
+const secrets=entryRecord(true);
 const environment=z.strictObject({name:configurationScopeName,variables:entries,secrets});
 const project=z.strictObject({name:configurationScopeName,environments:z.array(environment)});
 const documentSchema=z.strictObject({schema:z.literal(1),projects:z.array(project)});

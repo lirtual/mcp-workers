@@ -1,3 +1,4 @@
+import {configurationEntryNamePattern} from './contract.ts';
 import {renderPage} from '@mcp-workers/ui';
 import {CLERK_BROWSER_SDK,CLERK_PUBLISHABLE_KEY} from '@mcp-workers/portal-auth/clerk-public';
 
@@ -43,7 +44,7 @@ export function configurationPage(nonce:string,signIn:string,legacyNavigation?:{
  <dialog id="scope-dialog" aria-labelledby="scope-title"><form id="scope-form"><h2 id="scope-title"></h2><p id="scope-context"></p><label>Name<input class="field" id="scope-name" required maxlength="64" autocomplete="off" autocapitalize="off" spellcheck="false"></label><p id="scope-feedback" role="status"></p><div class="actions"><button type="button" class="button" id="scope-cancel">Cancel</button><button type="submit" class="button primary" id="scope-submit">Create</button></div></form></dialog>
  <dialog id="editor" aria-labelledby="editor-title"><form id="entry-form" autocomplete="off"><h2 id="editor-title">Add entry</h2><p id="editor-scope"></p>
  <label>Type<select id="kind" class="field"><option value="variable">Variable</option><option value="secret">Secret</option></select></label>
- <label>Name<input class="field" id="name" pattern="[A-Z_][A-Z0-9_]{0,127}" required autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
+ <label>Name<input class="field" id="name" pattern="${configurationEntryNamePattern.source.slice(1,-1)}" title="Use letters, digits or underscores; start with a letter or underscore." placeholder="e.g. apiKey" maxlength="128" required autocomplete="off" autocapitalize="off" spellcheck="false"></label>
  <label>Value<textarea class="field" id="value" autocomplete="off" spellcheck="false"></textarea></label><p id="secret-hint" hidden>Enter a new value. The existing secret is not displayed.</p><p id="entry-feedback" role="status"></p>
  <div class="actions"><button type="button" class="button" id="cancel">Cancel</button><button type="submit" class="button primary">Save</button></div></form></dialog>
  </section>`,

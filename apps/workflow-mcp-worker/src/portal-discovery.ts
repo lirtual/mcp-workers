@@ -1,4 +1,5 @@
 import {PRODUCTION_PORTAL_ENDPOINT,scopedPublicMcpFetch} from './mcp-public-fetch.ts';
+import {isWorkflowPortalToolAllowed} from './portal-tool-policy.ts';
 import {Client,StreamableHTTPClientTransport} from '@modelcontextprotocol/client';
 import {toolSchemaDigest} from './plan.ts';
 import {REVIEWED_DISPATCH_TOOL,REVIEWED_WRITE_TOOLS,reviewedWriteTool} from './mcp-write-contract.ts';
@@ -25,6 +26,7 @@ export async function reviewedPortalReadTools(tools:PortalTool[]):Promise<Portal
  for(const tool of tools){
   if(tools.filter(x=>x.name===tool.name).length!==1||
      !/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}$/.test(tool.name)||
+     !isWorkflowPortalToolAllowed(PRODUCTION_PORTAL_ENDPOINT,tool.name)||
      tool.annotations?.readOnlyHint!==true||tool.annotations?.destructiveHint===true)continue;
   try{found.push({tool:tool.name,endpoint:PRODUCTION_PORTAL_ENDPOINT,scope:'read',
    input_schema:tool.inputSchema,...(tool.outputSchema?{output_schema:tool.outputSchema}:{}),
@@ -37,7 +39,8 @@ export async function reviewedPortalReadTools(tools:PortalTool[]):Promise<Portal
 export async function reviewedPortalWriteTools(tools:PortalTool[]):Promise<PortalToolContract[]>{
   const found:PortalToolContract[]=[];
   for(const name of REVIEWED_WRITE_TOOLS){
-    if(tools.filter(x=>x.name===name).length!==1)continue;
+    if(!isWorkflowPortalToolAllowed(PRODUCTION_PORTAL_ENDPOINT,name)||
+       tools.filter(x=>x.name===name).length!==1)continue;
     const tool=tools.find(x=>x.name===name)!;
     if(!reviewedWriteTool(tool))continue;
     try{

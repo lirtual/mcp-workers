@@ -43,6 +43,10 @@ try{
  assert.deepEqual(await call(request),{ok:false,code:'configuration_missing'});
  assert.deepEqual(await call({},'/seed'),{ok:true});
  assert.deepEqual(await call(request),{ok:true,values:{REGION:'test',KEY:'synthetic'}});
+ assert.deepEqual(await call({...request,keys:[{kind:'variable',name:'REGION'},{kind:'variable',name:'region'},
+  {kind:'variable',name:'__proto__'},{kind:'secret',name:'apiKey'}]}),
+  {ok:true,values:{REGION:'test',region:'lower',['__proto__']:'literal',apiKey:'lower-secret'}});
+
  assert.deepEqual(await call({...request,keys:[]}),{ok:true,values:{}});
  assert.deepEqual(await call({...request,keys:[{kind:'variable',name:'REGION'},{kind:'secret',name:'REGION'}]}),{ok:false,code:'configuration_key_missing'});
  assert.deepEqual(await call({...request,environment:'other'}),{ok:false,code:'configuration_scope_missing'});
