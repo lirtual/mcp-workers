@@ -73,7 +73,7 @@ function githubApi(files,mutatePath){
 }
 const sourceIdentity=JSON.stringify({repository:providerRepository,repositoryId,ciWorkflowId:1});
 const githubEnv={WORKFLOW_GITHUB_ACTION_IDENTITY:sourceIdentity,
- WORKFLOW_GITHUB_DISPATCH_TOKEN:token};
+ GITHUB_DISPATCH_TOKEN:token};
 const cloudflareDispatcher=createActionDispatcher({
  CF_VERSION_METADATA:{id:'11111111-1111-4111-8111-111111111111'},
 });
