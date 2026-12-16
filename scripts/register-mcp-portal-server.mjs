@@ -57,6 +57,9 @@ export async function attachFixedPortalServer(env, target, transport = fetch) {
   const before = portalPlan(await request('GET', '/portals/' + PORTAL_ID));
   assert.ok(before.servers.filter(x => x.server_id === id).length <= 1,
     'portal_duplicate_' + id);
+  const previousTargetMapping = before.servers.find(x => x.server_id === id);
+  if (previousTargetMapping && typeof target.verifyPortalMapping === 'function')
+    target.verifyPortalMapping(previousTargetMapping);
   const existing = await request('GET', '/servers');
   assert.ok(Array.isArray(existing) && existing.length >= before.servers.length,
     'portal_inventory_incomplete');
@@ -112,6 +115,9 @@ export async function attachFixedPortalServer(env, target, transport = fetch) {
   const priorIds = new Set(before.servers.map(x => x.server_id));
   assertSamePortalMappings(before.servers, after.servers.filter(x => priorIds.has(x.server_id)));
   assert.equal(after.servers.filter(x => x.server_id === id).length, 1, 'portal_' + id + '_attach_failed');
+  const finalTargetMapping = after.servers.find(x => x.server_id === id);
+  if (typeof target.verifyPortalMapping === 'function')
+    target.verifyPortalMapping(finalTargetMapping);
   assert.equal(after.servers.length, before.servers.length +
     (before.servers.some(x => x.server_id === id) ? 0 : 1), 'portal_count_drift');
   assert.equal(after.code_mode, before.code_mode, 'portal_code_mode_changed');

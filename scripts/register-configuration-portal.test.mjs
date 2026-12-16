@@ -78,6 +78,15 @@ test('Configuration uses existing Portal and exactly three bounded MCP tools',()
  }});
  assert.throws(()=>target.authCredentials({...env,MCP_GATEWAY_PORTAL_CLIENT_SECRET:''}),
   /credential_unavailable/);
+ assert.doesNotThrow(()=>target.verifyPortalMapping({
+  server_id:'configuration',on_behalf:false,default_disabled:false,
+ }));
+ for(const invalid of [
+  {server_id:'configuration',on_behalf:true,default_disabled:false},
+  {server_id:'configuration',on_behalf:false,default_disabled:true},
+  {server_id:'configuration',on_behalf:false,default_disabled:false,
+   updated_tools:[{name:'configuration_inventory',alias:'settings_inventory'}]},
+ ])assert.throws(()=>target.verifyPortalMapping(invalid));
  assert.doesNotThrow(()=>target.verifyTools(tools));
  for(const invalid of [
   [...tools,{name:'configuration_export'}],tools.slice(1),
@@ -206,4 +215,27 @@ test('incomplete existing Portal server inventory blocks before creating a targe
   throw Error('registration must stop before writes');
  };
  await assert.rejects(attachFixedPortalServer(env,target,transport),/portal_inventory_incomplete/);
+});
+
+test('Configuration Portal alias drift blocks registration before server sync or attachment',async()=>{
+ const source=fixtures();
+ const servers=['workflow','database','raindrop','transcript','ssh','remote-control','github-actions','git-guardian']
+  .map(server_id=>({server_id,on_behalf:false,default_disabled:false}));
+ servers.push({server_id:'configuration',on_behalf:false,default_disabled:false,
+  updated_tools:[{name:'configuration_inventory',alias:'settings_inventory'}]});
+ const json=result=>Response.json({success:true,result,result_info:{page:1,total_pages:1}});
+ const transport=async request=>{
+  const path=new URL(request.url).pathname;
+  if(path.endsWith('/access/apps'))return json(source.apps);
+  if(path.endsWith('/access/service_tokens'))return json(source.tokens);
+  if(path.endsWith('/access/organizations'))
+   return json({auth_domain:'synthetic.cloudflareaccess.com'});
+  if(path.endsWith('/portals/mcp-portal'))return json({
+   id:'mcp-portal',name:'MCP Portal',hostname:'mcp-portal.lirtual.dpdns.org',
+   servers,
+  });
+  throw Error('alias drift must stop before server lookup or writes');
+ };
+ await assert.rejects(attachFixedPortalServer(env,target,transport),
+  /configuration_portal_tool_alias_not_allowed/);
 });

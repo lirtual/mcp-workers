@@ -28,6 +28,7 @@ import {hasRetiredWeixinAction} from './cloudflare-action-contract.ts';
 import type { Env } from './store.ts';
 import { limitResult,WorkflowService } from './store.ts';
 import { scopedPublicMcpFetch, PRODUCTION_PORTAL_ENDPOINT, type PortalServiceToken } from './mcp-public-fetch.ts';
+import {isWorkflowPortalToolAllowed} from './portal-tool-policy.ts';
 
 import {dependenciesPermitRun,stepSkipReason,evaluateEmit,evaluateMcpArguments,hasUnresolvedArgument,type StepOutcome as Outcome} from './step-logic.ts';
 const now=()=>Date.now();
@@ -49,6 +50,9 @@ async function callApprovedMcp(env:Env,plan:Plan,step:Step,args:Record<string,un
   // Enforce the approved published contract before any remote call.
   if(plan.mcp_target_risks_accepted!==true)throw Error('target_risk_acknowledgment_required');
   const endpoint=step.with.endpoint,tool=step.with.tool,schema_digest=step.with.schema_digest;
+  if(typeof endpoint==='string'&&typeof tool==='string'&&
+     !isWorkflowPortalToolAllowed(endpoint,tool))
+    throw Error('portal_tool_not_available');
   const scope=step.with.scope;
   const write=scope==='write';
   if(scope!=='read'&&!write)throw Error('external_approval_required');

@@ -7,6 +7,7 @@ import {HTTP_FIELDS,isHttpSecretRef,isHttpVariableRef,isHttpConfigurationScope,p
 import {cloudflareActionManifest,TRUSTED_BARK_SESSION_WORKFLOW_PATHS,TRUSTED_WEIXIN_SESSION_WORKFLOW_PATHS,isRetiredWeixinAction} from './cloudflare-action-contract.ts';
 import {parseUtcCron, type CronTrigger} from './cron.ts';
 import { publicMcpEndpoint } from './mcp-public-fetch.ts';
+import {isWorkflowPortalToolAllowed} from './portal-tool-policy.ts';
 import {reviewedWriteArguments,reviewedDispatchCallback} from './mcp-write-contract.ts';
 import {isForeachTaskInputRef,isSessionDurationInputRef,taskStepOutputReference} from './github-action-inputs.ts';
 import {githubActionInputSchema,type DiscoveredAction} from './github-action-contract.ts';
@@ -575,6 +576,8 @@ if(!Array.isArray(spec.on)||spec.on.length<1||spec.on.length>2||
         catch{throw new PlanError('invalid_endpoint',target+'/endpoint');}
         if(typeof withData.tool!=='string'||!/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}$/.test(withData.tool))
           throw new PlanError('invalid_tool',target+'/tool');
+        if(!isWorkflowPortalToolAllowed(withData.endpoint,withData.tool))
+          throw new PlanError('portal_tool_not_available',target+'/tool');
         if(withData.scope!=='read')throw new PlanError('unsupported_operation_scope',target+'/scope');
         object(withData.arguments,'invalid_step_arguments');
         compiledTemplate={uses:'mcp.call',with:{...withData,
@@ -714,6 +717,8 @@ if(!Array.isArray(spec.on)||spec.on.length<1||spec.on.length>2||
         catch{throw new PlanError('invalid_endpoint',target+'/endpoint');}
         if(typeof args.tool!=='string'||!/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}$/.test(args.tool))
           throw new PlanError('invalid_tool',target+'/tool');
+        if(!isWorkflowPortalToolAllowed(args.endpoint,args.tool))
+          throw new PlanError('portal_tool_not_available',target+'/tool');
         if(args.scope!=='read')throw new PlanError('unsupported_operation_scope',target+'/scope');
         object(args.arguments,'invalid_step_arguments');
         const schema_digest=await toolSchemaDigest(args.input_schema,args.output_schema);
@@ -939,6 +944,8 @@ if(withData.executor!==manifest.executor||withData.provider!==manifest.provider|
       try { if(publicMcpEndpoint(withData.endpoint).href!==withData.endpoint)throw Error('noncanonical'); }
       catch { throw new PlanError('invalid_endpoint',stepPath+'/with/endpoint'); }
       if(typeof withData.tool!=='string'||!/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}$/.test(withData.tool))throw new PlanError('invalid_tool',stepPath+'/with/tool');
+      if(!isWorkflowPortalToolAllowed(withData.endpoint,withData.tool))
+        throw new PlanError('portal_tool_not_available',stepPath+'/with/tool');
       if(withData.scope!=='read'&&withData.scope!=='write')throw new PlanError('unsupported_operation_scope',stepPath+'/with/scope');
       object(withData.arguments,'invalid_step_arguments');
       if(withData.scope==='write' && !reviewedWriteArguments(withData.arguments,withData.tool as string))

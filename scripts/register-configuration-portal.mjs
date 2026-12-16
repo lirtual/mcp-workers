@@ -27,6 +27,15 @@ export const configurationPortalTarget={
    'cf-access-client-id':id,'cf-access-client-secret':secret,
   }});
  },
+ verifyPortalMapping(mapping){
+  assert.equal(mapping?.server_id,'configuration');
+  assert.equal(mapping?.on_behalf,false);
+  assert.equal(mapping?.default_disabled,false);
+  assert.deepEqual(mapping?.updated_tools??[],[],
+   'configuration_portal_tool_alias_not_allowed');
+  assert.deepEqual(mapping?.updated_prompts??[],[],
+   'configuration_portal_prompt_override_not_allowed');
+ },
  verifyTools(actual){
   assert.deepEqual(actual?.map(t=>t.name).sort(),[...tools].sort(),
    'configuration_portal_tool_inventory_drift');
