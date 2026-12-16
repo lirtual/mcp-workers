@@ -28,7 +28,7 @@ function api(requests:string[]){return async(request:Request)=>{
 test('new declared Task appears once at current main; undeclared maintenance remains invisible',async()=>{
  const requests:string[]=[];
  const found=await listAvailableGitHubActions({
-   WORKFLOW_GITHUB_DISPATCH_TOKEN:'token',
+   GITHUB_DISPATCH_TOKEN:'token',
    WORKFLOW_GITHUB_ACTION_IDENTITY:JSON.stringify({repository:repo,repositoryId:repoId,ciWorkflowId:901}),
  },api(requests));
  assert.equal(found.actions.length,1);
@@ -57,7 +57,7 @@ test('public action_id resolves inside bounded GitHub Task foreach, not generic 
  t.after(()=>{globalThis.fetch=previous;});
  const {resolvePublicActionDefinition}=await import('../src/public-action-definition.ts');
  const {compilePublicPlan}=await import('../src/plan-compiler.ts');
- const env={WORKFLOW_GITHUB_DISPATCH_TOKEN:'token',
+ const env={GITHUB_DISPATCH_TOKEN:'token',
   WORKFLOW_GITHUB_ACTION_IDENTITY:JSON.stringify({repository:repo,repositoryId:repoId,ciWorkflowId:901})};
  const definition=JSON.stringify({version:1,name:'reports',inputs:{items:['a']},steps:[{
    id:'batch',flow:'foreach',items:{ref:'inputs.items'},max_items:1,template:{steps:[{

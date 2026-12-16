@@ -18,7 +18,7 @@ test('real Wrangler source distinguishes production extra Secrets from explicit 
   // Only the main path and synthetic catalog are adapted to this isolated fixture.
   const config = JSON.parse(await readFile(join(app, 'wrangler.jsonc'), 'utf8'));
   config.main = join(app, config.main);
-  config.vars.DATABASE_CONNECTIONS = '{"b2b":"mysql://user:${DATABASE_B2B_PASSWORD}@8.8.8.8/b2b"}';
+  config.vars.CONNECTIONS = '{"b2b":"mysql://user:${DATABASE_B2B_PASSWORD}@8.8.8.8/b2b"}';
   assert.deepEqual(config.secrets.required, ['MCP_ACCESS_TOKEN']);
   const secrets = { MCP_ACCESS_TOKEN: 'local-synthetic-token', DATABASE_B2B_PASSWORD: 'synthetic@/%:password' };
   const configPath = join(dir, 'wrangler.json');

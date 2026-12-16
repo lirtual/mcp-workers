@@ -32,7 +32,7 @@ const postgres = process.env.TEST_POSTGRES_READ_URL;
 const mysql = process.env.TEST_MYSQL_READ_URL;
 const integration = postgres && mysql ? describe : describe.skip;
 
-integration('DATABASE_CONNECTIONS to authenticated MCP to real SQL', () => {
+integration('CONNECTIONS to authenticated MCP to real SQL', () => {
   for (const [id, dialect, raw, secretName] of [
     ['mysql', 'mysql', mysql, 'DATABASE_B2B_PASSWORD'],
     ['pg', 'postgresql', postgres, 'DATABASE_SCRAPE_RELAY_PASSWORD']
@@ -42,7 +42,7 @@ integration('DATABASE_CONNECTIONS to authenticated MCP to real SQL', () => {
       const passwordReference = '${' + secretName + '}';
       const template = `${dialect}://${fixture.username}:${passwordReference}@#{DB_HOST}:${fixture.port}${fixture.pathname}`;
       const env: Env = {
-        DATABASE_CONNECTIONS: JSON.stringify({ [id]: template }),
+        CONNECTIONS: JSON.stringify({ [id]: template }),
         [secretName]: decodeURIComponent(fixture.password),
         DB_HOST: '8.8.8.8', MCP_ACCESS_TOKEN: 'synthetic-integration-token',
         RATE_LIMITER: { limit: async () => ({ success: true }) }

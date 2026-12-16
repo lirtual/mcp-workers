@@ -13,7 +13,7 @@ import {eventTypeForStep,payloadDigest,EVENT_WAIT_UUID} from './event-wait.ts';
 import {waitForRuntimeApproval} from './runtime-approval.ts';
 import {reservePortalCall} from './portal-authorization.ts';
 import {reviewedWriteTool,reviewedWriteArguments,reviewedDispatchCallback,reviewedDispatchReceipt,reviewedReleaseDispatchRuntimeArgs} from './mcp-write-contract.ts';
-import {resolveRuntimeHttpFields,executeHttp,HttpDispatchError} from './http-action.ts';
+import {resolveHttpFields,executeHttp,HttpDispatchError} from './http-action.ts';
 import { runPublishedGitHubActionTask } from './github-action-task.ts';
 import {usesFrozenForeachTaskInputs,reviewedForeachTaskContract,checkedFrozenTaskInputs,frozenTaskInputDigest} from './github-action-foreach-inputs.ts';
 import { runPublishedGitHubActionSession } from './github-action-session.ts';
@@ -93,9 +93,9 @@ async function callApprovedMcp(env:Env,plan:Plan,step:Step,args:Record<string,un
   if(endpoint===PRODUCTION_PORTAL_ENDPOINT){
     // Fail closed before making a network request; never fall back to
     // unauthenticated access or pass credentials through Workflow inputs.
-    if(!env.WORKFLOW_MCP_PORTAL_CLIENT_ID||!env.WORKFLOW_MCP_PORTAL_CLIENT_SECRET)
+    if(!env.MCP_PORTAL_CLIENT_ID||!env.MCP_PORTAL_CLIENT_SECRET)
       throw Error('portal_auth_not_configured');
-    portalToken={clientId:env.WORKFLOW_MCP_PORTAL_CLIENT_ID,clientSecret:env.WORKFLOW_MCP_PORTAL_CLIENT_SECRET};
+    portalToken={clientId:env.MCP_PORTAL_CLIENT_ID,clientSecret:env.MCP_PORTAL_CLIENT_SECRET};
   }
   const transport=new StreamableHTTPClientTransport(new URL(endpoint),{
     fetch:scopedPublicMcpFetch(endpoint,fetch,portalToken,PRODUCTION_PORTAL_ENDPOINT),
@@ -1085,7 +1085,7 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
               if(s.uses==='http.request'){
                 try{
                   let request;
-                  try{request=await resolveRuntimeHttpFields(s.with,this.env,v=>evaluateArguments(v,ctx,true),false,plan.expressions==='extended');}
+                  try{request=resolveHttpFields(s.with,this.env,v=>evaluateArguments(v,ctx,true),false,plan.expressions==='extended');}
                   catch(error){return {status:'failed',error_code:error instanceof HttpDispatchError||plan.expressions==='extended'&&error instanceof PlanError?error.code:'http_invalid_request'};}
                   return await executeHttp(db,s,id,request);
                 }catch(error){

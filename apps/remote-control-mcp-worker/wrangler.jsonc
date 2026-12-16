@@ -11,7 +11,7 @@
   "routes": [
     { "pattern": "rca.lirtual.dpdns.org", "custom_domain": true }
   ],
-  "keep_vars": false,
+  "keep_vars": true,
   "services": [
     { "binding": "WORKFLOW_SESSION_AUTHORIZATION", "service": "workflow-mcp-worker", "entrypoint": "SessionAuthorization" }
   ],
@@ -33,6 +33,10 @@
   "rules": [
     { "type": "Text", "globs": ["**/*.ps1"], "fallthrough": true }
   ],
+  "vars": {
+    "CLERK_PUBLISHABLE_KEY": "pk_live_Y2xlcmsubGlydHVhbC5kcGRucy5vcmck",
+    "REMOTE_CONTROL_INSTALL_ORIGIN": "https://rca.lirtual.dpdns.org"
+  },
   "secrets": {
     "required": [
       "MCP_ACCESS_TOKEN"

@@ -28,12 +28,9 @@
   },
   "workers_dev": true,
   "preview_urls": false,
-  "keep_vars": false,
+  "keep_vars": true,
   "secrets": {
-    "required": [
-      "MCP_ACCESS_TOKEN",
-      "SSH_ENCRYPTION_KEY"
-    ]
+    "required": ["MCP_ACCESS_TOKEN"]
   },
   "d1_databases": [
     {

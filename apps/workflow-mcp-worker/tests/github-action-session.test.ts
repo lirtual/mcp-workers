@@ -509,7 +509,7 @@ test('signed Ready freezes the display deadline and never changes it on replay',
   f.claim(1,'claimed',true);
   const {jwt,publicKey}=await signedReady();
   const env={DB:f.adapter,WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:audience,
-   WORKFLOW_GITHUB_DISPATCH_TOKEN:'token'} as Env;
+   GITHUB_DISPATCH_TOKEN:'token'} as Env;
   const inspect=async()=>({state:'running' as const});
   const request=(deadlineAt?:number)=>new Request('https://worker.example/github/action/ready',{
    method:'POST',headers:{authorization:'Bearer '+jwt},
@@ -551,7 +551,7 @@ test('signed Ready HTTP freezes bounded duration and denies a changed replay',as
   f.claim(1,'claimed',true);
   const {jwt,publicKey}=await signedReady();
   const env={DB:f.adapter,WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:audience,
-   WORKFLOW_GITHUB_DISPATCH_TOKEN:'token'} as Env;
+   GITHUB_DISPATCH_TOKEN:'token'} as Env;
   const inspect=async()=>({state:'running' as const});
   const request=(minutes:unknown)=>new Request('https://worker.example/github/action/ready',{
     method:'POST',headers:{authorization:'Bearer '+jwt},
@@ -581,7 +581,7 @@ test('lost Ready HTTP receipt is idempotent even after parent Workflow succeeded
   // The first response can be lost after a durable D1 Ready and parent
   // completion. A signed duplicate must not be treated as a new late Ready.
   const env={DB:f.adapter,WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:audience,
-   WORKFLOW_GITHUB_DISPATCH_TOKEN:'token'} as Env;
+   GITHUB_DISPATCH_TOKEN:'token'} as Env;
   const request=()=>new Request('https://worker.example/github/action/ready',{
    method:'POST',headers:{authorization:'Bearer '+jwt},
    body:JSON.stringify({attemptId:run(11)}),
@@ -716,7 +716,7 @@ test('HTTP Ready is OIDC-only and returns no private credentials; wake is adviso
   const {jwt,publicKey}=await signedReady();
   let notifications=0;
   const env={DB:f.adapter,WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:audience,
-   WORKFLOW_GITHUB_DISPATCH_TOKEN:'token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,
+   GITHUB_DISPATCH_TOKEN:'token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,
    WORKFLOW:{get:async()=>({sendEvent:async()=>{notifications++;}})}} as unknown as Env;
   const url='https://worker.example/github/action/ready';
   const request=()=>new Request(url,{method:'POST',headers:{authorization:'Bearer '+jwt},
@@ -773,7 +773,7 @@ test('Session dispatches once, signed GitHub Claim and Ready complete startup bu
     return {attemptId};
    },
   } as unknown as WorkflowStep;
-  const env={DB:f.adapter,WORKFLOW_GITHUB_DISPATCH_TOKEN:'token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,
+  const env={DB:f.adapter,GITHUB_DISPATCH_TOKEN:'token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,
    WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:audience} as Env;
   const outcome=await runPublishedGitHubActionSession(env,plan as unknown as Plan,
    (plan as unknown as Plan).steps[0],run(1),workflow,http);
@@ -830,7 +830,7 @@ test('pre-Ready physical terminal is a verified failure, not an indeterminate te
      return {attemptId};
     },
    } as unknown as WorkflowStep;
-   const env={DB:f.adapter,WORKFLOW_GITHUB_DISPATCH_TOKEN:'token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,
+   const env={DB:f.adapter,GITHUB_DISPATCH_TOKEN:'token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,
     WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:audience} as Env;
    const outcome=await runPublishedGitHubActionSession(env,plan as unknown as Plan,
     (plan as unknown as Plan).steps[0],run(1),workflow,http);
@@ -852,7 +852,7 @@ test('fifth Session is rejected before any GitHub outbound request',async()=>{
    assert.equal(await reservePublishedSessionSlot(f.adapter,run(i),'launch'),'reserved');
   let requests=0;
   const workflow={do:async(_name:string,_opts:unknown,cb:()=>Promise<unknown>)=>cb()} as unknown as WorkflowStep;
-  const env={DB:f.adapter,WORKFLOW_GITHUB_DISPATCH_TOKEN:'token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,
+  const env={DB:f.adapter,GITHUB_DISPATCH_TOKEN:'token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,
    WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:audience} as Env;
   const outcome=await runPublishedGitHubActionSession(env,plan as unknown as Plan,
    (plan as unknown as Plan).steps[0],run(5),workflow,async()=>{
@@ -884,7 +884,7 @@ test('workflow_status reconciles a Ready Session after parent success and releas
    });
   };
   const service=new WorkflowService({DB:f.adapter,WORKFLOW:{},WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,
-   WORKFLOW_GITHUB_DISPATCH_TOKEN:'token'} as unknown as Env);
+   GITHUB_DISPATCH_TOKEN:'token'} as unknown as Env);
   const result=await service.status(run(1));
   assert.equal(inspected,1);
   assert.equal(result.status,'succeeded');
@@ -919,7 +919,7 @@ test('renamed executor reconciles the historical Ready holder by ID without rewr
   };
   const service=new WorkflowService({DB:f.adapter,WORKFLOW:{},
    WORKFLOW_GITHUB_ACTION_IDENTITY:JSON.stringify({repository:current.repository,repositoryId:123,ciWorkflowId:999}),
-   WORKFLOW_GITHUB_DISPATCH_TOKEN:'token'} as unknown as Env);
+   GITHUB_DISPATCH_TOKEN:'token'} as unknown as Env);
   const result=await service.status(run(1));
   assert.equal(inspected,1);
   assert.equal(result.status,'succeeded');
@@ -939,7 +939,7 @@ test('GitHub status outage cannot release Session quota even if parent succeeded
   f.claim(1,'claimed',true);
   globalThis.fetch=async()=>new Response(null,{status:503});
   const service=new WorkflowService({DB:f.adapter,WORKFLOW:{},WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,
-   WORKFLOW_GITHUB_DISPATCH_TOKEN:'token'} as unknown as Env);
+   GITHUB_DISPATCH_TOKEN:'token'} as unknown as Env);
   const result=await service.status(run(1));
   assert.equal(result.sessions?.[0]?.recorded_state,'ready');
   assert.equal(await releaseVerifiedSessionSlot(f.adapter,run(1),'launch'),'held');
@@ -1100,7 +1100,7 @@ test('native Workflow keeps monitoring physical Session after parent Ready witho
    do:async(_name:string,_opts:unknown,cb:()=>Promise<unknown>)=>cb(),
    sleep:async()=>{sleeps++;},
   } as unknown as WorkflowStep;
-  const env={DB:f.adapter,WORKFLOW_GITHUB_DISPATCH_TOKEN:'token'} as Env;
+  const env={DB:f.adapter,GITHUB_DISPATCH_TOKEN:'token'} as Env;
   assert.equal(await watchPersistedSessions(env,run(1),workflow,3),'terminated');
   assert.equal(observations,2);
   assert.equal(sleeps,1);
@@ -1127,7 +1127,7 @@ test('native entry resumes the cached Session watcher after business terminal st
     head_branch:'release-v1',head_sha:action.commitSha,event:'workflow_dispatch',
     status:observations===1?'in_progress':'completed',conclusion:observations===1?null:'success'});
   };
-  const env={DB:f.adapter,WORKFLOW_GITHUB_DISPATCH_TOKEN:'token'} as Env;
+  const env={DB:f.adapter,GITHUB_DISPATCH_TOKEN:'token'} as Env;
   const native={
    do:async(name:string,_opts:unknown,cb:()=>Promise<unknown>)=>{
     assert.match(name,/^session-watch-check-/,'no business step may replay');
@@ -1188,7 +1188,7 @@ test('native Session lifecycle distinguishes business compensation from monitori
      head_branch:'release-v1',head_sha:action.commitSha,event:'workflow_dispatch',
      status:example.rollback?'in_progress':'completed',conclusion:example.rollback?null:'success'});
    };
-   const env={DB:f.adapter,WORKFLOW_GITHUB_DISPATCH_TOKEN:'token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,
+   const env={DB:f.adapter,GITHUB_DISPATCH_TOKEN:'token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,
     WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:'test'} as Env;
    const native={do:async(name:string,_opts:unknown,cb:()=>Promise<unknown>,options?:{rollback:()=>Promise<void>})=>{
     if(name.startsWith('session-watch-check-')){watches++;if(example.watchFault)throw Error('native monitor failed');return cb();}
@@ -1232,7 +1232,7 @@ test('native monitor never reports success on an unverified active Session',asyn
    let checks=0,sleeps=0;
    const native={do:async(name:string)=>{assert.match(name,/^session-watch-check-/);checks++;return 1;},
     sleep:async()=>{sleeps++;if(fault==='sleep')throw Error('native sleep failure');}} as unknown as WorkflowStep;
-   const env={DB:f.adapter,...(fault==='missing token'?{}:{WORKFLOW_GITHUB_DISPATCH_TOKEN:'token'})} as Env;
+   const env={DB:f.adapter,...(fault==='missing token'?{}:{GITHUB_DISPATCH_TOKEN:'token'})} as Env;
    const execute=()=>new WorkflowOrchestrator({} as ExecutionContext,env).run({payload:{run_id:run(1)}} as Parameters<InstanceType<typeof WorkflowOrchestrator>['run']>[0],native);
    await assert.rejects(execute(),fault==='sleep'?/native sleep failure/:/session_watch_unconfirmed/);
    assert.equal(checks,fault==='sleep'?1:fault==='exhausted'?144:0);
@@ -1273,7 +1273,7 @@ test('watcher requests normal expiry cancellation once but never force or releas
   const workflow={
    do:async(_name:string,_opts:unknown,cb:()=>Promise<unknown>)=>cb(),
   } as unknown as WorkflowStep;
-  const env={DB:f.adapter,WORKFLOW_GITHUB_DISPATCH_TOKEN:'token'} as Env;
+  const env={DB:f.adapter,GITHUB_DISPATCH_TOKEN:'token'} as Env;
   assert.equal(await watchPersistedSessions(env,run(1),workflow,1,()=>time),'unverified');
   assert.equal(posts,1);
   assert.ok(reads>=2);
@@ -1293,7 +1293,7 @@ test('unconfirmed dispatch or GitHub outage retains four-slot reservation withou
    do:async(_name:string,_opts:unknown,cb:()=>Promise<unknown>)=>cb(),
    sleep:async()=>{sleeps++;},
   } as unknown as WorkflowStep;
-  const env={DB:f.adapter,WORKFLOW_GITHUB_DISPATCH_TOKEN:'token'} as Env;
+  const env={DB:f.adapter,GITHUB_DISPATCH_TOKEN:'token'} as Env;
   assert.equal(await watchPersistedSessions(env,run(1),workflow,2),'unverified');
   assert.equal(sleeps,1);
   assert.equal(f.db.prepare('SELECT state FROM session_executions').get()?.state,'queued');
@@ -1333,7 +1333,7 @@ test('a registered unknown-dispatch Attempt keeps Session quota after parent fai
   f.db.prepare("UPDATE runs SET outcome='indeterminate' WHERE id=?").run(run(1));
   assert.equal(await releaseNeverDispatchedSessionSlot(f.adapter,run(1),'launch',50000000),false);
   const step={do:async(_name:string,_opts:unknown,cb:()=>Promise<unknown>)=>cb()} as unknown as WorkflowStep;
-  const env={DB:f.adapter,WORKFLOW_GITHUB_DISPATCH_TOKEN:'token'} as Env;
+  const env={DB:f.adapter,GITHUB_DISPATCH_TOKEN:'token'} as Env;
   assert.equal(await watchPersistedSessions(env,run(1),step,1,()=>50000000),'unverified');
   assert.equal(f.db.prepare('SELECT state FROM session_executions').get()?.state,'queued');
   assert.equal(await releaseVerifiedSessionSlot(f.adapter,run(1),'launch'),'held');
@@ -1347,7 +1347,7 @@ test('unattended watcher reclaims confirmed never-dispatched reservation without
   f.db.prepare("UPDATE runs SET outcome='indeterminate' WHERE id=?").run(run(1));
   globalThis.fetch=async()=>{throw Error('must not contact GitHub without an Attempt');};
   const step={do:async(_name:string,_opts:unknown,cb:()=>Promise<unknown>)=>cb()} as unknown as WorkflowStep;
-  const env={DB:f.adapter,WORKFLOW_GITHUB_DISPATCH_TOKEN:'token'} as Env;
+  const env={DB:f.adapter,GITHUB_DISPATCH_TOKEN:'token'} as Env;
   assert.equal(await watchPersistedSessions(env,run(1),step,1,()=>3000000),'terminated');
   assert.equal(f.db.prepare('SELECT state FROM session_executions').get()?.state,'terminated');
  }finally{globalThis.fetch=oldFetch;f.db.close();}
@@ -1378,7 +1378,7 @@ test('transient D1 outage does not permanently stop unattended Session reconcili
    do:async(_name:string,_opts:unknown,cb:()=>Promise<unknown>)=>cb(),
    sleep:async()=>{sleeps++;},
   } as unknown as WorkflowStep;
-  const env={DB:db,WORKFLOW_GITHUB_DISPATCH_TOKEN:'token'} as Env;
+  const env={DB:db,GITHUB_DISPATCH_TOKEN:'token'} as Env;
   assert.equal(await watchPersistedSessions(env,run(1),step,3),'terminated');
   assert.equal(sleeps,1);
   assert.equal(reads,1);
@@ -1392,7 +1392,7 @@ test('historical tagged Session Plan cannot accept a new Run',async()=>{
   f.db.prepare("UPDATE workflows SET active_version_id='v' WHERE id='wf'").run();
   let created=0;
   const env={DB:f.adapter,
-   WORKFLOW_GITHUB_DISPATCH_TOKEN:'private-test-token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,
+   GITHUB_DISPATCH_TOKEN:'private-test-token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,
    WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:'workflow-github-action',
    WORKFLOW:{create:async()=>{created++;}}
   } as unknown as Env;
@@ -1429,7 +1429,7 @@ test('definitively rejected GitHub dispatch releases a Session slot with no phys
  const f=fixture();
  try{
   const workflow={do:async(_name:string,_opts:unknown,cb:()=>Promise<unknown>)=>cb()} as unknown as WorkflowStep;
-  const env={DB:f.adapter,WORKFLOW_GITHUB_DISPATCH_TOKEN:'token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,
+  const env={DB:f.adapter,GITHUB_DISPATCH_TOKEN:'token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,
    WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:audience} as Env;
   let posts=0;
   const response=await runPublishedGitHubActionSession(env,plan as unknown as Plan,
@@ -1466,7 +1466,7 @@ test('unattended watcher frees definitely rejected dispatch if native Workflow d
   const workflow={
    do:async(_name:string,_opts:unknown,cb:()=>Promise<unknown>)=>cb(),
   } as unknown as WorkflowStep;
-  const env={DB:f.adapter,WORKFLOW_GITHUB_DISPATCH_TOKEN:'token'} as Env;
+  const env={DB:f.adapter,GITHUB_DISPATCH_TOKEN:'token'} as Env;
   assert.equal(await watchPersistedSessions(env,run(1),workflow,1),'terminated');
   assert.equal(outbound,0);
   assert.equal(f.db.prepare('SELECT state FROM session_executions').get()?.state,'terminated');
@@ -1487,7 +1487,7 @@ test('unattended watcher never frees an ambiguous POST merely because no physica
   const workflow={
    do:async(_name:string,_opts:unknown,cb:()=>Promise<unknown>)=>cb(),
   } as unknown as WorkflowStep;
-  const env={DB:f.adapter,WORKFLOW_GITHUB_DISPATCH_TOKEN:'token'} as Env;
+  const env={DB:f.adapter,GITHUB_DISPATCH_TOKEN:'token'} as Env;
   assert.equal(await watchPersistedSessions(env,run(1),workflow,1),'unverified');
   assert.equal(outbound,0);
   assert.equal(f.db.prepare('SELECT state FROM session_executions').get()?.state,'queued');
@@ -1498,7 +1498,7 @@ test('unknown outbound dispatch ACK never releases a Session slot or posts twice
  const f=fixture();
  try{
   const workflow={do:async(_name:string,_opts:unknown,cb:()=>Promise<unknown>)=>cb()} as unknown as WorkflowStep;
-  const env={DB:f.adapter,WORKFLOW_GITHUB_DISPATCH_TOKEN:'token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,
+  const env={DB:f.adapter,GITHUB_DISPATCH_TOKEN:'token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,
    WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:audience} as Env;
   let posts=0;
   const response=await runPublishedGitHubActionSession(env,plan as unknown as Plan,
@@ -1532,7 +1532,7 @@ for(const web of ['chrome','code-server'])test('signed '+web+' Ready persists ex
   const inspect=async()=>({state:'running' as const});
   const url='https://'+web+'.sessions.example.invalid';
   const env={DB:f.adapter,WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:audience,
-   WORKFLOW_GITHUB_DISPATCH_TOKEN:'token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,
+   GITHUB_DISPATCH_TOKEN:'token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,
    SESSION_DOMAIN:'sessions.example.invalid',WORKFLOW:{}} as Env;
   const request=(sessionUrl:string)=>new Request('https://worker.example/github/action/ready',{
    method:'POST',headers:{authorization:'Bearer '+jwt},
@@ -1594,7 +1594,7 @@ test('Workflow admission only permits opted-in Session duration override within 
   f.db.prepare('UPDATE workflows SET active_version_id=? WHERE id=?').run('v','wf');
   f.db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify(bound),'v');
   const service=new WorkflowService({
-   DB:f.adapter,WORKFLOW_GITHUB_DISPATCH_TOKEN:'token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,
+   DB:f.adapter,GITHUB_DISPATCH_TOKEN:'token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,
    WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:'workflow-github-test',
    WORKFLOW:{create:async()=>({})},
   } as unknown as Env);
@@ -1685,7 +1685,7 @@ test('retired profile override and old Plan reject new admission before dispatch
    with:{...plan.steps[0].with,action:{...plan.steps[0].with.action,...chrome,ref:'refs/heads/main',inputs:{}}}}]};
   f.db.prepare('UPDATE workflows SET active_version_id=? WHERE id=?').run('v','wf');
   f.db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify(current),'v');
-  const service=new WorkflowService({DB:f.adapter,WORKFLOW_GITHUB_DISPATCH_TOKEN:'token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:'workflow-github-test',WORKFLOW:{create:async()=>({})}} as unknown as Env);
+  const service=new WorkflowService({DB:f.adapter,GITHUB_DISPATCH_TOKEN:'token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:'workflow-github-test',WORKFLOW:{create:async()=>({})}} as unknown as Env);
   for(const mode of ['shared','independent',null])
    await assert.rejects(()=>service.start('wf',{profile_mode:mode}),/session_profile_mode_retired/);
   current.steps[0].with.action.inputs={profile_mode:'independent'} as any;
@@ -1731,7 +1731,7 @@ test('typed Session expiry watcher uses the same frozen duration, including alia
      event:'workflow_dispatch',status:'in_progress',conclusion:null});
    };
    const workflow={do:async(_name:string,_opts:unknown,cb:()=>Promise<unknown>)=>cb()} as unknown as WorkflowStep;
-   const env={DB:f.adapter,WORKFLOW_GITHUB_DISPATCH_TOKEN:'token'} as Env;
+   const env={DB:f.adapter,GITHUB_DISPATCH_TOKEN:'token'} as Env;
    const time=1000+minutes*60_000+SESSION_READY_GRACE_MS;
    assert.equal(await watchPersistedSessions(env,run(1),workflow,1,()=>time-1),'unverified');
    assert.equal(posts,0,'never cancel before requested expiry');
@@ -1784,7 +1784,7 @@ test('repository watcher uses signed Ready duration, never the ignored placehold
      event:'workflow_dispatch',status:'in_progress',conclusion:null});
    };
    const workflow={do:async(_name:string,_opts:unknown,cb:()=>Promise<unknown>)=>cb()} as unknown as WorkflowStep;
-   const env={DB:f.adapter,WORKFLOW_GITHUB_DISPATCH_TOKEN:'token'} as Env;
+   const env={DB:f.adapter,GITHUB_DISPATCH_TOKEN:'token'} as Env;
    const premature=1000+minutes*60_000+SESSION_READY_GRACE_MS;
    const expiry=1000+60*60_000+SESSION_READY_GRACE_MS;
    assert.equal(await watchPersistedSessions(env,run(1),workflow,1,()=>premature),'unverified');
@@ -1820,7 +1820,7 @@ test('cancellation before Session slot and Attempt admission is skipped',async()
  const f=fixture();let posts=0;
  try{
   f.db.prepare("UPDATE runs SET error_code='cloudflare_action_cancel_requested' WHERE id=?").run(run(1));
-  const env={DB:f.adapter,WORKFLOW_GITHUB_DISPATCH_TOKEN:'token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,
+  const env={DB:f.adapter,GITHUB_DISPATCH_TOKEN:'token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,
    WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:audience} as Env;
   const step={do:async(_name:string,_opts:unknown,cb:()=>Promise<unknown>)=>cb()} as unknown as WorkflowStep;
   const result=await runPublishedGitHubActionSession(env,plan as unknown as Plan,
@@ -1846,7 +1846,7 @@ test('cancellation after Session slot but before Attempt releases only an unspen
     }};
    }};
   }} as unknown as Env['DB'];
-  const env={DB:db,WORKFLOW_GITHUB_DISPATCH_TOKEN:'token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,
+  const env={DB:db,GITHUB_DISPATCH_TOKEN:'token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,
    WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:audience} as Env;
   const step={do:async(_name:string,_opts:unknown,cb:()=>Promise<unknown>)=>cb()} as unknown as WorkflowStep;
   const result=await runPublishedGitHubActionSession(env,plan as unknown as Plan,
@@ -1866,7 +1866,7 @@ test('OpenList resource admission rejects existing running and waiting jobs befo
    const current={...plan,github_action_approvals:[reviewed],steps:[{...plan.steps[0],
     with:{...plan.steps[0].with,action:{...plan.steps[0].with.action,...reviewed}}}]};
    freezePlan(f,1,current);
-   const env={DB:f.adapter,WORKFLOW_GITHUB_DISPATCH_TOKEN:'token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,
+   const env={DB:f.adapter,GITHUB_DISPATCH_TOKEN:'token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,
     WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:audience} as Env;
    const workflow={do:async(_name:string,_opts:unknown,cb:()=>Promise<unknown>)=>cb()} as unknown as WorkflowStep;
    let calls=0;
@@ -1927,7 +1927,7 @@ test('OpenList post-dispatch resource competition cancels only this attempt and 
    const current={...plan,github_action_approvals:[reviewed],steps:[{...plan.steps[0],
     with:{...plan.steps[0].with,action:{...plan.steps[0].with.action,...reviewed}}}]};
    freezePlan(f,1,current);
-   const env={DB:f.adapter,WORKFLOW_GITHUB_DISPATCH_TOKEN:'token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,
+   const env={DB:f.adapter,GITHUB_DISPATCH_TOKEN:'token',WORKFLOW_GITHUB_ACTION_IDENTITY:executorIdentity,
     WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:audience} as Env;
    if(!blocked)assert.equal(await reservePublishedSessionSlot(f.adapter,run(1),'launch'),'reserved');
    let dispatched=false,cancels=0,waits=0;

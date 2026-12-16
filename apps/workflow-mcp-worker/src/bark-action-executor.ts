@@ -152,9 +152,9 @@ export async function runBarkAction(env:Env,plan:Plan,action:Step,runId:string,
       return deny('session_ready_not_trusted');
     codeServerReady=webCode;
    }
-   if(!env.WORKFLOW_GITHUB_DISPATCH_TOKEN)return deny('session_physical_unconfirmed');
+   if(!env.GITHUB_DISPATCH_TOKEN)return deny('session_physical_unconfirmed');
    let live;
-   try{live=await inspect(db,current.attempt_id,env.WORKFLOW_GITHUB_DISPATCH_TOKEN);}
+   try{live=await inspect(db,current.attempt_id,env.GITHUB_DISPATCH_TOKEN);}
    catch{return deny('session_physical_unconfirmed');}
    if(live.state!=='running')return deny('session_physical_unconfirmed');
    ready=current;

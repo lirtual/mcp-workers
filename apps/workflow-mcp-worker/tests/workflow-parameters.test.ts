@@ -72,7 +72,7 @@ const yaml=[
  '  WORKFLOW_ACTION_INPUT_RULES: \'{"urls":{"type":"array","items":{"type":"string","minLength":1},"minItems":1},"path":{"minLength":1,"examples":["/Storage/Folder"]}}\'',
  'jobs:','  run:','    runs-on: ubuntu-latest','    steps: [{run: echo synthetic}]',
 ].join('\n');
-const env={WORKFLOW_GITHUB_DISPATCH_TOKEN:'synthetic',WORKFLOW_GITHUB_ACTION_IDENTITY:JSON.stringify({repository:repo,repositoryId,ciWorkflowId})};
+const env={GITHUB_DISPATCH_TOKEN:'synthetic',WORKFLOW_GITHUB_ACTION_IDENTITY:JSON.stringify({repository:repo,repositoryId,ciWorkflowId})};
 const base={version:1,name:'cloud-download',parameters:{
  links:{bind:{step:'download',input:'urls'},maxItems:5},
  path:{bind:{step:'download',input:'path'}},

@@ -81,7 +81,7 @@ test("reviewed version stays temporary; legacy Consumer pin is not execution aut
     ]}),/blocked/);
     assert.equal(verifyConsumerBinding({bindings:[service,owner]}),true);
     const rpc={name:'CONFIGURATION',type:'service',service:'configuration-worker',entrypoint:'ConfigurationEntrypoint'};
-    assert.equal(verifyConsumerBinding({bindings:[service,owner,rpc]}),true);
+    assert.throws(()=>verifyConsumerBinding({bindings:[service,owner,rpc]}),/blocked/);
     for(const wrong of [
       [service,owner,{...rpc,service:'other'}],
       [service,owner,{...rpc,entrypoint:'WrongEntrypoint'}],

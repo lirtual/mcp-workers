@@ -50,9 +50,9 @@ const services:AdmissionServices={
    return verified?.action.type==='session' && verified.row.state==='claimed';
  },
  physical:async(env,attemptId)=>{
-   if(!env.WORKFLOW_GITHUB_DISPATCH_TOKEN)return {state:'unknown'};
+   if(!env.GITHUB_DISPATCH_TOKEN)return {state:'unknown'};
    return inspectPersistedGitHubActionAttempt(env.DB,attemptId,
-     env.WORKFLOW_GITHUB_DISPATCH_TOKEN,
+     env.GITHUB_DISPATCH_TOKEN,
      (action,runId,runAttempt,token,ref)=>inspectGitHubActionRun(
        action,runId,runAttempt,token,ref,boundedHttp));
  },
@@ -115,7 +115,7 @@ async function decidePhysicalSession(
  paths:readonly string[],overrides:Partial<AdmissionServices>,origin?:string,requireFixed=false,
 ):Promise<{row:Row;deadline:number;workflowPath:string}|null>{
  const deps={...services,...overrides};
- if(!env.DB||!env.WORKFLOW_GITHUB_DISPATCH_TOKEN||
+ if(!env.DB||!env.GITHUB_DISPATCH_TOKEN||
     typeof input?.attempt_id!=='string'||!UUID.test(input.attempt_id)||
     (input.oidc_jwt!==undefined&&
       (typeof input.oidc_jwt!=='string'||input.oidc_jwt.length>8192)))return null;
@@ -134,7 +134,7 @@ async function decidePhysicalSession(
   const physical=await deps.physical(env,attemptId);
   if(physical.state!=='running')return null;
   const started=await deps.jobStart(approved.action,row.candidate_run_id,
-    row.candidate_run_attempt,env.WORKFLOW_GITHUB_DISPATCH_TOKEN);
+    row.candidate_run_attempt,env.GITHUB_DISPATCH_TOKEN);
   if(started===null)return null;
   const timing=await resolvePublishedSessionTiming(approved.plan,approved.step,approved.supplied);
   const deadline=resolveSessionDeadline(timing,started,row.rca_duration_minutes);

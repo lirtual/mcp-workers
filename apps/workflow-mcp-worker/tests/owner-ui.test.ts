@@ -21,7 +21,7 @@ test('Owner page is a same-origin generic workflow manager with no Chrome-specif
   assert.doesNotMatch(html,/data-action="back-workflow"|id="active-inventory"|id="workflow-main"|id="workflow-options"|id="workflow-id"|id="run-technical-details"|id="run-technical"|id="new-run"/);
   assert.doesNotMatch(html, /browser-open|browser-status|browser-close|Open Chrome|Close Chrome/);
   assert.doesNotMatch(html, /Ubuntu Workspace|Start Ubuntu/);
-  assert.doesNotMatch(html, /MCP_ACCESS_TOKEN|WORKFLOW_GITHUB_DISPATCH_TOKEN|CLOUDFLARE_API_TOKEN/);
+  assert.doesNotMatch(html, /MCP_ACCESS_TOKEN|GITHUB_DISPATCH_TOKEN|CLOUDFLARE_API_TOKEN/);
 });
 
 test('Owner API rejects cross-origin and unauthenticated requests before touching services', async () => {

@@ -1,218 +1,45 @@
-# Cloudflare runtime configuration
+# Worker 原生运行配置
 
-**Spec #849 completed:** Release jobs no longer bind GitHub Environments. Repository-scoped Variables and Secrets are authoritative; the current read-only Environment inventory is zero. Historical migration evidence remains in [#849](https://github.com/lirtual/mcp-workers/issues/849); do not recreate former configuration scopes or replay their migration.
+本文描述 [Spec #1431](https://github.com/lirtual/mcp-workers/issues/1431) 的目标源码契约。生产实际状态、迁移证据及验收以该 Issue 为准，不能仅凭本文判断切换完成。
 
-**Spec #392 and subsequent Bark-only retirement:** The legacy Weixin MCP Worker and release entry are no longer maintained in this repository. [Actions](https://github.com/lirtual/actions) owns the unified Action Provider; its current executable catalog contains no Weixin send operation. Historical data and recovery evidence are governed separately and are not deleted by GitHub configuration cleanup.
+## 配置权威
 
-The seven maintained business MCP Workers share an MCP-entry Secret **name**, not a uniform hostname, credential or logging policy. Authoritative release contracts: `.github/workflows/release.yml`, `scripts/bootstrap-worker-secrets.mjs`, `scripts/worker-release-variables.mjs`, `scripts/manual-worker-release.mjs` and each app's `wrangler.jsonc`.
+- 每个 Worker 的可变运行配置在其 Cloudflare 原生 Variables / Secrets 中管理。普通业务配置缺失由依赖该配置的功能明确报告；无需为了发布无关代码而补齐全部业务配置。
+- Wrangler 定义源码拥有的稳定值、兼容参数、资源绑定及基础必需 Secret 名称。D1、DO、Service Binding、Hyperdrive 等资源身份不因运行配置重命名而改变。
+- GitHub Repository 配置用于工程发布、独立验收及 Runner 自身需要的输入；Release 只使用 Cloudflare 发布身份、账户与经审核的执行器仓库等工程信息，不从 GitHub 上传 Worker 运行凭据。GitHub Environments 不恢复。
+- 外部数据及共享资产由实际负责的系统管理，例如 Runner 的 RCLONE_CONFIG、SESSION_CACHE_KEY，EdgeSSH 原始加密数据和 Notion 备份。
 
-Spec #392 生产 Workflow 发布的单记录历史例外：仅对 2026-10-26 的 OpenList Run `47739981-0534-4966-8034-1e79c1d17481`，在 D1 原始结果、Cloudflare 原生实例已完成，以及 GitHub Session 实际终止全部只读核对成功后，允许其不阻断发布门禁；业务状态仍是 `indeterminate`，不得重试发送或删除历史。所有其他未解决的 Run、Session 和 Attempt 保持原来的拒绝规则。该例外不构成通用忽略开关，部署不自动停止现有 Session。
+## 目标运行绑定
 
-## Source of truth
+下表列出业务配置及平台身份的主要名称，不是新增业务配置的白名单。基础 Secret 及源码资源以各 Worker 的 wrangler.jsonc 为准。
 
-- Wrangler defines non-secret settings, Cloudflare bindings and required Secret names; never commit secret values.
-- Workflow code releases apply the reviewed source declaration of the `temporal` compatibility flag together with the new code; the compatibility date and other native settings are retained. Configuration sync retains the actually active code and its runtime flags. The existing candidate integrity and readback checks cover the flag; unrelated declaration changes still require independent maintenance.
-- The GitHub Repository provides Secret CLOUDFLARE_API_TOKEN, the default MCP_ACCESS_TOKEN and Variable CLOUDFLARE_ACCOUNT_ID. No GitHub Environment overrides remain. Binding names do not establish whether deployed token values match.
-- The post-#849 release contract uses a single GitHub **Repository** source for all selected Workers, without job Environments. Only an independently authorized, `main`-only, manual **Release Worker** run publishes production. Editing a GitHub Secret alone does not rotate live credentials.
-- The seven maintained business MCP Workers require `MCP_ACCESS_TOKEN`; the independent `mcp-gateway-worker` instead uses Clerk OAuth and a dedicated Cloudflare Access service identity. `WORKFLOW_MCP_PORTAL_CLIENT_ID` is a required **plain-text Variable**, not a Secret.
-
-## Worker-scoped configuration
-
-Configuration #1404 production cutover: the authorized [Release #49736352982](https://github.com/lirtual/mcp-workers/actions/runs/49736352982) published Workflow 4116b34e (source e963b63b) while independent Configuration 5a083b1a was active, removed old management routes and all three Workflow-side direct R2/age bindings, and retained the private CONFIGURATION RPC. Cloudflare independently confirmed the cutover, old endpoints returned 404 and both health checks returned 200. Prior Workflow versions were retained as rollback candidates; no rollback was performed. These versions identify the historical cutover, not the current production release. Configuration remains the sole runtime owner of storage, decryption and management.
-
-#1396/#1404 [post-cutover data verification](https://github.com/lirtual/mcp-workers/issues/1404#issuecomment-7762539195) confirmed unchanged current ciphertext and initialization ETags, 15 historical snapshots and the 30-day lifecycle. The synthetic HTTP RPC probe and [real GitHub-hosted OIDC Task acceptance](https://github.com/lirtual/mcp-workers/issues/1404#issuecomment-7762277168) passed (GitHub Run 49740263772 and Workflow Run 999cbef9 succeeded). The execution Fork's temporary acceptance Task was subsequently retired. For current cost, recovery and consumer acceptance, see the Configuration section below and [#1396](https://github.com/lirtual/mcp-workers/issues/1396).
-
-| Worker | Additional Repository Secrets | Repository Variables |
+| Worker | 原生 Secret | 原生 Variable |
 | --- | --- | --- |
-| `database-mcp-worker` | Referenced independent `DATABASE_B2B_PASSWORD` / `DATABASE_SCRAPE_RELAY_PASSWORD` Secrets | `DATABASE_CONNECTIONS`, referenced `DB_HOST` (only when used) |
-| `raindrop-mcp-worker` | `RAINDROP_ACCESS_TOKEN` | 无 |
-| `transcript-mcp-worker` | 无（共享 `MCP_ACCESS_TOKEN`） | 无 |
-| `ssh-mcp-worker` | `SSH_ENCRYPTION_KEY`（GitHub/运行时同名） | 无 |
-| `remote-control-mcp-worker` | 无 | 复用 `CLERK_OWNER_USER_ID`、`SESSION_DOMAIN` |
-| `github-actions-mcp-worker` | `ACTIONS_GITHUB_DISPATCH_TOKENS` | 无 |
-| `workflow-mcp-worker` | `WORKFLOW_MCP_PORTAL_CLIENT_SECRET`、`WORKFLOW_GITHUB_DISPATCH_TOKEN`、`TUNNEL_API_TOKEN`、按需配置的 `WORKFLOW_SECRET_<NAME>`；`SESSION_RUNTIME_DATA_KEY` 已按 #774 清理，不再是现行发布来源 | `WORKFLOW_MCP_PORTAL_CLIENT_ID`、`CLERK_OWNER_USER_ID`、`WORKFLOW_GITHUB_ACTION_REPOSITORY`（均为 Repository）、`SESSION_DOMAIN` |
-| `configuration-worker` | `CONFIGURATION_AGE_IDENTITY` | `CLERK_OWNER_USER_ID`, `CONFIGURATION_RECOVERY_RECIPIENT` (no MCP token) |
-| `mcp-gateway-worker` | `CLERK_SECRET_KEY`、`MCP_GATEWAY_PORTAL_CLIENT_SECRET`（运行时 `CF_ACCESS_CLIENT_SECRET`） | `MCP_GATEWAY_PORTAL_CLIENT_ID`、`CLERK_OWNER_USER_ID`（Gateway 与 RCA 发布复用） |
+| Database | MCP_ACCESS_TOKEN；连接目录引用的密码 | CONNECTIONS、按需引用的 DB_HOST |
+| Raindrop | MCP_ACCESS_TOKEN、RAINDROP_ACCESS_TOKEN | 按业务需要 |
+| Transcript | MCP_ACCESS_TOKEN | 按业务需要 |
+| SSH | MCP_ACCESS_TOKEN、ENCRYPTION_KEY | 按业务需要 |
+| Remote Control | MCP_ACCESS_TOKEN | CLERK_OWNER_USER_ID、SESSION_DOMAIN（按实际消费） |
+| GitHub Actions | MCP_ACCESS_TOKEN、GITHUB_DISPATCH_TOKENS | 按业务需要 |
+| Workflow | MCP_ACCESS_TOKEN、GITHUB_DISPATCH_TOKEN、MCP_PORTAL_CLIENT_SECRET、TUNNEL_API_TOKEN、SECRET_<NAME> | MCP_PORTAL_CLIENT_ID、CLERK_OWNER_USER_ID、WORKFLOW_GITHUB_ACTION_IDENTITY、CLOUDFLARE_ACCOUNT_ID、SESSION_DOMAIN、VAR_<NAME> |
+| MCP Gateway | CLERK_SECRET_KEY、CF_ACCESS_CLIENT_SECRET | CLERK_OWNER_USER_ID、CF_ACCESS_CLIENT_ID |
 
-Workflow HTTP 当前业务凭据优先从独立 Configuration 的明确 Project/Environment 范围读取。现有三个飞书通知 Published Plan 均使用 `scrape-relay/Production` 中的 `FEISHU_WEBHOOK`，已不再消费历史 `WORKFLOW_SECRET_FEISHU_WEBHOOK`。通用未限定范围的 `{secret: NAME}` → `WORKFLOW_SECRET_<NAME>` 旧契约继续可读，但当前 Release 源码不再为飞书 Webhook 暂存该旧值；经 Owner 明确授权，[Release #49745860695](https://github.com/lirtual/mcp-workers/actions/runs/49745860695) 已通过现有 `sync` 入口仅同步 Workflow 配置：生产 `workflow-mcp-worker` 的现行 Version `2877617a` 不再包含旧绑定，源码标记仍为切换前的 `e963b63b`；GitHub Repository 同名旧 Secret 已删除并复核不存在，Workflow/Configuration 健康检查均 HTTP 200。新增业务 Secret 优先使用 Configuration，不再为已迁移消费者建立第二权威。对确有未迁移消费者的名称，仍须在现有 Release Worker 中按需显式映射同名 Repository Secret（仅选中 Workflow Worker 时注入），Release/Sync 只暂存明确映射的非空值，Cloudflare 不直接维护副本。删除前核实真实消费者、源与绑定，保持必要恢复路径。
+Workflow 稳定 Portal 地址和 OIDC audience、Database SQL 限制及 Gateway 的公开 Clerk 配置等由源码声明；不再经 Release 注入。Workflow 的执行器身份在原生配置管理，在工程发布中核验其不可变 Repository ID、CI Workflow ID 与已审核仓库一致。
 
-**Historical Spec #733 exception (2026-11-06, superseded):** GitHub Environment `ENCRYPTION_KEY` (SSH), `MCP_PORTAL_CLIENT_SECRET` and `SESSION_RUNTIME_DATA_KEY` (Workflow) were originally kept as release inputs and mapped to canonical Worker runtime names. The #774 UU cleanup removed `SESSION_RUNTIME_DATA_KEY`. The subsequent authorized GitHub-source-only normalization replaces the remaining two with unchanged-byte `SSH_ENCRYPTION_KEY` and `WORKFLOW_MCP_PORTAL_CLIENT_SECRET` inputs. Historical failed rename attempts and their audit evidence below remain unchanged; the source-only change does not deploy Workers or prove decryption.
+## Workflow 业务配置
 
-Database source follows Spec #760: flat `DATABASE_CONNECTIONS`, named Direct Secrets and native Hyperdrive bindings, with no runtime D1/Setup dependency. The Owner explicitly chose #760 over conflicting Database requirements in #733. Existing production/rollback resources remain until separate authorization. See the [Database configuration and cutover contract](../apps/database-mcp-worker/README.md).
+HTTP Step 使用 {variable: NAME} 或 {secret: NAME}，分别引用 Workflow 原生 VAR_NAME 和 SECRET_NAME。名称为 1–80 个大写字母、数字和下划线，字母开头。同一逻辑名称不能跨类型重复。Variable 允许空字符串，Secret 必须非空；具体业务值的约束由消费者处理。内部平台凭据不加入业务命名空间；运行时只能验证值为字符串，实际绑定类型由管理和发布边界核实。
 
-Database SQL limits are source-owned Wrangler values; Raindrop reads retry at most three times and RCA permanent idle expiry is fourteen days, both source-owned. These are no longer Repository Variable overrides. Workflow `WORKFLOW_MCP_PORTAL_CLIENT_ID` is required. Spec #834 additionally requires exactly one **Repository-level** `WORKFLOW_GITHUB_ACTION_REPOSITORY=owner/repo` (never a Workflow Environment override). The existing protected Release resolves its immutable numeric Repository ID and active `ci.yml` Workflow ID using `WORKFLOW_GITHUB_DISPATCH_TOKEN`, then stages only the verified `WORKFLOW_GITHUB_ACTION_IDENTITY` runtime binding. Historical `WORKFLOW_GITHUB_ACTION_APPROVED_REPOSITORIES` survives only in audit evidence: it is no longer a GitHub Environment Variable or active Worker binding, and is not a release source.
+GitHub Task 在 WORKFLOW_ACTION_CONFIGURATION 中声明 variables / secrets 数组，经过现有审核摘要、OIDC Claim 与 Attempt 授权后取得一次快照。声明变化需重新审核和发布相关 Workflow。配置值不得进入 dispatch 参数、公开结果、日志或 Artifact。现有实例遵循 Cloudflare 原生版本生命周期，新实例在传播完成后读取新配置。不使用独立范围、RPC、旧名称回退或配置中心。
 
+## 管理与迁移
 
-For the pre-#774 Workflow runtime, `WORKFLOW_SESSION_RUNTIME_DATA_KEY` was a canonical 32-byte Base64-encoded AES-GCM key. Historical Version 142 still retains its versioned binding but is no longer active. Version 143 was published on 2026-11-07 and subsequent versions do not require that key. Its GitHub source has been deleted after #774 cleanup. SSH's `SSH_ENCRYPTION_KEY` must match the real EdgeSSH key protecting existing D1 records; the retired `SSH_BROKER_TOKEN` is not a release requirement. IMA was retired under #1215: source, production Worker, Portal/Access registrations, empty legacy DO namespace, and dedicated repository configuration were removed. The Owner confirmed removal of the dedicated Clerk OAuth Resource. Shared credentials and upstream IMA data are unchanged. Other pinned variables (e.g. Workflow Portal endpoint and Remote Control installation origin) come from scripts or Wrangler, not arbitrary GitHub Environment input.
+直接使用 Cloudflare 原生配置管理。操作前核对实际 100% 活跃版本；依赖 latest 的操作只有在 latest 与 active 一致时才可继续。候选分歧须先核实，不得意外部署未审核代码。配置更新后核对新活跃版本、实际源码来源及消费者行为。
 
-See [bootstrap guide](./MANUAL-WORKER-BOOTSTRAP.md) and [token rotation runbook](./mcp-shared-token-runbook.md).
+切换期间，暂停受影响的新 Run、核实在途依赖；预置新名称并验证原值一致，再切换消费者。必要的短期旧绑定只用于切换及恢复，不参与新代码读取。完成真实消费验证后，经明确授权删除旧名称及来源，并退役临时迁移门禁。Secret 名称、类型及配置摘要不是原值证明；SSH 现有记录解密、Notion 历史备份恢复等必须独立验证。不生成或轮换无必要的凭据。
 
-## Historical GitHub configuration cleanup candidates (2026-11-05)
+旧 Configuration 的源码、发布及注册入口随 #1431 退役。实际 Portal/Access 注册、Worker、R2、age 和相关 GitHub 配置仍需单独授权、核实依赖与恢复材料后清理。不要撤销共享身份或删除外部数据。旧管理工具拒绝规则在现网注册退役前继续有效。
 
-Current CI / Acceptance / Release Workflows and Secret / Variable staging do not consume the remaining entries below. None appear in the deployed binding inventories of the maintained Workers. Historical release guards may still intentionally **reject** these obsolete names and must be retained. This is a *candidate inventory*, not proof that the entries were deleted or lack external/recovery consumers:
+发布见 [手动发布约束](manual-worker-release.md)，首次初始化见 [初始化指南](MANUAL-WORKER-BOOTSTRAP.md)，共享入口凭据轮换见 [轮换手册](mcp-shared-token-runbook.md)。
 
-- Remote Control Environment Secrets: `BROWSER_APPROVAL_ACCESS_AUD`, `BROWSER_APPROVAL_ACCESS_ISSUER`, `BROWSER_APPROVAL_ALLOWED_EMAIL`.
-- Workflow Environment Variable: `WEIXIN_ACTION_DEPLOYMENT_ID`; legacy Weixin Environment Secret: `WEIXIN_ENCRYPTION_KEY`.
-- Repository Secrets: `DATABASE_TEST_MYSQL_PASSWORD`, `DATABASE_TEST_POSTGRES_PASSWORD` (current CI uses ephemeral database service credentials).
-
-Before any separately authorized deletion, verify the live GitHub names/scopes plus external and recovery dependencies. Do not delete Environments, Cloudflare resources, Portal credentials, or historical receipts. No credential rotation or Worker release is part of this cleanup.
-
-## Ingress and observability
-
-Use [ingress policy](./ingress-policy.md) rather than deriving `workers.dev` for Workflow. Invocation logs are disabled for Remote Control, rather than having one monorepo-wide value. Never emit authentication headers, credentials, private responses or unredacted sensitive query strings to logs.
-
-## Deployment verification
-
-1. Verify selected GitHub Repository Secrets/Variables, current migration stage, and actual release gates. Do not use Cloudflare Builds or unreviewed direct Wrangler deploys for routine production publishing.
-2. Manually dispatch **Release Worker** from current `main` with exactly one Worker selected, the exact Owner-reviewed `expected_release_sha`, and `deploy_to_production` explicitly approved.
-3. Confirm exact Cloudflare active Version ID and required Secret/Variable/DO/D1/Service Bindings and custom-domain settings where applicable.
-4. Verify public health where implemented and reject anonymous `/mcp` requests. A 401/403 alone does not prove end-to-end authenticated access.
-5. Verify actual One-MCP server address, reusable Access policy IDs/order, authenticated discovery and a safe read-only call.
-
-Git, Wrangler or README changes cannot decommission live Cloudflare resources or Portal clients. Retire them only under separate authorization and verification.
-
-## Browser MCP retirement
-
-The independent Browser MCP production resources and data were removed under [#1096](https://github.com/lirtual/mcp-workers/issues/1096). Historical releases and acceptance remain in the original Issues; [Browser ADRs at the final pre-retirement source](https://github.com/lirtual/mcp-workers/tree/753b32d2b624deea222864021f544d6b59844aca/apps/browser-mcp-worker/docs/adr) remain immutable historical evidence. RCA provides the browser-control entry.
-
-## Spec #733: separately authorized configuration cutover
-
-As of 2026-11-06, the Database first production cutover passed in [Release Worker #42080572652](https://github.com/lirtual/mcp-workers/actions/runs/42080572652), including runtime names, original D1/Secret identities and safe unauthenticated checks. Its legacy GitHub Environment ACCESS_AUD was removed after exact original-value equality with DATABASE_ACCESS_AUD and independent production/readback gates ([Spec #733 cleanup receipt](https://github.com/lirtual/mcp-workers/issues/733#issuecomment-6674017036)); DATABASE_ACCESS_AUD and DATABASE_KEY_ID remained unchanged at that historical cutover. The four obsolete Database Environment entries were subsequently deleted on 2026-11-09 after the Version 46 cutover was independently verified; rollback to their old release contract is intentionally unsupported. The Browser Environment's three obsolete Variables (BROWSER_ACCESS_ISSUER, BROWSER_OWNER_EMAIL, BROWSER_ACTIVATION_ORIGIN) were independently removed, with BROWSER_ACTIVATION_AUDIENCE retained. Historically, the Browser Worker was republished under Spec #733 via [Release Worker #42137310441](https://github.com/lirtual/mcp-workers/actions/runs/42137310441); Worker and existing Portal sync passed independent production verification (active version a80f88bd-4f29-4660-bdf9-2df1a55f0619). The SSH/Workflow runtime cutovers and separately authorized legacy binding cleanup were completed later; the original GitHub Secret names were intentional release inputs until the separately authorized GitHub-source normalization (see receipts below). [Spec #733](https://github.com/lirtual/mcp-workers/issues/733) records per-stage receipts; the Issue is now closed/completed.
-
-**SSH historical GitHub Secret rename blocked (2026-11-06; superseded by Spec #733 compatibility amendment):** The authorized protected [Seal run #42152264445](https://github.com/lirtual/mcp-workers/actions/runs/42152264445) produced a GitHub Environment public-key-encrypted, one-day-retention artifact, but the administrator's write of the new `SSH_ENCRYPTION_KEY` was **blocked by platform security controls before execution**. Independent GitHub Secret metadata still lists only the old `ENCRYPTION_KEY` (unchanged since 2026-10-25T07:40:31Z); the new Secret is absent. The two one-shot Acceptance entries and helper/test files were removed by [PR #751](https://github.com/lirtual/mcp-workers/pull/751); the [post-cleanup main CI #42153318146](https://github.com/lirtual/mcp-workers/actions/runs/42153318146) passed. The ciphertext-only artifact is scheduled to expire automatically on 2026-11-07T02:44:57Z. **Old/new GitHub Secret byte parity is no longer a requirement under the amended Spec; the later SSH production cutover and binding cleanup supersede this historical pending status (see current receipts below).** Preserve the original Secret and runtime; do not regenerate a key or bypass the blocked write. See [final audit receipt](https://github.com/lirtual/mcp-workers/issues/733#issuecomment-6676119618).
-
-**Workflow GitHub Variables migrated (2026-11-06, PASS):** In the `workflow-mcp-worker` Environment, `MCP_PORTAL_CLIENT_ID` → `WORKFLOW_MCP_PORTAL_CLIENT_ID` and `WORKFLOW_ACTION_APPROVED_REPOSITORIES` → `WORKFLOW_GITHUB_ACTION_APPROVED_REPOSITORIES` were created with unchanged original UTF-8 bytes, independently read back and verified; the two old names were later deleted under separate authorization, after exact-value comparison and independent negative-inventory readback ([final receipt](https://github.com/lirtual/mcp-workers/issues/733#issuecomment-6687671219)). The Repository does not shadow the canonical names. The approved repository grant set and production Portal client identity were independently matched before migration. That initial Variable-copy operation did not itself release a Worker ([Spec #733 Variable migration receipt](https://github.com/lirtual/mcp-workers/issues/733#issuecomment-6676647077)). At the time of #733, Release and Acceptance consumed those canonical Variables and all three approved GitHub Secrets were unchanged. At the time of the #834 code merge, source changes alone did not establish GitHub Settings or production migration; the later independently authorized production cutover **completed on 2026-11-10** (see the current-state receipt below).
-
-**Workflow GitHub executor production cutover (2026-11-10, PASS):** The sole Repository Variable `WORKFLOW_GITHUB_ACTION_REPOSITORY=autoactions/github-actions` and protected [Release #42816562619](https://github.com/lirtual/mcp-workers/actions/runs/42816562619) established the one 100% active Worker Version `261cf51c-2bd3-4f25-ab64-af56da38aef5`, with `WORKFLOW_GITHUB_ACTION_IDENTITY` pinned to Repository ID `1452488311` and CI Workflow ID `413147310`. The obsolete GitHub Environment allowlist Variable and runtime binding were both removed, without changing the dedicated dispatch Secret. Six business Plans were republished and restored Active. Representative real [Ubuntu Session](https://github.com/autoactions/github-actions/actions/runs/42820571558) and [Download Task](https://github.com/autoactions/github-actions/actions/runs/42821039143) E2E passed; unique checks for the other services were not re-executed (Waived). Twelve historical Unknown Runs and old-repository resources were preserved. [Final acceptance and cleanup evidence](https://github.com/lirtual/mcp-workers/issues/834#issuecomment-6768218581). No new production operation is authorized by this documentation update.
-
-**Workflow historical GitHub Secret renames blocked (2026-11-06; superseded by Spec #733 compatibility amendment):** The Environment still contains only `MCP_PORTAL_CLIENT_SECRET`, `SESSION_RUNTIME_DATA_KEY` and `WORKFLOW_GITHUB_DISPATCH_TOKEN`; new `WORKFLOW_MCP_PORTAL_CLIENT_SECRET` and `WORKFLOW_SESSION_RUNTIME_DATA_KEY` are absent in both Environment and Repository scopes. A single protected [Portal Secret Seal #42163189775](https://github.com/lirtual/mcp-workers/actions/runs/42163189775) produced a public-key-encrypted-only one-day artifact (automatic expiry 2026-11-07 04:33:24 UTC), but the administrator's first new-Secret write was blocked by platform safety controls **before execution**. Session GitHub Secret rename and its independent parity verification were not attempted and are now superseded by the approved single-source mapping. [Cleanup PR #755](https://github.com/lirtual/mcp-workers/pull/755) restored the pre-test Workflow Acceptance definition byte-for-byte and removed the temporary helper/tests; [post-cleanup main CI #42163926090](https://github.com/lirtual/mcp-workers/actions/runs/42163926090) passed. At the time of that blocked attempt, production Workflow retained its prior active version and both legacy/canonical runtime Secret *binding names*, but binding-name presence did **not** prove original-Secret equality or completed GitHub migration. At the time of this historical failed migration, source required newly named GitHub Secrets and compared legacy bytes; the amended source instead uses the existing old-name GitHub Secrets as the sole inputs mapped to canonical runtime names. Code-only releases still do not restage Secrets. Preserve old Secrets, published Plans, historical session ciphertext, Portal identity and approved grants. Do not bypass the blocked write; the separate cutover and cleanup were subsequently authorized and completed ([historical blocked-write receipt](https://github.com/lirtual/mcp-workers/issues/733#issuecomment-6677150186); current receipts below).
-
-Never rotate or expose existing Secret values during a rename. The SSH MCP `SSH_ENCRYPTION_KEY` must use the existing EdgeSSH `ENCRYPTION_KEY` bytes; the Workflow session and Portal Secrets must retain their existing values, published Plans, D1 ciphertext and target identity. Only newly approved GitHub Settings migration and Worker publication may change deployed bindings.
-
-Wrangler can preserve omitted old `secret_text` names after the initial SSH/Workflow publication. Pending legacy bindings are not deletion evidence: first verify the new version and bindings, separately authorize old binding cleanup, then require independent negative Secret/binding inventory. The historical code-only release could not perform the first rename migration; #1175 retires that parameter. That old code-only rule is superseded by #1175: normal releases now stage GitHub configuration and Workflow supports separately authorized active-code configuration sync. Unknown receipts are never replayed. See [ADR](./adr/0001-global-config-owner-names.md).
-
-### Spec #733: migration-original-value gates and cleanup readback
-
-Before the separately authorized first SSH or Workflow cutover, both old and new Workflow Portal Client IDs and repository-approval lists (when present) must exactly match the original reviewed values. Database preflight compares each of the five legacy numeric limits and any already-present renamed binding against the GitHub input (falling back to the source Wrangler default). An absent legacy limit is treated as the existing original runtime default, **not** permission to change it. Wrong types, invalid values or mismatches fail before Secret staging and deployment. Database postflight additionally verifies all renamed limits and absence of unprefixed bindings. This is a code-level guard; the GitHub Settings source-value migration is not done by merging this code.
-
-**Current release contract (#1046):** The separately authorized #733/#774 cleanups are complete. The old cleanup-only acceptance and release entry points are retired. Ordinary release readback checks the current allowed Secret inventory for SSH, Workflow and Database, and rejects retired runtime Secret names. Historical acceptance receipts remain below and in the original Issues; no new production change is authorized.
-
-**Spec #733 final production runtime-binding cleanup (2026-11-06; supersedes the historical snapshots above):**
-
-- **SSH:** [Release Worker #42222417701](https://github.com/lirtual/mcp-workers/actions/runs/42222417701) promoted Version 11 `0cf2a9f5-078d-4811-8f92-813037deea54` to 100%; the old Cloudflare runtime `ENCRYPTION_KEY` binding is absent. Both existing RackNerd and CloudCone connections passed authenticated read-only root-directory listing. Prior Version 10 remains available for separately authorized recovery. [Independent receipt](https://github.com/lirtual/mcp-workers/issues/733#issuecomment-6685620405).
-- **Workflow:** [Prepare #42225112645](https://github.com/lirtual/mcp-workers/actions/runs/42225112645) created one undeployed Version 141 candidate; the separately authorized [Publish #42226359925](https://github.com/lirtual/mcp-workers/actions/runs/42226359925) promoted `3883c6bf-0581-4e3a-8b58-ed8e5ec9f1ba` to 100%. Both old Cloudflare runtime bindings (`MCP_PORTAL_CLIENT_SECRET`, `SESSION_RUNTIME_DATA_KEY`) are absent; all 11 other bindings and original D1/Workflow/ACTIONS identities remain. Version 140 `e674d5c0-4da7-44a4-b1a9-b346409b40b3` remains available for separately authorized recovery. Authenticated `workflow_list` / `workflow_get`, 6 Active and 8 Paused Plans, HTTP 200 health and HTTP 401 anonymous MCP checks passed. [Independent receipt](https://github.com/lirtual/mcp-workers/issues/733#issuecomment-6686213244).
-- **Database:** current Version 46 `c28c0af8-e773-4400-9106-425779932fcf` routes 100% and the three reviewed old runtime Secret bindings are absent. Version/binding readback and current authenticated `b2b`/`scrape_relay` Direct connection health plus bounded `SELECT 1` E2E passed. The prior legacy Database D1/AES-GCM registry decrypt is not part of the superseding Spec #760 connection path. [Current E2E receipt](https://github.com/lirtual/mcp-workers/issues/733#issuecomment-6686760458).
-
-Under Spec #733, the three old-name **GitHub Environment Secrets** for SSH/Workflow were retained as authoritative release inputs at that time. After #774, `SESSION_RUNTIME_DATA_KEY` was deleted from GitHub; the subsequent GitHub-source normalization supersedes the remaining `ENCRYPTION_KEY` (SSH) and `MCP_PORTAL_CLIENT_SECRET` (Workflow) inputs with unchanged-byte canonical names. The Version 142 binding is historical; its pre-v21 recovery contract is not a valid post-v21 rollback plan. Workflow's production `session_runtime_data` held **zero** rows; the Owner explicitly accepted historical Session AES-GCM decryption on Version 141 as **Waived, not Pass** ([scope-limited waiver](https://github.com/lirtual/mcp-workers/issues/733#issuecomment-6687070101)). No external business Action/Session was dispatched to prove this. Older historical receipts and failed attempts remain evidence of their own point in time, not current production state. Releasing a previous version, testing with external side effects, or any further GitHub Settings mutation requires separate scope and authorization.
-
-
-### Spec #774 UU 专属密钥历史快照（2026-11-07，清理前；后续已完成）
-
-新源码已不再要求 `WORKFLOW_SESSION_RUNTIME_DATA_KEY`。正式运行的
-Version 142 `414da2d7-a16f-4ce6-9350-013ad4f7166a` 仍独占 100% 流量，
-保留 11 个绑定；[受控 Prepare #42341187538](https://github.com/lirtual/mcp-workers/actions/runs/42341187538)
-已成功创建**未部署**的 Version 143 `3f27e9ca-790c-4ec9-914e-cb4204a736e6`，
-仅移除此密钥绑定，其他 10 个绑定和代码/运行时资源一致。
-[Spec #774 Publish 受阻回执](https://github.com/lirtual/mcp-workers/issues/774#issuecomment-6703786264)
-记录了平台安全检查拒绝；不存在成功 Publish/Restore 回执，也不得重新派发或换路径规避。
-正式 Windows Workflow 已恢复 Active。GitHub Environment 的来源
-`SESSION_RUNTIME_DATA_KEY` 仍保留以保护现有活动版本及恢复依赖。
-
-D1 仍有 20 项已应用 Migration，废弃 `session_runtime_data` 表存在且 0 行；
-12 条历史 indeterminate Run、12 条未终态 Step、1 条 claimed Attempt
-保持原样。[破坏性 DROP PR #777](https://github.com/lirtual/mcp-workers/pull/777)
-维持 Draft/Open、不得合并或绕过原全局 Migration 强制门禁。
-GitHub 来源 Secret 删除和 D1 清理均为后续独立授权事项；不得将
-代码/CI、候选 Prepare 或旧版恢复入口误记为生产清理 Pass。
-
-
-### 2026-11-09 配置与生产绑定最新只读核对
-
-此节覆盖上方注明为历史快照的 #774 状态描述，不修改当时的审计证据。
-
-- **Workflow GitHub 来源：** `workflow-mcp-worker` Environment 规范 Secrets 为 `WORKFLOW_MCP_PORTAL_CLIENT_SECRET`、`WORKFLOW_GITHUB_DISPATCH_TOKEN`；`SESSION_RUNTIME_DATA_KEY` 在 #774 获批清理后已删除。普通发布直接读取同名 GitHub Secret 作为规范运行时来源；旧 GitHub `MCP_PORTAL_CLIENT_SECRET` 已在完整字节一致性验证后删除，不再提供旧名映射或回退。
-- **Workflow 现行生产：** Cloudflare 唯一 100% 活动版本为 `7b74910d-03cb-4be8-bd34-9af4146371d9`，共 10 个绑定，没有 `WORKFLOW_SESSION_RUNTIME_DATA_KEY`。历史 Version 142 `414da2d7-a16f-4ce6-9350-013ad4f7166a` 仍有旧版本化绑定，但这不证明该版本在 #774 v21 旧表清理后能够安全恢复，亦不证明密钥原值可用。#774 于 2026-11-07 完成 v21 和 GitHub 来源 Secret 清理（[生产回执](https://github.com/lirtual/mcp-workers/issues/774#issuecomment-6707337731)）及 [Windows Session E2E](https://github.com/lirtual/mcp-workers/issues/774#issuecomment-6707890211)。勿再按上方旧 143→142 恢复步骤派发。
-- **Database GitHub 旧配置已删除（2026-11-09）：** `database-mcp-worker` Environment 中的 Variables `DATABASE_ACCESS_AUD`、`DATABASE_KEY_ID` 和 Secrets `DATABASE_ENCRYPTION_KEY`、`DATABASE_GITHUB_ACTIONS_TOKEN` 已通过 GitHub CLI 逐项删除，每项独立回读 Pass；该 Environment 当前为零 Variables、零 Secrets。Version 46 `c28c0af8-e773-4400-9106-425779932fcf` 继续独占 100% 流量且不含旧绑定；当前 Repository `DATABASE_CONNECTIONS`、`DATABASE_B2B_PASSWORD`、`DATABASE_SCRAPE_RELAY_PASSWORD` 等发布来源保持不变。历史版本 `eeaaaba6-3b45-4158-8537-d9989c044bd4`、`dbf5b157-ef7d-4f36-b162-62bd1b49246a` 虽留有旧绑定，但不再是受支持的恢复目标；不重建旧凭据。
-- **阶段与范围：** PR #797 阶段仅只读核查并修正文档；2026-11-09 本次另获授权，只删除上述四项 GitHub Environment 旧配置，删除前后只读回读 Repository 来源及 Cloudflare 生产绑定。未读取 Secret 原值、修改 Repository 配置、生产 D1/Worker、Portal 或执行恢复。
-
-After separate Owner authorization, `Weixin MCP Setup` Access application
-(`6b025bd1-8c89-453e-8a84-b62462d81894`) was deleted. Exact application
-GET returned 404, and complete Access inventory changed from 17 to **16**
-applications (page 1/1); sampled public `/`, `/setup` and `/mcp` returned 403
-([independent Weixin retirement receipt](https://github.com/lirtual/mcp-workers/issues/804#issuecomment-6760249436)). The wildcard DNS remains; sampled 403 cannot prove that all possible future fallback routes are safe.
-Following separate explicit Owner authorization on 2026-11-10, the
-`database.lirtual.dpdns.org` Worker Custom Domain
-(`6313bc0a3a885c9232ac46a7e8c412841dca1294`) was detached. The
-corresponding proxied AAAA DNS record (`0ff8e9c68d38a5c461900d105a5f0f28`)
-was automatically removed; complete exact-domain readbacks showed no remaining
-Custom Domain or DNS entries. Only after those checks, the legacy hostname-wide
-`Database MCP Owner Setup` Access app
-(`9f91a9ea-d498-49e5-9d9d-2289d1c08f65`) was deleted. Complete Access
-inventory returned 15 apps, with that ID absent. The independent `Database`
-MCP Access app (`7d6c1e91-9c28-4e43-b52f-e2673b9a59d1`) was retained.
-Portal `mcp` still registers Database via
-`https://database-mcp-worker.aiyaya.workers.dev/mcp` (`ready`, 14 tools);
-Worker Version 46 `c28c0af8-e773-4400-9106-425779932fcf` remains 100% active.
-Unauthenticated HTTP checks returned 403 for old `/mcp` and `/setup`, and
-401 for the active workers.dev `/mcp`. A pre-existing DNS wildcard CNAME
-may still resolve the retired hostname; 403 alone does not establish
-permanent NXDOMAIN or that every possible future fallback is safe. The
-independently verified Worker Domain binding is absent. No Worker release,
-Portal change, credential rotation or database data modification occurred.
-
-### Spec #878 Gateway and Portal (2026-11-16)
-
-The existing `mcp-gateway-worker` is the independent Clerk-authenticated entry,
-with one dedicated Gateway Service Token; it is not a consumer of the shared
-ingress `MCP_ACCESS_TOKEN`. Its sole canonical public origin comes from the
-single `routes[0].pattern` in its `wrangler.jsonc`; the protected release
-derives `GATEWAY_ORIGIN` and the unauthenticated smoke URL from that source.
-The reviewed source target is `https://mcp.lirtual.dpdns.org` with no legacy
-hostname compatibility, while live deployment/Clerk state must be checked
-separately before claiming the cutover complete.
-
-The same Cloudflare MCP Portal `id=mcp` uses
-`https://mcp-portal.lirtual.dpdns.org/mcp`, retains its 11 upstream mappings,
-and is unchanged by this Gateway-origin rename. The Gateway
-`PORTAL_MCP_URL` and Workflow `WORKFLOW_MCP_PORTAL_ENDPOINT` remain pinned
-to that Portal endpoint.
-
-Production Gateway hostname migration requires removing the obsolete Portal
-CNAME at `mcp.lirtual.dpdns.org` before attaching the new Worker Custom
-Domain, then a protected manual Gateway release and independent readback.
-The existing 11 Clerk Production Gateway Resource URLs must be replaced with
-`https://mcp.lirtual.dpdns.org/mcp/{server_id}` (exact Audience); the
-separate direct Raindrop Clerk Resource remains untouched. Affected ChatGPT
-plugins must reconnect/reauthorize as necessary. Do not rotate Secrets,
-expand Access permissions, create another Gateway/Portal or silently retain
-an old-origin alias. Retire the previous `mcp-gateway.lirtual.dpdns.org`
-Custom Domain only after real business calls and cross-Resource denial pass.
-See [Spec #878](https://github.com/lirtual/mcp-workers/issues/878)
-for execution evidence, outcome and rollback boundary.
-
-Clerk 的固定域名、Issuer 与公开 Publishable Key 由 [portal-auth 的公共配置](../packages/portal-auth/src/clerk-public.ts) 管理。启用更新后的 Release 前，确认 Repository Variable `CLERK_OWNER_USER_ID` 与原 Owner 值一致；旧版本的恢复流程如仍依赖旧来源，先保留其 Settings，直至该路径已完成验证或不再使用。
-
-## Configuration 独立运行时配置（#1396，已上线，验收进行中）
-
-Configuration 是独立业务配置领域，由 configuration-worker 独立承载管理、R2/age 存储与恢复身份；Workflow 只通过私有 Service Binding RPC 读取最小授权集合，不改变执行授权。#1396 继续拥有配置产品行为、数据模型、加密原件和业务消费者迁移的唯一权威；#1404 只负责运行时及部署边界。
-
-- 一个私有 R2 Bucket 与运行时 age 解密身份代表一个信任边界；Project / Environment 是逻辑范围，并非密码学隔离。当前对象为 `configuration/current.age`，标准 age 密文解密后为 JSON（schema: 1，projects 数组，每个 Project 含 name 与 environments，每个 Environment 含 name、variables 与 secrets 字符串键值对象）。同一范围不允许同名 Variable 与 Secret。条目名称区分大小写，1–128 个 ASCII 字符，以字母或下划线开头，后续可含数字，例如 user、apiKey、API_KEY；不自动转换。Secret 非空，Variable 可空，换行原样保存。文档上限 256 KiB；实际线上 CPU/容量边界仍待验证。
-- 首次使用须明确初始化，仅创建空文档。先通过 R2 条件创建有效的当前密文，再记录永久的 `configuration/initialized` 标记；两者完成才确认初始化成功。首次密文写入失败且无已初始化证据时可重试；已写入空文档而标记或响应失败时，重试只补齐标记并返回现有 ETag，不覆盖密文。首次业务修改前必须补齐标记，后续修改复用它。当前对象缺失且标记或历史密文存在时，视为配置丢失，禁止自动初始化。未确认的首次初始化最多留下空文档，不会丢失已提交业务值。整个 Bucket 丢失时依靠独立备份与部署记录判断是否需恢复，不能凭空 Bucket 证明从未初始化。
-- 每次覆盖前备份上一份有效密文到 `configuration/previous/<etag>.age`，再以原生 ETag 条件更新当前对象；冲突不得自动重放。生产 R2 已启用原生生命周期规则，仅对 `configuration/previous/` 保留 30 天，当前对象与初始化标记不设置过期。无需定时清理 Worker。过期后依赖独立保存的加密导出；旧密文可能包含已轮换凭据，按恢复需要管理访问和保存期限。规则已于 2026-12-15 配置，后续发布后独立回读仍启用。
-- 独立 Configuration 根页面 https://config.lirtual.dpdns.org 使用既有 Clerk 身份。Configuration Worker 保留唯一存储和管理，Workflow 仅通过私有 CONFIGURATION RPC 读取；旧管理路由和 Workflow 侧直接 R2/age 绑定已于 Release #49736352982 生产退役，前者返回 404。列表不返回 Secret 明文；Secret 编辑明确替换，拒绝空值；批量导入限于选定范围。加密导出返回原始 age 密文，更新后应独立保存。
-- 独立恢复：至少将有效 age 加密导出与独立恢复私钥分别保存在无需原 Configuration 实例及其内部凭据即可访问的位置。恢复前暂停受影响消费者，核实原件来源及有效配置，不能恢复已撤销凭据。先恢复基础设施、认证与可用运行时身份。若原运行时私钥仍可用，验证其能解密原件后可恢复原密文；若丢失或需要更换，生成新的运行时 age 身份，仅将新的运行时身份按现有 Release/Sync 契约配置到 Worker，恢复私钥仍独立保管。用标准 age CLI 在可信私有临时目录重新加密（以下变量是本地私有文件路径或公开接收者，使用 Bash 的 pipefail；不可输出明文）：
-
-  ```bash
-  umask 077
-  set -o pipefail
-  age --decrypt -i "$RECOVERY_KEY" "$BACKUP" |
-    age --encrypt -r "$NEW_RUNTIME_RECIPIENT" -r "$RECOVERY_RECIPIENT" -o "$RESTORED"
-  ```
-
-  任一步失败即丢弃未确认输出，不上传。独立验证新旧密文解密后的完整 JSON 与预期配置一致、两位新密文接收者均可解密；必要的已撤销值在可信环境移除或替换后再加密。经独立授权操作 R2：当前不存在时仅条件创建，存在时先独立保存原密文，再用准确 ETag 条件替换；不得无条件覆盖。成功写入后补齐初始化标记（不存在时条件创建），读回密文、用新运行时身份验证实际读取及范围内消费后才恢复业务。处理临时文件及明文，不把私钥或解密内容放入日志、聊天、仓库或 Artifact。恢复私钥不可用时先解决恢复条件，不通过重新初始化覆盖原件。
-- Configuration Worker 的 Release 继续管理其 CONFIGURATION_BUCKET、CONFIGURATION_AGE_IDENTITY（Repository Secret）与 CONFIGURATION_RECOVERY_RECIPIENT（Repository Variable）。Workflow Release 不再暂存这些身份，也不直接绑定该 Bucket；2026-12-16 Release #49736352982 已完成生产旧绑定组退役。Workflow active-code sync 仅同步实际活跃代码与绑定，旧绑定组仍在活跃版本时 fail closed。业务配置不进入 Release/Sync，R2 原件、身份和生命周期未在本次退役中删除。
-- HTTP Step 的 with.configuration 明确指定 project 与 environment；该范围内使用 {secret: NAME} 和 {variable: NAME}。执行时读取一次快照，不回退旧 Worker Secret；未声明 configuration 的历史 HTTP Step 保持原语义。GitHub Task 通过 WORKFLOW_ACTION_CONFIGURATION 静态声明 project、environment、keys（kind 为 variable 或 secret）；声明纳入 Action 审查摘要。已 Claim 的实际物理 Attempt 通过已有 OIDC 身份领取仅含获准键的快照，不接受任意调用方范围。Task 使用一次读取的本地临时快照，结束清理。
-- Notion Backup 已有真实 GitHub Run 49712358974 成功及目的地读回校验；上游和执行 Fork 源码均不再消费 NOTION_BACKUP_CONFIG / NOTION_BACKUP_PASSWORD。GitHub 设置元数据 API 返回 403，旧项是否仍存在为 Unknown，不据源码删除推定设置已清理。RCLONE_CONFIG 仍由现有 Repository Secret 唯一提供，当前有 8 个工作流消费者，保持原唯一来源，不复制双写。飞书通知已切换至 Configuration；历史 WORKFLOW_SECRET_FEISHU_WEBHOOK 运行时绑定及 GitHub 来源已在 #1396 独立授权下退役，详见上文 Release #49745860695。
-- [#1404](https://github.com/lirtual/mcp-workers/issues/1404) 运行时拆分、HTTP 与 GitHub Task 私有读取及旧绑定退役已验收。真实 GitHub Task 正向/拒绝验收记录见上文；临时验收 Task 已通过 [actions PR #258](https://github.com/lirtual/actions/pull/258) 退役，2026-12-16 上游与执行 Fork 已同步到 491f68a9。移动尺寸浏览器合成管理测试 [#1425](https://github.com/lirtual/mcp-workers/pull/1425) 已通过；生产手机 Clerk Owner 完整操作仍缺证据。
-- 成本：Billing Read 已确认账户无 Workers Paid 订阅，按 Free 10ms CPU 预算验收。#1404 AC9 的测量与记录要求已完成；#1396 AC6 的实际预算适配仍 Partial。2026-12-16 [首轮生产优化复验](https://github.com/lirtual/mcp-workers/issues/1396#issuecomment-7766861228) 的 5 次空键 RPC 平均 17.8ms、最大 24ms；两次 401 未认证 inventory 平均 11.5ms、最大 20ms，不代表认证后的读取。RPC 是否单独适用该上限仍未获得明确官方确认，验收按 10ms 预算处理。请求成功不证明预算合规；不重复发布或为此引入额外架构。
-- #1396 AC5 当前完整生产 age 导出是否已长期独立保存仍 Unknown；AC9 空环境首次初始化与重复 Release 的完整组合证据仍 Partial。历史恢复及切换证据保留在对应 Issue，不将旧版本或临时备份视为当前恢复基线。
+历史：[#733](https://github.com/lirtual/mcp-workers/issues/733)、[#849](https://github.com/lirtual/mcp-workers/issues/849)、[#1175](https://github.com/lirtual/mcp-workers/issues/1175)、[#1396](https://github.com/lirtual/mcp-workers/issues/1396)、[#1404](https://github.com/lirtual/mcp-workers/issues/1404) 保留原始决定、切换和恢复证据。#1431 替代旧配置权威，不重写历史验收或重新执行历史迁移。

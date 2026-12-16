@@ -75,7 +75,7 @@ function directUrl(template:string, env:Env):string {
 
 export function configuredCatalog(env:Env):CatalogEntry[] {
   try {
-    return Object.entries(connectionInventory(env.DATABASE_CONNECTIONS)).map(([id,reference])=>{
+    return Object.entries(connectionInventory(env.CONNECTIONS)).map(([id,reference])=>{
       if ([...reference].some(char=>char.charCodeAt(0)<=32 || char.charCodeAt(0)===127)) invalid();
       if (reference.startsWith('hyperdrive://')) {
         const bindingName=reference.slice('hyperdrive://'.length);

@@ -34,7 +34,7 @@ export async function compensateSession(
     isCurrentWorkflowGitHubAction(readWorkflowGitHubExecutor(env.WORKFLOW_GITHUB_ACTION_IDENTITY),
       action as {repository:unknown;repositoryId:unknown})&&
     ['.github/workflows/ubuntu.yml','.github/workflows/windows.yml'].includes(String(action.workflowPath))&&
-    !!env.WORKFLOW_GITHUB_DISPATCH_TOKEN;
+    !!env.GITHUB_DISPATCH_TOKEN;
  const db=env.DB;
  // One D1 admission before the one allowed external cancel POST. A lost
  // callback or timeout cannot issue a second request on replay.
@@ -48,7 +48,7 @@ export async function compensateSession(
        s.run_id=? AND s.step_id=? AND s.state!='terminated')
    ON CONFLICT(run_id,step_id) DO NOTHING`)
    .bind(runId,receiptId,authorized?'running':'uncleared',time,runId,step.id,runId,step.id).run();
- if(!authorized || !env.WORKFLOW_GITHUB_DISPATCH_TOKEN)return 'uncleared';
+ if(!authorized || !env.GITHUB_DISPATCH_TOKEN)return 'uncleared';
  if(reserved.meta.changes!==1){
    const prior=await db.prepare('SELECT status FROM run_steps WHERE run_id=? AND step_id=?')
      .bind(runId,receiptId).first<{status:SagaReceipt|'running'}>();
@@ -59,7 +59,7 @@ export async function compensateSession(
  }
  let result:SagaReceipt='indeterminate';
  try{
-   const answer=await cancel(db,runId,step.id,env.WORKFLOW_GITHUB_DISPATCH_TOKEN);
+   const answer=await cancel(db,runId,step.id,env.GITHUB_DISPATCH_TOKEN);
    result=answer==='terminal_confirmed'?'succeeded':
      ['cancel_requested','already_requested'].includes(answer)?'requested':
      ['cancel_unknown','physical_unconfirmed'].includes(answer)?'indeterminate':'uncleared';

@@ -7,7 +7,7 @@
   "workers_dev": false,
   "preview_urls": false,
   "routes": [{ "pattern": "workflow.lirtual.dpdns.org", "custom_domain": true }],
-  "keep_vars": false,
+  "keep_vars": true,
   "observability": { "enabled": true, "logs": { "invocation_logs": true } },
   "d1_databases": [
     { "binding": "DB", "database_name": "workflow-mcp-db",
@@ -16,11 +16,14 @@
   "triggers": { "crons": ["* * * * *"] },
   "services": [
     { "binding": "ACTIONS", "service": "cloudflare-actions", "entrypoint": "ActionsEntrypoint" },
-    { "binding": "CONFIGURATION", "service": "configuration-worker", "entrypoint": "ConfigurationEntrypoint" },
     { "binding": "REMOTE_CONTROL_OWNER", "service": "remote-control-mcp-worker", "entrypoint": "WorkflowOwnerControl" }
   ],
   "workflows": [
     { "name": "workflow-mcp-orchestrator", "binding": "WORKFLOW", "class_name": "WorkflowOrchestrator" }
   ],
-  "secrets": { "required": ["MCP_ACCESS_TOKEN", "WORKFLOW_MCP_PORTAL_CLIENT_SECRET", "WORKFLOW_GITHUB_DISPATCH_TOKEN", "TUNNEL_API_TOKEN"] }
+  "secrets": { "required": ["MCP_ACCESS_TOKEN"] },
+  "vars": {
+    "WORKFLOW_MCP_PORTAL_ENDPOINT": "https://mcp-portal.lirtual.dpdns.org/mcp",
+    "WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE": "workflow-github-action"
+  }
 }

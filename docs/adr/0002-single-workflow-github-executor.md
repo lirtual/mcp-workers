@@ -1,5 +1,7 @@
 # ADR 0002: One verified GitHub Actions executor for Workflow MCP
 
+**#1431 superseding decision:** runtime configuration ownership and naming now follow [ADR-0003](0003-retire-github-actions-environments.md). Existing immutable identity, resource and authorization boundaries remain; historical migration receipts below are not current release instructions.
+
 - Status: Accepted for non-production implementation under [Spec #834](https://github.com/lirtual/mcp-workers/issues/834); production cutover is separately authorized.
 - Date: 2026-11-10
 

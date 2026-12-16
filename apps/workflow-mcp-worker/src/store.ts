@@ -52,7 +52,6 @@ import type { Plan, Step, ReadonlyOperation } from './plan.ts';
 
 export type Env = {
   DB: D1Database;
-  CONFIGURATION?: {read(input: import("../../configuration-worker/src/contract.ts").ConfigurationReadRequest): Promise<import("../../configuration-worker/src/contract.ts").ConfigurationReadResult>};
   MCP_ACCESS_TOKEN: string;
   WORKFLOW: {
     create(options:{id:string;params:{run_id:string}}):Promise<unknown>;
@@ -70,12 +69,12 @@ export type Env = {
   };
   // Enabled only through the explicit selected-Worker production release.
   // Optional, MCP-only machine identity for the pinned Cloudflare MCP Portal.
-  WORKFLOW_MCP_PORTAL_CLIENT_ID?: string;
-  WORKFLOW_MCP_PORTAL_CLIENT_SECRET?: string;
+  MCP_PORTAL_CLIENT_ID?: string;
+  MCP_PORTAL_CLIENT_SECRET?: string;
   // The sole approved Portal is fixed by release configuration.
   WORKFLOW_MCP_PORTAL_ENDPOINT?: string;
   // Production GitHub requires explicit opt-in and fixed OIDC/executor pins.
-  WORKFLOW_GITHUB_DISPATCH_TOKEN?: string;
+  GITHUB_DISPATCH_TOKEN?: string;
   // Server-owned, read-only Action discovery scopes; no publication or execution grant.
   WORKFLOW_GITHUB_ACTION_IDENTITY?: string;
   // Separate GitHub-issued OIDC audience for immutable Action claims.
@@ -500,7 +499,7 @@ export class WorkflowService {
   private async checkedGitHubActions(plan:Plan):Promise<ReviewedGitHubAction[]> {
     const actions=reviewedGitHubSteps(plan);
     if(!actions.length)return [];
-    const token=this.env.WORKFLOW_GITHUB_DISPATCH_TOKEN;
+    const token=this.env.GITHUB_DISPATCH_TOKEN;
     if(!token)throw new PlanError('github_action_token_missing','/steps');
     const grant=currentExecutorRepository(this.env.WORKFLOW_GITHUB_ACTION_IDENTITY);
     const approved:ReviewedGitHubAction[]=[];
@@ -1150,10 +1149,10 @@ if(required.length){
           physical_terminated:false};
       }
     }
-    if(!this.env.WORKFLOW_GITHUB_DISPATCH_TOKEN)
+    if(!this.env.GITHUB_DISPATCH_TOKEN)
       throw new StateError('github_action_executor_not_configured');
     const cancellation=await requestGitHubActionCancellation(
-      this.db,run_id,step_id,this.env.WORKFLOW_GITHUB_DISPATCH_TOKEN,force);
+      this.db,run_id,step_id,this.env.GITHUB_DISPATCH_TOKEN,force);
     if(cancellation==='not_found')throw new StateError('github_action_not_cancellable');
     return {run_id,step_id,cancellation,
       physical_terminated:cancellation==='terminal_confirmed'};
@@ -1361,7 +1360,7 @@ throw new StateError('reserved_idempotency_key');
        String((step.with.action as {type?:unknown}|undefined)?.type))))
       throw new StateError('github_action_invalid_publication');
     if(protocolActions.length &&
-       (!this.env.WORKFLOW_GITHUB_DISPATCH_TOKEN||!this.env.WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE))
+       (!this.env.GITHUB_DISPATCH_TOKEN||!this.env.WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE))
       throw new StateError('github_action_executor_not_configured');
     const hasChild=activePlan.steps.some(s=>s.uses==='flow.child');
     const weight=activePlan.steps.some(s=>s.uses==='flow.child'&&s.with.mode!=='detached')?2:1;
@@ -1637,7 +1636,7 @@ throw new StateError('reserved_idempotency_key');
     const hasSessions=publishedPlan.steps.some(s=>
       s.uses==='github.run'&&s.with.capability==='github.action'&&
       (s.with.action as {type?:unknown}|undefined)?.type==='session');
-    if(hasSessions&&this.env.WORKFLOW_GITHUB_DISPATCH_TOKEN){
+    if(hasSessions&&this.env.GITHUB_DISPATCH_TOKEN){
       // Status/Result are reconciliatory tools. A completed parent cannot
       // mask its still-running physical Session, and API outages cannot free
       // a slot. At most four active Sessions exist globally.
@@ -1650,7 +1649,7 @@ throw new StateError('reserved_idempotency_key');
         if(!session.attempt_id)continue;
         try{
           await reconcilePersistedGitHubActionAttempt(
-            this.db,session.attempt_id,this.env.WORKFLOW_GITHUB_DISPATCH_TOKEN);
+            this.db,session.attempt_id,this.env.GITHUB_DISPATCH_TOKEN);
           await releaseVerifiedSessionSlot(this.db,run_id,session.step_id);
         }catch{
           // GitHub API unknown never means terminal or capacity released.
@@ -1823,7 +1822,7 @@ throw new StateError('reserved_idempotency_key');
     const meta=await this.status(run_id,ownerUi);
     const row=await this.db.prepare('SELECT result,error_code FROM runs WHERE id=?').bind(run_id).first<{result:string|null;error_code:string|null}>();
     const artifactReferences=await workflowGitHubArtifactReferences(
-      this.db,run_id,this.env.WORKFLOW_GITHUB_DISPATCH_TOKEN);
+      this.db,run_id,this.env.GITHUB_DISPATCH_TOKEN);
     const businessResult=row?.result?JSON.parse(row.result):null;
     // Historical sealed-claim ciphertext remains in D1 for audit, but
     // decryption and new claims are retired with their unused RSA keys.

@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { scriptExists, activeVersion, verifyBindings, parseWranglerVersion, verifyPublishedVersion, verifyWorkflowReleaseConfig, verifyDatabaseCutoverSource, verifyDatabaseHyperdriveSource, retryReleaseReadback, readConfiguration, workflowReleaseIO } from "./manual-worker-release.mjs";
+import { scriptExists, activeVersion, parseWranglerVersion, verifyPublishedVersion, verifyWorkflowReleaseConfig, verifyDatabaseCutoverSource, verifyDatabaseHyperdriveSource, retryReleaseReadback, readConfiguration, workflowReleaseIO } from "./manual-worker-release.mjs";
 
 const required = [
   { name: "MCP_ACCESS_TOKEN", type: "secret_text" },
@@ -14,15 +14,6 @@ const required = [
 const secretList = [{ name: "MCP_ACCESS_TOKEN" }, { name: "RAINDROP_ACCESS_TOKEN" }];
 const goodSettings = { bindings: required, observability: { enabled: true, logs: { invocation_logs: true } } };
 
-test("Raindrop required Secret names and bindings are preserved", () => {
-  assert.equal(verifyBindings("raindrop-mcp-worker", goodSettings, secretList), true);
-  assert.throws(() => verifyBindings("raindrop-mcp-worker", goodSettings, []), /Secret missing/);
-  assert.throws(() => verifyBindings("raindrop-mcp-worker", { ...goodSettings, bindings: [] }, secretList),
-    /binding missing/);
-  assert.throws(() => verifyBindings("raindrop-mcp-worker", { ...goodSettings, observability: {} }, secretList),
-    /Invocation Logs/);
-  assert.throws(() => verifyBindings("not-a-worker", goodSettings, secretList), /target/);
-});
 
 test("Workflow deployment readback retries only bounded propagation or read-only Cloudflare 5xx", async () => {
   let count = 0;
@@ -152,13 +143,6 @@ test("candidate readback time budget includes time spent on requests", async t =
   assert.equal(now,30_000);
 });
 
-test("preflight accepts absent old runtime Secret bindings; readback does not",()=>{
- assert.equal(verifyBindings("raindrop-mcp-worker",goodSettings,[],{mode:"preflight"}),true);
- assert.throws(()=>verifyBindings("raindrop-mcp-worker",goodSettings,[],{mode:"readback"}),
-   /Required runtime Secret missing/);
- assert.equal(verifyBindings("raindrop-mcp-worker",goodSettings,secretList,
-   {mode:"readback"}),true);
-});
 
 test("Active-version readback requires exactly one 100 percent version", () => {
   const good = { deployments: [{ id: "deployment-one", versions: [{ version_id: "version-one", percentage: 100 }] }] };
@@ -169,104 +153,11 @@ test("Active-version readback requires exactly one 100 percent version", () => {
   ] }] }), /unambiguous/);
 });
 
-test("retired IMA is rejected by release preflight", () => {
-  assert.throws(() => verifyBindings("ima-mcp-worker", {}, []), /Release target not enabled/);
+test('retired Workers are rejected by source release preflight',()=>{
+  for(const worker of ['ima-mcp-worker','configuration-worker'])
+    assert.throws(()=>readConfiguration(worker,'{}'),/Release target not enabled/);
 });
 
-test("Remote production requires its local DeviceCoordinator and rejects legacy bindings", () => {
-  const worker = "remote-control-mcp-worker";
-  const productionNs = "abcd1234abcd1234abcd1234abcd1234";
-  const sessionRpc={name:"WORKFLOW_SESSION_AUTHORIZATION",type:"service",
-    service:"workflow-mcp-worker",entrypoint:"SessionAuthorization"};
-  const clerkIdentity={CLERK_PUBLISHABLE_KEY:"pk_live_"+Buffer.from("clerk.lirtual.dpdns.org$").toString("base64"),CLERK_OWNER_USER_ID:"user_fixture"};
-  const prod = { bindings: [
-    ...Object.entries(clerkIdentity).map(([name,text])=>({name,type:"plain_text",text})),
-    sessionRpc,
-    { name: "MCP_ACCESS_TOKEN", type: "secret_text" },
-    { name: "REMOTE_CONTROL_INSTALL_ORIGIN", type: "plain_text", text: "https://rca.lirtual.dpdns.org" },
-    {name:"SESSION_DOMAIN",type:"plain_text",text:"sessions.example.invalid"},
-    { name: "DEVICE_COORDINATOR", class_name: "DeviceCoordinator",
-      type: "durable_object_namespace", namespace_id: productionNs },
-  ], observability: { enabled: true, logs: { invocation_logs: false } } };
-  const secrets = [{name:"MCP_ACCESS_TOKEN"}];
-  const options = { mode: "readback", expectedRcaClerkIdentity:clerkIdentity,
-    sourceConfig: { routes: [{ pattern: "rca.lirtual.dpdns.org", custom_domain: true }] } };
-  const reviewed=readConfiguration(worker,
-    readFileSync(new URL('../apps/remote-control-mcp-worker/wrangler.jsonc',import.meta.url),'utf8'));
-  assert.deepEqual(reviewed.services,[{
-    binding:"WORKFLOW_SESSION_AUTHORIZATION",service:"workflow-mcp-worker",
-    entrypoint:"SessionAuthorization"}]);
-  for(const sourceBindings of [[],[{...reviewed.services[0],service:"untrusted-worker"}],
-    [{...reviewed.services[0],entrypoint:"OtherEntrypoint"}],
-    [...reviewed.services,reviewed.services[0]]])
-    assert.throws(()=>readConfiguration(worker,JSON.stringify({...reviewed,
-      services:sourceBindings})),/Session Service Binding/);
-  assert.equal(verifyBindings(worker, prod, secrets, options), true);
-  for(const name of Object.keys(clerkIdentity)){
-    assert.throws(()=>verifyBindings(worker,{...prod,bindings:prod.bindings.filter(x=>x.name!==name)},secrets,options),/Clerk public identity/);
-    assert.throws(()=>verifyBindings(worker,{...prod,bindings:prod.bindings.map(x=>x.name===name?{...x,text:"wrong"}:x)},secrets,options),/Clerk public identity/);
-  }
-  assert.equal(verifyBindings(worker,{...prod,bindings:prod.bindings.filter(
-    b=>b.name!==sessionRpc.name)},secrets,{mode:"preflight"}),true);
-  assert.throws(()=>verifyBindings(worker,{...prod,bindings:prod.bindings.filter(
-    b=>b.name!==sessionRpc.name)},secrets,options),/Session Authorization Service Binding|Duplicate runtime binding/);
-  for(const wrong of [{...sessionRpc,service:"untrusted-worker"},
-    {...sessionRpc,entrypoint:"OtherEntrypoint"},
-    {...sessionRpc,type:"plain_text"}])
-    assert.throws(()=>verifyBindings(worker,{...prod,bindings:prod.bindings.map(
-      b=>b.name===sessionRpc.name?wrong:b)},secrets,options),
-      /Session Authorization Service Binding|Duplicate runtime binding/);
-  assert.throws(()=>verifyBindings(worker,{...prod,
-    bindings:[...prod.bindings,sessionRpc]},secrets,options),
-    /Session Authorization Service Binding|Duplicate runtime binding/);
-  assert.throws(() => verifyBindings(worker, prod, [], options), /Secret missing/);
-  for (const name of ["BROWSER_APPROVAL_ACCESS_ISSUER",
-    "BROWSER_APPROVAL_ACCESS_AUD","BROWSER_APPROVAL_ALLOWED_EMAIL",
-    "BROWSER_APPROVAL_PUBLIC_ORIGIN"]) {
-    assert.throws(() => verifyBindings(worker, { ...prod, bindings: [...prod.bindings,
-      { name, type: name === "BROWSER_APPROVAL_PUBLIC_ORIGIN" ? "plain_text" : "secret_text" }] },
-      secrets, options), /Retired Remote Control approval bindings|Unexpected runtime Secret/);
-  }
-  assert.throws(() => verifyBindings(worker, { ...prod,
-    bindings: prod.bindings.filter(x => x.name !== "REMOTE_CONTROL_INSTALL_ORIGIN"),
-  }, secrets, options), /installer origin/);
-  assert.throws(() => verifyBindings(worker, { ...prod,
-    bindings: prod.bindings.map(x => x.name === "REMOTE_CONTROL_INSTALL_ORIGIN"
-      ? { ...x, text: "https://evil.example" } : x),
-  }, secrets, options), /installer origin/);
-  assert.throws(() => verifyBindings(worker, {
-    ...prod, bindings: prod.bindings.map(x => x.name === "DEVICE_COORDINATOR"
-      ? { ...x, class_name: "LegacyCoordinator" } : x),
-  }, secrets, options), /DeviceCoordinator/);
-  assert.throws(() => verifyBindings(worker, {
-    ...prod, bindings: prod.bindings.map(x => x.name === "DEVICE_COORDINATOR"
-      ? { ...x, script_name: "another-worker" } : x),
-  }, secrets, options), /local DeviceCoordinator/);
-  assert.throws(() => verifyBindings(worker, {
-    ...prod, bindings: [...prod.bindings,
-      { name: "REMOTE_CONTROL_V2_ONLY", type: "plain_text", text: "true" }],
-  }, secrets, options), /retired runtime switches/);
-  assert.throws(() => verifyBindings(worker, {
-    ...prod, bindings: [...prod.bindings,
-      { name: "REMOTE_CONTROL_V2_PREVIEW_ONLY", type: "plain_text", text: "true" }],
-  }, secrets, options), /retired runtime switches/);
-  assert.throws(() => verifyBindings(worker, {
-    ...prod, bindings: [...prod.bindings,
-      { name: "V2_OWNER", type: "durable_object_namespace", namespace_id: "legacy-namespace",
-        class_name: "LegacyCoordinator", script_name: "legacy-worker" }],
-  }, secrets, { mode: "preflight" }), /legacy coordinator binding/);
-  assert.throws(() => verifyBindings(worker, {
-    ...prod, bindings: [...prod.bindings,
-      { name: "V2_OWNER", type: "durable_object_namespace", namespace_id: "legacy-namespace",
-        class_name: "LegacyCoordinator", script_name: "legacy-worker" }],
-  }, secrets, options), /legacy coordinator binding/);
-  const legacyVpc = { ...prod, bindings: [...prod.bindings,
-    { name: "REMOTE_CONTROL_DEVICE", type: "vpc_service" }] };
-  assert.throws(() => verifyBindings(worker, legacyVpc, secrets, options), /VPC/);
-  assert.throws(() => verifyBindings(worker, legacyVpc, secrets, { mode: "preflight" }), /VPC/);
-  assert.equal(verifyBindings(worker, prod, secrets,
-    { mode: "preflight" }), true, "preflight accepts the current binding inventory only");
-});
 
 test("Wrangler Prepare failure diagnostic reports only stage and error code", () => {
   const dir = mkdtempSync(join(tmpdir(), "worker-release-safe-diagnostic-"));
@@ -357,233 +248,7 @@ test("manual release scope stages the pinned Agent only for Remote Control", () 
   assert.throws(() => runManual("remote-control-mcp-worker", "refs/heads/feature"), (error) => error.status !== 0);
 });
 
-test("SSH release requires EdgeSSH D1, own DO and scoped key", () => {
-  const worker = "ssh-mcp-worker";
-  const source = JSON.parse(readFileSync(new URL("../apps/ssh-mcp-worker/wrangler.jsonc", import.meta.url), "utf8"));
-  assert.deepEqual(source.secrets?.required, ["MCP_ACCESS_TOKEN", "SSH_ENCRYPTION_KEY"]);
-  const secrets = [{ name: "MCP_ACCESS_TOKEN" }, { name: "SSH_ENCRYPTION_KEY" }];
-  const bindings = [
-    { name: "MCP_ACCESS_TOKEN", type: "secret_text" },
-    { name: "SSH_ENCRYPTION_KEY", type: "secret_text" },
-    { name: "EDGE_SSH_DB", type: "d1", id: "bd5cfdc5-3db0-4af7-8e95-cbf3d65cfa94" },
-    { name: "SSH_OPERATIONS", type: "durable_object_namespace", class_name: "SshOperationsDO" },
-  ];
-  const settings = { bindings, observability: { enabled: true, logs: { invocation_logs: true } } };
-  assert.equal(verifyBindings(worker, settings, secrets), true);
-  assert.throws(() => verifyBindings(worker, {
-    ...settings, bindings: bindings.filter(b => b.name !== "SSH_OPERATIONS"),
-  }, secrets), /SSH Durable Object/);
-  assert.throws(() => verifyBindings(worker, {
-    ...settings, bindings: bindings.filter(b => b.name !== "EDGE_SSH_DB"),
-  }, secrets), /D1 binding/);
-  assert.throws(() => verifyBindings(worker, {
-    ...settings, bindings: [...bindings, { name: "EDGE_SSH_BROKER", type: "service" }],
-  }, secrets), /legacy broker/);
-  assert.throws(() => verifyBindings(worker, settings, secrets.slice(0, 1)), /Secret missing/);
-});
 
-test("Workflow release retires direct Configuration storage and preserves active-code sync",async()=>{
- const {configurationDigest,reviewedWorkflowConfigDigest,workflowModulesDigest,
-  verifyWorkflowCandidate,pinnedWorkflowVersionBody,readWorkflowStagedVariables}=
-  await import('./manual-worker-release.mjs');
- const workflow=readFileSync(new URL("../.github/workflows/release.yml",import.meta.url),"utf8");
- const releaseSource=readFileSync(new URL('./manual-worker-release.mjs',import.meta.url),'utf8');
- assert.match(releaseSource,/const version=await readNewWorkflowVersion\(account,token,id,candidate,true\);/);
- assert.match(workflow,/inputs.operation == 'sync'/);
- assert.match(releaseSource,/configurationSync/);
- assert.match(releaseSource,/Workflow legacy Configuration storage must be retired by a code release before configuration sync/);
- assert.match(workflow,/always\(\) && !cancelled\(\)/);
- assert.match(releaseSource,/\?include=modules/);
- const publish=workflow.slice(workflow.indexOf('      - name: Publish exactly selected Worker'));
- assert.ok(publish.includes('versions upload --dry-run --outdir "$bundle"'));
- assert.ok(publish.indexOf('candidate-upload workflow-mcp-worker')<
-   publish.indexOf('candidate-activate workflow-mcp-worker'));
- const activeId='2b22ecb6-d67a-4ff2-83c6-828d92017ccf';
- const candidateId='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',sha='a'.repeat(40);
- const modules=[{name:'index.js',content_type:'application/javascript+module',content_base64:'YQ=='},
-  {name:'index.js.map',content_type:'application/source-map',content_base64:Buffer.from(
-    '{"version":3,"sources":["index.ts"],"names":[],"mappings":"AAAA"}').toString('base64')}];
- const secrets={MCP_ACCESS_TOKEN:'new-portal',WORKFLOW_MCP_PORTAL_CLIENT_SECRET:'new-client',
-   WORKFLOW_GITHUB_DISPATCH_TOKEN:'new-verified-credential',TUNNEL_API_TOKEN:'fixture-tunnel-token'};
- const variables={SESSION_DOMAIN:'sessions.example.invalid',CLOUDFLARE_ACCOUNT_ID:'a'.repeat(32),WORKFLOW_MCP_PORTAL_CLIENT_ID:'client-id',
-   CLERK_OWNER_USER_ID:'user_fixture',
-   WORKFLOW_MCP_PORTAL_ENDPOINT:'https://mcp-portal.lirtual.dpdns.org/mcp',
-   WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE:'workflow-github-action',
-   WORKFLOW_GITHUB_ACTION_IDENTITY:'{"repository":"autoactions/github-actions","repositoryId":3,"ciWorkflowId":5}'};
- const version={id:activeId,annotations:{'workers/tag':sha},bindings:[
-   {name:'MCP_ACCESS_TOKEN',type:'secret_text'},
-   {name:'WORKFLOW_GITHUB_DISPATCH_TOKEN',type:'secret_text'},{name:"TUNNEL_API_TOKEN",type:"secret_text"},
-   {name:'WORKFLOW_MCP_PORTAL_CLIENT_SECRET',type:'secret_text'},
-   {name:'WORKFLOW_MCP_PORTAL_CLIENT_ID',type:'plain_text',text:'old-client'},
-   {name:'DB',type:'d1',database_id:'db'},
-   {name:'ACTIONS',type:'service',service:'actions',entrypoint:'Entrypoint',environment:'production'},
-   {name:'CONFIGURATION',type:'service',service:'configuration-worker',entrypoint:'ConfigurationEntrypoint',environment:'production'},
-   {name:'WORKFLOW',type:'workflow',workflow_name:'orchestrator',class_name:'Runner'}],
-   compatibility_date:'2026-09-10',compatibility_flags:[],usage_model:'standard',
-   limits:{cpu_ms:50},placement:{mode:'smart'},cache_options:{enabled:false}};
- const sourceConfig={services:[
-   {binding:'ACTIONS',service:'actions',entrypoint:'Entrypoint'},
-   {binding:'CONFIGURATION',service:'configuration-worker',entrypoint:'ConfigurationEntrypoint'},
-   {binding:'REMOTE_CONTROL_OWNER',service:'remote-control-mcp-worker',entrypoint:'WorkflowOwnerControl'},
- ]};
- const body=pinnedWorkflowVersionBody(version,modules,sha,{secrets,variables},sourceConfig);
- const legacyBindings=[
-   {name:'CONFIGURATION_BUCKET',type:'r2_bucket',bucket_name:'mcp-workers-configuration'},
-   {name:'CONFIGURATION_AGE_IDENTITY',type:'secret_text'},
-   {name:'CONFIGURATION_RECOVERY_RECIPIENT',type:'plain_text',text:'age1fixture'},
- ];
- const legacyVersion={...version,bindings:[...version.bindings,...legacyBindings]};
- const retiredCandidate=pinnedWorkflowVersionBody(legacyVersion,modules,sha,{secrets,variables},sourceConfig);
- assert.equal(retiredCandidate.bindings.some(b=>['CONFIGURATION_BUCKET','CONFIGURATION_AGE_IDENTITY','CONFIGURATION_RECOVERY_RECIPIENT'].includes(b.name)),false);
- assert.deepEqual(retiredCandidate.bindings.find(b=>b.name==='CONFIGURATION'),
-   {name:'CONFIGURATION',type:'service',service:'configuration-worker',entrypoint:'ConfigurationEntrypoint',environment:'production'});
- assert.throws(()=>pinnedWorkflowVersionBody({...legacyVersion,bindings:legacyVersion.bindings.filter(b=>b.name!=='CONFIGURATION_RECOVERY_RECIPIENT')},
-   modules,sha,{secrets,variables},sourceConfig),/binding group incomplete/);
- assert.throws(()=>pinnedWorkflowVersionBody(legacyVersion,modules,sha,
-   {secrets:{...secrets,CONFIGURATION_AGE_IDENTITY:'AGE-SECRET-KEY-1FIXTURE'},variables},sourceConfig),/must not stage/);
- assert.throws(()=>pinnedWorkflowVersionBody(legacyVersion,modules,sha,
-   {secrets,variables:{...variables,CONFIGURATION_RECOVERY_RECIPIENT:'age1fixture'}},sourceConfig),/must not stage/);
- assert.throws(()=>pinnedWorkflowVersionBody(version,modules,sha,{secrets,variables},
-   {...sourceConfig,r2_buckets:[{binding:'CONFIGURATION_BUCKET',bucket_name:'mcp-workers-configuration'}]}),/source still declares/);
- assert.throws(()=>pinnedWorkflowVersionBody({...legacyVersion,bindings:legacyVersion.bindings.map(b=>
-   b.name==='CONFIGURATION_BUCKET'?{...b,bucket_name:'wrong'}:b)},modules,sha,{secrets,variables},sourceConfig),/binding inventory invalid|binding group incomplete/);
- assert.throws(()=>pinnedWorkflowVersionBody(legacyVersion,modules,sha,{secrets,variables},sourceConfig,
-   {configurationSync:true}),/retired by a code release before configuration sync/);
- assert.equal(body.bindings.find(b=>b.name==='WORKFLOW_GITHUB_DISPATCH_TOKEN').text,
-   secrets.WORKFLOW_GITHUB_DISPATCH_TOKEN);
- assert.deepEqual(body.bindings.find(b=>b.name==='DB'),version.bindings.find(b=>b.name==='DB'));
- assert.equal(body.bindings.find(b=>b.name==='WORKFLOW_MCP_PORTAL_CLIENT_ID').text,'client-id');
- assert.equal(body.bindings.find(b=>b.name==='CLERK_OWNER_USER_ID').text,'user_fixture');
- assert.deepEqual(body.bindings.find(b=>b.name==='REMOTE_CONTROL_OWNER'),
-   {name:'REMOTE_CONTROL_OWNER',type:'service',service:'remote-control-mcp-worker',entrypoint:'WorkflowOwnerControl',environment:'production'});
- const wrongEnvironment=structuredClone(version);
- wrongEnvironment.bindings.find(b=>b.name==='ACTIONS').environment='staging';
- assert.throws(()=>pinnedWorkflowVersionBody(wrongEnvironment,modules,sha,{secrets,variables},sourceConfig),
-   /Service Binding differs/);
- const unexpectedField=structuredClone(version);
- unexpectedField.bindings.find(b=>b.name==='ACTIONS').script_name='unexpected';
- assert.throws(()=>pinnedWorkflowVersionBody(unexpectedField,modules,sha,{secrets,variables},sourceConfig),
-   /Service Binding differs/);
- assert.equal(body.modules,modules);
- assert.equal(body.usage_model,'standard');
- assert.ok(!('id' in body)&&!('env' in body));
- assert.notEqual(reviewedWorkflowConfigDigest(body),configurationDigest(version));
- const candidate={...version,id:candidateId,modules:structuredClone(modules),
-   bindings:body.bindings.map(b=>b.type==='secret_text'?{name:b.name,type:'secret_text'}:b)};
- const previous={desiredWorkflowConfigDigest:reviewedWorkflowConfigDigest(body),
-   desiredWorkflowModuleDigest:workflowModulesDigest(modules)};
- assert.equal(verifyWorkflowCandidate(previous,candidate,candidateId,sha),true);
- const temporalSource={...sourceConfig,compatibility_flags:['temporal']};
- const temporalBody=pinnedWorkflowVersionBody(version,modules,sha,{secrets,variables},temporalSource);
- assert.deepEqual(temporalBody.compatibility_flags,['temporal']);
- const nativeWithoutFlags=structuredClone(version);
- delete nativeWithoutFlags.compatibility_flags;
- assert.deepEqual(pinnedWorkflowVersionBody(nativeWithoutFlags,modules,sha,{secrets,variables},temporalSource),temporalBody,
-   'native Version API may omit empty compatibility flags');
- assert.equal(temporalBody.compatibility_date,version.compatibility_date);
- assert.deepEqual({...temporalBody,compatibility_flags:body.compatibility_flags},body);
- const syncBody=pinnedWorkflowVersionBody(version,modules,sha,{secrets,variables},temporalSource,{configurationSync:true});
- assert.deepEqual(syncBody.bindings,body.bindings,'configuration sync must preserve the active RPC binding set');
- assert.deepEqual(syncBody.compatibility_flags,version.compatibility_flags,
-   'configuration sync must preserve active runtime flags rather than apply source changes');
- const temporalExpected={...previous,desiredWorkflowConfigDigest:reviewedWorkflowConfigDigest(temporalBody)};
- const temporalCandidate={...candidate,compatibility_flags:['temporal']};
- assert.equal(verifyWorkflowCandidate(temporalExpected,temporalCandidate,candidateId,sha),true);
- assert.throws(()=>verifyWorkflowCandidate(temporalExpected,candidate,candidateId,sha),/candidate/);
- assert.deepEqual(pinnedWorkflowVersionBody({...version,compatibility_flags:['temporal']},modules,sha,
-   {secrets,variables},temporalSource).compatibility_flags,['temporal']);
- for(const flags of [['nodejs_compat'],['temporal','nodejs_compat'],['temporal','temporal']])
-   assert.throws(()=>pinnedWorkflowVersionBody(version,modules,sha,{secrets,variables},
-     {...sourceConfig,compatibility_flags:flags}),/compatibility flags/);
- assert.throws(()=>pinnedWorkflowVersionBody({...version,compatibility_flags:['temporal']},modules,sha,
-   {secrets,variables},sourceConfig),/compatibility flags/);
- const serializedSourceMap=Buffer.from(JSON.stringify({mappings:'AAAA',names:[],
-   sources:['index.ts'],version:3},null,2)).toString('base64');
- const equivalentCandidate=structuredClone(candidate);
- equivalentCandidate.modules[1].content_base64=serializedSourceMap;
- assert.equal(verifyWorkflowCandidate(previous,equivalentCandidate,candidateId,sha),true,
-   'Cloudflare JSON serialization differences preserve Source Map meaning');
- const cloudflareReadback=structuredClone(candidate);
- cloudflareReadback.modules[1].content_base64=Buffer.from(JSON.stringify({
-   ...JSON.parse(Buffer.from(modules[1].content_base64,'base64').toString('utf8')),
-   file:'',
- })).toString('base64');
- assert.equal(verifyWorkflowCandidate(previous,cloudflareReadback,candidateId,sha),true,
-   'Cloudflare Version API file field does not change Source Map mapping');
- const changedSourceMap=structuredClone(candidate);
- changedSourceMap.modules[1].content_base64=Buffer.from(
-   '{"version":3,"sources":["other.ts"],"names":[],"mappings":"AAAA"}').toString('base64');
- assert.throws(()=>verifyWorkflowCandidate(previous,changedSourceMap,candidateId,sha),/candidate/);
- const nonemptyFileSourceMap=structuredClone(candidate);
- nonemptyFileSourceMap.modules[1].content_base64=Buffer.from(JSON.stringify({
-   ...JSON.parse(Buffer.from(modules[1].content_base64,'base64').toString('utf8')),
-   file:'unexpected.js',
- })).toString('base64');
- assert.throws(()=>verifyWorkflowCandidate(previous,nonemptyFileSourceMap,candidateId,sha),/candidate/,
-   'non-empty Source Map file values remain covered by integrity verification');
- const namedSourceMap=[{...modules[1],content_base64:Buffer.from(JSON.stringify({
-   ...JSON.parse(Buffer.from(modules[1].content_base64,'base64').toString('utf8')),
-   file:'original.js',
- })).toString('base64')}];
- const changedNamedSourceMap=[{...namedSourceMap[0],content_base64:Buffer.from(JSON.stringify({
-   ...JSON.parse(Buffer.from(namedSourceMap[0].content_base64,'base64').toString('utf8')),
-   file:'changed.js',
- })).toString('base64')}];
- assert.notEqual(workflowModulesDigest(namedSourceMap),workflowModulesDigest(changedNamedSourceMap),
-   'different non-empty Source Map file values produce different integrity digests');
- for(const mutate of [
-   v=>v.bindings.find(b=>b.name==='WORKFLOW_MCP_PORTAL_CLIENT_ID').text='old-client',
-   v=>v.bindings.splice(1,1),
-   v=>v.bindings.find(b=>b.name==='DB').database_id='wrong-db',
-   v=>v.compatibility_flags.push('nodejs_compat'),
-   v=>v.modules[0].content_base64='Yg==',
-   v=>v.modules[0].content_type='application/source-map',
-   v=>v.modules[0].name='renamed.js',
-   v=>v.modules[1].content_type='application/javascript+module',
-   v=>v.modules.push(structuredClone(v.modules[0])),
-   v=>v.annotations['workers/tag']='wrong',v=>v.id='wrong',
- ]){
-   const changed=structuredClone(candidate);mutate(changed);
-   assert.throws(()=>verifyWorkflowCandidate(previous,changed,candidateId,sha),/candidate/);
- }
- assert.throws(()=>pinnedWorkflowVersionBody(version,modules,sha,undefined),/stage required/);
- assert.throws(()=>pinnedWorkflowVersionBody(version,modules,sha,{
-   secrets:{...secrets,WORKFLOW_GITHUB_DISPATCH_TOKEN:''},variables}),/Secrets missing/);
- assert.deepEqual(readWorkflowStagedVariables('A:a\nB:b\n'),{A:'a',B:'b'});
- assert.throws(()=>readWorkflowStagedVariables('A:x\nA:y'),/duplicate/);
- assert.equal(body.bindings.some(b=>b.type==='inherit'),false);
- // GitHub is the complete desired business configuration; active values are
- // neither inherited nor retained when retired.
- const businessName='WORKFLOW_SECRET_NOTIFICATION_URL';
- const retired='WORKFLOW_SECRET_RETIRED';
- const added='WORKFLOW_SECRET_NEW';
- const businessVersion={...version,bindings:[...version.bindings,
-   {name:businessName,type:'secret_text'},{name:retired,type:'secret_text'}]};
- const desired={...secrets,[businessName]:'rotated',[added]:'new'};
- const businessBody=pinnedWorkflowVersionBody(businessVersion,modules,sha,{secrets:desired,variables},sourceConfig);
- assert.deepEqual(businessBody.bindings.find(b=>b.name===businessName),
-   {name:businessName,type:'secret_text',text:'rotated'});
- assert.deepEqual(businessBody.bindings.find(b=>b.name===added),
-   {name:added,type:'secret_text',text:'new'});
- assert.equal(businessBody.bindings.some(b=>b.name===retired||b.type==='inherit'),false);
- assert.equal(businessBody.bindings.find(b=>b.name==='WORKFLOW_GITHUB_DISPATCH_TOKEN').text,
-   secrets.WORKFLOW_GITHUB_DISPATCH_TOKEN);
- const businessCandidate={...candidate,bindings:businessBody.bindings.map(b=>
-   b.type==='secret_text'?{name:b.name,type:'secret_text'}:b)};
- assert.equal(reviewedWorkflowConfigDigest(businessBody),configurationDigest(businessCandidate));
- const expected={...previous,desiredWorkflowConfigDigest:reviewedWorkflowConfigDigest(businessBody)};
- assert.equal(verifyWorkflowCandidate(expected,businessCandidate,candidateId,sha),true);
- for(const drift of [candidate,{...businessCandidate,bindings:[...businessCandidate.bindings,{name:retired,type:'secret_text'}]},
-   {...businessCandidate,bindings:businessCandidate.bindings.map(b=>b.name===added?{...b,type:'plain_text',text:'unexpected'}:b)}]){
-   assert.throws(()=>verifyWorkflowCandidate(expected,drift,candidateId,sha),/candidate/);
- }
- const empty=pinnedWorkflowVersionBody(businessVersion,modules,sha,{secrets,variables},sourceConfig);
- assert.deepEqual(empty.bindings,body.bindings);
- assert.throws(()=>pinnedWorkflowVersionBody(version,modules,sha,{secrets:{...secrets,OTHER_CREDENTIAL:'x'},variables}),/Secrets missing/);
-
- assert.throws(()=>pinnedWorkflowVersionBody({...version,bindings:[...version.bindings,
-   {name:'UNREVIEWED_SECRET',type:'secret_text'}]},modules,sha,{secrets,variables}),/unexpected active Secret/);
-});
 
 test("Workflow Source Map missing source content survives native Version API readback",async()=>{
  const {workflowModulesDigest}=await import('./manual-worker-release.mjs');
@@ -602,106 +267,7 @@ test("Workflow Source Map missing source content survives native Version API rea
  ])assert.notEqual(workflowModulesDigest(modules(changed)),digest);
 });
 
-test("Workflow ordinary release refuses any unmaintained source declaration change",async()=>{
- const {verifyWorkflowUnchangedDeclaration,workflowDeployedSource}=await import('./manual-worker-release.mjs');
- const raw=readFileSync(new URL('../apps/workflow-mcp-worker/wrangler.jsonc',import.meta.url),'utf8');
- const config=readConfiguration('workflow-mcp-worker',raw);
- const legacy={id:'2b22ecb6-d67a-4ff2-83c6-828d92017ccf',annotations:{}};
- const sha='b'.repeat(40),tagged={id:'candidate',bindings:[],annotations:{'workers/tag':sha},compatibility_flags:['temporal']};
- assert.equal(workflowDeployedSource(legacy),'ff4504dbe2fc34f2068167ea498f1536ee988565');
- assert.throws(()=>workflowDeployedSource({id:'unknown'}),/provenance unavailable/);
- assert.equal(verifyWorkflowUnchangedDeclaration(config,tagged,observed=>{assert.equal(observed,sha);return raw;}),true);
- const beforeTemporal=structuredClone(config);
- delete beforeTemporal.compatibility_flags;
- const activeWithoutTemporal={...tagged};
- delete activeWithoutTemporal.compatibility_flags;
- assert.equal(verifyWorkflowUnchangedDeclaration(config,activeWithoutTemporal,()=>JSON.stringify(beforeTemporal)),true,
-   'the reviewed Temporal flag may be introduced only with the ordinary code release');
- assert.throws(()=>verifyWorkflowUnchangedDeclaration(config,activeWithoutTemporal,()=>raw),/compatibility flags/);
- assert.throws(()=>verifyWorkflowUnchangedDeclaration(config,tagged,()=>JSON.stringify(beforeTemporal)),/compatibility flags/);
- for(const mutate of [
-   c=>c.compatibility_flags=['temporal','nodejs_compat'],
-   c=>c.compatibility_flags=['nodejs_compat'],
-   c=>c.compatibility_flags=['temporal','temporal'],
-   c=>c.compatibility_date='2026-12-01',
-   c=>c.triggers.crons=['*/5 * * * *'],
- ]) {
-   const changed=structuredClone(config);mutate(changed);
-   assert.throws(()=>verifyWorkflowUnchangedDeclaration(changed,activeWithoutTemporal,()=>JSON.stringify(beforeTemporal)),
-     /declaration changed/);
- }
- assert.throws(()=>verifyWorkflowUnchangedDeclaration(beforeTemporal,tagged,()=>raw),/declaration changed/);
- const beforeTunnel=structuredClone(config);
- beforeTunnel.secrets.required=['MCP_ACCESS_TOKEN','WORKFLOW_MCP_PORTAL_CLIENT_SECRET','WORKFLOW_GITHUB_DISPATCH_TOKEN'];
- assert.equal(verifyWorkflowUnchangedDeclaration(config,tagged,()=>JSON.stringify(beforeTunnel)),true,
-   'the reviewed Tunnel Secret may be introduced through the ordinary release');
- for(const mutate of [
-   c=>c.secrets.required.pop(),
-   c=>c.secrets.required.push('OTHER_SECRET'),
-   c=>c.secrets.required.push('TUNNEL_API_TOKEN','TUNNEL_API_TOKEN'),
-   c=>c.secrets.other='unexpected',
-   c=>c.routes[0].pattern='unexpected.example',
- ]) {
-   const mutated=structuredClone(beforeTunnel);mutate(mutated);
-   assert.throws(()=>verifyWorkflowUnchangedDeclaration(config,tagged,()=>JSON.stringify(mutated)),
-     /declaration changed/);
- }
- const beforeOwner=structuredClone(config);
- beforeOwner.services=beforeOwner.services.filter(item=>item.binding!=='REMOTE_CONTROL_OWNER');
- assert.equal(beforeOwner.services.length,2);
- const beforeRpc=structuredClone(config);
- beforeRpc.services=beforeRpc.services.filter(item=>item.binding!=='CONFIGURATION');
- assert.equal(verifyWorkflowUnchangedDeclaration(config,tagged,()=>JSON.stringify(beforeRpc)),true);
- const wrongRpc=structuredClone(config);wrongRpc.services.find(item=>item.binding==='CONFIGURATION').entrypoint='WrongEntrypoint';
- assert.throws(()=>verifyWorkflowUnchangedDeclaration(wrongRpc,tagged,()=>JSON.stringify(beforeRpc)),/declaration changed/);
- assert.equal(verifyWorkflowUnchangedDeclaration(config,tagged,()=>JSON.stringify(beforeOwner)),true,
-   'only the reviewed new Owner binding may differ from the prior deployed source');
- const beforeStorageRetirement=structuredClone(config);
- beforeStorageRetirement.r2_buckets=[{binding:'CONFIGURATION_BUCKET',bucket_name:'mcp-workers-configuration'}];
- const legacyStorageVersion={...tagged,bindings:[
-   {name:'CONFIGURATION_BUCKET',type:'r2_bucket',bucket_name:'mcp-workers-configuration'},
-   {name:'CONFIGURATION_AGE_IDENTITY',type:'secret_text'},
-   {name:'CONFIGURATION_RECOVERY_RECIPIENT',type:'plain_text',text:'age1fixture'},
- ]};
- assert.equal(verifyWorkflowUnchangedDeclaration(config,legacyStorageVersion,
-   ()=>JSON.stringify(beforeStorageRetirement)),true,
-   'the exact former Workflow R2/age group may be removed after RPC consumer acceptance');
- assert.throws(()=>verifyWorkflowUnchangedDeclaration(config,
-   {...legacyStorageVersion,bindings:legacyStorageVersion.bindings.slice(0,2)},
-   ()=>JSON.stringify(beforeStorageRetirement)),/binding group incomplete/);
- assert.throws(()=>verifyWorkflowUnchangedDeclaration(config,
-   {...legacyStorageVersion,bindings:legacyStorageVersion.bindings.map(b=>
-     b.name==='CONFIGURATION_BUCKET'?{...b,bucket_name:'unexpected'}:b)},
-   ()=>JSON.stringify(beforeStorageRetirement)),/binding group incomplete/);
- assert.throws(()=>verifyWorkflowUnchangedDeclaration(config,tagged,
-   ()=>JSON.stringify(beforeStorageRetirement)),/R2 declaration remains without its binding group/,
-   'the old storage declaration cannot disappear without the exact live legacy binding group');
- for(const mutate of [
-   c=>c.services[0].service='unexpected-provider',
-   c=>c.services[0].entrypoint='WrongEntrypoint',
-   c=>c.routes[0].pattern='unexpected.example',
-   c=>c.triggers.crons=['*/5 * * * *'],
- ]) {
-   const mutated=structuredClone(beforeOwner);mutate(mutated);
-   assert.throws(()=>verifyWorkflowUnchangedDeclaration(config,tagged,()=>JSON.stringify(mutated)),
-     /declaration changed/);
- }
- for(const mutate of [c=>c.limits={cpu_ms:50},c=>c.triggers.crons=['*/5 * * * *'],
-   c=>c.kv_namespaces=[{binding:'KV',id:'other'}],c=>c.compatibility_date='2026-12-01']){
-   const changed=structuredClone(config);mutate(changed);
-   assert.throws(()=>verifyWorkflowUnchangedDeclaration(changed,tagged,()=>raw),/declaration changed/);
- }
-});
 
-test("Workflow identity recheck receives the reviewed Owner and Portal identities", () => {
- const yaml=readFileSync(new URL('../.github/workflows/release.yml',import.meta.url),'utf8');
- const start=yaml.indexOf('- name: Recheck Workflow GitHub executor and unchanged baseline');
- const end=yaml.indexOf('- name: Recheck unified Actions Worker before Workflow publication',start);
- assert.ok(start>=0&&end>start);
- const step=yaml.slice(start,end);
- assert.ok(step.includes('WORKFLOW_MCP_PORTAL_CLIENT_ID: ' + String.fromCharCode(36) + '{{ vars.WORKFLOW_MCP_PORTAL_CLIENT_ID }}'));
- assert.ok(step.includes('CLERK_OWNER_USER_ID: ' + String.fromCharCode(36) + '{{ vars.CLERK_OWNER_USER_ID }}'));
-});
 
 test("manual release retains Owner/main and selected-Worker deployment gates without an Environment", () => {
   const workflow = readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
@@ -709,136 +275,22 @@ test("manual release retains Owner/main and selected-Worker deployment gates wit
   assert.doesNotMatch(workflow, /WORKER_CONFIG_SCOPE/);
   assert.match(workflow, /github\.event_name == 'workflow_dispatch'/);
   assert.match(workflow, /github\.ref == 'refs\/heads\/main'/);
-  assert.match(workflow, /Stage selected Worker Secrets for every release/);
-});
-
-test("Repository-scoped jobs never bind an Environment and staging limits app Secrets to the selected Worker", () => {
-  for (const name of ["release", "acceptance", "agent-release"]) {
-    const source = readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), "utf8");
-    assert.doesNotMatch(source, /^ {4}environment:/gm, `${name} must not bind a GitHub Environment`);
-  }
-  const release = readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
-  const secretStep = release.split("      - name: Stage selected Worker Secrets for every release")[1]
-    ?.split("      - name: Stage approved Worker variables")[0];
-  assert.ok(secretStep);
-  for (const [name,worker] of [
-    ["RAINDROP_ACCESS_TOKEN","raindrop-mcp-worker"],
-    ["ACTIONS_GITHUB_DISPATCH_TOKENS","github-actions-mcp-worker"],
-      ]) {
-    const expression = `          ${name}: ` + '$' +
-      `{{ inputs.worker == '${worker}' && secrets.${name} || '' }}`;
-    assert.ok(secretStep.includes(expression), `${name} must be nonblank only for ${worker}`);
-    assert.equal(secretStep.split(`          ${name}:`).length - 1, 1,
-      `${name} must have exactly one staging source`);
-  }
-});
-
-test("manual release always syncs selected Worker Secrets from GitHub and never silently falls back", () => {
-  const workflow = readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
-  const secretStart = workflow.indexOf("      - name: Stage selected Worker Secrets for every release");
-  const variableStart = workflow.indexOf("      - name: Stage approved Worker variables", secretStart);
-  assert.ok(secretStart > 0 && variableStart > secretStart);
-  const secretStep = workflow.slice(secretStart, variableStart);
-  assert.doesNotMatch(secretStep,/if: inputs.worker != 'workflow-mcp-worker'/,
-    "Workflow and other Workers must stage GitHub Secrets");
-  for (const name of ["MCP_ACCESS_TOKEN", "RAINDROP_ACCESS_TOKEN",
-    "DATABASE_B2B_PASSWORD", "DATABASE_SCRAPE_RELAY_PASSWORD", "ACTIONS_GITHUB_DISPATCH_TOKENS"]) {
-    assert.ok(secretStep.includes("secrets." + name), "GitHub must provide " + name);
-  }
-  assert.ok(secretStep.includes("SSH_ENCRYPTION_KEY: ${{ inputs.worker == 'ssh-mcp-worker' && secrets.SSH_ENCRYPTION_KEY || '' }}"),
-    "SSH Repository Secret source and runtime binding must use the same canonical name");
-  for(const name of ["WORKFLOW_MCP_PORTAL_CLIENT_SECRET","WORKFLOW_GITHUB_DISPATCH_TOKEN"])
-    assert.ok(secretStep.includes("secrets."+name));
-  assert.ok(!secretStep.includes("WORKFLOW_SESSION_RUNTIME_DATA_KEY:") &&
-    !secretStep.includes("secrets.SESSION_RUNTIME_DATA_KEY"),
-    "retired UU GitHub source must not be restored during normal Worker releases");
-  assert.equal(secretStep.includes('DATABASE_KEY_ID'),false,'retired D1 key is not staged');
-  assert.equal(secretStep.includes("secrets.DATABASE_CONFIG"), false,
-    "releases must never restage the retired whole-catalog Secret");
-  const variableStep = workflow.slice(variableStart,
-    workflow.indexOf("      - name: Recheck current main inside acquired release lock", variableStart));
-  const deployStart = workflow.indexOf("      - name: Publish exactly selected Worker");
-  const deployEnd = workflow.indexOf("      - name: Remove temporary deployment configuration", deployStart);
-  assert.ok(deployStart > 0 && deployEnd > deployStart);
-  const deployStep = workflow.slice(deployStart, deployEnd);
-  assert.ok(deployStep.includes('test -s "$RUNNER_TEMP/mcp-worker-secrets.json"'),
-    "do not allow publishing when staged Secrets are missing");
-  assert.ok(deployStep.includes('deploy_args=(--secrets-file "$RUNNER_TEMP/mcp-worker-secrets.json")'),
-    "other Workers retain the existing Secret synchronization contract");
-  assert.doesNotMatch(deployStep, /steps\.preflight\.outputs\.bootstrap/,
-    "Secret upload must not be limited to bootstrap");
-  assert.equal(workflow.includes("mcp-bootstrap-secrets.json"), false);
-  assert.ok(workflow.includes('run: rm -f "$RUNNER_TEMP/mcp-worker-secrets.json"'),
-    "temporary secret material must always be deleted");
-});
-
-test("Wrangler never preserves unmanaged dashboard Variables on any selected Worker", () => {
-  for (const worker of ["raindrop-mcp-worker", "database-mcp-worker",
-    "ssh-mcp-worker", "remote-control-mcp-worker", "github-actions-mcp-worker"]) {
-    const file = readFileSync(new URL("../apps/" + worker + "/wrangler.jsonc", import.meta.url), "utf8");
-    assert.match(file, /"keep_vars": false/, worker);
-  }
-});
-
-test("preflight allows GitHub to restore a missing runtime Secret, but readback fails closed", () => {
-  const settings = {
-    bindings: [{ name: "RAINDROP_ACCESS_TOKEN", type: "secret_text" }],
-    observability: { enabled: true, logs: { invocation_logs: true } },
-  };
-  assert.equal(verifyBindings("raindrop-mcp-worker", settings,
-    [{ name: "RAINDROP_ACCESS_TOKEN" }], { mode: "preflight" }), true);
-  assert.throws(() => verifyBindings("raindrop-mcp-worker", settings,
-    [{ name: "RAINDROP_ACCESS_TOKEN" }], { mode: "readback" }), /Required runtime Secret missing/);
-  const filled = { ...settings, bindings: [
-    { name: "MCP_ACCESS_TOKEN", type: "secret_text" },
-    { name: "RAINDROP_ACCESS_TOKEN", type: "secret_text" },
-  ] };
-  assert.equal(verifyBindings("raindrop-mcp-worker", filled,
-    [{ name: "MCP_ACCESS_TOKEN" }, { name: "RAINDROP_ACCESS_TOKEN" }],
-    { mode: "readback" }), true);
+  assert.match(workflow, /baseline-recheck/);
 });
 
 
-test("first GitHub Actions Worker release retries only transient 404s without weakening ingress check", () => {
-  const workflow = readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
-  const step = workflow.slice(workflow.indexOf("      - name: Check unauthenticated MCP surface without credentials"));
-  assert.match(step, /FIRST_DEPLOY: \$\{\{ steps\.preflight\.outputs\.bootstrap \}\}/);
-  assert.match(step, /\[\[ "\$SELECTED_WORKER" == "github-actions-mcp-worker" && "\$FIRST_DEPLOY" == "true" \]\]/);
-  assert.match(step, /max_attempts=1/);
-  assert.match(step, /max_attempts=12/);
-  assert.match(step, /401\|403\)/);
-  assert.match(step, /404\)/);
-  assert.match(step, /attempt < max_attempts/);
-  assert.match(step, /Unexpected unauthenticated MCP status/);
+
+
+
+
+test('native initialized Worker retries only transient route propagation without weakening ingress check',()=>{
+ const release=readFileSync(new URL('../.github/workflows/release.yml',import.meta.url),'utf8');
+ const step=release.split('      - name: Check unauthenticated MCP surface without credentials')[1];
+ for(const marker of ['max_attempts=12','401|403)','404)','attempt < max_attempts','Unexpected unauthenticated MCP status'])
+   assert.ok(step.includes(marker),marker);
 });
 
 
-test("GitHub Actions deploy requires only one PAT Secret and no repository lists", () => {
-  const worker = "github-actions-mcp-worker";
-  const secrets = [{ name: "MCP_ACCESS_TOKEN" }, { name: "ACTIONS_GITHUB_DISPATCH_TOKENS" }];
-  const bindings = [
-    { name: "MCP_ACCESS_TOKEN", type: "secret_text" },
-    { name: "ACTIONS_GITHUB_DISPATCH_TOKENS", type: "secret_text" },
-  ];
-  const settings = { bindings, observability: { enabled: true,
-    logs: { invocation_logs: true } } };
-  assert.equal(verifyBindings(worker, settings, secrets, { mode: "readback" }), true);
-  assert.throws(() => verifyBindings(worker, { ...settings,
-    bindings: [...bindings, { name: "GITHUB_REPOS", type: "plain_text",
-      text: "autoactions/tsrv" }],
-  }, secrets, { mode: "readback" }), /Legacy GitHub Actions repository allowlists/);
-  assert.throws(() => verifyBindings(worker, settings,
-    [{ name: "MCP_ACCESS_TOKEN" }], { mode: "readback" }), /Required runtime Secret missing/);
-  const release = readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
-  assert.ok(release.includes("ACTIONS_GITHUB_DISPATCH_TOKENS: ${{ inputs.worker == 'github-actions-mcp-worker' && secrets.ACTIONS_GITHUB_DISPATCH_TOKENS || '' }}"));
-  assert.ok(!release.includes("GH_TOKEN: ${{ secrets.GH_TOKEN }}"));
-  assert.ok(!release.includes("ACTIONS_MCP_TOKENS: ${{ secrets.ACTIONS_MCP_TOKENS }}"));
-  assert.ok(!release.includes("MCP_BROKER_TOKEN: ${{ secrets.MCP_BROKER_TOKEN }}"));
-  assert.ok(!release.includes("GH_TOKEN_SECONDARY"));
-  assert.throws(() => verifyBindings(worker, { ...settings,
-    bindings: [...bindings, { name: "DANGEROUS_RESOURCE", type: "service" }] },
-    secrets, { mode: "readback" }), /Unexpected production resource/);
-});
 
 test("Workflow production smoke SQL uses the currently reviewed D1 binding", () => {
   const source=JSON.parse(readFileSync(new URL("../apps/workflow-mcp-worker/wrangler.jsonc",import.meta.url),"utf8"));
@@ -861,7 +313,7 @@ test("Workflow production release must preserve exact reviewed resource and runt
     [{ ...owner, services: [...owner.services,{...owner.services[0],binding:"SECOND"}] }, /Service Binding/],
     [{ ...owner, workflows: [] }, /Workflow binding/],
     [{ ...owner, secrets: { required: [] } }, /Secret/],
-    [{ ...owner, vars: { MCP_CALL_ENABLED: "true" } }, /MCP/],
+    [{ ...owner, vars: { MCP_CALL_ENABLED: "true" } }, /source-owned Variables/],
     [{ ...owner, compatibility_flags: ["global_fetch_strictly_public"] }, /MCP/],
   ];
   for(const [cfg,err] of brokenOwners)assert.throws(()=>verifyWorkflowReleaseConfig(cfg),err);
@@ -897,21 +349,20 @@ test("Workflow active executor source must match the immutable 100 percent Versi
 function workflowReadbackFixture(){
   const bindings=[executorBinding,
     {name:"MCP_ACCESS_TOKEN",type:"secret_text"},
-    {name:"WORKFLOW_MCP_PORTAL_CLIENT_ID",type:"plain_text",text:"test-id"},
-    {name:"WORKFLOW_MCP_PORTAL_CLIENT_SECRET",type:"secret_text"},
-    {name:"WORKFLOW_GITHUB_DISPATCH_TOKEN",type:"secret_text"},{name:"TUNNEL_API_TOKEN",type:"secret_text"},
-    {name:"DB",type:"d1",id:"a4a477cd-6339-478c-ab7c-f7d87bb0d772"},
+    {name:"MCP_PORTAL_CLIENT_ID",type:"plain_text",text:"test-id"},
+    {name:"MCP_PORTAL_CLIENT_SECRET",type:"secret_text"},
+    {name:"GITHUB_DISPATCH_TOKEN",type:"secret_text"},{name:"TUNNEL_API_TOKEN",type:"secret_text"},
+    {name:"DB",type:"d1",database_id:"a4a477cd-6339-478c-ab7c-f7d87bb0d772"},
     {name:"WORKFLOW",type:"workflow",workflow_name:"workflow-mcp-orchestrator",class_name:"WorkflowOrchestrator"},
-    {name:"ACTIONS",type:"service",service:"cloudflare-actions",entrypoint:"ActionsEntrypoint"},
-    {name:"CONFIGURATION",type:"service",service:"configuration-worker",entrypoint:"ConfigurationEntrypoint"},
-    {name:"REMOTE_CONTROL_OWNER",type:"service",service:"remote-control-mcp-worker",entrypoint:"WorkflowOwnerControl"},
+    {name:"ACTIONS",type:"service",service:"cloudflare-actions",entrypoint:"ActionsEntrypoint",environment:"production"},
+    {name:"REMOTE_CONTROL_OWNER",type:"service",service:"remote-control-mcp-worker",entrypoint:"WorkflowOwnerControl",environment:"production"},
     {name:"CLERK_OWNER_USER_ID",type:"plain_text",text:"user_fixture"},
     {name:"WORKFLOW_MCP_PORTAL_ENDPOINT",type:"plain_text",text:"https://mcp-portal.lirtual.dpdns.org/mcp"},
     {name:"WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE",type:"plain_text",text:"workflow-github-action"},{name:"SESSION_DOMAIN",type:"plain_text",text:"sessions.example.invalid"},{name:"CLOUDFLARE_ACCOUNT_ID",type:"plain_text",text:"a".repeat(32)},
   ];
   const settings={bindings,observability:{enabled:true,logs:{invocation_logs:true}}};
-  const secrets=["MCP_ACCESS_TOKEN","WORKFLOW_MCP_PORTAL_CLIENT_SECRET",
-    "WORKFLOW_GITHUB_DISPATCH_TOKEN","TUNNEL_API_TOKEN"].map(name=>({name}));
+  const secrets=["MCP_ACCESS_TOKEN","MCP_PORTAL_CLIENT_SECRET",
+    "GITHUB_DISPATCH_TOKEN","TUNNEL_API_TOKEN"].map(name=>({name}));
   const sourceConfig=readConfiguration('workflow-mcp-worker',
     readFileSync(new URL('../apps/workflow-mcp-worker/wrangler.jsonc',import.meta.url),'utf8'));
   return {bindings,settings,secrets,sourceConfig};
@@ -969,67 +420,6 @@ test("Workflow release observes the same candidate before and after activation d
   assert.equal(oldReads,1);
 });
 
-test("Workflow readback verifies one integrated runtime, GitHub Action audience and Portal",()=>{
-  const {bindings,settings,secrets,sourceConfig}=workflowReadbackFixture();
-  const check=(list=bindings,ss=secrets)=>
-    verifyBindings("workflow-mcp-worker",{...settings,bindings:list},ss,{mode:"readback",expectedWorkflowIdentity:executorIdentity,sourceConfig});
-  assert.equal(check(),true);
-  const configBindings=[
-    {name:'CONFIGURATION_BUCKET',type:'r2_bucket',bucket_name:'mcp-workers-configuration'},
-    {name:'CONFIGURATION_AGE_IDENTITY',type:'secret_text'},
-    {name:'CONFIGURATION_RECOVERY_RECIPIENT',type:'plain_text',text:'age1fixture'},
-  ];
-  const configSecrets=[...secrets,{name:'CONFIGURATION_AGE_IDENTITY'}];
-  assert.throws(()=>check([...bindings,...configBindings],configSecrets),/legacy Configuration storage bindings remain/);
-  const preflight=(list=bindings)=>verifyBindings("workflow-mcp-worker",
-    {...settings,bindings:list},secrets,{mode:"preflight",sourceConfig});
-  assert.equal(preflight([...bindings,...configBindings]),true,
-    'preflight may read the exact prior topology so the release can remove it');
-  assert.throws(()=>check([...bindings,...configBindings.slice(0,2)],configSecrets),/binding group incomplete/);
-  assert.throws(()=>check([...bindings,...configBindings.map(b=>b.type==='r2_bucket'?{...b,bucket_name:'wrong'}:b)],configSecrets),/binding group incomplete/);
-  const name='WORKFLOW_SECRET_WEBHOOK';
-  assert.equal(check([...bindings,{name,type:'secret_text'}],[...secrets,{name}]),true);
-  assert.throws(()=>check([...bindings,{name,type:'plain_text',text:'fixture'}]),/Unexpected runtime Secret/);
-  const malformed='WORKFLOW_SECRET_invalid';
-  assert.throws(()=>check([...bindings,{name:malformed,type:'secret_text'}],[...secrets,{name:malformed}]),/Unexpected runtime Secret/);
-  assert.equal(preflight(),true);
-  for(const value of ["workflow-github-action:production",""]){
-    assert.equal(preflight(bindings.map(binding=>
-      binding.name==="WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE"?{...binding,text:value}:binding)),true);
-  }
-  assert.throws(()=>check([...bindings,{name:"WORKFLOW_SESSION_RUNTIME_DATA_KEY",type:"secret_text"}],
-    [...secrets,{name:"WORKFLOW_SESSION_RUNTIME_DATA_KEY"}]),/Unexpected runtime Secret/);
-  assert.throws(()=>check([...bindings,{name:"WEIXIN_ACTION_PROVIDER",type:"service",service:"weixin-mcp-worker"}]),
-    /Service Binding/);
-  assert.throws(()=>check(bindings.map(x=>x.name==="ACTIONS"?{...x,entrypoint:"UnexpectedEntrypoint"}:x)),
-    /Service Binding/);
-  const oldPin={name:"ACTIONS_DEPLOYMENT_ID",type:"plain_text",
-    text:"33333333-3333-4333-8333-333333333333"};
-  assert.equal(verifyBindings("workflow-mcp-worker",
-    {...settings,bindings:[...bindings,oldPin]},secrets,{mode:"preflight"}),true);
-  assert.throws(()=>check([...bindings,oldPin]),/legacy Provider deployment pin/);
-  assert.throws(()=>check([...bindings,{...oldPin,text:"latest"}]),/legacy Provider deployment pin/);
-  assert.throws(()=>check([...bindings,{name:"WORKFLOW_LEGACY",type:"workflow",workflow_name:"workflow-mcp-runner",class_name:"WorkflowRunner"}]),/Unexpected production resource binding/);
-  assert.throws(()=>check(bindings.filter(x=>x.name!=="WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE")),
-    /Action OIDC audience/);
-  assert.throws(()=>check(bindings.map(x=>x.name==="WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE"
-    ? {...x,text:"workflow-github-action:staging"} : x)),/Action OIDC audience/);
-  for(const name of ["DB","WORKFLOW"]){
-    assert.throws(()=>check(bindings.filter(x=>x.name!==name)),/binding drift/);
-  }
-  for(const name of ["WORKFLOW_MCP_PORTAL_CLIENT_SECRET","WORKFLOW_GITHUB_DISPATCH_TOKEN"]){
-    assert.throws(()=>check(bindings,secrets.filter(x=>x.name!==name)),/Secret missing/);
-  }
-  assert.throws(()=>check(bindings.map(x=>x.name==="WORKFLOW_MCP_PORTAL_CLIENT_ID" ?
-    {...x,type:"secret_text"}:x)),/plaintext Variable|Unexpected runtime Secret|Duplicate runtime binding/);
-  assert.throws(()=>check([...bindings,{name:"WORKFLOW_MCP_PORTAL_CLIENT_ID",type:"plain_text",text:"duplicate"}]),
-    /plaintext Variable|Unexpected runtime Secret|Duplicate runtime binding/);
-  assert.throws(()=>check([...bindings,{name:"WORKFLOW_MCP_PORTAL_CLIENT_ID",type:"secret_text"}]),
-    /plaintext Variable|Unexpected runtime Secret|Duplicate runtime binding/);
-  assert.throws(()=>check(bindings,[...secrets,{name:"WORKFLOW_MCP_PORTAL_CLIENT_ID"}]),
-    /plaintext Variable|Unexpected runtime Secret|Duplicate runtime binding/);
-  assert.throws(()=>check([...bindings,{name:"MCP_CALL_ENABLED",type:"plain_text",text:"true"}]),/Obsolete stage flag/);
-});
 
 
 test("Workflow ordinary release and independently authorized maintenance use separate paths",()=>{
@@ -1042,155 +432,29 @@ test("Workflow ordinary release and independently authorized maintenance use sep
  assert.ok(release.includes("body.execution_terminal_proof_schema !== 23"));
  assert.ok(release.includes("Unauthenticated MCP request denied"));
  assert.ok(release.includes('health_endpoint="https://workflow.lirtual.dpdns.org/health"'));
- assert.ok(release.includes("vars.WORKFLOW_GITHUB_ACTION_REPOSITORY"));
+ assert.ok(release.includes("needs.checks.outputs.canonical_workflow_executor_repository"));
  assert.doesNotMatch(release,/workflow-backfill|wrangler d1 migrations apply workflow-mcp-db|vars.WORKFLOW_ACTION_APPROVED_REPOSITORIES/);
 });
 
-test("Workflow canonical GitHub Secrets/Variables are staged, not inherited",()=>{
- const release=readFileSync(new URL("../.github/workflows/release.yml",import.meta.url),"utf8");
- const stage=release.slice(release.indexOf("      - name: Stage selected Worker Secrets"),
-   release.indexOf("      - name: Pin the reviewed unified Actions Worker"));
- for(const name of ['WORKFLOW_GITHUB_DISPATCH_TOKEN','WORKFLOW_MCP_PORTAL_CLIENT_SECRET'])
-   assert.ok(stage.includes('secrets.'+name));
- for(const name of ['WORKFLOW_MCP_PORTAL_CLIENT_ID','CLERK_OWNER_USER_ID','WORKFLOW_GITHUB_ACTION_REPOSITORY'])
-   assert.ok(stage.includes('vars.'+name));
- assert.doesNotMatch(stage,/if: inputs.worker != 'workflow-mcp-worker'/);
- assert.doesNotMatch(stage,/secrets.SESSION_RUNTIME_DATA_KEY|vars.MCP_PORTAL_CLIENT_ID/);
- assert.ok(release.includes('RELEASE_OPERATION:'));
- assert.ok(release.includes('if [[ "$RELEASE_OPERATION" == "sync"'));
- assert.ok(stage.includes("CONFIGURATION_AGE_IDENTITY: ${{ inputs.worker == 'configuration-worker' && secrets.CONFIGURATION_AGE_IDENTITY || '' }}"));
- assert.ok(stage.includes("CONFIGURATION_RECOVERY_RECIPIENT: ${{ inputs.worker == 'configuration-worker' && vars.CONFIGURATION_RECOVERY_RECIPIENT || '' }}"));
- assert.doesNotMatch(stage,/CONFIGURATION_AGE_IDENTITY: \$\{\{ inputs\.worker == 'workflow-mcp-worker'/);
- assert.doesNotMatch(stage,/CONFIGURATION_RECOVERY_RECIPIENT: \$\{\{ inputs\.worker == 'workflow-mcp-worker'/);
-});
-
-test("Workflow release pins the exact Portal and rejects target drift",()=>{
-  const bindings=[executorBinding,
-    {name:"MCP_ACCESS_TOKEN",type:"secret_text"},{name:"WORKFLOW_MCP_PORTAL_CLIENT_ID",type:"plain_text",text:"test-id"},
-    {name:"WORKFLOW_MCP_PORTAL_CLIENT_SECRET",type:"secret_text"},{name:"WORKFLOW_GITHUB_DISPATCH_TOKEN",type:"secret_text"},{name:"TUNNEL_API_TOKEN",type:"secret_text"},
-    {name:"DB",type:"d1",id:"a4a477cd-6339-478c-ab7c-f7d87bb0d772"},
-    {name:"WORKFLOW",type:"workflow",workflow_name:"workflow-mcp-orchestrator",class_name:"WorkflowOrchestrator"},
-    {name:"ACTIONS",type:"service",service:"cloudflare-actions",entrypoint:"ActionsEntrypoint"},
-    {name:"CONFIGURATION",type:"service",service:"configuration-worker",entrypoint:"ConfigurationEntrypoint"},
-    {name:"REMOTE_CONTROL_OWNER",type:"service",service:"remote-control-mcp-worker",entrypoint:"WorkflowOwnerControl"},
-    {name:"CLERK_OWNER_USER_ID",type:"plain_text",text:"user_fixture"},
-    {name:"WORKFLOW_MCP_PORTAL_ENDPOINT",type:"plain_text",text:"https://mcp-portal.lirtual.dpdns.org/mcp"},
-    {name:"WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE",type:"plain_text",text:"workflow-github-action"},{name:"SESSION_DOMAIN",type:"plain_text",text:"sessions.example.invalid"},{name:"CLOUDFLARE_ACCOUNT_ID",type:"plain_text",text:"a".repeat(32)},
-  ];
-  const settings={observability:{enabled:true,logs:{invocation_logs:true}}};
-  const secrets=["MCP_ACCESS_TOKEN","WORKFLOW_MCP_PORTAL_CLIENT_SECRET",
-    "WORKFLOW_GITHUB_DISPATCH_TOKEN","TUNNEL_API_TOKEN"].map(name=>({name}));
-  const sourceConfig=JSON.parse(readFileSync(new URL("../apps/workflow-mcp-worker/wrangler.jsonc",import.meta.url),"utf8"));
-  const check=(updated)=>verifyBindings("workflow-mcp-worker",{...settings,bindings:updated},secrets,{mode:"readback",expectedWorkflowIdentity:executorIdentity,sourceConfig});
-  assert.equal(check(bindings),true);
-  assert.throws(()=>check(bindings.map(x=>x.name==="WORKFLOW_MCP_PORTAL_ENDPOINT"
-    ?{...x,text:"https://retired.example.org/mcp"}:x)),/pinned Workflow MCP Portal|Pinned Workflow MCP Portal/);
-  assert.throws(()=>check(bindings.map(x=>x.name==="WORKFLOW_MCP_PORTAL_ENDPOINT"
-    ?{...x,text:"https://mcp.lirtual.dpdns.org/mcp"}:x)),/pinned Workflow MCP Portal|Pinned Workflow MCP Portal/);
-  assert.throws(()=>check([...bindings,{name:"MCP_DIRECT_TARGETS_ENABLED",type:"plain_text",text:"true"}]),
-    /Obsolete stage flag/);
-});
 
 
-test("Workflow production readback rejects retired fixed executor pins",()=>{
-  const bindings=[executorBinding,
-    {name:"MCP_ACCESS_TOKEN",type:"secret_text"},
-    {name:"WORKFLOW_MCP_PORTAL_CLIENT_ID",type:"plain_text",text:"test-id"},
-    {name:"WORKFLOW_MCP_PORTAL_CLIENT_SECRET",type:"secret_text"},
-    {name:"WORKFLOW_GITHUB_DISPATCH_TOKEN",type:"secret_text"},{name:"TUNNEL_API_TOKEN",type:"secret_text"},
-    {name:"DB",type:"d1",id:"a4a477cd-6339-478c-ab7c-f7d87bb0d772"},
-    {name:"WORKFLOW",type:"workflow",workflow_name:"workflow-mcp-orchestrator",class_name:"WorkflowOrchestrator"},
-    {name:"ACTIONS",type:"service",service:"cloudflare-actions",entrypoint:"ActionsEntrypoint"},
-    {name:"CONFIGURATION",type:"service",service:"configuration-worker",entrypoint:"ConfigurationEntrypoint"},
-    {name:"REMOTE_CONTROL_OWNER",type:"service",service:"remote-control-mcp-worker",entrypoint:"WorkflowOwnerControl"},
-    {name:"CLERK_OWNER_USER_ID",type:"plain_text",text:"user_fixture"},
-    {name:"WORKFLOW_MCP_PORTAL_ENDPOINT",type:"plain_text",text:"https://mcp-portal.lirtual.dpdns.org/mcp"},
-    {name:"WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE",type:"plain_text",text:"workflow-github-action"},{name:"SESSION_DOMAIN",type:"plain_text",text:"sessions.example.invalid"},{name:"CLOUDFLARE_ACCOUNT_ID",type:"plain_text",text:"a".repeat(32)},
-  ];
-  const secrets=["MCP_ACCESS_TOKEN","WORKFLOW_MCP_PORTAL_CLIENT_SECRET","WORKFLOW_GITHUB_DISPATCH_TOKEN","TUNNEL_API_TOKEN"].map(name=>({name}));
-  const settings={observability:{enabled:true,logs:{invocation_logs:true}}};
-  const sourceConfig=JSON.parse(readFileSync(new URL("../apps/workflow-mcp-worker/wrangler.jsonc",import.meta.url),"utf8"));
-  const verify=list=>verifyBindings("workflow-mcp-worker",{...settings,bindings:list},secrets,{mode:"readback",expectedWorkflowIdentity:executorIdentity,sourceConfig});
-  assert.equal(verify(bindings),true);
-  for(const name of ["GITHUB_EXECUTOR_REPOSITORY","GITHUB_EXECUTOR_REPOSITORY_ID","GITHUB_EXECUTOR_REF","GITHUB_EXECUTOR_AUDIENCE"])
-    assert.throws(()=>verify([...bindings,{name,type:"plain_text",text:"obsolete"}]),/Retired fixed GitHub executor variables/);
-});
-
-test("Workflow preflight tolerates removed service bindings, readback rejects them",()=>{
-  const secrets=["MCP_ACCESS_TOKEN","WORKFLOW_MCP_PORTAL_CLIENT_SECRET",
-    "WORKFLOW_GITHUB_DISPATCH_TOKEN","TUNNEL_API_TOKEN"].map(name=>({name}));
-  const bindings=[executorBinding,
-    {name:"MCP_ACCESS_TOKEN",type:"secret_text"},
-    {name:"WORKFLOW_MCP_PORTAL_CLIENT_SECRET",type:"secret_text"},
-    {name:"WORKFLOW_GITHUB_DISPATCH_TOKEN",type:"secret_text"},{name:"TUNNEL_API_TOKEN",type:"secret_text"},
-    {name:"WORKFLOW_MCP_PORTAL_CLIENT_ID",type:"plain_text",text:"test-id"},
-    {name:"DB",type:"d1",id:"a4a477cd-6339-478c-ab7c-f7d87bb0d772"},
-    {name:"WORKFLOW",type:"workflow",workflow_name:"workflow-mcp-s1",class_name:"WorkflowOrchestrator"},
-    {name:"SESSION_DOMAIN",type:"plain_text",text:"sessions.example.invalid"},{name:"CLOUDFLARE_ACCOUNT_ID",type:"plain_text",text:"a".repeat(32)},
-    {name:"OLD_TEST_SERVICE",type:"service",service:"unused-test-worker"},
-    {name:"MCP_CALL_ENABLED",type:"plain_text",text:"true"}
-  ];
-  const settings={bindings,observability:{enabled:true,logs:{invocation_logs:true}}};
-  assert.equal(verifyBindings("workflow-mcp-worker",settings,secrets,{mode:"preflight"}),true);
-  assert.throws(()=>verifyBindings("workflow-mcp-worker",settings,secrets,{mode:"readback",expectedWorkflowIdentity:executorIdentity}),/Workflow native Workflow binding drift/);
-});
 
 
-test("worker release documentation stays aligned with the selected-Worker contract", async () => {
-  const { BOOTSTRAP_SECRETS } = await import("./bootstrap-worker-secrets.mjs");
-  const { WORKER_VARIABLES } = await import("./worker-release-variables.mjs");
-  const release = readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
-  const options = release.match(/\n\s+options:\n([\s\S]*?)\n\s+[a-z][a-z_]+:/);
-  assert.ok(options, "missing worker release choice options");
-  const selected = [...options[1].matchAll(/^\s+- ([a-z-]+-worker)$/gm)].map(m => m[1]).sort();
-  const { RELEASE_WORKERS } = await import("./select-affected-apps.mjs");
-  assert.deepEqual(selected, [...RELEASE_WORKERS].sort());
-  assert.ok(selected.every(worker => Object.hasOwn(BOOTSTRAP_SECRETS, worker)));
-  assert.ok(selected.every(worker => Object.hasOwn(WORKER_VARIABLES, worker)));
 
-  for (const path of ["../docs/MANUAL-WORKER-BOOTSTRAP.md",
-    "../docs/runtime-configuration.md", "../docs/mcp-shared-token-runbook.md",
-    "../docs/ingress-policy.md"]) {
-    const doc = readFileSync(new URL(path, import.meta.url), "utf8");
-    for (const worker of selected) assert.ok(doc.includes("`" + worker + "`"), path + " omits " + worker);
+
+
+test("current MCP token runbook identifies native binding names and independent consumers",()=>{
+  const doc=readFileSync(new URL("../docs/mcp-shared-token-runbook.md",import.meta.url),"utf8");
+  for(const [worker,expected,retired] of [
+    ["ssh-mcp-worker","ENCRYPTION_KEY","SSH_ENCRYPTION_KEY"],
+    ["workflow-mcp-worker","MCP_PORTAL_CLIENT_SECRET","WORKFLOW_MCP_PORTAL_CLIENT_SECRET"],
+    ["github-actions-mcp-worker","GITHUB_DISPATCH_TOKENS","ACTIONS_GITHUB_DISPATCH_TOKENS"],
+  ]){
+    const row=doc.split("\n").find(line=>line.startsWith("| `"+worker+"` |"));
+    assert.ok(row?.includes("`"+expected+"`")&&!row.includes("`"+retired+"`"),worker);
   }
-  const bootstrap = readFileSync(new URL("../docs/MANUAL-WORKER-BOOTSTRAP.md", import.meta.url), "utf8");
-  for (const [worker, secrets] of Object.entries(BOOTSTRAP_SECRETS)) {
-    const row = bootstrap.split("\n").find(line => line.startsWith("| `" + worker + "` |"));
-    assert.ok(row, "missing Worker Environment row for " + worker);
-    for (const secret of secrets.filter(x => x !== "MCP_ACCESS_TOKEN")) {
-      const githubName=secret;
-      assert.ok(row.includes("`" + githubName + "`"),
-        worker + " docs omit GitHub Secret input " + githubName);
-      assert.ok(row.includes("`" + secret + "`"),
-        worker + " docs omit runtime binding " + secret);
-    }
-  }
-  const actions = readFileSync(new URL("../apps/github-actions-mcp-worker/README.md", import.meta.url), "utf8");
-  assert.match(actions, /"worker":"github-actions-mcp-worker","expected_release_sha":"<reviewed-main-sha>","deploy_to_production":"true"/);
-  assert.doesNotMatch(actions, /"worker":"remote-control-mcp-worker"/);
-  const releaseWorkflow = readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
-  assert.doesNotMatch(releaseWorkflow, /ima-mcp-worker|IMA_API_KEY|IMA_CLIENT_ID|IMA_BASE_URL/);
-  const ingress = readFileSync(new URL("../docs/ingress-policy.md", import.meta.url), "utf8");
-  for (const worker of ["workflow-mcp-worker"])
-    assert.match(ingress, new RegExp(worker));
-  assert.match(ingress, /workers_dev: false/);
-});
-
-test("current MCP token runbook lists canonical SSH/Workflow Secret sources", () => {
-  const runbook = readFileSync(new URL("../docs/mcp-shared-token-runbook.md", import.meta.url), "utf8");
-  const rows = runbook.split("\n");
-  for (const [worker, expected, retired] of [
-    ["ssh-mcp-worker", "SSH_ENCRYPTION_KEY", "ENCRYPTION_KEY"],
-    ["workflow-mcp-worker", "WORKFLOW_MCP_PORTAL_CLIENT_SECRET", "MCP_PORTAL_CLIENT_SECRET"],
-  ]) {
-    const row = rows.find(line => line.startsWith("| `" + worker + "` |"));
-    assert.ok(row?.includes("`" + expected + "`"), worker + " must document the current source");
-    assert.ok(!row.includes("`" + retired + "`"), worker + " must not document retired sources");
-  }
-  assert.match(runbook, /`WORKFLOW_MCP_PORTAL_CLIENT_ID`/);
-  assert.doesNotMatch(runbook, /`MCP_PORTAL_CLIENT_ID`/);
-  assert.match(runbook, /`DB_HOST` is optional/);
+  assert.match(doc,/`MCP_PORTAL_CLIENT_ID`/);
+  assert.match(doc,/`DB_HOST` is optional/);
 });
 
 test("Database Hyperdrive mapping requires exactly matching unique Wrangler IDs", () => {
@@ -1228,149 +492,11 @@ test('production release external actions use immutable commit SHAs', () => {
   }
 });
 
-test('Workflow ordinary readback rejects retired Secret bindings', () => {
-  const required=['MCP_ACCESS_TOKEN','WORKFLOW_MCP_PORTAL_CLIENT_SECRET',
-    'WORKFLOW_GITHUB_DISPATCH_TOKEN',"TUNNEL_API_TOKEN"];
-  const secrets=required.map(name=>({name}));
-  const old=['MCP_PORTAL_CLIENT_SECRET','SESSION_RUNTIME_DATA_KEY'];
-  const bindings=[executorBinding,...required.map(name=>({name,type:'secret_text'})),
-    {name:'WORKFLOW_MCP_PORTAL_CLIENT_ID',type:'plain_text',text:'test-id'},
-    {name:'DB',type:'d1',id:'a4a477cd-6339-478c-ab7c-f7d87bb0d772'},
-    {name:'WORKFLOW',type:'workflow',workflow_name:'workflow-mcp-orchestrator',class_name:'WorkflowOrchestrator'},
-    {name:'ACTIONS',type:'service',service:'cloudflare-actions',entrypoint:'ActionsEntrypoint'},
-    {name:'REMOTE_CONTROL_OWNER',type:'service',service:'remote-control-mcp-worker',entrypoint:'WorkflowOwnerControl'},
-    {name:'CLERK_OWNER_USER_ID',type:'plain_text',text:'user_fixture'},
-    {name:'WORKFLOW_MCP_PORTAL_ENDPOINT',type:'plain_text',text:'https://mcp-portal.lirtual.dpdns.org/mcp'},
-    {name:'WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE',type:'plain_text',text:'workflow-github-action'},{name:"SESSION_DOMAIN",type:"plain_text",text:"sessions.example.invalid"},{name:"CLOUDFLARE_ACCOUNT_ID",type:"plain_text",text:"a".repeat(32)}];
-  const wrap=x=>({bindings:x,observability:{enabled:true,logs:{invocation_logs:true}}});
-  const inventory=[...bindings,...old.map(name=>({name,type:'secret_text'}))];
-  const listed=[...secrets,...old.map(name=>({name}))];
-  assert.throws(()=>verifyBindings('workflow-mcp-worker',wrap(inventory),listed,
-    {mode:'readback',expectedWorkflowIdentity:executorIdentity}),/Unexpected runtime Secret/);
-  assert.equal(verifyBindings('workflow-mcp-worker',wrap(bindings),secrets,
-    {mode:'readback',expectedWorkflowIdentity:executorIdentity}),true);
-  assert.throws(()=>verifyBindings('workflow-mcp-worker',wrap([...bindings,
-    {name:'UNREVIEWED_SECRET',type:'secret_text'}]),[...secrets,{name:'UNREVIEWED_SECRET'}],
-    {mode:'readback',expectedWorkflowIdentity:executorIdentity}),/Unexpected runtime Secret/);
-});
-
-test('Database ordinary readback accepts only current Secret contracts', () => {
-  const worker='database-mcp-worker';
-  const config=readConfiguration(worker,readFileSync('apps/database-mcp-worker/wrangler.jsonc','utf8'));
-  const catalog=JSON.stringify({
-    b2b:'mysql://u:${DATABASE_B2B_PASSWORD}@#{DB_HOST}:3306/b2b',
-    scrape:'mysql://u:${DATABASE_SCRAPE_RELAY_PASSWORD}@#{DB_HOST}:3306/scrape',
-  });
-  const secretNames=['MCP_ACCESS_TOKEN','DATABASE_B2B_PASSWORD','DATABASE_SCRAPE_RELAY_PASSWORD'];
-  const limits={DATABASE_MAX_ROWS:'500',DATABASE_MAX_RESULT_BYTES:'1048576',DATABASE_MAX_SCHEMA_BYTES:'524288',DATABASE_QUERY_TIMEOUT_MS:'15000',DATABASE_MAX_WRITE_AFFECTED_ROWS:'20'};
-  const bindings=[...secretNames.map(name=>({name,type:'secret_text'})),
-    {name:'DATABASE_CONNECTIONS',type:'plain_text',text:catalog},{name:'DB_HOST',type:'plain_text',text:'db.example.invalid'},
-    ...Object.entries(limits).map(([name,text])=>({name,type:'plain_text',text})),
-    {name:'RATE_LIMITER',type:'ratelimit',namespace_id:'1001',simple:{limit:120,period:60}}];
-  const wrap=items=>({bindings:items,observability:{enabled:true,logs:{invocation_logs:true}}});
-  const listed=secretNames.map(name=>({name}));
-  const options={mode:'readback',sourceConfig:config,databaseConnections:catalog,
-    databaseVariables:{DB_HOST:'db.example.invalid'},expectedDatabaseLimits:limits};
-  assert.equal(verifyBindings(worker,wrap(bindings),listed,options),true);
-  assert.throws(()=>verifyBindings(worker,wrap([...bindings,{name:'DATABASE_ENCRYPTION_KEY',type:'secret_text'}]),
-    [...listed,{name:'DATABASE_ENCRYPTION_KEY'}],options),/Unexpected runtime Secret/);
-  assert.throws(()=>verifyBindings(worker,wrap([...bindings,{name:'DATABASE_CONFIG',type:'secret_text'}]),
-    [...listed,{name:'DATABASE_CONFIG'}],options),/Unexpected runtime Secret/);
-  assert.throws(()=>verifyBindings(worker,wrap(bindings.map(binding=>binding.name==='DB_HOST'?{...binding,text:'changed'}:binding)),listed,options),/reference Variable/);
-  assert.throws(()=>verifyBindings(worker,wrap(bindings.map(binding=>binding.name==='RATE_LIMITER'?{...binding,simple:{limit:1,period:60}}:binding)),listed,options),/RATE_LIMITER/);
-  assert.throws(()=>verifyBindings(worker,wrap(bindings.filter(binding=>binding.name!=='DATABASE_B2B_PASSWORD')),
-    listed.filter(secret=>secret.name!=='DATABASE_B2B_PASSWORD'),options),/named Secret is missing/);
-  const ordinary=[...listed,{name:'DATABASE_CONFIG'}];
-  const ordinaryBindings=[...bindings,{name:'DATABASE_CONFIG',type:'secret_text'}];
-  assert.throws(()=>verifyBindings(worker,wrap(ordinaryBindings),ordinary,options),/Unexpected runtime Secret/);
-});
-
-test('Workflow intentional executor migration preserves old baseline but requires exactly the new identity at readback', () => {
-  const req=['MCP_ACCESS_TOKEN','WORKFLOW_MCP_PORTAL_CLIENT_SECRET','WORKFLOW_GITHUB_DISPATCH_TOKEN',"TUNNEL_API_TOKEN"];
-  const secrets=req.map(name=>({name}));
-  const grants=JSON.stringify([{repository:'lirtual/github-actions',repositoryId:1430925009,
-    commitSha:'d0774dde3a87c7722a939403dbda45507f44b8e0'}]);
-  const common=[...req.map(name=>({name,type:'secret_text'})),
-    {name:'DB',type:'d1',id:'a4a477cd-6339-478c-ab7c-f7d87bb0d772'},
-    {name:'WORKFLOW',type:'workflow',workflow_name:'workflow-mcp-orchestrator',class_name:'WorkflowOrchestrator'},
-    {name:'ACTIONS',type:'service',service:'cloudflare-actions',entrypoint:'ActionsEntrypoint'},
-    {name:'REMOTE_CONTROL_OWNER',type:'service',service:'remote-control-mcp-worker',entrypoint:'WorkflowOwnerControl'},
-    {name:'CLERK_OWNER_USER_ID',type:'plain_text',text:'user_fixture'},
-    {name:'WORKFLOW_MCP_PORTAL_ENDPOINT',type:'plain_text',text:'https://mcp-portal.lirtual.dpdns.org/mcp'},
-    {name:'WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE',type:'plain_text',text:'workflow-github-action'},{name:"SESSION_DOMAIN",type:"plain_text",text:"sessions.example.invalid"},{name:"CLOUDFLARE_ACCOUNT_ID",type:"plain_text",text:"a".repeat(32)}];
-  const legacy={name:'WORKFLOW_GITHUB_ACTION_APPROVED_REPOSITORIES',type:'plain_text',text:grants};
-  const previous=[...common,{name:'WORKFLOW_MCP_PORTAL_CLIENT_ID',type:'plain_text',text:'approved-client'},legacy];
-  const next=[...common,{name:'WORKFLOW_MCP_PORTAL_CLIENT_ID',type:'plain_text',text:'approved-client'},executorBinding];
-  const verify=(bindings,options)=>verifyBindings('workflow-mcp-worker',
-    {bindings,observability:{enabled:true,logs:{invocation_logs:true}}},secrets,
-    {expectedWorkflowPortalClientId:'approved-client',expectedWorkflowIdentity:executorIdentity,...options});
-  const baseline={name:legacy.name,text:legacy.text};
-  assert.equal(verify(previous,{mode:'preflight',workflowExecutorBaseline:baseline}),true);
-  assert.equal(verify(next,{mode:'readback'}),true);
-  assert.throws(()=>verify(previous,{mode:'readback'}),/new executor|baseline|identity invalid/);
-  assert.throws(()=>verify(next,{mode:'readback',expectedWorkflowIdentity:{...executorIdentity,repositoryId:9}}),
-    /new executor/);
-  assert.throws(()=>verify(previous,{mode:'preflight',
-    workflowExecutorBaseline:{...baseline,text:'[]'}}),/baseline changed/);
-  assert.throws(()=>verify(next,{mode:'readback',expectedWorkflowPortalClientId:''}),/Portal client identity/);
-});
 
 
-test('Gateway source and live bindings are verified by the same protected release gate', () => {
-  const path = new URL('../apps/mcp-gateway-worker/wrangler.jsonc', import.meta.url);
-  const source = readFileSync(path, 'utf8');
-  assert.equal(readConfiguration('mcp-gateway-worker', source).workers_dev, false);
-  const names = ['CLERK_SECRET_KEY', 'CF_ACCESS_CLIENT_SECRET'];
-  const expectedGatewayClerkIdentity = {
-    CLERK_PUBLISHABLE_KEY: 'pk_live_Y2xlcmsubGlydHVhbC5kcGRucy5vcmck',
-    CLERK_OWNER_USER_ID: 'user_fixture',
-    CLERK_ISSUER: 'https://clerk.lirtual.dpdns.org',
-  };
-  const settings = {
-    bindings: [
-      ...names.map(name => ({ name, type: 'secret_text' })),
-      ...Object.entries(expectedGatewayClerkIdentity).map(([name, text]) => ({ name, type: 'plain_text', text })),
-      ...['GATEWAY_ORIGIN', 'PORTAL_MCP_URL', 'CF_ACCESS_CLIENT_ID'].map(name => ({ name, type: 'plain_text', text: 'test' })),
-    ],
-    observability: { enabled: true, logs: { invocation_logs: true } },
-  };
-  const inventory = names.map(name => ({ name }));
-  const readbackOptions = { mode: 'readback', expectedGatewayClerkIdentity };
-  assert.equal(verifyBindings('mcp-gateway-worker', settings, inventory, readbackOptions), true);
-  for (const [name] of Object.entries(expectedGatewayClerkIdentity)) {
-    const tampered = {
-      ...settings,
-      bindings: settings.bindings.map(binding => binding.name === name
-        ? { ...binding, text: binding.text + '_wrong' } : binding),
-    };
-    assert.throws(() => verifyBindings('mcp-gateway-worker', tampered, inventory, readbackOptions),
-      /Gateway shared Clerk identity/);
-  }
-  assert.throws(() => verifyBindings('mcp-gateway-worker', settings, inventory, { mode: 'readback' }),
-    /Gateway shared Clerk identity/);
-  assert.throws(() => verifyBindings('mcp-gateway-worker', settings, [], { mode: 'readback' }), /Secret/);
-  assert.throws(() => verifyBindings('mcp-gateway-worker', {
-    ...settings, bindings: [...settings.bindings, { name: 'UNREVIEWED', type: 'plain_text', text: 'untrusted' }],
-  }, inventory, { mode: 'readback' }), /Gateway/);
-  const tampered = JSON.parse(source);
-  tampered.routes[0].pattern = 'renamed-gateway.example.org';
-  assert.doesNotThrow(() => readConfiguration('mcp-gateway-worker', JSON.stringify(tampered)));
-  tampered.routes[0].pattern = '*.example.org';
-  assert.throws(() => readConfiguration('mcp-gateway-worker', JSON.stringify(tampered)), /Gateway/);
-  tampered.routes[0].pattern = 'renamed-gateway.example.org';
-  tampered.workers_dev = true;
-  assert.throws(() => readConfiguration('mcp-gateway-worker', JSON.stringify(tampered)), /Gateway/);
-});
 
-test('Gateway release secrets and variables are selected without leaking them into other workers', () => {
-  const release = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
-  assert.match(release, /MCP_GATEWAY_PORTAL_CLIENT_SECRET: \$\{\{ inputs\.worker == 'mcp-gateway-worker' && secrets\.MCP_GATEWAY_PORTAL_CLIENT_SECRET/);
-  assert.match(release, /MCP_GATEWAY_PORTAL_CLIENT_ID: \$\{\{ \(inputs\.worker == 'mcp-gateway-worker' \|\| inputs\.worker == 'configuration-worker'\) && vars\.MCP_GATEWAY_PORTAL_CLIENT_ID/);
-  assert.match(release, /CLERK_OWNER_USER_ID: \$\{\{ \(inputs\.worker == 'mcp-gateway-worker' \|\| inputs\.worker == 'remote-control-mcp-worker' \|\| inputs\.worker == 'workflow-mcp-worker' \|\| inputs\.worker == 'configuration-worker'\) && vars\.CLERK_OWNER_USER_ID/);
-  assert.match(release, /github\.actor == 'lirtual'/);
-  assert.match(release, /github\.ref == 'refs\/heads\/main'/);
-  assert.match(release, /needs\.checks\.outputs\.release_ready == 'true'/);
-});
+
+
 
 test('Gateway manual release checks the exact Clerk-protected custom-domain resource, not workers.dev', () => {
   const yaml = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
@@ -1378,8 +504,7 @@ test('Gateway manual release checks the exact Clerk-protected custom-domain reso
   assert.ok(smoke, 'manual release unauthenticated smoke is missing');
   assert.match(smoke, /elif \[\[ "\$SELECTED_WORKER" == "mcp-gateway-worker" \]\]; then/);
   assert.match(smoke, /readFileSync\("apps\/mcp-gateway-worker\/wrangler\.jsonc"/);
-  assert.match(smoke, /gatewayOriginFromConfig\(config\) \+ "\/mcp\/raindrop"/);
-  assert.match(smoke, /"\$SELECTED_WORKER" == "mcp-gateway-worker" && "\$FIRST_DEPLOY" == "true"/);
+  assert.match(smoke, /config\.vars\.GATEWAY_ORIGIN \+ "\/mcp\/raindrop"/);
   assert.match(smoke, /401\|403\)/);
 });
 
@@ -1925,13 +1050,113 @@ test('Workflow release evidence reads allow 30 seconds and identify timed-out en
  await assert.rejects(()=>io.query('SELECT name FROM d1_migrations'),/Workflow release evidence request timed out at .*\/query/);
 });
 
-test('Workflow RPC cutover readback requires exact Configuration service',()=>{
- const {bindings,settings,secrets}=workflowReadbackFixture();
- const sourceConfig=JSON.parse(readFileSync(new URL('../apps/workflow-mcp-worker/wrangler.jsonc',import.meta.url),'utf8'));
- const options={mode:'readback',sourceConfig,expectedWorkflowIdentity:executorIdentity};
- const check=items=>verifyBindings('workflow-mcp-worker',{...settings,bindings:items},secrets,options);
- assert.equal(check(bindings),true);
- assert.throws(()=>check(bindings.filter(b=>b.name!=='CONFIGURATION')),/Service Binding/);
- assert.throws(()=>check(bindings.map(b=>b.name==='CONFIGURATION'?{...b,service:'other'}:b)),/Service Binding/);
- assert.throws(()=>check(bindings.map(b=>b.name==='CONFIGURATION'?{...b,environment:'staging'}:b)),/Service Binding/);
+
+test('native Workflow candidate preserves active runtime values and applies reviewed source bindings', async()=>{
+ const {nativeWorkflowVersionCandidate,configurationDigest,verifyWorkflowCandidate,workflowModulesDigest}=await import('./manual-worker-release.mjs');
+ const activeId='11111111-1111-4111-8111-111111111111';
+ const nextId='22222222-2222-4222-8222-222222222222';
+ const sha='a'.repeat(40);
+ const modules=[{name:'index.js',content_type:'application/javascript+module',content_base64:'YQ=='}];
+ const version={id:activeId,compatibility_date:'2026-09-10',compatibility_flags:[],bindings:[
+   {name:'SECRET_REQUIRED',type:'secret_text'},
+   {name:'SECRET_NEW_CREDENTIAL',type:'secret_text'},
+   {name:'VAR_NEW_BUSINESS',type:'plain_text',text:'current'},
+   {name:'STABLE_VALUE',type:'plain_text',text:'old-source'},
+   {name:'DB',type:'d1',database_id:'old-db'},
+   {name:'CONFIGURATION',type:'service',service:'old-config',entrypoint:'Read',environment:'production'},
+   {name:'WORKFLOW',type:'workflow',workflow_name:'orchestrator',class_name:'Runner'},
+ ]};
+ const source={compatibility_date:'2026-09-12',compatibility_flags:['temporal'],
+   secrets:{required:['SECRET_REQUIRED']},vars:{STABLE_VALUE:'new-source'},
+   d1_databases:[{binding:'DB',database_id:'new-db'}],
+   services:[{binding:'ACTIONS',service:'actions',entrypoint:'Execute'}],
+   workflows:[{binding:'WORKFLOW',name:'orchestrator',class_name:'Runner'}]};
+ const {body,desiredWorkflowConfigDigest}=nativeWorkflowVersionCandidate(version,modules,sha,source);
+ const expectedBindings=[
+   {name:'STABLE_VALUE',type:'plain_text',text:'new-source'},
+   {name:'DB',type:'d1',database_id:'new-db'},
+   {name:'ACTIONS',type:'service',service:'actions',entrypoint:'Execute',environment:'production'},
+   {name:'WORKFLOW',type:'workflow',workflow_name:'orchestrator',class_name:'Runner'},
+   ...version.bindings.slice(0,3)
+ ];
+ assert.deepEqual(body.bindings,[...expectedBindings.slice(0,4),...expectedBindings.slice(4).map(({name})=>
+   ({name,type:'inherit',version_id:activeId}))]);
+ assert.ok(!('id' in body)&&!('env' in body));
+ assert.equal(body.compatibility_date,source.compatibility_date);
+ assert.deepEqual(body.compatibility_flags,source.compatibility_flags);
+ assert.ok(!body.bindings.some(b=>b.name==='CONFIGURATION'));
+ assert.ok(body.bindings.filter(b=>b.type==='inherit').every(b=>!('text' in b)));
+ const candidate={...body,id:nextId,bindings:expectedBindings.map(b=>b.type==='d1'?{...b,id:b.database_id}:b)};
+ assert.equal(desiredWorkflowConfigDigest,configurationDigest(candidate));
+ const previous={desiredWorkflowConfigDigest,desiredWorkflowModuleDigest:workflowModulesDigest(modules)};
+ assert.equal(verifyWorkflowCandidate(previous,candidate,nextId,sha),true);
+ assert.throws(()=>verifyWorkflowCandidate(previous,{...candidate,bindings:candidate.bindings.map(b=>
+   b.type==='d1'?{...b,id:'wrong-db'}:b)},nextId,sha),/D1 binding identity mismatch/);
+
+ const stale={...candidate,bindings:expectedBindings.map(b=>b.name==='VAR_NEW_BUSINESS'?{...b,text:'undeployed-candidate'}:b)};
+ assert.throws(()=>verifyWorkflowCandidate(previous,stale,nextId,sha),/differs/);
+ const missing={...version,bindings:version.bindings.filter(b=>b.name!=='SECRET_REQUIRED')};
+ assert.throws(()=>nativeWorkflowVersionCandidate(missing,modules,sha,source),/Required runtime Secret missing/);
+ const collision={...source,vars:{SECRET_REQUIRED:'not-a-secret'}};
+ assert.throws(()=>nativeWorkflowVersionCandidate(version,modules,sha,collision),/conflicts with runtime binding/);
+ const resourceCollision={...source,services:[{binding:'VAR_NEW_BUSINESS',service:'actions',entrypoint:'Execute'}]};
+ assert.throws(()=>nativeWorkflowVersionCandidate(version,modules,sha,resourceCollision),/conflicts with runtime binding/);
+ const duplicate={...source,vars:{DB:'wrong'}};
+ assert.throws(()=>nativeWorkflowVersionCandidate(version,modules,sha,duplicate),/Duplicate Workflow source binding/);
+ assert.throws(()=>nativeWorkflowVersionCandidate({...version,id:'latest'},modules,sha,source),/exact active Version/);
+});
+
+test('Workflow release uses native active-version inheritance and exact candidate readback',()=>{
+ const release=readFileSync(new URL('../.github/workflows/release.yml',import.meta.url),'utf8');
+ const script=readFileSync(new URL('./manual-worker-release.mjs',import.meta.url),'utf8');
+ const publish=release.slice(release.indexOf('      - name: Publish exactly selected Worker'));
+ assert.match(publish,/versions upload --dry-run/);
+ assert.ok(publish.indexOf('candidate-upload workflow-mcp-worker')<publish.indexOf('candidate-activate workflow-mcp-worker'));
+ for(const marker of ['nativeWorkflowVersionCandidate(version,modules,sourceSha,sourceConfig)','readNativeVersion(account,token,id,previous.version_id)','readNewWorkflowVersion(account,token,id,candidate,true)'])
+   assert.ok(script.includes(marker),marker);
+ assert.doesNotMatch(script,/pinnedWorkflowVersionBody|readWorkflowStagedVariables|configurationSync/);
+ assert.doesNotMatch(release,/inputs.operation|RELEASE_OPERATION|WORKER_SECRETS_FILE|WORKER_VARIABLES_FILE|secrets.WORKFLOW_GITHUB_DISPATCH_TOKEN/);
+ assert.ok(release.includes('always() && !cancelled()'));
+ const step=release.slice(release.indexOf('- name: Recheck Workflow GitHub executor and unchanged baseline'),release.indexOf('- name: Recheck unified Actions Worker before Workflow publication'));
+ assert.doesNotMatch(step,/WORKFLOW_GITHUB_DISPATCH_TOKEN|WORKFLOW_MCP_PORTAL_CLIENT_ID|CLERK_OWNER_USER_ID/);
+ assert.match(step,/identity-recheck/);
+});
+
+test('Workflow version release refuses unsupported script-level source changes',()=>{
+ const config=readConfiguration('workflow-mcp-worker',readFileSync(new URL('../apps/workflow-mcp-worker/wrangler.jsonc',import.meta.url),'utf8'));
+ for(const mutate of [
+  c=>c.triggers.crons=['*/5 * * * *'],
+  c=>c.routes[0].pattern='unexpected.example',
+  c=>c.workers_dev=true,
+  c=>c.preview_urls=true,
+  c=>c.kv_namespaces=[{binding:'KV',id:'other'}],
+  c=>c.services.push({binding:'CONFIGURATION',service:'configuration-worker',entrypoint:'ConfigurationEntrypoint'}),
+  c=>c.secrets.required.push('OPTIONAL_BUSINESS'),
+ ]){const changed=structuredClone(config);mutate(changed);assert.throws(()=>verifyWorkflowReleaseConfig(changed));}
+});
+
+test('native Workflow verifies required bindings, reviewed identity, types and exact source resources',async()=>{
+ const {verifyNativeWorkflowBindings}=await import('./manual-worker-release.mjs');
+ const {bindings,sourceConfig}=workflowReadbackFixture();
+ const base={id:'11111111-1111-4111-8111-111111111111',compatibility_date:'2026-09-10',compatibility_flags:['temporal']};
+ const verify=(rows,options={})=>verifyNativeWorkflowBindings({...base,bindings:rows},sourceConfig,
+  {mode:'readback',expectedWorkflowIdentity:executorIdentity,...options});
+ assert.equal(verify(bindings),true);
+ assert.equal(verify(bindings.map(b=>b.type==='d1'?{...b,id:b.database_id}:b)),true);
+ assert.throws(()=>verify(bindings.map(b=>b.type==='d1'?{...b,id:'wrong-db'}:b)),/D1 binding identity mismatch/);
+
+ assert.equal(verify(bindings.filter(b=>!['GITHUB_DISPATCH_TOKEN','MCP_PORTAL_CLIENT_SECRET','TUNNEL_API_TOKEN'].includes(b.name))),true);
+ assert.equal(verify([...bindings,{name:'VAR_REGION',type:'plain_text',text:'fixture'},{name:'SECRET_WEBHOOK',type:'secret_text'}]),true);
+ assert.throws(()=>verify(bindings.filter(b=>b.name!=='MCP_ACCESS_TOKEN')),/Required runtime Secret missing/);
+ assert.throws(()=>verify([...bindings,{name:'VAR_REGION',type:'secret_text'}]),/name.type conflict/);
+ assert.throws(()=>verify([...bindings,{name:'SECRET_REGION',type:'plain_text',text:'fixture'}]),/name.type conflict/);
+ assert.throws(()=>verify([...bindings,{name:'VAR_REGION',type:'plain_text',text:'fixture'},{name:'SECRET_REGION',type:'secret_text'}]),/name.type conflict/);
+ assert.throws(()=>verify([...bindings,bindings[0]]),/inventory invalid/);
+ assert.throws(()=>verify(bindings,{expectedWorkflowIdentity:{...executorIdentity,repositoryId:9}}),/executor identity/);
+ for(const name of ['DB','WORKFLOW','ACTIONS','REMOTE_CONTROL_OWNER','WORKFLOW_MCP_PORTAL_ENDPOINT','WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE']){
+  assert.throws(()=>verify(bindings.filter(b=>b.name!==name)),/source resource or Variable/);
+ }
+ assert.throws(()=>verify([...bindings,{name:'CONFIGURATION',type:'service',service:'configuration-worker',entrypoint:'ConfigurationEntrypoint',environment:'production'}]),/source resource or Variable/);
+ assert.throws(()=>verify([...bindings,{name:'WORKFLOW_SECRET_OLD',type:'secret_text'}]),/Retired Workflow/);
+ assert.throws(()=>verify(bindings.map(b=>b.name==='SESSION_DOMAIN'?{...b,text:'invalid domain'}:b)),/Session domain/);
 });

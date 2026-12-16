@@ -59,7 +59,7 @@ async function fixture(t:test.TestContext){
    return {status:'accepted',input_digest:input.input_digest};
   }};
  const env={DB:{prepare},ACTIONS:provider,
-  WORKFLOW_GITHUB_DISPATCH_TOKEN:'fixture-token',
+  GITHUB_DISPATCH_TOKEN:'fixture-token',
   WORKFLOW_GITHUB_ACTION_IDENTITY:JSON.stringify({repository:'lirtual/github-actions',repositoryId:123,ciWorkflowId:999}),
   SESSION_DOMAIN:'sessions.example.invalid'} as unknown as Env;
  const ctx={inputs:{duration_minutes:10},steps:{chrome_session:{status:'succeeded'}}};

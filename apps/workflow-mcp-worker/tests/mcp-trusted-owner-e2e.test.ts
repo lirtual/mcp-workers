@@ -72,8 +72,8 @@ test('Portal-authenticated MCP -> validate -> approve -> Publish -> Run -> Resul
   let nativeStatusReads=0,nativeStarts=0;
   const env={
     MCP_ACCESS_TOKEN:TOKEN,
-    WORKFLOW_MCP_PORTAL_CLIENT_ID:PORTAL_ID,
-    WORKFLOW_MCP_PORTAL_CLIENT_SECRET:PORTAL_SECRET,
+    MCP_PORTAL_CLIENT_ID:PORTAL_ID,
+    MCP_PORTAL_CLIENT_SECRET:PORTAL_SECRET,
     WORKFLOW_MCP_PORTAL_ENDPOINT:TRUSTED,
     DB:{prepare,async batch(items:{run:()=>Promise<unknown>}[]){return Promise.all(items.map(s=>s.run()));}},
     WORKFLOW:{async create(){nativeStarts++;},async get(){nativeStatusReads++;return {async status(){return {status:'running'};}};}},
@@ -197,7 +197,7 @@ test('Portal-authenticated MCP -> validate -> approve -> Publish -> Run -> Resul
     let names=['ubuntu','windows','chrome','code-server','openlist','report'];
     let githubDispatchCalls=0,githubCatalogLookups=0,githubTargetLookups=0;
     env.WORKFLOW_GITHUB_ACTION_IDENTITY=JSON.stringify({repository:repo,repositoryId:1430925009,ciWorkflowId:901});
-    env.WORKFLOW_GITHUB_DISPATCH_TOKEN='fixture-token';
+    env.GITHUB_DISPATCH_TOKEN='fixture-token';
     globalThis.fetch=(async(input:RequestInfo|URL)=>{
       const request=input instanceof Request?input:new Request(input);
       const path=new URL(request.url).pathname;
@@ -307,7 +307,7 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
     }finally{
       globalThis.fetch=portalFetch;
       delete env.WORKFLOW_GITHUB_ACTION_IDENTITY;
-      delete env.WORKFLOW_GITHUB_DISPATCH_TOKEN;
+      delete env.GITHUB_DISPATCH_TOKEN;
     }
     const portal=await call('workflow_action_list',{source:'portal'});
     assert.equal(portal.source,'portal_mcp');
@@ -510,7 +510,7 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
     env.WORKFLOW_MCP_PORTAL_ENDPOINT=TRUSTED;
 
     // A missing outbound Portal secret must fail without sending any requests.
-    env.WORKFLOW_MCP_PORTAL_CLIENT_SECRET=undefined;
+    env.MCP_PORTAL_CLIENT_SECRET=undefined;
     const noCredential=await call('workflow_run',{
       workflow_id:created.workflow_id,inputs:{message:'no portal identity'},
     });
@@ -523,7 +523,7 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
     assert.equal(rejected.status,'failed');
     assert.equal(rejected.steps[0].status,'failed');
     assert.equal(toolCalls,1,'missing portal credentials cannot reach target');
-    env.WORKFLOW_MCP_PORTAL_CLIENT_SECRET=PORTAL_SECRET;
+    env.MCP_PORTAL_CLIENT_SECRET=PORTAL_SECRET;
 
     // A generic public approval shape is only an input envelope, not a grant.
     // Publish must match the already-reviewed Provider manifest and live binding.
@@ -785,7 +785,7 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
       // Complete the positive approval path in the same isolated GitHub fixture.
       globalThis.fetch=githubFetch;
       env.WORKFLOW_GITHUB_ACTION_IDENTITY=JSON.stringify({repository:repo,repositoryId:1430925009,ciWorkflowId:901});
-      env.WORKFLOW_GITHUB_DISPATCH_TOKEN='fixture-token';
+      env.GITHUB_DISPATCH_TOKEN='fixture-token';
       env.WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE='workflow-github-action';
       const keys=await generateKeyPair('RS256');
       githubPrivateKey=keys.privateKey;githubPublicKey=keys.publicKey;
@@ -826,7 +826,7 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
     }finally{
       globalThis.fetch=fetchBeforePositivePublish;
       delete env.WORKFLOW_GITHUB_ACTION_IDENTITY;
-      delete env.WORKFLOW_GITHUB_DISPATCH_TOKEN;
+      delete env.GITHUB_DISPATCH_TOKEN;
       delete env.WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE;
     }
   }finally{
