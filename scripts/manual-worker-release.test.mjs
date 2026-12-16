@@ -1086,10 +1086,13 @@ test('native Workflow candidate preserves active runtime values and applies revi
  assert.deepEqual(body.compatibility_flags,source.compatibility_flags);
  assert.ok(!body.bindings.some(b=>b.name==='CONFIGURATION'));
  assert.ok(body.bindings.filter(b=>b.type==='inherit').every(b=>!('text' in b)));
- const candidate={...body,id:nextId,bindings:expectedBindings};
+ const candidate={...body,id:nextId,bindings:expectedBindings.map(b=>b.type==='d1'?{...b,id:b.database_id}:b)};
  assert.equal(desiredWorkflowConfigDigest,configurationDigest(candidate));
  const previous={desiredWorkflowConfigDigest,desiredWorkflowModuleDigest:workflowModulesDigest(modules)};
  assert.equal(verifyWorkflowCandidate(previous,candidate,nextId,sha),true);
+ assert.throws(()=>verifyWorkflowCandidate(previous,{...candidate,bindings:candidate.bindings.map(b=>
+   b.type==='d1'?{...b,id:'wrong-db'}:b)},nextId,sha),/D1 binding identity mismatch/);
+
  const stale={...candidate,bindings:expectedBindings.map(b=>b.name==='VAR_NEW_BUSINESS'?{...b,text:'undeployed-candidate'}:b)};
  assert.throws(()=>verifyWorkflowCandidate(previous,stale,nextId,sha),/differs/);
  const missing={...version,bindings:version.bindings.filter(b=>b.name!=='SECRET_REQUIRED')};
@@ -1139,6 +1142,9 @@ test('native Workflow verifies required bindings, reviewed identity, types and e
  const verify=(rows,options={})=>verifyNativeWorkflowBindings({...base,bindings:rows},sourceConfig,
   {mode:'readback',expectedWorkflowIdentity:executorIdentity,...options});
  assert.equal(verify(bindings),true);
+ assert.equal(verify(bindings.map(b=>b.type==='d1'?{...b,id:b.database_id}:b)),true);
+ assert.throws(()=>verify(bindings.map(b=>b.type==='d1'?{...b,id:'wrong-db'}:b)),/D1 binding identity mismatch/);
+
  assert.equal(verify(bindings.filter(b=>!['GITHUB_DISPATCH_TOKEN','MCP_PORTAL_CLIENT_SECRET','TUNNEL_API_TOKEN'].includes(b.name))),true);
  assert.equal(verify([...bindings,{name:'VAR_REGION',type:'plain_text',text:'fixture'},{name:'SECRET_WEBHOOK',type:'secret_text'}]),true);
  assert.throws(()=>verify(bindings.filter(b=>b.name!=='MCP_ACCESS_TOKEN')),/Required runtime Secret missing/);

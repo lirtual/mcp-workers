@@ -883,7 +883,17 @@ function workflowVersionConfig(version){
     ['secret_text','plain_text','d1','service','workflow'].includes(b.type))&&
     new Set(bindings.map(b=>b.name)).size===bindings.length,'Workflow binding inventory invalid');
   const config=Object.fromEntries(Object.entries(version).filter(([k])=>VERSION_CONFIG.has(k)));
-  config.bindings=bindings.map(b=>b.type==='secret_text'?{name:b.name,type:b.type}:b)
+  config.bindings=bindings.map(b=>{
+    if(b.type==='secret_text')return {name:b.name,type:b.type};
+    if(b.type==='d1'){
+      // Cloudflare returns both id and database_id for the same D1 resource.
+      // Upload declares database_id only; reject conflicting aliases.
+      const {id,database_id,...rest}=b;
+      invariant(typeof database_id==='string'&&(!id||id===database_id),'Workflow D1 binding identity mismatch');
+      return {...rest,database_id};
+    }
+    return b;
+  })
     .sort((a,b)=>a.name.localeCompare(b.name));
   return config;
 }

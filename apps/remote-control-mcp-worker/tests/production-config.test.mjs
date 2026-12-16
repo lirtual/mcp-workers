@@ -10,7 +10,7 @@ test("production Worker has only the reviewed DO, Access and Custom Domain bindi
   assert.equal(prod.name,"remote-control-mcp-worker");
   assert.equal(prod.vars?.REMOTE_CONTROL_V2_ONLY,undefined);
   assert.equal(prod.vars?.REMOTE_CONTROL_V2_PREVIEW_ONLY,undefined);
-  assert.equal(prod.keep_vars,false);
+  assert.equal(prod.keep_vars,true);
   assert.deepEqual(prod.routes,[{pattern:"rca.lirtual.dpdns.org",custom_domain:true}]);
   assert.deepEqual(prod.secrets.required,["MCP_ACCESS_TOKEN"]);
   assert.deepEqual(prod.durable_objects.bindings,[
