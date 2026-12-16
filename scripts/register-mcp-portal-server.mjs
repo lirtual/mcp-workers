@@ -58,7 +58,13 @@ export async function attachFixedPortalServer(env, target, transport = fetch) {
   assert.ok(before.servers.filter(x => x.server_id === id).length <= 1,
     'portal_duplicate_' + id);
   const existing = await request('GET', '/servers');
-  assert.ok(Array.isArray(existing) && existing.length >= 9, 'portal_inventory_incomplete');
+  assert.ok(Array.isArray(existing) && existing.length >= before.servers.length,
+    'portal_inventory_incomplete');
+  const existingServerIds = existing.map(server => server?.id);
+  const existingIds = new Set(existingServerIds);
+  assert.equal(existingIds.size, existingServerIds.length, 'portal_duplicate_server');
+  for (const mapping of before.servers)
+    assert.ok(existingIds.has(mapping.server_id), 'portal_inventory_incomplete');
   let server = existing.find(x => x.id === id);
   if (server) {
     assert.equal(server.hostname, origin, 'portal_' + id + '_endpoint_drift');

@@ -1,78 +1,107 @@
-// Exact read-only verification of Configuration's two independent Cloudflare
-// Access gates. This does NOT create policies, apps, or credentials.
-import assert from 'node:assert/strict';
+// Read-only preflight for Configuration's distinct Gateway-only Access path.
+// Never creates or broadens production Access policies.
+import {PORTAL_NAME,PORTAL_HOSTNAME,OWNER_POLICY,SERVICE_POLICY} from './verify-mcp-access-policies.mjs';
 
 function reject(reason){throw new Error('configuration_access_'+reason)}
 const accountPattern=/^[0-9a-f]{32}$/;
-const appNames={resource:'Configuration',upstream:'Configuration MCP Upstream'};
-const upstreamDomain='config.lirtual.dpdns.org/mcp';
+const CONFIGURATION_UPSTREAM_DOMAIN='config.lirtual.dpdns.org/mcp';
+const CONFIGURATION_GATEWAY_POLICY_NAME='Configuration Gateway Service Auth';
+
 function one(items,predicate){
  const found=items.filter(predicate);
  if(found.length!==1)reject('app_missing_or_ambiguous');
  return found[0];
 }
-function gatewayPolicy(policy,tokenId){
- if(!policy||policy.name!=='Configuration Gateway Service Auth'||
-   policy.decision!=='non_identity'||policy.reusable!==true||
-   !Array.isArray(policy.include)||policy.include.length!==1||
-   !Array.isArray(policy.exclude)||policy.exclude.length!==0||
-   !Array.isArray(policy.require)||policy.require.length!==0||
-   JSON.stringify(policy.include)!==JSON.stringify([{service_token:{token_id:tokenId}}]))
+function assertPolicy(policy,spec,precedence){
+ if(!policy||policy.name!==spec.name||policy.id!==spec.id||
+  policy.decision!==spec.decision||policy.reusable!==true||
+  policy.precedence!==precedence||!Array.isArray(policy.include)||
+  policy.include.length!==spec.values.length||
+  !Array.isArray(policy.exclude)||policy.exclude.length!==0||
+  !Array.isArray(policy.require)||policy.require.length!==0)
+  reject('policy_identity_or_precedence_drift');
+ const seen=new Set();
+ for(const selector of policy.include){
+  const value=selector?.[spec.selector];
+  if(!selector||typeof selector!=='object'||Array.isArray(selector)||
+   Object.keys(selector).length!==1||!value||typeof value!=='object'||
+   Array.isArray(value)||Object.keys(value).length!==1||
+   !spec.values.includes(value[spec.field])||seen.has(value[spec.field]))
+   reject('policy_selector_drift');
+  seen.add(value[spec.field]);
+ }
+}
+function assertGatewayPolicy(policy,tokenId,precedence){
+ if(!policy||policy.name!==CONFIGURATION_GATEWAY_POLICY_NAME||
+  policy.decision!=='non_identity'||policy.reusable!==true||
+  policy.precedence!==precedence||!Array.isArray(policy.include)||
+  policy.include.length!==1||!Array.isArray(policy.exclude)||
+  policy.exclude.length!==0||!Array.isArray(policy.require)||
+  policy.require.length!==0)reject('gateway_only_policy_drift');
+ const selector=policy.include[0],value=selector?.service_token;
+ if(!selector||Object.keys(selector).length!==1||!value||
+  Object.keys(value).length!==1||value.token_id!==tokenId)
   reject('gateway_only_policy_drift');
- return policy.id;
 }
-function ownerPolicy(policy,expected){
- if(!policy||policy.name!=='Default Allow Rule'||
-  policy.id!==expected.id||policy.decision!=='allow'||
-  policy.reusable!==true||JSON.stringify(policy.include)!==JSON.stringify(expected.include)||
-  !Array.isArray(policy.require)||policy.require.length!==0||
-  !Array.isArray(policy.exclude)||policy.exclude.length!==0)
-  reject('owner_policy_drift');
-}
-function responseSuccess(res){
- if(res.status!==200||res.redirected||res.headers.has('location'))reject('read_unavailable');
- return res.json().then(x=>{
-  if(x?.success!==true||!Array.isArray(x.result)||x.result_info?.total_pages!==1)
-   reject('inventory_unverifiable');
-  return x.result;
- }).catch(()=>reject('read_unavailable'));
+async function requestJson(transport,url,headers){
+ let response;
+ try{
+  response=await transport(new Request(url,{
+   method:'GET',redirect:'manual',signal:AbortSignal.timeout(12000),headers,
+  }));
+ }catch{reject('read_unavailable')}
+ if(response.status!==200||response.redirected||response.headers.has('location'))
+  reject('read_unavailable');
+ try{
+  const body=await response.json();
+  if(body?.success!==true)reject('read_unavailable');
+  return body;
+ }catch{reject('read_unavailable')}
 }
 export async function verifyConfigurationAccessPolicies(env,unused,transport=fetch){
  const account=env.CLOUDFLARE_ACCOUNT_ID,apiToken=env.CLOUDFLARE_API_TOKEN;
- if(!accountPattern.test(account??'')||typeof apiToken!=='string'||!apiToken)
+ if(!accountPattern.test(account??'')||typeof apiToken!=='string'||!apiToken.trim())
   reject('auth_unavailable');
- if(!/^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com$/.test(env.CONFIGURATION_ACCESS_ISSUER??'')||
-  !/^[a-f0-9]{64}$/.test(env.CONFIGURATION_ACCESS_AUD??'')||
-  !/^[a-z0-9_-]+\.access$/.test(env.MCP_GATEWAY_PORTAL_CLIENT_ID??''))
+ const issuer=env.CONFIGURATION_ACCESS_ISSUER;
+ const audience=env.CONFIGURATION_ACCESS_AUD;
+ const clientId=env.MCP_GATEWAY_PORTAL_CLIENT_ID;
+ if(typeof issuer!=='string'||!/^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com$/.test(issuer)||
+  typeof audience!=='string'||!/^[a-f0-9]{64}$/.test(audience)||
+  typeof clientId!=='string'||!/^[A-Za-z0-9._-]+\.access$/.test(clientId))
   reject('source_identity_unavailable');
- const request=async(tail)=>{
-  const url='https://api.cloudflare.com/client/v4/accounts/'+account+'/access/'+tail+'?per_page=100';
-  let response;
-  try{
-   response=await transport(new Request(url,{
-    method:'GET',redirect:'manual',signal:AbortSignal.timeout(12000),
-    headers:{authorization:'Bearer '+apiToken,accept:'application/json'},
-   }));
-  }catch{reject('read_unavailable')}
-  return responseSuccess(response);
- };
- const [apps,tokens]=await Promise.all([request('apps'),request('service_tokens')]);
- const token=one(tokens,t=>t.name==='mcp-gateway-worker'&&
-  t.client_id===env.MCP_GATEWAY_PORTAL_CLIENT_ID);
- const portal=one(apps,a=>a.name==='MCP Portal'&&a.type==='mcp_portal');
- const resource=one(apps,a=>a.name===appNames.resource&&a.type==='mcp');
- const upstream=one(apps,a=>a.name===appNames.upstream&&a.type==='self_hosted'&&
-  a.domain===upstreamDomain);
- if(upstream.aud!==env.CONFIGURATION_ACCESS_AUD)reject('audience_drift');
- if(!Array.isArray(portal.policies)||!Array.isArray(resource.policies)||
-  !Array.isArray(upstream.policies)||resource.policies.length!==2||
-  upstream.policies.length!==1)reject('policy_count_drift');
- const owner=one(portal.policies,p=>p.name==='Default Allow Rule'&&p.decision==='allow');
- ownerPolicy(resource.policies[0],owner);
- const resourcePolicyId=gatewayPolicy(resource.policies[1],token.id);
- const upstreamPolicyId=gatewayPolicy(upstream.policies[0],token.id);
- if(resourcePolicyId!==upstreamPolicyId||resource.policies[0].precedence!==1||
-  resource.policies[1].precedence!==2||upstream.policies[0].precedence!==1)
-  reject('policy_identity_drift');
+ const base='https://api.cloudflare.com/client/v4/accounts/'+account+'/access/';
+ const headers={authorization:'Bearer '+apiToken,accept:'application/json'};
+ const [appBody,tokenBody,orgBody]=await Promise.all([
+  requestJson(transport,base+'apps?per_page=100',headers),
+  requestJson(transport,base+'service_tokens?per_page=100',headers),
+  requestJson(transport,base+'organizations',headers),
+ ]);
+ const apps=appBody.result,tokens=tokenBody.result;
+ if(!Array.isArray(apps)||appBody.result_info?.total_pages!==1||
+  !Array.isArray(tokens)||tokenBody.result_info?.total_pages!==1)
+  reject('inventory_unverifiable');
+ const org=orgBody.result;
+ if(!org||org.auth_domain!==issuer.slice('https://'.length))
+  reject('issuer_drift');
+ const token=one(tokens,t=>t.name==='mcp-gateway-worker'&&t.client_id===clientId);
+ const portal=one(apps,a=>a.name===PORTAL_NAME&&a.type==='mcp_portal'&&
+  a.domain===PORTAL_HOSTNAME);
+ const resource=one(apps,a=>a.name==='Configuration'&&a.type==='mcp');
+ const upstream=one(apps,a=>a.name==='Configuration MCP Upstream'&&
+  a.type==='self_hosted'&&a.domain===CONFIGURATION_UPSTREAM_DOMAIN);
+ if(upstream.aud!==audience||!Array.isArray(portal.policies)||
+  portal.policies.length!==2||!Array.isArray(resource.policies)||
+  resource.policies.length!==2||!Array.isArray(upstream.policies)||
+  upstream.policies.length!==1)reject('policy_count_or_audience_drift');
+ // Keep the existing Portal's two approved identities unchanged.
+ assertPolicy(portal.policies[0],SERVICE_POLICY,1);
+ assertPolicy(portal.policies[1],OWNER_POLICY,2);
+ // Configuration MCP keeps the exact Owner identity and permits only the
+ // Gateway service identity; the ordinary Workflow token is never included.
+ assertPolicy(resource.policies[0],OWNER_POLICY,1);
+ assertGatewayPolicy(resource.policies[1],token.id,2);
+ assertGatewayPolicy(upstream.policies[0],token.id,1);
+ if(resource.policies[1].id!==upstream.policies[0].id)
+  reject('gateway_policy_identity_drift');
  return true;
 }
