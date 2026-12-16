@@ -207,3 +207,39 @@ test('Owner API rejects empty secret replacement and import atomically, but acce
  const lost=await handleConfigurationAdmin('/owner-api/configuration/inventory',{},env);
  assert.equal(lost.status,409);assert.deepEqual(await lost.json(),{error:'configuration_lost'});
 });
+
+test('entry names are exact case-sensitive keys including ordinary JavaScript property names',async()=>{
+ const {handleConfigurationAdmin}=await import('../src/configuration-admin.ts');
+ const {readConfiguration}=await import('../src/read.ts');
+ const {store,bucket,runtime,recipient,recovery}=await setup();
+ let {etag}=await seed(store);
+ const env={CONFIGURATION_BUCKET:bucket,CONFIGURATION_AGE_IDENTITY:runtime,CONFIGURATION_RECOVERY_RECIPIENT:recipient} as unknown as import('../src/configuration.ts').ConfigurationEnv;
+ const scope={project:'personal',environment:'Production'};
+ const api=(action:string,body:unknown={})=>handleConfigurationAdmin('/owner-api/configuration/'+action,body,env);
+ async function mutate(change:unknown){
+  const response=await api('mutate',{etag,change});assert.equal(response.status,200);
+  etag=(await response.json() as {etag:string}).etag;
+ }
+ const entries=[{kind:'variable',name:'user',value:'lower'},{kind:'variable',name:'USER',value:'upper'},
+  {kind:'secret',name:'apiKey',value:'synthetic'}, {kind:'variable',name:'__proto__',value:'literal'},
+  {kind:'variable',name:'constructor',value:'ctor'},{kind:'variable',name:'toString',value:'string'}] as const;
+ await mutate({operation:'import_entries',...scope,entries});
+ const keys=entries.map(({kind,name})=>({kind,name}));
+ const expected=Object.fromEntries(entries.map(({name,value})=>[name,value]));
+ assert.deepEqual(await readConfiguration(env,{...scope,keys}),{ok:true,values:expected});
+ const inventory=await (await api('inventory')).json() as any;
+ const e=inventory.projects[0].environments[1];
+ assert.equal(e.variables.__proto__,'literal');assert.ok(Object.hasOwn(e.variables,'__proto__'));
+ assert.deepEqual(e.secrets,['WEBHOOK','apiKey']);assert.ok(!JSON.stringify(inventory).includes('synthetic'));
+ await mutate({operation:'set_entry',...scope,mode:'replace',entry:{kind:'variable',name:'user',value:'updated'}});
+ const d=new Decrypter();d.addIdentity(recovery);
+ const exported=JSON.parse(await d.decrypt(new Uint8Array(await (await api('export')).arrayBuffer()),'text'));
+ assert.deepEqual(selectConfiguration(exported,scope,keys),{...expected,user:'updated'});
+ for(const name of ['1user','user-name','a b','a'.repeat(129)]){
+  const invalid=await api('mutate',{etag,change:{operation:'set_entry',...scope,mode:'create',entry:{kind:'variable',name,value:'x'}}});
+  assert.equal(invalid.status,400);
+ }
+ assert.equal((await store.read()).etag,etag);
+ await mutate({operation:'remove_entry',...scope,kind:'variable',name:'__proto__'});
+ assert.deepEqual(await readConfiguration(env,{...scope,keys:[{kind:'variable',name:'__proto__'}]}),{ok:false,code:'configuration_key_missing'});
+});

@@ -98,26 +98,26 @@ test('real MCP protocol: exactly three tools, masked inventory, scoped mutations
   await change({operation:'create_environment',...scope});
   const secret='line one\n第二行 😀\nkey=value';
   const command=(mode:'create'|'replace',etagOverride=etag,entries=[
-   {kind:'variable',name:'R2_ENDPOINT',value:''},{kind:'secret',name:'R2_SCOPED_KEY',value:secret},
+   {kind:'variable',name:'r2Endpoint',value:''},{kind:'secret',name:'r2ScopedKey',value:secret},
   ])=>({...scope,etag:etagOverride,mode,entries});
   const imported=await call('configuration_import',{...scope,ciphertext:await encrypted(recipient,command('create'))});
   assert.equal(imported.isError,undefined,JSON.stringify(imported));
   const receipt=unwrap(imported);assert.notEqual(receipt.etag,etag);
-  assert.deepEqual(receipt.entries,[{kind:'variable',name:'R2_ENDPOINT'},{kind:'secret',name:'R2_SCOPED_KEY'}]);
+  assert.deepEqual(receipt.entries,[{kind:'variable',name:'r2Endpoint'},{kind:'secret',name:'r2ScopedKey'}]);
   etag=receipt.etag;
   const snapshot=await store.read();
   const e=snapshot.document.projects[0]!.environments[0]!;
-  assert.equal(e.variables.R2_ENDPOINT,'');assert.equal(e.secrets.R2_SCOPED_KEY,secret);
+  assert.equal(e.variables.r2Endpoint,'');assert.equal(e.secrets.r2ScopedKey,secret);
   const inventoryText=JSON.stringify(unwrap(await call('configuration_inventory',{scope})));
-  assert.match(inventoryText,/R2_ENDPOINT|R2_SCOPED_KEY/);
+  assert.match(inventoryText,/r2Endpoint|r2ScopedKey/);
   assert.ok(!inventoryText.includes(secret));
   const badMutation=await call('configuration_mutate',{operation:'change',etag,
-   change:{operation:'set_entry',...scope,entry:{kind:'secret',name:'R2_SCOPED_KEY',value:'plaintext'},mode:'replace'}});
+   change:{operation:'set_entry',...scope,entry:{kind:'secret',name:'r2ScopedKey',value:'plaintext'},mode:'replace'}});
   assert.equal(badMutation.isError,true);assert.ok(!JSON.stringify(badMutation).includes('plaintext'));
   const variableChange=await call('configuration_mutate',{operation:'change',etag,
-   change:{operation:'set_entry',...scope,entry:{kind:'variable',name:'R2_ENDPOINT',value:'https://r2.example.test'},mode:'replace'}});
+   change:{operation:'set_entry',...scope,entry:{kind:'variable',name:'r2Endpoint',value:'https://r2.example.test'},mode:'replace'}});
   assert.equal(variableChange.isError,undefined);etag=unwrap(variableChange).etag;
-  const saved=await store.read();assert.equal(saved.document.projects[0]!.environments[0]!.variables.R2_ENDPOINT,'https://r2.example.test');
+  const saved=await store.read();assert.equal(saved.document.projects[0]!.environments[0]!.variables.r2Endpoint,'https://r2.example.test');
   const before=JSON.stringify(saved.document);
   const failed=[
    { ...scope,ciphertext:'not-base64'},
@@ -128,9 +128,9 @@ test('real MCP protocol: exactly three tools, masked inventory, scoped mutations
    { ...scope,ciphertext:await encrypted(recipient,command('create'))}, // create cannot overwrite
    { ...scope,ciphertext:await encrypted(recipient,command('replace', 'stale-etag'))},
    { ...scope,ciphertext:await encrypted(recipient,command('replace',etag,[{kind:'secret',name:'MISSING',value:'x'}]))},
-   { ...scope,ciphertext:await encrypted(recipient,command('create',etag,[{kind:'variable',name:'NEW',value:'1'},{kind:'secret',name:'R2_SCOPED_KEY',value:'existing'}]))},
-   { ...scope,ciphertext:await encrypted(recipient,command('replace',etag,[{kind:'variable',name:'R2_ENDPOINT',value:'would-partially-write'},{kind:'secret',name:'MISSING',value:'x'}]))},
-   { ...scope,ciphertext:await encrypted(recipient,command('replace',etag,[{kind:'secret',name:'R2_ENDPOINT',value:'wrong kind'}]))},
+   { ...scope,ciphertext:await encrypted(recipient,command('create',etag,[{kind:'variable',name:'NEW',value:'1'},{kind:'secret',name:'r2ScopedKey',value:'existing'}]))},
+   { ...scope,ciphertext:await encrypted(recipient,command('replace',etag,[{kind:'variable',name:'r2Endpoint',value:'would-partially-write'},{kind:'secret',name:'MISSING',value:'x'}]))},
+   { ...scope,ciphertext:await encrypted(recipient,command('replace',etag,[{kind:'secret',name:'r2Endpoint',value:'wrong kind'}]))},
    { ...scope,ciphertext:await encrypted(recipient,command('create',etag,[{kind:'variable',name:'NEW',value:'1'},{kind:'variable',name:'NEW',value:'2'}]))},
    { ...scope,ciphertext:await encrypted(recipient,command('create',etag,[{kind:'variable',name:'NEW',value:'1'},{kind:'unexpected',name:'BAD',value:'secret'}]))},
    { ...scope,ciphertext:await encrypted(recipient,command('create',etag,[{kind:'variable',name:'NEW',value:'1'},{kind:'secret',name:'BAD',value:''}]))},
@@ -144,10 +144,10 @@ test('real MCP protocol: exactly three tools, masked inventory, scoped mutations
   }
   assert.equal((await call('configuration_mutate',{operation:'change',etag,
    change:{operation:'import_entries',...scope,entries:[{kind:'secret',name:'BYPASS',value:'x'}]}})).isError,true);
-  const replaced=await call('configuration_import',{...scope,ciphertext:await encrypted(recipient,command('replace',etag,[{kind:'secret',name:'R2_SCOPED_KEY',value:'new\n值'}]))});
+  const replaced=await call('configuration_import',{...scope,ciphertext:await encrypted(recipient,command('replace',etag,[{kind:'secret',name:'r2ScopedKey',value:'new\n值'}]))});
   assert.equal(replaced.isError,undefined);
-  assert.equal((await store.read()).document.projects[0]!.environments[0]!.secrets.R2_SCOPED_KEY,'new\n值');
-  assert.equal((await call('configuration_import',{...scope,ciphertext:await encrypted(recipient,command('replace',etag,[{kind:'secret',name:'R2_SCOPED_KEY',value:'replay'}]))})).isError,true);
+  assert.equal((await store.read()).document.projects[0]!.environments[0]!.secrets.r2ScopedKey,'new\n值');
+  assert.equal((await call('configuration_import',{...scope,ciphertext:await encrypted(recipient,command('replace',etag,[{kind:'secret',name:'r2ScopedKey',value:'replay'}]))})).isError,true);
   assert.ok(bucket.objects.size>=5,'successful edits preserve existing R2 history');
  }finally{await client.close();}
 });

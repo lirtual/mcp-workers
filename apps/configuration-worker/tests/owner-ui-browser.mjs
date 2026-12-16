@@ -109,7 +109,7 @@ try{
  await click('#first-entry');
  assert.equal(await js('return document.querySelector("#editor").open'),true);
  await viewport(320,'dark');
- await set('#kind','variable');await set('#name','REGION');await set('#value','north\n中文');
+ await set('#kind','variable');await set('#name','regionName');await set('#value','north\n中文');
  await click('#entry-form button[type=submit]');
  await eventually(()=>visible('#entry-list'),'variable saved');
  assert.ok((await txt('#entries')).includes('north\n中文'));
@@ -129,10 +129,11 @@ try{
  await viewport(390,'dark');
  await viewport(768,'light');
  await viewport(1200,'dark');
+ await viewport(390,'dark');
  await click('#entry-manager details summary');
- await set('#import-value',JSON.stringify([{kind:'variable',name:'FEATURE',value:'on'},{kind:'secret',name:'MULTILINE',value:'a\nb'}]));
+ await set('#import-value',JSON.stringify([{kind:'variable',name:'featureFlag',value:'on'},{kind:'secret',name:'MULTILINE',value:'a\nb'}]));
  await click('#import');
- await eventually(()=>txt('#entries').then(t=>t.includes('FEATURE')&&t.includes('MULTILINE')),'import');
+ await eventually(()=>txt('#entries').then(t=>t.includes('featureFlag')&&t.includes('MULTILINE')),'import');
  assert.ok(!(await txt('#entries')).includes('a\nb'),'imported secret must remain hidden');
  await click('#export');
  await eventually(async()=>{const names=await readdir(output);return names.includes('configuration.age');},'encrypted export downloaded');
@@ -140,9 +141,9 @@ try{
  const decoder=new Decrypter();decoder.addIdentity(recovery);
  const restored=JSON.parse(await decoder.decrypt(bytes,'text'));
  const e=restored.projects.find(p=>p.name==='demo').environments.find(e=>e.name==='Development');
- assert.equal(e.variables.REGION,'north\n中文');
+ assert.equal(e.variables.regionName,'north\n中文');
  assert.equal(e.secrets.TOKEN,'synthetic\nsecret');
- assert.equal(e.variables.FEATURE,'on');
+ assert.equal(e.variables.featureFlag,'on');
  assert.equal(e.secrets.MULTILINE,'a\nb');
  assert.equal(unexpected.length,0,JSON.stringify(unexpected));
  console.log(JSON.stringify({result:'PASS',origin:'synthetic loopback only',screens:[320,390,768,1200],themes:['light','dark'],actions:['initialize','project','environment','variable','secret','search','secret masked','edit secret masked','import','encrypted export','offline age recovery'],httpRequests:requests,bytes:bytes.length}));
