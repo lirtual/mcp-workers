@@ -399,12 +399,14 @@ export class WorkflowService {
         const types=new Set(triggers.map(trigger=>trigger.type));
         const triggerOrder=['cron','webhook','github_event','email'] as const;
         trigger_types=triggerOrder.filter(type=>types.has(type));
-        const nextTimes=triggers.flatMap(trigger=>{
-          if(trigger.type!=='cron')return [];
-          try{const next=nextUtcCronAt(trigger.schedule,inventoryNow);return next===null?[]:[next];}
-          catch{return [];}
-        });
-        if(nextTimes.length)next_cron_at=Math.min(...nextTimes);
+        if(row.state==='active'){
+          const nextTimes=triggers.flatMap(trigger=>{
+            if(trigger.type!=='cron')return [];
+            try{const next=nextUtcCronAt(trigger.schedule,inventoryNow);return next===null?[]:[next];}
+            catch{return [];}
+          });
+          if(nextTimes.length)next_cron_at=Math.min(...nextTimes);
+        }
       }catch{/* An invalid historical Published Plan cannot establish trigger metadata. */}
       return {workflow_id:row.id,name:row.name,draft_revision:row.draft_revision,
         published_version_id:row.active_version_id,state:row.state,is_singleton_session,
