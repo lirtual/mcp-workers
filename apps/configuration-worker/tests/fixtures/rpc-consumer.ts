@@ -1,10 +1,9 @@
 // Local-only caller. The production provider is used unchanged.
 import {ConfigurationStore,type ConfigurationEnv} from '../../src/configuration.ts';
-import type {ConfigurationReadRequest,ConfigurationReadResult} from '../../src/read.ts';
+import type {ConfigurationReadRequest} from '../../src/read.ts';
 import {resolveRuntimeHttpFields} from '../../../workflow-mcp-worker/src/http-action.ts';
 import type {Env as WorkflowEnv} from '../../../workflow-mcp-worker/src/store.ts';
-type Env=ConfigurationEnv&{CONFIGURATION:{
- read(input:ConfigurationReadRequest):Promise<ConfigurationReadResult>;
+type Env=ConfigurationEnv&{CONFIGURATION:NonNullable<WorkflowEnv['CONFIGURATION']>&{
  fetch(input:Request):Promise<Response>;
 }};
 export default {async fetch(request:Request,env:Env){
