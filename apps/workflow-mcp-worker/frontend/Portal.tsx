@@ -24,7 +24,7 @@ export function Portal({controller:c}:{controller:PortalController}){
     <Inventory snapshot={state.inventory} rows={state.rows} now={state.now} busy={state.busy} searching={state.searching} query={state.query}
       pendingWorkflowId={state.pendingWorkflowId} status={[state.status,state.mode?'':state.message].filter(Boolean).join(' · ')} inventoryUnavailable={state.inventoryUnavailable}
       onOpenSearch={c.openSearch} onCloseSearch={c.closeSearch} onQuery={c.query} onSearch={()=>void c.search()} onControl={control=>void c.select(control)}/>
-    <AdmissionDialog admission={state.mode==='parameters'?state.admission:null} busy={state.busy} capacityFull={new Set(state.inventory.active_sessions.map(s=>s.slot)).size===4}
+    <AdmissionDialog admission={state.mode==='parameters'&&state.admission?{...state.admission,message:state.message}:null} busy={state.busy} capacityFull={new Set(state.inventory.active_sessions.map(s=>s.slot)).size===4}
       onClose={c.close} onField={c.field} onSubmit={inputs=>void c.submit(inputs)}/>
     <OperationDialog controller={c} state={state}/>
   </>;

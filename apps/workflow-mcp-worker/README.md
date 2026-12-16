@@ -655,7 +655,7 @@ Remote Control when its current connection or capability matters.
 
 ### Owner Workflow page
 
-For local visual and interaction feedback, install the workspace dependencies as usual and run `node --experimental-strip-types apps/workflow-mcp-worker/tests/owner-ui-browser.mjs` from the repository root (Linux with Chromium and matching ChromeDriver on PATH). It uses the real page renderer, synthetic loopback data, and an isolated browser to check four viewport sizes in both themes and save screenshots in a temporary directory. No credentials or production operations; this is an optional development check, not a new CI gate or a substitute for physical-device acceptance.
+For local visual and interaction feedback, install the workspace dependencies as usual and run `pnpm --filter workflow-mcp-worker build:portal && node --experimental-strip-types apps/workflow-mcp-worker/tests/owner-ui-browser.mjs` from the repository root (Linux with Chromium and matching ChromeDriver on PATH). It uses the built React page and embedded resources, synthetic loopback data, and an isolated browser to check four viewport sizes in both themes, local Cron time/DST, typed Run and Stop recovery, stale assets and signed-out bootstrap, and save screenshots in a temporary directory. No credentials or production operations; this is an optional development check, not a new CI gate or a substitute for physical-device acceptance.
 
 The same-origin Owner page at `https://workflow.lirtual.dpdns.org/` discovers
 the current Workflow inventory and searches by name or ID. Workflow names

@@ -3,6 +3,7 @@ import {newId,readStored,type IntentStorage} from './run-intent.ts';
 
 export interface SessionAttempt {
   run_id?:string;step_id:string;recorded_state:string;session_mode?:string;
+  private_hostname?:string|null;device?:SessionDevice;
   attempt_id?:string|null;github_run_id?:number|null;github_run_attempt?:number|null;
 }
 export interface SessionDevice {device_id?:string;status?:string;match_count?:number;capability_hints?:{shell?:string}}

@@ -17,7 +17,7 @@ export function AdmissionDialog({admission,busy,capacityFull,onClose,onField,onS
         <DialogDescription className="sr-only">Workflow parameters</DialogDescription></DialogHeader>
       {admission.message&&<p role="status" aria-live="polite" className="text-sm">{admission.message}</p>}
       {!admission.workflow.published_version_id?<p role="status" className="text-sm text-destructive">This workflow is not published and cannot be run here.</p>:<>
-        {capacityFull&&admission.workflow.is_singleton_session&&<p className="text-sm text-destructive">All session slots occupied.</p>}
+        {capacityFull&&admission.admissible&&admission.workflow.is_singleton_session&&<p className="text-sm text-destructive">All session slots occupied.</p>}
         <RunParameters form={admission.form} values={admission.values} locked={admission.locked} busy={busy} admissible={admission.admissible}
           singleton={Boolean(admission.workflow.is_singleton_session)} invalidField={admission.invalidField} onField={onField} onSubmit={onSubmit}/>
       </>}

@@ -24,4 +24,4 @@ async function start(){
     root.render(<CSPProvider nonce={config.nonce}><Portal controller={new PortalController(call,sessionStorage)}/></CSPProvider>);
   }catch(e){status(e instanceof Error?e.message:'Owner session could not be verified.');}
 }
-void start();
+if(document.documentElement.dataset.portalAssetsFailed!=='true')void start();

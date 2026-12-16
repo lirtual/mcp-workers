@@ -4,9 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --harmony-temporal --experimental-strip-types --test tests/*.test.ts",
-    "build:portal": "vite build",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.frontend.json",
+    "test": "pnpm build:portal && node --harmony-temporal --experimental-strip-types --test tests/*.test.ts",
+    "build:portal": "vite build && node scripts/embed-portal.mjs",
+    "typecheck": "pnpm build:portal && tsc --noEmit && tsc --noEmit -p tsconfig.frontend.json",
     "check": "pnpm --filter @mcp-workers/ui check && pnpm run typecheck && pnpm test && pnpm run deploy:dry-run",
     "deploy:dry-run": "wrangler deploy --dry-run --outdir .build/workflow",
     "test:provider-catalog": "node --experimental-strip-types tests/spec184-provider-catalog.mjs"

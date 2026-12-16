@@ -35,10 +35,10 @@ interface Props{
 }
 export function Inventory(p:Props){
   return <section className="mx-auto w-full max-w-4xl space-y-4 px-4 py-6">
-    <div role="img" aria-label={p.snapshot.active_sessions.length+' of 4 Session slots occupied'} className="grid grid-cols-4 gap-1.5" id="session-slots">
+    <div role="img" aria-label={p.inventoryUnavailable?'Session capacity unavailable':p.snapshot.active_sessions.length+' of 4 Session slots occupied'} className="grid grid-cols-4 gap-1.5" id="session-slots">
       {[1,2,3,4].map(slot=>{
         const holder=p.snapshot.active_sessions.find(s=>s.slot===slot);
-        const tone=slotTone(holder,p.now);
+        const tone=p.inventoryUnavailable?'unknown':slotTone(holder,p.now);
         return <span key={slot} aria-hidden="true" data-occupied={Boolean(holder)} data-tone={tone} className={'h-2 rounded-full '+tones[tone]}/>;
       })}
     </div>
@@ -68,8 +68,8 @@ export function Inventory(p:Props){
           </div>
           <div className="flex h-11 w-[46px] shrink-0 items-center justify-center">
           {w.is_singleton_session&&row.control.mode!=='operation'&&!submitting?
-            <Switch checked={row.on} disabled={disabled} data-control-workflow={w.workflow_id} aria-label={row.label} onCheckedChange={activate} className="after:-inset-x-2 after:-inset-y-4 data-checked:bg-[#269a60]" />:
-            <Button type="button" variant={row.control.mode==='operation'||submitting?'outline':'default'} size="icon" className="h-11 w-[46px]" disabled={disabled} aria-label={row.label} title={row.label}
+            <Switch checked={row.on} disabled={disabled} data-control-workflow={w.workflow_id} aria-label={row.label} title={row.label} onCheckedChange={activate} className="after:-inset-x-2 after:-inset-y-4 data-checked:bg-[#269a60]" />:
+            <Button type="button" variant={row.control.mode==='operation'||submitting||row.unavailable?'outline':'default'} size="icon" className="h-11 w-[46px]" disabled={disabled} aria-label={row.label} title={row.label}
               data-control-workflow={w.workflow_id} data-mode={row.control.mode} data-pending={submitting||row.pending} data-unknown={!submitting&&row.unknown} onClick={activate}>
               {submitting||row.pending?<LoaderCircle className="motion-safe:animate-spin"/>:row.control.mode==='operation'?<CircleHelp/>:<Play fill="currentColor"/>}
             </Button>}

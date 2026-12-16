@@ -73,3 +73,57 @@ test('a stopped command receipt is not physical termination; reload retains it u
  assert.equal(refreshed.getSnapshot().rows[0]?.control.mode,'start');
  assert.equal(refreshed.getSnapshot().message,'Session terminated.');
 });
+test('an unavailable Run receipt and failed workflow read retain a locked parameter form and the same admission key',async t=>{
+ for(const failRefresh of [false,true]){
+  const s=storage(),requests:Record<string,unknown>[]=[];
+  const w={...normal,published_run_interface:{inputs:{duration_minutes:{type:'integer',default:300,minimum:1,maximum:300}}}};
+  const call=(async(path,body)=>{
+   if(path==='/inventory')return inventory(w);
+   if(path==='/workflow'){if(failRefresh&&requests.length)throw Error('read failed');return {...w,...(body?.idempotency_key?{run_recovery:null}:{})};}
+   if(path==='/run'){requests.push(body!);throw Error('lost');}throw Error(path);
+  }) as OwnerCall;
+  const c=new PortalController(call,s);t.after(()=>c.dispose());await c.search();await c.select(c.getSnapshot().rows[0]!.control);
+  c.field('duration_minutes','17');await c.submit({duration_minutes:17});
+  assert.equal(c.getSnapshot().mode,'parameters');assert.equal(c.getSnapshot().admission?.locked,true);
+  assert.equal(c.getSnapshot().admission?.values.duration_minutes?.text,'17');
+  c.field('duration_minutes','99');assert.equal(c.getSnapshot().admission?.values.duration_minutes?.text,'17');
+  await c.submit({duration_minutes:99});
+  assert.deepEqual(requests[1],requests[0]);
+  assert.deepEqual(requests[0]?.inputs,{duration_minutes:17});
+  c.dispose();
+ }
+});
+test('a new held singleton discovered by inventory refresh invalidates a parameter dialog',async t=>{
+ const s=storage(),w={...normal,is_singleton_session:true,published_run_interface:{inputs:{duration_minutes:{type:'integer',default:300}}}};
+ const held={workflow_id:w.workflow_id,name:w.name,run_id:'r',slot:1,step_id:'s',recorded_state:'ready',attempt_id:'a',github_run_id:42,github_run_attempt:1};
+ let external=false,mutations=0;
+ const call=(async(path)=>{
+  if(path==='/inventory')return {...inventory(w),active_sessions:external?[held]:[]};
+  if(path==='/workflow')return {...w,session_runs:external?[{run_id:'r',sessions:[held]}]:[]};
+  if(path==='/run')mutations++;throw Error(path);
+ }) as OwnerCall;
+ const c=new PortalController(call,s);t.after(()=>c.dispose());await c.search();await c.select(c.getSnapshot().rows[0]!.control);
+ assert.equal(c.getSnapshot().mode,'parameters');external=true;await c.search();
+ assert.equal(c.getSnapshot().mode,'');assert.equal(c.getSnapshot().admission?.admissible,false);
+ await c.submit({duration_minutes:300});assert.equal(mutations,0);assert.equal(c.getSnapshot().rows[0]?.control.mode,'stop');
+});
+test('normal Stop is direct and a stale switch cannot stop a replacement Session',async t=>{
+ const s=storage(),commands:Record<string,unknown>[]=[];
+ const w={...normal,is_singleton_session:true,is_fixed_ubuntu:true};
+ const held={workflow_id:w.workflow_id,name:w.name,run_id:'r',slot:1,step_id:'s',recorded_state:'ready',session_mode:'fixed',attempt_id:'a',github_run_id:42,github_run_attempt:1};
+ const replacement={...held,run_id:'r2',attempt_id:'a2',github_run_id:43};
+ let current=held;
+ const call=(async(path,body)=>{
+  if(path==='/inventory')return {...inventory(w),active_sessions:[current]};
+  if(path==='/workflow')return {...w,session_runs:[{run_id:current.run_id,sessions:[current]}],ubuntu_state:{session:current,device:{device_id:'d',status:'online',match_count:1,capability_hints:{shell:'reported_enabled'}}}};
+  if(path==='/status')return {run_id:body?.run_id,status:'succeeded',sessions:[body?.run_id==='r'?held:replacement]};
+  if(path==='/session-command'){commands.push(body!);return {status:'running',operation_id:body?.operation_id};}
+  throw Error(path);
+ }) as OwnerCall;
+ const c=new PortalController(call,s);t.after(()=>c.dispose());await c.search();
+ const old=c.getSnapshot().rows[0]!.control;current=replacement;
+ await c.select(old);assert.equal(commands.length,0);assert.equal(c.getSnapshot().mode,'operation');
+ c.close();await c.select(c.getSnapshot().rows[0]!.control);
+ assert.equal(c.getSnapshot().mode,'');assert.equal(commands.length,1);assert.equal(commands[0]?.attempt_id,'a2');
+ assert.equal(c.getSnapshot().rows[0]?.control.mode,'operation');assert.equal(c.getSnapshot().rows[0]?.unknown,true);
+});

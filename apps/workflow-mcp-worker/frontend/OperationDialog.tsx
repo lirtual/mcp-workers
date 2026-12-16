@@ -1,9 +1,11 @@
+import {useRef} from 'react';
 import {Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription} from './ui/dialog';
 import {Button} from './ui/button';
 import {friendlyState,sessionIdentity,runLabel} from './inventory';
 import {activeRunIds} from './admission';
 import type {PortalController,PortalState} from './portal-controller';
 export function OperationDialog({controller:c,state:p}:{controller:PortalController;state:PortalState}){
+  const title=useRef<HTMLHeadingElement>(null);
   const a=p.admission,w=a?.workflow,r=p.run;
   const state=r?.start_state==='start_unknown'?'start_unknown':r?.status||r?.recorded_outcome||'unknown';
   const sessions=r?.sessions??[],ids=w?activeRunIds(w):[];
@@ -14,8 +16,8 @@ export function OperationDialog({controller:c,state:p}:{controller:PortalControl
   const elapsed=starting&&record?.created_at?Math.max(0,Math.floor((p.now-record.created_at)/1000)):null;
   const steps=(r?.steps??[]).filter(s=>!sessions.some(a=>a.step_id===s.step_id)&&!['succeeded','failed','cancelled','indeterminate'].includes(state)&&['waiting','waiting_approval','running'].includes(s.status));
   return <Dialog open={p.mode==='operation'||p.mode==='loading'} onOpenChange={open=>{if(!open&&!p.busy)c.close();}}>
-    {(p.mode==='operation'||p.mode==='loading')&&<DialogContent showCloseButton={!p.busy} className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
-      <DialogHeader><DialogTitle className="text-xl">{w?.name.toUpperCase()??'Workflow'}</DialogTitle>
+    {(p.mode==='operation'||p.mode==='loading')&&<DialogContent initialFocus={title} showCloseButton={!p.busy} className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
+      <DialogHeader><DialogTitle ref={title} tabIndex={-1} className="text-xl">{w?.name.toUpperCase()??'Workflow'}</DialogTitle>
         <DialogDescription className="sr-only">Run and Session status</DialogDescription></DialogHeader>
       <p role="status" aria-live="polite" className="text-sm">{p.mode==='loading'?'Loading workflow…':p.message}</p>
       {w&&w.state!=='active'&&<p className="text-sm text-muted-foreground">{friendlyState(w.state)}</p>}
@@ -34,10 +36,10 @@ export function OperationDialog({controller:c,state:p}:{controller:PortalControl
           const key=sessionIdentity(r.run_id,s),intent=c.stopIntent(s),pending=s.recorded_state!=='terminated'&&c.pendingStop(r.run_id,s);
           const fixed=Boolean(w?.is_fixed_ubuntu&&s.session_mode==='fixed'&&s.recorded_state!=='terminated');
           const exact=c.normalStopTarget(key),singleton=Boolean(w?.is_singleton_session&&c.currentSingletonTarget(r.run_id,s));
-          const device=w?.ubuntu_state?.session&&sessionIdentity(r.run_id,w.ubuntu_state.session)===key?w.ubuntu_state.device:undefined;
+          const device=w?.ubuntu_state?.session&&sessionIdentity(r.run_id,w.ubuntu_state.session)===key?w.ubuntu_state.device:s.private_hostname?w?.session_runs?.find(run=>run.run_id===r.run_id)?.sessions.find(a=>sessionIdentity(r.run_id,a)===key)?.device:undefined;
           if(w?.is_singleton_session&&sessions.length===1&&s.recorded_state!=='terminated'&&!singleton)return <p key={key} className="text-sm text-destructive">Current Session needs verification. Refresh to check it.</p>;
           return <div key={key} className="space-y-2 rounded-xl bg-muted p-3">
-            <h3 className="font-medium">{sessions.length>1?s.step_id+' · ':''}{friendlyState(pending?(intent?.state==='unknown'&&s.recorded_state!=='stopping'?'stop_unconfirmed':'stopping'):s.recorded_state)}</h3>
+            <h3 className="font-medium">{sessions.length>1?s.step_id+' · ':''}{friendlyState(pending?((intent?.state==='unknown'||c.cancellationUnknown(r.run_id,s))&&s.recorded_state!=='stopping'?'stop_unconfirmed':'stopping'):s.recorded_state)}</h3>
             {device&&device.status!=='online'&&s.recorded_state!=='terminated'&&<p className="text-sm text-destructive">Remote control {friendlyState(device.status??'unavailable')}</p>}
             {fixed&&device?.status==='online'&&device.capability_hints?.shell!=='reported_enabled'&&<p className="text-sm text-destructive">Remote shell unavailable</p>}
             {fixed?(exact?<div className="flex flex-wrap gap-2">

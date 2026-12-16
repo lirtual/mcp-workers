@@ -40,6 +40,8 @@ export async function readAdmission(storage:IntentStorage,call:OwnerCall,id:stri
   // Stale reads must not mutate recovery storage or replace a newer selection.
   if(!current())return;
   if(workflow.workflow_id!==id)throw Error('workflow_status_mismatch');
+  const intent=storedRunIntent(storage,id);
+  if(intent?.run_id&&workflow.run_recovery&&intent.run_id!==workflow.run_recovery.run_id)throw Error('run_receipt_mismatch');
   return admissionView(storage,workflow,resolveSuperseded);
 }
 export function entryMode(storage:IntentStorage,a:Admission):'operation'|'parameters'|'direct'{

@@ -6,7 +6,7 @@ import { mkdtemp, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { handleOwnerUi } from '../src/owner-ui.ts';
+import { ownerPortalResponse } from '../src/owner-portal.ts';
 
 const task = (id, name, extra = {}) => ({
   workflow_id: id, name, state: 'active', published_version_id: 'fixture-version',
@@ -54,25 +54,57 @@ const active_sessions = [
     deadline_at:[null,sessionStartedAt+1200000,sessionStartedAt-1,null][slot-1],
   })),
 ];
-let unexpected = [];
+let unexpected = [], staleAsset=false, signedIn=true, stopScenario=false, terminated=false;
+const stopWorkflow={...workflows.find(w=>w.workflow_id==='ubuntu'),is_fixed_ubuntu:true};
+const stopSession={workflow_id:'ubuntu',name:'Ubuntu',run_id:'held-ubuntu',step_id:'ubuntu',slot:1,
+ recorded_state:'ready',session_mode:'fixed',attempt_id:'fixture-attempt',github_run_id:42,github_run_attempt:1,
+ deadline_at:Date.now()+3600000};
+const stopCommands=[];
 let reads = 0;
 const submitted=[];
 const server = createServer(async (req, res) => {
   try {
     if (req.url === '/mock-clerk.js') {
       res.writeHead(200, { 'content-type': 'application/javascript' });
-      return res.end("globalThis.Clerk={session:{getToken:async()=> 'fixture'},load:async()=>{},isSignedIn:true};");
+      return res.end("globalThis.Clerk={session:{getToken:async()=> 'fixture'},load:async()=>{},isSignedIn:"+signedIn+"};");
     }
     if (req.url === '/favicon.ico') { res.writeHead(204); return res.end(); }
+    if (req.url.startsWith('/assets/')) {
+      const asset=ownerPortalResponse(new Request('https://workflow.lirtual.dpdns.org'+req.url));
+      res.writeHead(asset.status,Object.fromEntries(asset.headers));return res.end(Buffer.from(await asset.arrayBuffer()));
+    }
     if (req.url === '/') {
-      const page = await handleOwnerUi(new Request('https://workflow.lirtual.dpdns.org'+req.url), {});
-      const html = (await page.text()).replace(/"sdk":"[^"]+"/, '"sdk":"/mock-clerk.js"');
+      const page = ownerPortalResponse(new Request('https://workflow.lirtual.dpdns.org'+req.url));
+      let html = (await page.text()).replace(/"sdk":"[^"]+"/, '"sdk":"/mock-clerk.js"');
       assert.ok(html.includes('"sdk":"/mock-clerk.js"'));
+      if(staleAsset)html=html.replace(/src="\/assets\/[^"\s]+\.js"/,'src="/assets/index-obsolete-fixture.js"');
       res.writeHead(page.status, Object.fromEntries(page.headers)); return res.end(html);
     }
     let raw = ''; for await (const chunk of req) raw += chunk;
     const body = JSON.parse(raw || '{}');
     let result;
+    if(stopScenario){
+      if(req.method!=='POST')throw Error('Unexpected Stop fixture request');
+      if(req.url==='/owner-api/inventory')result={workflows:[stopWorkflow],active_runs:[],active_sessions:terminated?[]:[stopSession]};
+      else if(req.url==='/owner-api/workflow'&&body.workflow_id==='ubuntu')result={...stopWorkflow,
+        session_runs:terminated?[]:[{run_id:stopSession.run_id,sessions:[stopSession]}],
+        ubuntu_state:{session:terminated?null:stopSession,device:{device_id:'fixture-device',status:'online',match_count:1,capability_hints:{shell:'reported_enabled'}}}};
+      else if(req.url==='/owner-api/status'&&body.run_id===stopSession.run_id)result={run_id:body.run_id,status:'succeeded',steps:[],sessions:[{...stopSession,recorded_state:terminated?'terminated':'ready'}]};
+      else if(req.url==='/owner-api/session-command'){
+        stopCommands.push(body);
+        if(body.action==='request-stop'&&stopCommands.length===1){
+          // Response headers were received but the receipt body was interrupted.
+          res.writeHead(200,{'content-type':'application/json','content-length':'1000','connection':'close'});res.write('{');return res.end();
+        }
+        const original=stopCommands[0];assert.equal(body.operation_id,original.operation_id);
+        if(body.action==='operation-status')result={status:'completed',operation_id:original.operation_id,session_id:'fixture-command'};
+        else if(body.action==='read-output'){
+          assert.equal(body.session_id,'fixture-command');terminated=true;
+          result={status:'completed',eof:true,text:JSON.stringify({request_id:original.request_id,state:'stopped'})};
+        }else throw Error('Unexpected Stop action '+body.action);
+      }else throw Error('Unexpected Stop fixture route '+req.url);
+      res.writeHead(200,{'content-type':'application/json'});return res.end(JSON.stringify(result));
+    }
     if (req.method === 'POST' && req.url === '/owner-api/inventory') {
       reads++;
       result = { workflows: workflows.filter(w => !body.query || w.name.toLowerCase().includes(body.query.toLowerCase())), active_runs, active_sessions };
@@ -130,7 +162,7 @@ try {
     });
   });
   sid = (await wd('/session', 'POST', { capabilities: { alwaysMatch: {
-    browserName: 'chrome', 'goog:chromeOptions': { prefs: {'download.default_directory':output,'download.prompt_for_download':false}, binary: execFileSync('which', ['chromium'], { encoding: 'utf8' }).trim(), args: [
+    browserName: 'chrome', 'goog:loggingPrefs': {browser:'ALL'}, 'goog:chromeOptions': { prefs: {'download.default_directory':output,'download.prompt_for_download':false}, binary: execFileSync('which', ['chromium'], { encoding: 'utf8' }).trim(), args: [
       '--headless=new', '--disable-dev-shm-usage', '--no-first-run', '--disable-background-networking',
       '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1',
       '--no-sandbox', // disposable synthetic local browser, no user Profile or external site
@@ -150,36 +182,36 @@ try {
     await eventually(() => js('return document.querySelectorAll(".workflow-row").length===13 && !document.querySelector("[data-control-workflow=ubuntu]").disabled'), 'inventory');
     const layout = await js(`
       const q=s=>document.querySelector(s), rect=e=>e.getBoundingClientRect();
-      const rows=[...document.querySelectorAll('.workflow-row')], b=q('[data-control-workflow=long]'), r=rect(b), i=rect(b.firstElementChild);
+      const rows=[...document.querySelectorAll('.workflow-row')], b=q('[data-control-workflow=long]'), r=rect(b), i=rect(b.querySelector('svg'));
       const canvas=document.createElement('canvas');canvas.width=canvas.height=1;const ctx=canvas.getContext('2d');
       function lum(color){ctx.clearRect(0,0,1,1);ctx.fillStyle=color;ctx.fillRect(0,0,1,1);return [...ctx.getImageData(0,0,1,1).data].slice(0,3).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4).reduce((s,v,k)=>s+v*[.2126,.7152,.0722][k],0);}
       const off=q('[data-control-workflow=ubuntu]');
-      const scheduledName=q('[data-workflow-id=scheduled]'),trigger=q('[data-workflow-id=scheduled] .workflow-trigger-markers');
-      const title=q('[data-workflow-id=scheduled] .row-title'),slot=q('[data-workflow-id=scheduled] .workflow-slot-markers');
+      const scheduledName=q('[data-workflow-id=scheduled]'),trigger=q('[data-workflow-id=scheduled] [data-trigger-type]').parentElement;
+      const title=q('[data-workflow-id=scheduled] .row-title'),slot=q('[data-workflow-id=scheduled] [data-session-slot]');
       const triggerRect=rect(trigger),titleRect=rect(title),slotRect=rect(slot),actionRect=rect(scheduledName.parentElement.lastElementChild);
       const contrast=(a,c)=>(Math.max(a,c)+.05)/(Math.min(a,c)+.05);
-      const track=lum(getComputedStyle(b,'::before').backgroundColor);
-      const icon=lum(getComputedStyle(b.querySelector('path')).fill);
-      const offTrack=lum(getComputedStyle(off,'::before').backgroundColor);
-      const thumb=lum(getComputedStyle(off,'::after').backgroundColor);
+      const track=lum(getComputedStyle(b).backgroundColor);
+      const icon=lum(getComputedStyle(b.querySelector('svg')).color);
+      const offTrack=lum(getComputedStyle(off).backgroundColor);
+      const thumb=lum(getComputedStyle(off.querySelector('[data-slot=switch-thumb]')).backgroundColor);
       return { viewport:innerWidth, scroll:document.documentElement.scrollWidth,
         rows:rows.map(row=>({left:rect(row).left,right:rect(row).right,height:rect(row).height,button:rect(row.lastElementChild).width,touch:rect(row.lastElementChild).height})),
         center:[i.x+i.width/2-r.x-r.width/2,i.y+i.height/2-r.y-r.height/2],
-        target:document.elementFromPoint(i.x+i.width/2,i.y+i.height/2)===b,
+        target:document.elementFromPoint(i.x+i.width/2,i.y+i.height/2)?.closest('[data-control-workflow]')===b,
         runContrast:contrast(icon,track), thumbContrast:contrast(thumb,offTrack),
         slots:[...q('#session-slots').children].map(e=>e.dataset.tone),
-        markers:[...document.querySelectorAll('.workflow-slot-marker')].map(e=>e.dataset.tone),
+        markers:[...document.querySelectorAll('[data-session-slot]')].map(e=>e.dataset.tone),
         pending:q('[data-control-workflow=pending]').dataset.pending,
         unknown:q('[data-control-workflow=unknown]').dataset.unknown,
-        paused:q('[data-control-workflow=paused]').disabled,
+        paused:q('[data-control-workflow=paused]').matches(':disabled,[aria-disabled=true]'),
         triggerTypes:[...trigger.children].map(item=>item.dataset.triggerType),
-        cronTime:trigger.querySelector('.workflow-cron-time')?.textContent,
+        cronTime:trigger.querySelector('[data-trigger-type=cron] span')?.textContent,
         cronTitle:trigger.children[0].title,
         titleTruncated:title.scrollWidth>title.clientWidth,
         titleBeforeTrigger:titleRect.right<=triggerRect.left,
         triggerBeforeSlot:triggerRect.right<=slotRect.left,
-        slotMarkers:slot.children.length,
-        slotTone:slot.firstElementChild?.dataset.tone,
+        slotMarkers:scheduledName.querySelectorAll('[data-session-slot]').length,
+        slotTone:slot.dataset.tone,
         slotBeforeAction:slotRect.right<actionRect.left,
         actionVisible:actionRect.width===46&&actionRect.right<=innerWidth };`);
     assert.equal(await js('return document.querySelector(".portal-nav")===null'),true);
@@ -191,7 +223,7 @@ try {
       assert.ok(layout.runContrast >= 3, 'light Run icon/track contrast');
       assert.ok(layout.thumbContrast >= 3, 'light off-switch thumb/track contrast');
     }
-    assert.deepEqual(layout.slots,['green','yellow','red','unknown']); assert.deepEqual(layout.markers,layout.slots);
+    assert.deepEqual(layout.slots,['green','yellow','red','unknown']); assert.deepEqual([...layout.markers].sort(),[...layout.slots].sort());
     assert.equal(layout.pending,'true'); assert.equal(layout.unknown,'true'); assert.ok(layout.paused);
     assert.deepEqual(layout.triggerTypes,['cron','webhook','github_event','email']);
     assert.ok(layout.cronTime.includes('16:00'),'08:00 UTC is displayed as 16:00 in Asia/Shanghai');
@@ -208,22 +240,22 @@ try {
     await eventually(()=>js('return document.querySelector("[data-control-workflow=long]").disabled'),'direct task submission');
     assert.equal(await js('return document.querySelector("#workflow-list").getBoundingClientRect().top'),listTop,'direct task submission must not shift inventory');
     assert.equal(await js('return document.querySelector("[data-control-workflow=long]").dataset.pending'),'true','direct task control shows pending');
-    assert.equal(await js('return document.querySelector("#workflow-detail").open'),false,'no parameter dialog for parameterless task');
+    assert.equal(await js('return !!document.querySelector("[role=dialog]")'),false,'no parameter dialog for parameterless task');
     await eventually(()=>js('return !document.querySelector("[data-control-workflow=long]").disabled && document.querySelector("[data-control-workflow=long]").dataset.pending!=="true"'),'direct task completion');
     assert.equal(await js('return document.querySelector("#workflow-list").getBoundingClientRect().top'),listTop,'direct task completion must not shift inventory');
-    assert.equal(await js('return document.querySelector("#feedback").textContent'),'','no duplicate success feedback');
+    assert.equal(await js('return [...document.querySelectorAll("[role=status]")].filter(e=>!e.hidden).map(e=>e.textContent).join("")'),'','no duplicate success feedback');
 
     if (width < 768) {
       const point = await js('const r=document.querySelector("[data-control-workflow=ubuntu]").getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};');
       await cdp('Input.dispatchTouchEvent', {type:'touchStart',touchPoints:[point]});
       await cdp('Input.dispatchTouchEvent', {type:'touchEnd',touchPoints:[]});
     } else await click('[data-control-workflow=ubuntu]');
-    await eventually(()=>js('return document.querySelector("#workflow-detail").open && document.querySelector("#input-duration_minutes")?.value==="300"'),'parameter dialog');
-    assert.equal(await js('return document.activeElement.id'),'workflow-title');
+    await eventually(()=>js('return !!document.querySelector("[role=dialog]") && document.querySelector("#input-duration_minutes")?.value==="300"'),'parameter dialog');
+    assert.equal(await js('return document.activeElement.dataset.slot'),'dialog-title');
     const form=await js(`const input=document.querySelector('#input-duration_minutes'),label=input.labels[0];
       return {label:label.textContent.trim(),value:input.value,placeholder:input.placeholder,
-        min:input.min,max:input.max,hints:document.querySelectorAll('#run-inputs .field-hint').length,
-        controls:label.querySelectorAll('input').length};`);
+        min:input.min,max:input.max,hints:document.querySelectorAll('#run-form .field-hint').length,
+        controls:label.control===input?1:0};`);
     assert.deepEqual(form,{label:'Session lifetime (minutes)',value:'300',placeholder:'1–300',min:'1',max:'300',hints:0,controls:1});
     assert.deepEqual(await js(`const field=document.querySelector('#input-duration_minutes');
       field.value='';const empty=field.matches(':placeholder-shown');
@@ -233,13 +265,14 @@ try {
     const screenshot=await cdp('Page.captureScreenshot',{format:'png',fromSurface:true});
     await writeFile(join(output,width+'-'+theme+'-parameters.png'),Buffer.from(screenshot.data,'base64'));
     if (theme === 'dark') await call('/actions','POST',{actions:[{type:'key',id:'keyboard',actions:[{type:'keyDown',value:'\uE00C'},{type:'keyUp',value:'\uE00C'}]}]});
-    else await click('[data-action=close-dialog]');
-    assert.equal(await js('return document.querySelector("#workflow-detail").open'),false);
+    else await click('[data-slot=dialog-close]');
+    assert.equal(await js('return !!document.querySelector("[role=dialog]")'),false);
     assert.equal(await js('return document.activeElement.dataset.controlWorkflow'),'ubuntu');
     await click('[data-control-workflow=download]');
-    await eventually(()=>js('return document.querySelector("#workflow-detail").open && document.querySelector("#input-urls")?.tagName==="TEXTAREA"'),'typed parameters');
+    await eventually(()=>js('return !!document.querySelector("[role=dialog]") && document.querySelector("#input-urls")?.tagName==="TEXTAREA"'),'typed parameters');
     const native=await js('const q=s=>document.querySelector(s);return {json:!!q("#json-inputs"),tool:q("#input-tool").selectedOptions[0].textContent,count:q("#input-count").value,min:q("#input-count").min,max:q("#input-count").max,date:q("#input-date").type,scroll:document.documentElement.scrollWidth};');
-    assert.deepEqual(native,{json:false,tool:'Aria2',count:'60',min:'1',max:'300',date:'date',scroll:width});
+    assert.ok(native.scroll<=width,'parameter dialog does not overflow');
+    assert.deepEqual({...native,scroll:undefined},{json:false,tool:'Aria2',count:'60',min:'1',max:'300',date:'date',scroll:undefined});
     const choices=await js(`const q=s=>document.querySelector(s),op=q('#input-operation'),dest=q('#input-path');
       return {operation:[...op.options].map(x=>x.textContent),selected:op.selectedOptions[0].textContent,
         tool:[...q('#input-tool').options].map(x=>x.textContent),example:dest.placeholder,empty:dest.matches(':placeholder-shown'),value:dest.value};`);
@@ -247,26 +280,26 @@ try {
     const labels=await js(`const field=document.querySelector('#input-urls');
       return {label:field.labels[0].firstChild.textContent,placeholder:field.placeholder,
       fallback:document.querySelector('#input-count').labels[0].firstChild.textContent,
-      hints:document.querySelectorAll('#run-inputs .field-hint').length};`);
+      hints:document.querySelectorAll('#run-form .field-hint').length};`);
     assert.deepEqual(labels,{label:'Download links',placeholder:'One item per line',fallback:'count',hints:0});
 
-    await js("document.querySelector('#input-urls').value='https://example.test/a\\nhttps://example.test/b';document.querySelector('#input-path').value='/download';document.querySelector('#input-tool').value='2';");
+    await js("const set=(id,value,proto,event)=>{const field=document.querySelector(id);Object.getOwnPropertyDescriptor(proto,'value').set.call(field,value);field.dispatchEvent(new Event(event,{bubbles:true}));};set('#input-urls','https://example.test/a\\nhttps://example.test/b',HTMLTextAreaElement.prototype,'input');set('#input-path','/download',HTMLInputElement.prototype,'input');set('#input-tool','2',HTMLSelectElement.prototype,'change');");
     await click('#run-submit');
     await eventually(()=>js('return document.querySelector("#input-urls")?.getAttribute("aria-invalid")==="true"&&!document.querySelector("#input-urls").disabled'),'parameter rejection restores editable fields');
     assert.equal(await js('return document.activeElement.id'),'input-urls');
     assert.deepEqual(submitted.at(-1).inputs,{urls:['https://example.test/a','https://example.test/b'],path:'/download',tool:'PikPak',operation:'copy',enabled:false,count:60});
     const typedShot=await cdp('Page.captureScreenshot',{format:'png',fromSurface:true});
     await writeFile(join(output,width+'-'+theme+'-typed.png'),Buffer.from(typedShot.data,'base64'));
-    await js("const field=document.querySelector('#input-urls');field.value='https://example.test/c';field.dispatchEvent(new Event('input',{bubbles:true}));");
+    await js("const field=document.querySelector('#input-urls');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,'https://example.test/c');field.dispatchEvent(new Event('input',{bubbles:true}));");
     await click('#run-submit');
-    await eventually(()=>js('return !document.querySelector("#workflow-detail").open'),'typed submitted');
+    await eventually(()=>js('return !document.querySelector("[role=dialog]")'),'typed submitted');
     assert.notEqual(submitted.at(-1).idempotency_key,submitted.at(-2).idempotency_key);
     assert.deepEqual(submitted.at(-1).inputs,{urls:['https://example.test/c'],path:'/download',tool:'PikPak',operation:'copy',enabled:false,count:60});
-    await eventually(()=>js('return !document.querySelector("#search-toggle").disabled'),'run refresh complete');
-    await click('#search-toggle');
-    assert.equal(await js('return document.activeElement.id'),'search');
-    await click('[data-action=close-search]');
-    assert.equal(await js('return document.querySelector("#search-form").hidden'),true);
+    await eventually(()=>js('return ![...document.querySelectorAll("button")].find(b=>b.getAttribute("aria-label")==="Search workflows").disabled'),'run refresh complete');
+    await click('button[aria-label="Search workflows"]');
+    assert.equal(await js('return document.activeElement.type'),'search');
+    await click('button[aria-label="Close search"]');
+    assert.equal(await js('return !document.querySelector("input[type=search]")'),true);
     assert.deepEqual(unexpected,[]);
     const shot=await cdp('Page.captureScreenshot',{format:'png',fromSurface:true});
     await writeFile(join(output,width+'-'+theme+'.png'),Buffer.from(shot.data,'base64'));
@@ -276,7 +309,7 @@ try {
   await cdp('Emulation.setLocaleOverride',{locale:'en-US'});
   await call('/url','POST',{url:'http://127.0.0.1:'+server.address().port});
   await eventually(()=>js('return document.querySelectorAll(\".workflow-row\").length===13'),'Los Angeles inventory');
-  const la=await js(`const item=id=>document.querySelector('[data-workflow-id="'+id+'"] .workflow-trigger-item');
+  const la=await js(`const item=id=>document.querySelector('[data-workflow-id="'+id+'"] [data-trigger-type=cron]');
     return {date:item('la-date').lastElementChild.textContent,dateTitle:item('la-date').title,
       before:item('la-before').lastElementChild.textContent,beforeTitle:item('la-before').title,
       after:item('la-after').lastElementChild.textContent,afterTitle:item('la-after').title};`);
@@ -288,7 +321,7 @@ try {
   await cdp('Emulation.setTimezoneOverride',{timezoneId:'Europe/Berlin'});
   await call('/url','POST',{url:'http://127.0.0.1:'+server.address().port});
   await eventually(()=>js('return document.querySelectorAll(\".workflow-row\").length===13'),'Berlin inventory');
-  const berlin=await js(`const item=id=>document.querySelector('[data-workflow-id="'+id+'"] .workflow-trigger-item');
+  const berlin=await js(`const item=id=>document.querySelector('[data-workflow-id="'+id+'"] [data-trigger-type=cron]');
     return {before:item('berlin-before').lastElementChild.textContent,beforeTitle:item('berlin-before').title,
       after:item('berlin-after').lastElementChild.textContent,afterTitle:item('berlin-after').title};`);
   assert.ok(berlin.before.includes('1:30 AM')&&berlin.beforeTitle.includes('GMT+1')&&berlin.beforeTitle.includes('Europe/Berlin'));
@@ -297,12 +330,48 @@ try {
   await cdp('Emulation.setLocaleOverride',{locale:'en-US'});
   await call('/url','POST',{url:'http://127.0.0.1:'+server.address().port});
   await eventually(()=>js('return document.querySelectorAll(\".workflow-row\").length===13'),'UTC inventory');
-  const utc=await js(`const item=document.querySelector('[data-workflow-id=scheduled] .workflow-trigger-item');
+  const utc=await js(`const item=document.querySelector('[data-workflow-id=scheduled] [data-trigger-type=cron]');
     return {text:item.lastElementChild.textContent,title:item.title};`);
   const utcDate=new Intl.DateTimeFormat('en-US',{month:'2-digit',day:'2-digit',timeZone:'UTC'}).format(new Date(scheduledAt));
   assert.ok(utc.text.includes(utcDate)&&utc.text.includes('8:00 AM'),'08:00 UTC stays 08:00 in a UTC browser');
   assert.ok(utc.title.includes('UTC'),'the accessible Cron time identifies the UTC browser zone');
   console.log('Asia/Shanghai, UTC, Los Angeles date/DST, and Berlin DST conversions PASS');
+  const browserLogs=await call('/log','POST',{type:'browser'});
+  assert.deepEqual(browserLogs.filter(log=>/Content Security Policy|Uncaught (?:Error|TypeError|ReferenceError)/i.test(log.message)),[]);
+  await cdp('Network.setCacheDisabled',{cacheDisabled:true});
+  const url='http://127.0.0.1:'+server.address().port;
+  const beforeStale=reads;
+  staleAsset=true;await call('/url','POST',{url});
+  await eventually(()=>js('return document.getElementById("portal-assets-error")?.hidden===false'),'old versioned resource recovery');
+  assert.equal(await js('return document.getElementById("root").hidden'),true);
+  assert.equal(reads,beforeStale,'old asset must not replay any Owner API call');
+  staleAsset=false;await click('#portal-assets-error a');
+  await eventually(()=>js('return document.querySelectorAll(".workflow-row").length===13'),'explicit reload obtains new build');
+  const beforeSignedOut=reads;signedIn=false;
+  await call('/url','POST',{url});
+  await eventually(()=>js('return [...document.querySelectorAll("a")].some(a=>a.textContent==="Sign in with Clerk")'),'signed out');
+  assert.equal(reads,beforeSignedOut,'signed-out page must not call Owner API');
+  signedIn=true;
+  console.log('Stale asset reload and signed-out bootstrap PASS');
+  stopScenario=true;
+  await call('/url','POST',{url});
+  await eventually(()=>js('return document.querySelector("[data-control-workflow=ubuntu]")?.getAttribute("aria-checked")==="true"'),'Ready Stop control');
+  await click('[data-control-workflow=ubuntu]');
+  await eventually(()=>js('return document.querySelector("[data-control-workflow=ubuntu]")?.dataset.unknown==="true"'),'unknown original Stop');
+  assert.equal(await js('return !!document.querySelector("[role=dialog]")'),false,'Ready switch stops directly');
+  assert.equal(stopCommands.length,1);
+  const original=await js('return JSON.parse(sessionStorage.getItem("workflow-owner-stop:fixture-attempt:42:1"))');
+  assert.equal(original.operation_id,stopCommands[0].operation_id);
+  await call('/url','POST',{url});
+  await eventually(()=>js('return document.querySelector("[data-control-workflow=ubuntu]")?.dataset.unknown==="true"'),'reload retains unknown Stop');
+  await click('[data-control-workflow=ubuntu]');
+  await eventually(()=>js('return [...document.querySelectorAll("[role=dialog] button")].some(b=>b.textContent==="Check stop result"&&!b.disabled)'),'exact Stop recovery control');
+  const check=Object.values(await call('/element','POST',{using:'xpath',value:'//*[@role="dialog"]//button[normalize-space(.)="Check stop result"]'}))[0];
+  await call('/element/'+check+'/click','POST',{});
+  await eventually(()=>js('return document.querySelector("[data-control-workflow=ubuntu]")?.getAttribute("aria-checked")==="false"'),'confirmed physical termination');
+  assert.deepEqual(stopCommands.map(c=>c.action),['request-stop','operation-status','read-output']);
+  assert.ok(stopCommands.every(c=>c.attempt_id===stopSession.attempt_id&&c.operation_id===original.operation_id));
+  console.log('Direct Stop and exact original-operation recovery after reload PASS');
   console.log('8/8 Workflow Chromium cases passed');
   console.log('8/8 real Workflow Chromium cases passed in '+((performance.now()-started)/1000).toFixed(2)+'s; screenshots: '+output);
 } finally {
