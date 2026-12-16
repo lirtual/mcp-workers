@@ -365,19 +365,24 @@ Step reads one snapshot of only its referenced keys through the private
 Configuration Service Binding RPC; it never falls back to another scope or a legacy
 Worker Secret. Configuration references cannot be used as executable
 expressions or supplied by callers. Without configuration, the existing
-legacy secret reference contract below remains valid until each consumer is migrated and the corresponding GitHub Secret is explicitly retired under #1396.
+legacy secret reference contract below remains available for compatibility.
+All currently published Feishu HTTP consumers select Configuration explicitly
+and no longer require the former GitHub-staged FEISHU_WEBHOOK binding.
 
-Without a configuration scope, use literal `{secret: NAME}` only in HTTP fields to resolve a Worker
-Secret named `WORKFLOW_SECRET_NAME` at execution. Names are uppercase
-letters, digits and underscores, starting with a letter. Add, rotate or retire
-the corresponding GitHub Repository Secret with explicit configuration
-authorization. For a new name, add an explicit same-name, Workflow-only env
-mapping in the existing Release Worker secret staging step (currently
-`WORKFLOW_SECRET_FEISHU_WEBHOOK`), then use release or sync. Both operations
-stage the mapped nonempty business credentials and required platform
-credentials for the selected Worker; Cloudflare stores runtime bindings only. Do not configure business
-credentials directly on Cloudflare. Sync preserves the active code version;
-publish compatible code before using newly supported bindings.
+Without a configuration scope, literal `{secret: NAME}` in HTTP fields
+continues to resolve a Worker Secret named `WORKFLOW_SECRET_NAME` at execution.
+Names are uppercase letters, digits and underscores, starting with a letter.
+Use an explicit Configuration scope for new business values rather than
+adding more GitHub Repository Secrets. The former
+`WORKFLOW_SECRET_FEISHU_WEBHOOK` staging entry has been removed from the
+Release source, but its previously deployed Worker binding and GitHub
+Repository Secret remain until separately authorized production cleanup.
+Any genuinely remaining legacy consumer must retain an explicitly mapped
+same-name, Workflow-only Secret in the existing Release step until migrated;
+release or sync stages only mapped nonempty values and required platform
+credentials. Do not configure business credentials directly on Cloudflare.
+Sync preserves the active code version; publish compatible code before
+using newly supported bindings.
 Platform tokens and caller-supplied secret-shaped data are not resolved.
 General text expressions work in conditions and ordinary expression values,
 including HTTP requests and result projections. A single-key object named
