@@ -663,7 +663,9 @@ are static labels; the capsule is the sole operation entry. Run inputs come only
 declared simple types use native controls and undeclared types require explicit
 JSON; file inputs unsupported by the page remain available through the
 existing Workflow MCP interface. The inventory shows each Workflow once, with upper-case display names and
-stable ordering within active/inactive groups. One list serves every viewport.
+stable global name ordering (workflow ID breaks name ties). Automatic trigger icons summarize only
+the current Published Plan; Cron includes its next planned time in the browser's local time zone.
+One list serves every viewport.
 The header only offers inline search: the search icon expands and focuses the input; typing filters after a short debounce and closing restores the full inventory. Native browser refresh reloads the inventory.
 The right-hand 46 × 28 px capsule uses one shared neutral track and geometry:
 a white thumb switch for a physically singleton Session, derived from the

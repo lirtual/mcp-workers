@@ -218,6 +218,7 @@ test('Owner inventory exposes safe automatic trigger summaries from the Publishe
   const impossible=await s.service.create(JSON.stringify({version:1,name:'Impossible calendar',
     triggers:[{type:'cron',id:'impossible',schedule:'0 0 31 2 *'}],steps:[{id:'out',uses:'result.emit',with:{data:'ok'}}]}));
   await s.service.publish(impossible.workflow_id,1);
+  const unpublished=await s.service.create(JSON.stringify({...definition,name:'Unpublished triggers'}));
   const inventory=await s.service.ownerUiInventory();
   const entry=inventory.workflows.find(row=>row.workflow_id===mixed.workflow_id)!;
   assert.equal(entry.published_version_id,published.published_version_id);
@@ -235,6 +236,10 @@ test('Owner inventory exposes safe automatic trigger summaries from the Publishe
   const impossibleEntry=inventory.workflows.find(row=>row.workflow_id===impossible.workflow_id)!;
   assert.deepEqual(impossibleEntry.trigger_types,['cron']);
   assert.equal(impossibleEntry.next_cron_at,null,'an impossible calendar expression keeps its trigger type without inventing a time');
+  const unpublishedEntry=inventory.workflows.find(row=>row.workflow_id===unpublished.workflow_id)!;
+  assert.equal(unpublishedEntry.published_version_id,null);
+  assert.deepEqual(unpublishedEntry.trigger_types,[],'a Draft without a Published Plan never exposes automatic trigger markers');
+  assert.equal(unpublishedEntry.next_cron_at,null,'a Draft without a Published Plan has no projected next Cron time');
 });
 
 test('published-only scanning visits beyond the first 100 workflow IDs',async t=>{

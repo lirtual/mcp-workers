@@ -13,6 +13,11 @@ const task = (id, name, extra = {}) => ({
   published_run_interface: { kind: 'generic', inputs: {} },
   recent_runs: [], active_runs: [], session_runs: [], active_sessions: [], ...extra,
 });
+const scheduledAt = (() => {
+  const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  return Date.UTC(tomorrow.getUTCFullYear(), tomorrow.getUTCMonth(), tomorrow.getUTCDate(), 8, 0);
+})();
+const scheduledName = 'Extremely-long-scheduled-workflow-name-'.repeat(5);
 const workflows = [
   task('long', 'Extremely-long-workflow-name-'.repeat(5)),
   task('ubuntu', 'Ubuntu', { is_singleton_session: true, published_run_interface: {
@@ -30,7 +35,7 @@ const workflows = [
     count:{type:'integer',minimum:1,maximum:300,default:60},
     date:{type:'string',format:'date'},
   }}}),
-  task('scheduled', 'Scheduled report', {trigger_types:['cron','webhook','github_event','email'],next_cron_at:Date.UTC(2026,11,17,8,0)}),
+  task('scheduled', scheduledName, {is_singleton_session:true,trigger_types:['cron','webhook','github_event','email'],next_cron_at:scheduledAt}),
   task('la-date', 'Los Angeles date boundary', {trigger_types:['cron'],next_cron_at:Date.UTC(2026,11,18,1,0)}),
   task('la-before', 'Los Angeles before DST', {trigger_types:['cron'],next_cron_at:Date.UTC(2027,2,14,9,30)}),
   task('la-after', 'Los Angeles after DST', {trigger_types:['cron'],next_cron_at:Date.UTC(2027,2,14,10,30)}),
@@ -41,10 +46,14 @@ const active_runs = [
   { workflow_id: 'pending', name: 'Pending task', run_id: 'p1', start_state: 'started', recorded_outcome: 'running' },
   { workflow_id: 'unknown', name: 'Unknown task', run_id: 'u1', start_state: 'start_unknown' },
 ];
-const active_sessions = [1, 2, 3, 4].map(slot => ({
-  workflow_id: 'held', name: 'Held session', run_id: 'held-' + slot, slot, recorded_state: 'ready',
-  deadline_at: [Date.now() + 3600000, Date.now() + 1200000, Date.now() - 1, null][slot - 1],
-}));
+const sessionStartedAt = Date.now();
+const active_sessions = [
+  {workflow_id:'scheduled',name:scheduledName,run_id:'scheduled-session',slot:1,recorded_state:'ready',deadline_at:sessionStartedAt+3600000},
+  ...[2,3,4].map(slot => ({
+    workflow_id:'held',name:'Held session',run_id:'held-'+slot,slot,recorded_state:'ready',
+    deadline_at:[null,sessionStartedAt+1200000,sessionStartedAt-1,null][slot-1],
+  })),
+];
 let unexpected = [];
 let reads = 0;
 const submitted=[];
@@ -146,7 +155,8 @@ try {
       function lum(color){ctx.clearRect(0,0,1,1);ctx.fillStyle=color;ctx.fillRect(0,0,1,1);return [...ctx.getImageData(0,0,1,1).data].slice(0,3).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4).reduce((s,v,k)=>s+v*[.2126,.7152,.0722][k],0);}
       const off=q('[data-control-workflow=ubuntu]');
       const scheduledName=q('[data-workflow-id=scheduled]'),trigger=q('[data-workflow-id=scheduled] .workflow-trigger-markers');
-      const triggerRect=rect(trigger),nameRect=rect(scheduledName),actionRect=rect(scheduledName.parentElement.lastElementChild);
+      const title=q('[data-workflow-id=scheduled] .row-title'),slot=q('[data-workflow-id=scheduled] .workflow-slot-markers');
+      const triggerRect=rect(trigger),titleRect=rect(title),slotRect=rect(slot),actionRect=rect(scheduledName.parentElement.lastElementChild);
       const contrast=(a,c)=>(Math.max(a,c)+.05)/(Math.min(a,c)+.05);
       const track=lum(getComputedStyle(b,'::before').backgroundColor);
       const icon=lum(getComputedStyle(b.querySelector('path')).fill);
@@ -165,8 +175,13 @@ try {
         triggerTypes:[...trigger.children].map(item=>item.dataset.triggerType),
         cronTime:trigger.querySelector('.workflow-cron-time')?.textContent,
         cronTitle:trigger.children[0].title,
-        triggerWithinName:triggerRect.right<=nameRect.right,
-        triggerBeforeAction:triggerRect.right<actionRect.left };`);
+        titleTruncated:title.scrollWidth>title.clientWidth,
+        titleBeforeTrigger:titleRect.right<=triggerRect.left,
+        triggerBeforeSlot:triggerRect.right<=slotRect.left,
+        slotMarkers:slot.children.length,
+        slotTone:slot.firstElementChild?.dataset.tone,
+        slotBeforeAction:slotRect.right<actionRect.left,
+        actionVisible:actionRect.width===46&&actionRect.right<=innerWidth };`);
     assert.equal(await js('return document.querySelector(".portal-nav")===null'),true);
     assert.equal(await js('return ![...document.querySelectorAll("a")].some(a=>a.getAttribute("href")=="/configuration")'),true);
     assert.equal(layout.viewport, width); assert.ok(layout.scroll <= width, 'viewport overflow');
@@ -181,7 +196,10 @@ try {
     assert.deepEqual(layout.triggerTypes,['cron','webhook','github_event','email']);
     assert.ok(layout.cronTime.includes('16:00'),'08:00 UTC is displayed as 16:00 in Asia/Shanghai');
     assert.ok(layout.cronTitle.includes('Asia/Shanghai'));
-    assert.ok(layout.triggerWithinName&&layout.triggerBeforeAction,'trigger icons remain visible without overlapping the operation capsule');
+    assert.ok(layout.titleTruncated,'the long workflow name is ellipsized before the fixed markers');
+    assert.ok(layout.titleBeforeTrigger&&layout.triggerBeforeSlot,'the long name, trigger icons and Slot marker do not overlap');
+    assert.equal(layout.slotMarkers,1);assert.equal(layout.slotTone,'green');
+    assert.ok(layout.slotBeforeAction&&layout.actionVisible,'the Slot marker and operation capsule remain visible');
     const before = reads;
     await click('[data-workflow-id=long]');
     assert.equal(reads,before,'workflow name must be inert');
@@ -275,7 +293,16 @@ try {
       after:item('berlin-after').lastElementChild.textContent,afterTitle:item('berlin-after').title};`);
   assert.ok(berlin.before.includes('1:30 AM')&&berlin.beforeTitle.includes('GMT+1')&&berlin.beforeTitle.includes('Europe/Berlin'));
   assert.ok(berlin.after.includes('3:30 AM')&&berlin.afterTitle.includes('GMT+2')&&berlin.afterTitle.includes('Europe/Berlin'));
-  console.log('Asia/Shanghai local time, Los Angeles date/DST, and Berlin DST conversions PASS');
+  await cdp('Emulation.setTimezoneOverride',{timezoneId:'UTC'});
+  await cdp('Emulation.setLocaleOverride',{locale:'en-US'});
+  await call('/url','POST',{url:'http://127.0.0.1:'+server.address().port});
+  await eventually(()=>js('return document.querySelectorAll(\".workflow-row\").length===13'),'UTC inventory');
+  const utc=await js(`const item=document.querySelector('[data-workflow-id=scheduled] .workflow-trigger-item');
+    return {text:item.lastElementChild.textContent,title:item.title};`);
+  const utcDate=new Intl.DateTimeFormat('en-US',{month:'2-digit',day:'2-digit',timeZone:'UTC'}).format(new Date(scheduledAt));
+  assert.ok(utc.text.includes(utcDate)&&utc.text.includes('8:00 AM'),'08:00 UTC stays 08:00 in a UTC browser');
+  assert.ok(utc.title.includes('UTC'),'the accessible Cron time identifies the UTC browser zone');
+  console.log('Asia/Shanghai, UTC, Los Angeles date/DST, and Berlin DST conversions PASS');
   console.log('8/8 Workflow Chromium cases passed');
   console.log('8/8 real Workflow Chromium cases passed in '+((performance.now()-started)/1000).toFixed(2)+'s; screenshots: '+output);
 } finally {

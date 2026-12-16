@@ -1408,6 +1408,26 @@ test('next Cron time refreshes once at its occurrence and resumes after a hidden
  assert.equal(page.timers.size,1,'the refreshed next occurrence is scheduled once');
 });
 
+test('next Cron time refreshes once when its one-shot deadline expires while the page remains visible',async()=>{
+ const first=Date.now()+60000;let next=first,reads=0;
+ const page=await runPage(async url=>{
+  if(url.endsWith('/inventory')){reads++;return Response.json({workflows:[{...workflow,trigger_types:['cron'],next_cron_at:next}],active_runs:[],active_sessions:[],truncated:false});}
+  throw Error(url);
+ });
+ assert.equal(page.doc.hidden,false);
+ assert.equal(reads,1);
+ assert.equal(page.timers.size,1,'the next Cron occurrence schedules one local timer');
+ const [timerId,refresh]=[...page.timers.entries()][0]!;
+ page.timers.delete(timerId);
+ page.advance(first-Date.now()+1000);
+ next=first+60000;
+ await refresh();
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(page.doc.hidden,false,'the page remains visible throughout the refresh');
+ assert.equal(reads,2,'the expired occurrence refreshes inventory exactly once');
+ assert.equal(page.timers.size,1,'the refreshed next occurrence is scheduled once');
+});
+
 test('latest inventory response wins when an older projection refresh returns after a newer list load',async()=>{
  const older=deferred<Response>(),newer=deferred<Response>(),refreshEntered=deferred<void>(),loadEntered=deferred<void>();
  let reads=0;
