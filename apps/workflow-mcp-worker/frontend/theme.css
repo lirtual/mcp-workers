@@ -1,0 +1,22 @@
+@import "tailwindcss";
+@font-face{font-family:Geist;src:url("../node_modules/geist/dist/fonts/geist-sans/Geist-Variable.woff2") format("woff2");font-weight:100 900;font-display:swap}
+:root{
+  --background:var(--geist-background);--foreground:var(--geist-foreground);
+  --primary:var(--geist-primary);--primary-foreground:var(--geist-primary-foreground);
+  --muted:var(--geist-muted);--muted-foreground:var(--geist-muted-foreground);
+  --secondary:var(--geist-secondary);--secondary-foreground:var(--geist-secondary-foreground);
+  --border:var(--geist-border);--input:var(--geist-input);--ring:var(--geist-ring);
+  --destructive:var(--geist-destructive);--popover:var(--geist-popover);--popover-foreground:var(--geist-popover-foreground);
+  --radius:var(--geist-radius);
+}
+@theme inline{
+  --font-sans:var(--geist-font);
+  --color-background:var(--background);--color-foreground:var(--foreground);
+  --color-primary:var(--primary);--color-primary-foreground:var(--primary-foreground);
+  --color-muted:var(--muted);--color-muted-foreground:var(--muted-foreground);
+  --color-secondary:var(--secondary);--color-secondary-foreground:var(--secondary-foreground);
+  --color-border:var(--border);--color-input:var(--input);--color-ring:var(--ring);
+  --color-destructive:var(--destructive);--color-popover:var(--popover);--color-popover-foreground:var(--popover-foreground);
+  --radius-lg:var(--radius);
+}
+@layer base{body{@apply bg-background text-foreground font-sans}button:not(:disabled){cursor:pointer}}

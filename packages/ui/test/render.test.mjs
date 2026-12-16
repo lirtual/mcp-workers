@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { renderPage, escapeHtml } from '../src/index.ts';
+import { renderPage, escapeHtml, themeStyles } from '../src/index.ts';
 
 test('renders one English accessible page with common responsive light and dark styles', () => {
   const html = renderPage({ title: 'Title', heading: 'Heading', label: 'App', content: '<p>Body</p>' });
@@ -31,7 +31,7 @@ test('escapes metadata, preserves trusted slots, and applies the same response n
 test('shared task surfaces, actions and form controls provide consistent geometry', () => {
   const html = renderPage({ title: 'Title', heading: 'Heading', label: 'App',
     content: '<section class="surface"><button class="button primary">Continue</button><input class="field"></section>' });
-  assert.match(html, /--radius:16px/);
+  assert.match(html, /--radius:var\(--geist-surface-radius\)/);
   assert.match(html, /\.surface,\.panel\{border-radius:var\(--radius\);background:color-mix/);
   assert.match(html, /\.button\{[^}]*min-height:44px;[^}]*border-radius:999px/);
   assert.match(html, /\.icon-button\{[^}]*min-width:44px;min-height:44px/);
@@ -45,4 +45,14 @@ test('a standalone page can omit the optional label and its spacing', () => {
   assert.match(html, /<header><h1>Configuration<\/h1><\/header>/);
   assert.doesNotMatch(html, /<span class="page-label">/);
   assert.match(html, /header>h1:first-child\{margin-top:0\}/);
+});
+
+test('native pages use the single shared Geist palette in both color schemes', () => {
+  const html = renderPage({title:'Test',heading:'Test',content:''});
+  assert.ok(html.includes(themeStyles));
+  assert.equal(html.split(themeStyles).length, 2);
+  assert.match(themeStyles, /--geist-background:#fff;/);
+  assert.match(themeStyles, /prefers-color-scheme:dark[\s\S]*--geist-background:#0a0a0a;/);
+  assert.match(html, /--bg:var\(--geist-background\);--fg:var\(--geist-foreground\)/);
+  assert.match(html, /--muted:var\(--geist-muted-foreground\);--surface:var\(--geist-muted\)/);
 });
