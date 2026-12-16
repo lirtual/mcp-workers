@@ -3,9 +3,10 @@ import {ConfigurationStore,type ConfigurationEnv} from '../../src/configuration.
 import type {ConfigurationReadRequest} from '../../src/read.ts';
 import {resolveRuntimeHttpFields} from '../../../workflow-mcp-worker/src/http-action.ts';
 import type {Env as WorkflowEnv} from '../../../workflow-mcp-worker/src/store.ts';
-type Env=ConfigurationEnv&{CONFIGURATION:NonNullable<WorkflowEnv['CONFIGURATION']>&{
- fetch(input:Request):Promise<Response>;
-}};
+type Env=ConfigurationEnv&{
+ CONFIGURATION:NonNullable<WorkflowEnv['CONFIGURATION']>;
+ CONFIGURATION_HTTP:{fetch(input:Request):Promise<Response>};
+};
 export default {async fetch(request:Request,env:Env){
  const path=new URL(request.url).pathname;
  if(path==='/seed'){
@@ -15,15 +16,14 @@ export default {async fetch(request:Request,env:Env){
   return Response.json({ok:true});
  }
  if(path==='/health'){
-  const response=await env.CONFIGURATION.fetch(new Request('https://config.lirtual.dpdns.org/health'));
+  const response=await env.CONFIGURATION_HTTP.fetch(new Request('https://config.lirtual.dpdns.org/health'));
   return Response.json({ok:response.ok,status:response.status,body:await response.json()});
  }
  if(path==='/http'){
-  // Only CONFIGURATION is used by this scoped resolver path; other Workflow bindings are intentionally absent.
+  // Only the service binding is passed to the actual Workflow HTTP resolver.
   const source=await request.json() as Record<string,unknown>;
-  const workflowEnv={CONFIGURATION:env.CONFIGURATION} as unknown as WorkflowEnv;
   try{
-   const result=await resolveRuntimeHttpFields(source,workflowEnv,()=>({secret:'OTHER'}));
+   const result=await resolveRuntimeHttpFields(source,{CONFIGURATION:env.CONFIGURATION} as WorkflowEnv,()=>({secret:'OTHER'}));
    return Response.json({ok:true,header:result.headers.get('authorization'),body:result.body,secrets:result.secrets});
   }catch(error){return Response.json({ok:false,code:error instanceof Error?error.message:'unknown'});}
  }
