@@ -1,6 +1,6 @@
 # MCP Worker ingress
 
-The independent `configuration-worker` uses only the custom domain `https://config.lirtual.dpdns.org`, with exact-origin Clerk Owner management and private Service Binding RPC; no MCP route or workers.dev ingress. Production activation is separately authorized in #1404.
+The old Configuration ingress is pending separately authorized production retirement under #1431. Its source and registration entry are retired; do not recreate the route or remove the Workflow tool exclusion until actual live retirement is verified.
 
 Ingress and authorization belong to each independently deployed Worker. Use its current Wrangler configuration, deployed route/hostname and Portal registration as the authority, not the repository name or another Worker's URL. A configuration containing `workers_dev: false` does not imply that a custom domain is public or accessible. Preview URLs and anonymous installation assets must not weaken MCP authentication.
 

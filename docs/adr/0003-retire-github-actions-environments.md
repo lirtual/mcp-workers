@@ -1,5 +1,7 @@
 # ADR-0003: Repository-scoped GitHub Actions configuration
 
+**#1431 decision (accepted; production cutover pending):** each retained Worker owns mutable runtime Variables and Secrets natively in Cloudflare. GitHub Repository configuration remains for engineering and independent Runner consumers; Release publishes reviewed source and preserves actual active runtime bindings. No sync, independent Configuration service, scope, registry, backup or permanent compatibility layer. The earlier runtime-ownership decisions below are historical. The prohibition on GitHub Environments remains. See [current contract](../runtime-configuration.md).
+
 **Decision:** Use repository-level GitHub Actions Variables and Secrets for the maintained Workers and associated release jobs, without separate GitHub Environments. Source code, deployment manifests and protected release checks remain the authority for required names and their selected-Worker scope; do not duplicate full configuration inventories across documents.
 
 **Accepted trade-off:** Repository Secrets have a broader availability surface, and removing Environment reviewer gates is not equivalent to having branch protection. Manually triggered Owner/main release and preflight checks still apply but cannot prevent an identity with repository write authority from changing Workflow source. Reassess this decision if the set of writers or deployment triggers expands.

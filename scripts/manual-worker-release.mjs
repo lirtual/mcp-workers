@@ -1,6 +1,5 @@
 import {verifyOrdinaryNativeBindings,verifyNativeBaseline,verifyRenamedBindings} from './native-worker-release.mjs';
 import {CLERK_ISSUER,CLERK_PUBLISHABLE_KEY} from '../packages/portal-auth/src/clerk-public.ts';
-import {CONFIGURATION_R2,CONFIGURATION_SECRET,CONFIGURATION_RECIPIENT,legacyWorkflowConfigurationBindingGroup} from './configuration-worker-binding-contract.mjs';
 import {validSessionDomain} from '../apps/workflow-mcp-worker/src/session-entry.ts';
 import {inspectPublicGitHubActionRun} from '../apps/workflow-mcp-worker/src/github-action-run-inspection.ts';
 import {resolvePersistedGitHubAction,observeGitHubTaskTerminalFact} from '../apps/workflow-mcp-worker/src/github-action-attempt-inspection.ts';
@@ -881,9 +880,8 @@ function workflowVersionConfig(version){
     'Workflow Version has unsupported resource configuration; independent maintenance required');
   const {bindings}=version;
   invariant(bindings.every(b=>typeof b.name==='string'&&
-    (['secret_text','plain_text','d1','service','workflow'].includes(b.type)||(b.type==='r2_bucket'&&b.name===CONFIGURATION_R2.name&&b.bucket_name===CONFIGURATION_R2.bucket_name)))&&
+    ['secret_text','plain_text','d1','service','workflow'].includes(b.type))&&
     new Set(bindings.map(b=>b.name)).size===bindings.length,'Workflow binding inventory invalid');
-  legacyWorkflowConfigurationBindingGroup(bindings);
   const config=Object.fromEntries(Object.entries(version).filter(([k])=>VERSION_CONFIG.has(k)));
   config.bindings=bindings.map(b=>b.type==='secret_text'?{name:b.name,type:b.type}:b)
     .sort((a,b)=>a.name.localeCompare(b.name));
@@ -1000,7 +998,7 @@ export function nativeWorkflowVersionCandidate(version,modules,sourceSha,sourceC
   const sourceNames=new Set(sourceBindings.map(b=>b.name));
   invariant(sourceNames.size===sourceBindings.length,'Duplicate Workflow source binding');
   invariant(!version.bindings.some(b=>b.name.startsWith('WORKFLOW_SECRET_')||
-    [CONFIGURATION_SECRET,CONFIGURATION_RECIPIENT].includes(b.name)),
+    ['CONFIGURATION_AGE_IDENTITY','CONFIGURATION_RECOVERY_RECIPIENT'].includes(b.name)),
     'Retired runtime bindings require completed migration');
   const runtime=version.bindings.filter(b=>b.type==='plain_text'||b.type==='secret_text');
   const runtimeByName=new Map(runtime.map(b=>[b.name,b]));

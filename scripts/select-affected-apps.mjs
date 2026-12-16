@@ -4,7 +4,6 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export const APPLICATIONS = [
-  'configuration-worker',
   'database-mcp-worker',
   'github-actions-mcp-worker',
   'mcp-gateway-worker',
@@ -17,7 +16,7 @@ export const APPLICATIONS = [
 
 // Only the selected main-branch manual workflow may deploy; CI never deploys.
 // Weixin is published only by cloudflare-actions after the separately authorized handoff.
-export const RELEASE_WORKERS = APPLICATIONS.filter(app=>app!=='configuration-worker');
+export const RELEASE_WORKERS = [...APPLICATIONS];
 
 function requiresAllApps(file) {
   return file === 'package.json'
@@ -69,7 +68,6 @@ export function selectAffectedApps(changedFiles) {
   if (changedFiles.some(requiresAllApps)) return [...APPLICATIONS];
   return APPLICATIONS.filter(app => changedFiles.some(file =>
     file.startsWith(`apps/${app}/`)
-    || (app === 'configuration-worker' && file.startsWith('packages/ui/'))
     || (app === 'workflow-mcp-worker' && selectsWorkflow(file))
     || (app === 'remote-control-mcp-worker' && selectsRemoteControl(file))));
 }

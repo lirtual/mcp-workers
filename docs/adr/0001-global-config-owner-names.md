@@ -1,5 +1,7 @@
 # ADR-0001: Canonical Owner identity and service-scoped MCP configuration
 
+**#1431 superseding decision:** runtime configuration ownership and naming now follow [ADR-0003](0003-retire-github-actions-environments.md). Existing immutable identity, resource and authorization boundaries remain; historical migration receipts below are not current release instructions.
+
 Status: Accepted and implemented under Spec #733 (closed/completed, 2026-11-06).
 
 ## Decision

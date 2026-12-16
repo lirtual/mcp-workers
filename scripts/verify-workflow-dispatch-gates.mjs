@@ -189,42 +189,12 @@ assert.ok(registration.gate.includes("github.triggering_actor == 'lirtual'"));
 assert.ok(registration.content.includes('group: mcp-portal-registration'));
 assert.ok(registration.content.includes('run: node scripts/register-workflow-portal.mjs'));
 const transcriptRegistration=job(acceptance,'transcript-portal-register');
-const configRegistration=job(acceptance,'configuration-portal-register');
-for(const [name,registrationJob] of [
- ['Transcript',transcriptRegistration],['Configuration',configRegistration],
-]){
- assert.ok(registrationJob.gate.includes("github.actor == 'lirtual'"),name+' Portal write Owner gate missing');
- assert.ok(registrationJob.gate.includes("github.triggering_actor == 'lirtual'"),name+' Portal write rerun Owner gate missing');
-}
+assert.ok(transcriptRegistration.gate.includes("github.actor == 'lirtual'"),'Transcript Portal write Owner gate missing');
+assert.ok(transcriptRegistration.gate.includes("github.triggering_actor == 'lirtual'"),'Transcript Portal write rerun Owner gate missing');
 assert.ok(transcriptRegistration.content.includes('group: mcp-portal-registration'));
-assert.ok(configRegistration.content.includes('group: mcp-portal-registration'));
-assert.equal([registration,transcriptRegistration,configRegistration].filter(x=>
-  x.content.includes('group: mcp-portal-registration')).length,3,
-  'All Portal mapping writes must share one concurrency lock');
 assert.ok(ci.includes('run: node --test scripts/register-workflow-portal.test.mjs'));
-for(const fragment of [
-  "inputs.test_type == 'configuration-portal-register'",
-  'inputs.confirm_portal_write == true',
-  "needs.checks.result == 'success'",
-  "needs.checks.outputs.release_ready == 'true'",
-  "github.actor == 'lirtual'",
-  "github.triggering_actor == 'lirtual'",
-])assert.ok(configRegistration.gate.includes(fragment),'Configuration Portal write not fully gated: '+fragment);
-assert.ok(configRegistration.content.includes('group: mcp-portal-registration'));
-assert.ok(configRegistration.content.includes('run: node scripts/register-configuration-portal.mjs'));
-assert.ok(configRegistration.content.includes('CLERK_OWNER_USER_ID:'));
-assert.ok(configRegistration.content.includes('CONFIGURATION_RECOVERY_RECIPIENT:'));
-assert.doesNotMatch(configRegistration.content,/pnpm\/action-setup|pnpm install/,
-  'Configuration admission preflight must stay dependency-free');
-for(const variable of [
-  'MCP_GATEWAY_PORTAL_CLIENT_ID:',
-  'MCP_GATEWAY_PORTAL_CLIENT_SECRET:',
-  'CONFIGURATION_ACCESS_ISSUER:',
-  'CONFIGURATION_ACCESS_AUD:',
-])assert.ok(configRegistration.content.includes(variable),'Configuration admission input missing: '+variable);
-assert.ok(ci.includes('scripts/register-configuration-portal.test.mjs'));
-assert.ok(ci.includes('scripts/verify-workflow-configuration-guard.test.mjs'));
-assert.ok(ci.includes('scripts/verify-configuration-worker-deployment.test.mjs'));
+assert.doesNotMatch(acceptance,/configuration-portal-register|register-configuration-portal/);
+assert.doesNotMatch(ci,/register-configuration-portal|verify-workflow-configuration-guard|verify-configuration-worker-deployment/);
 for (const src of [ci, release, acceptance])
   assert.doesNotMatch(src, /wip\/workflow-mcp-public-readonly|wip\/workflow-github-executor/);
 // Narrow operator-documentation contracts: prevent unsafe release examples and
