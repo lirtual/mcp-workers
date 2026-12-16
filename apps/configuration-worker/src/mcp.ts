@@ -1,12 +1,17 @@
 import {createMcpHandler,McpServer} from '@modelcontextprotocol/server';
 import {z} from 'zod';
-import {configurationEntryName,configurationScopeName,configuredStore,configurationInventory,ConfigurationError,type ConfigurationEnv} from './configuration.ts';
+import {configurationEntryName,configurationScopeName,configuredStore,configurationInventory,ConfigurationError,MAX_DOCUMENT_BYTES,type ConfigurationEnv} from './configuration.ts';
 import {mutateConfiguration} from './configuration-admin.ts';
 import {encryptedImportInput,importEncryptedEntries} from './import-encrypted.ts';
 import {accessConfigured,verifyConfigurationAccess,type ConfigurationAccessEnv} from './access.ts';
 
 type Env=ConfigurationEnv&ConfigurationAccessEnv;
 const scope={project:configurationScopeName,environment:configurationScopeName};
+const inventoryInput=z.strictObject({
+ scope:z.strictObject(scope).optional(),
+ view:z.enum(['revision','names']).optional(),
+ variable:configurationEntryName.optional(),
+}).refine(input=>input.variable===undefined||!!input.scope&&input.view===undefined);
 const entryKind=z.enum(['variable','secret']);
 const agentChanges=z.discriminatedUnion('operation',[
  z.strictObject({operation:z.literal('create_project'),project:configurationScopeName}),
@@ -26,16 +31,16 @@ const mutation=z.discriminatedUnion('operation',[
 ]);
 const readOnly={readOnlyHint:true,idempotentHint:true,openWorldHint:false};
 const effect={readOnlyHint:false,idempotentHint:false,openWorldHint:false};
-function result(value:unknown){
+function result(value:unknown,maxBytes=96*1024){
  const text=JSON.stringify(value);
- if(new TextEncoder().encode(text).length>96*1024)return failure('result_too_large');
+ if(new TextEncoder().encode(text).length>maxBytes)return failure('result_too_large');
  return {content:[{type:'text' as const,text}]};
 }
 function failure(code:string){
  return {isError:true,content:[{type:'text' as const,text:JSON.stringify({error:code})}]};
 }
-async function safe(action:()=>Promise<unknown>){
- try{return result(await action());}
+async function safe(action:()=>Promise<unknown>,maxBytes?:number){
+ try{return result(await action(),maxBytes);}
  catch(error){return failure(error instanceof ConfigurationError?error.code:'configuration_storage_unavailable');}
 }
 
@@ -45,24 +50,39 @@ export function buildConfigurationMcp(env:ConfigurationEnv):McpServer{
   instructions:'Configuration management is Owner-only and requires the specifically approved Configuration MCP resource and upstream Access identity. A tool being available is not authorization for a production write, credential creation, deletion or rotation. Inventory never reveals Secret values. To import a batch containing Secrets, encrypt the exact JSON command locally using standard age with the advertised public recipient, then Base64-encode the binary age ciphertext. Do not place any Secret plaintext in chat, shell arguments, command output, tool arguments or logs. Inspect the current ETag before a write; a failed or unknown write requires a fresh read and consumer verification, never blind replay.',
  });
  server.registerTool('configuration_inventory',{
-  description:'Read current revision (ETag), public age recipient, projects/environments, ordinary variable values and Secret names only. Optional exact project/environment scope. Never reveals Secret values; requires approved Configuration Owner access.',
-  inputSchema:z.strictObject({scope:z.strictObject(scope).optional()}),annotations:readOnly,
- },async ({scope})=>safe(async()=>{
+  description:'Read revision (ETag), public age recipient and configuration inventory. For large inventories use view=revision (revision only) or view=names (project/environment and key names, no values). To read one exact ordinary variable, provide scope and variable, without view. Default returns ordinary variable values and Secret names. Never reveals Secret values; requires approved Configuration Owner access.',
+  inputSchema:inventoryInput,annotations:readOnly,
+ },async ({scope,view,variable})=>safe(async()=>{
   const store=configuredStore(env);const recipient=await store.publicRecipient();
   try{
    const {etag,document}=await store.read();
-   const inventory=configurationInventory(document);
-   if(!scope)return {state:'ready',etag,recipient,...inventory};
-   const project=inventory.projects.find(p=>p.name===scope.project);
-   const environment=project?.environments.find(e=>e.name===scope.environment);
-   if(!environment)throw new ConfigurationError('configuration_scope_missing');
-   return {state:'ready',etag,recipient,projects:[{name:project!.name,environments:[environment]}]};
+   const revision={state:'ready',etag,recipient};
+   const project=scope?document.projects.find(p=>p.name===scope.project):undefined;
+   const environment=scope?project?.environments.find(e=>e.name===scope.environment):undefined;
+   if(scope&&!environment)throw new ConfigurationError('configuration_scope_missing');
+   if(view==='revision')return revision;
+   if(variable!==undefined){
+    if(!environment||!Object.hasOwn(environment.variables,variable))
+     throw new ConfigurationError('configuration_key_missing');
+    return {...revision,...scope,name:variable,value:environment.variables[variable]};
+   }
+   const inventory=configurationInventory(scope?{...document,projects:[{...project!,environments:[environment!]}]}:document);
+   if(view==='names')return {...revision,projects:inventory.projects.map(p=>({
+    name:p.name,environments:p.environments.map(e=>({
+     name:e.name,variables:Object.keys(e.variables),secrets:e.secrets,
+    })),
+   }))};
+   return {...revision,...inventory};
   }catch(error){
-   if(error instanceof ConfigurationError&&error.code==='configuration_missing'&&!scope)
-    return {state:'uninitialized',etag:null,recipient,projects:[]};
+   if(error instanceof ConfigurationError&&error.code==='configuration_missing'&&!scope){
+    const revision={state:'uninitialized',etag:null,recipient};
+    return view==='revision'?revision:{...revision,projects:[]};
+   }
    throw error;
   }
- }));
+ // The explicitly selected projection cannot exceed the existing document
+ // budget plus the small receipt envelope. Keep the bulk default bounded.
+ },view==='names'||variable!==undefined?MAX_DOCUMENT_BYTES+4096:undefined));
  server.registerTool('configuration_mutate',{
   description:'Owner-only configuration initialization, project/environment CRUD, ordinary variable create/replace, and specifically authorized rename/delete by exact ETag. Secret plaintext is prohibited; use configuration_import for values. This may change production; obtain target-specific authorization before calling. A conflict never means retry blindly.',
   inputSchema:mutation,annotations:effect,

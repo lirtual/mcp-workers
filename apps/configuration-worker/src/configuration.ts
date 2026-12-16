@@ -6,7 +6,7 @@ import {z} from 'zod';
 import {configurationScopeName,configurationEntryNamePattern,ConfigurationError,type ConfigurationScope,type ConfigurationKey} from './contract.ts';
 export * from './contract.ts';
 
-const MAX_DOCUMENT_BYTES=256*1024;
+export const MAX_DOCUMENT_BYTES=256*1024;
 const CURRENT='configuration/current.age';
 const INITIALIZED='configuration/initialized';
 const PREVIOUS='configuration/previous/';

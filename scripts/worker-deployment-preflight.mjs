@@ -57,22 +57,24 @@ export async function readActiveWorkerVersion(
  return {sha,version};
 }
 
-/** Read source files only from a commit that is an ancestor of the checked-out main. */
-export function readSourceAtCommit(sha,paths){
+/**
+ * Compare deployed source identity with the trusted, CI-checked checkout.
+ * This is provenance, not an attempt to infer behavior from source spelling.
+ * The selected Worker release and normal behavioral CI remain the evidence
+ * for the code; live positive/negative access checks remain required.
+ * Unrelated applications and documentation do not require redeployment.
+ */
+export function compareDeployedWorkerSource(sha,worker,cwd=process.cwd()){
  if(typeof sha!=='string'||!SOURCE_SHA.test(sha)||
-  !paths||typeof paths!=='object'||Array.isArray(paths))return null;
- try{
-  execFileSync('git',['merge-base','--is-ancestor',sha,'HEAD'],{stdio:'ignore'});
- }catch{return null}
- const files={};
- for(const [name,path] of Object.entries(paths)){
-  if(typeof path!=='string'||!/^apps\/[a-z0-9-]+\/src\/[a-z0-9_.-]+\.ts$/.test(path))
-   return null;
-  try{
-   files[name]=execFileSync('git',['show',sha+':'+path],{
-    encoding:'utf8',stdio:['ignore','pipe','ignore'],
-   });
-  }catch{files[name]=''}
- }
- return {ancestor:true,...files};
+  !['workflow-mcp-worker','configuration-worker'].includes(worker))return 'untrusted';
+ const git=args=>execFileSync('git',args,{cwd,stdio:'ignore'});
+ try{git(['merge-base','--is-ancestor',sha,'HEAD']);}catch{return 'untrusted';}
+ const root='apps/'+worker;
+ const paths=[root+'/src',root+'/package.json',root+'/wrangler.jsonc',
+  'packages/portal-auth/src','packages/portal-auth/package.json',
+  'packages/ui/src','packages/ui/package.json'];
+ if(worker==='workflow-mcp-worker')paths.push('apps/configuration-worker/src/contract.ts');
+ try{git(['diff','--quiet',sha,'HEAD','--',...paths]);}
+ catch{return 'different';}
+ return 'matches';
 }

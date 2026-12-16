@@ -8,6 +8,7 @@ import {fileURLToPath} from 'node:url';
 import {createServer} from 'node:net';
 import {Client,StreamableHTTPClientTransport} from '@modelcontextprotocol/client';
 import {Encrypter,generateX25519Identity,identityToRecipient} from 'age-encryption';
+import {configurationPortalTarget} from '../../../scripts/register-configuration-portal.mjs';
 
 const app=fileURLToPath(new URL('../',import.meta.url));
 const dir=await mkdtemp(join(tmpdir(),'configuration-mcp-runtime-'));
@@ -52,6 +53,7 @@ try{
  await client.connect(transport);
  try{
   const tools=await client.listTools();
+  configurationPortalTarget.verifyTools(tools.tools);
   assert.deepEqual(tools.tools.map(t=>t.name).sort(),
    ['configuration_import','configuration_inventory','configuration_mutate']);
   const call=async(name,args)=>{

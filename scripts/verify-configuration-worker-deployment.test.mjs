@@ -11,12 +11,6 @@ const env={
  CONFIGURATION_RECOVERY_RECIPIENT:'age1test',
 };
 const sha='c'.repeat(40);
-const source={
- ancestor:true,
- access:"import {createRemoteJWKSet,jwtVerify} from 'jose'; createRemoteJWKSet(new URL(issuer+'/cdn-cgi/access/certs')); jwtVerify(token,keys??signingKeys(env.CONFIGURATION_ACCESS_ISSUER!),{issuer:env.CONFIGURATION_ACCESS_ISSUER!,audience:env.CONFIGURATION_ACCESS_AUD!,algorithms:['RS256'],requiredClaims:['exp','iat','iss','aud']}); CONFIGURATION_ACCESS_ISSUER CONFIGURATION_ACCESS_AUD CONFIGURATION_GATEWAY_CLIENT_ID payload.type==='app'&&payload.sub===''&&payload.common_name===env.CONFIGURATION_GATEWAY_CLIENT_ID",
- mcp:"server.registerTool('configuration_inventory') server.registerTool('configuration_mutate') server.registerTool('configuration_import') configurationMcpFetch verifyConfigurationAccess if(!accessConfigured(env))return Response.json({error:'configuration_auth_unavailable'},{status:503,headers}); if(!await verify(request,env))",
- owner:"if(url.pathname==='/mcp')return configurationMcpFetch(request,env);",
-};
 function bindings(overrides={}){
  return [
   {name:'CONFIGURATION_AGE_IDENTITY',type:'secret_text'},
@@ -45,7 +39,9 @@ function transport({
  };
 }
 test('active Configuration Worker has exact Access identity and storage binding contract',async()=>{
- assert.equal(await verifyConfigurationWorkerDeployment(env,transport(),()=>source),true);
+ assert.equal(await verifyConfigurationWorkerDeployment(env,transport(),(tag,worker)=>{
+  assert.equal(tag,sha);assert.equal(worker,'configuration-worker');return 'matches';
+ }),true);
 });
 test('missing, split or partial active Worker deployment fails closed',async()=>{
  for(const active of [
@@ -54,28 +50,16 @@ test('missing, split or partial active Worker deployment fails closed',async()=>
   [{versions:[{version_id:'active',percentage:50},{version_id:'other',percentage:50}]}],
   [{versions:[]}],
  ])await assert.rejects(
-  verifyConfigurationWorkerDeployment(env,transport({active}),()=>source),
+  verifyConfigurationWorkerDeployment(env,transport({active}),()=>'matches'),
   /configuration_worker_admission_/);
 });
-test('untagged, untrusted or incomplete Configuration source fails closed',async()=>{
- await assert.rejects(verifyConfigurationWorkerDeployment(env,transport({tag:null}),()=>source),
+test('untagged, untrusted or different Configuration source fails closed',async()=>{
+ await assert.rejects(verifyConfigurationWorkerDeployment(env,transport({tag:null}),()=>'matches'),
   /configuration_worker_admission_source_unverifiable/);
- await assert.rejects(verifyConfigurationWorkerDeployment(env,transport(),()=>({...source,ancestor:false})),
+ await assert.rejects(verifyConfigurationWorkerDeployment(env,transport(),()=>'untrusted'),
   /configuration_worker_admission_source_not_in_main/);
- for(const key of ['access','mcp','owner'])
-  await assert.rejects(verifyConfigurationWorkerDeployment(env,transport(),
-   ()=>({...source,[key]:'missing security contract'})),
-   /configuration_worker_admission_runtime_source_not_deployed/);
- for(const required of [
-  "createRemoteJWKSet(new URL(issuer+'/cdn-cgi/access/certs'))",
-  'jwtVerify(token,keys??signingKeys(env.CONFIGURATION_ACCESS_ISSUER!),{',
-  'issuer:env.CONFIGURATION_ACCESS_ISSUER!',
-  'audience:env.CONFIGURATION_ACCESS_AUD!',
- ]){
-  await assert.rejects(verifyConfigurationWorkerDeployment(env,transport(),
-   ()=>({...source,access:source.access.replace(required,'')})),
-   /configuration_worker_admission_runtime_source_not_deployed/);
- }
+ await assert.rejects(verifyConfigurationWorkerDeployment(env,transport(),()=>'different'),
+  /configuration_worker_admission_runtime_source_not_deployed/);
 });
 test('wrong, partial or expanded Access/storage bindings fail closed',async()=>{
  const cases=[
@@ -89,24 +73,24 @@ test('wrong, partial or expanded Access/storage bindings fail closed',async()=>{
  ];
  for(const liveBindings of cases)
   await assert.rejects(verifyConfigurationWorkerDeployment(env,
-   transport({liveBindings}),()=>source),/configuration_worker_admission_binding_contract_failed/);
+   transport({liveBindings}),()=>'matches'),/configuration_worker_admission_binding_contract_failed/);
 });
 test('disabled observability or mismatched Owner/recovery identity fails closed',async()=>{
  await assert.rejects(verifyConfigurationWorkerDeployment(env,
-  transport({observability:{enabled:false,logs:{invocation_logs:false}}}),()=>source),
+  transport({observability:{enabled:false,logs:{invocation_logs:false}}}),()=>'matches'),
   /configuration_worker_admission_binding_contract_failed/);
  await assert.rejects(verifyConfigurationWorkerDeployment({
   ...env,CLERK_OWNER_USER_ID:'user_other',
- },transport(),()=>source),/configuration_worker_admission_binding_contract_failed/);
+ },transport(),()=>'matches'),/configuration_worker_admission_binding_contract_failed/);
  await assert.rejects(verifyConfigurationWorkerDeployment({
   ...env,CONFIGURATION_RECOVERY_RECIPIENT:'age1other',
- },transport(),()=>source),/configuration_worker_admission_binding_contract_failed/);
+ },transport(),()=>'matches'),/configuration_worker_admission_binding_contract_failed/);
 });
 test('missing release-source identities fail before Cloudflare reads',async()=>{
  let calls=0;
  await assert.rejects(verifyConfigurationWorkerDeployment({
   ...env,CONFIGURATION_ACCESS_AUD:'',
- },async()=>{calls++;throw Error('unexpected')},()=>source),
+ },async()=>{calls++;throw Error('unexpected')},()=>'matches'),
  /configuration_worker_admission_identity_unavailable/);
  assert.equal(calls,0);
 });
