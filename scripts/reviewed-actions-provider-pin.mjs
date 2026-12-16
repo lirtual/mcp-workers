@@ -36,8 +36,12 @@ export function verifyConsumerBinding(settings){
   const services=Array.isArray(b)?b.filter(x=>x.type==='service'):[];
   // During the Configuration cutover both the previous and new exact
   // topologies are valid for the Actions provider's independent gate.
-  if(services.some(x=>x.name==='CONFIGURATION'))
+  const configuration=Array.isArray(b)?b.filter(x=>x.name==='CONFIGURATION'):[];
+  if(configuration.length){
+    if(configuration.length!==1||configuration[0].type!=='service')
+      fail('trusted Workflow Configuration binding drift');
     expected.set('CONFIGURATION',{service:'configuration-worker',entrypoint:'ConfigurationEntrypoint'});
+  }
   if(!Array.isArray(b)||services.length!==expected.size||
      new Set(services.map(x=>x.name)).size!==expected.size||
      services.some(x=>{
