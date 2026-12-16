@@ -6,7 +6,7 @@ import {localCronDisplay,slotTone,type InventorySnapshot,type InventoryRow,type 
 const triggers={cron:{Icon:Clock,label:'Cron trigger'},webhook:{Icon:Link2,label:'Webhook trigger'},github_event:{Icon:GitBranch,label:'GitHub event trigger'},email:{Icon:Mail,label:'Email trigger'}};
 const tones={empty:'bg-border',unknown:'bg-input',green:'bg-[#22a65b]',yellow:'bg-[#dba719]',red:'bg-[#e34c4c]'};
 function TriggerMarkers({workflow,now}:{workflow:WorkflowSummary;now:number}){
-  return <span className="inline-flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+  return <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
     {Object.entries(triggers).filter(([key])=>workflow.trigger_types?.includes(key)).map(([key,{Icon,label}])=>{
       const paused=workflow.state==='paused';
       const next=key==='cron'&&!paused&&typeof workflow.next_cron_at==='number'&&Number.isSafeInteger(workflow.next_cron_at)?localCronDisplay(workflow.next_cron_at,now):null;
@@ -22,6 +22,7 @@ interface Props{
   rows:InventoryRow[];
   now:number;
   busy:boolean;
+  pendingWorkflowId?:string;
   searching:boolean;
   query:string;
   status:string;
@@ -57,22 +58,22 @@ export function Inventory(p:Props){
         const w=row.workflow;
         const activate=()=>p.onControl(row.control);
         const disabled=p.busy||row.unavailable;
-        return <div key={w.workflow_id} className="flex min-w-0 items-center justify-between gap-3 rounded-xl border border-border bg-background px-3 py-2">
-          <div className="min-w-0 flex-1 space-y-1">
-            <div data-workflow-id={w.workflow_id} title={w.name.toUpperCase()} className="break-words font-medium [overflow-wrap:anywhere]">{w.name.toUpperCase()}</div>
-            <div className="flex flex-wrap items-center gap-2">
-              <TriggerMarkers workflow={w} now={p.now}/>
-              {row.sessions.filter(s=>Number.isSafeInteger(s.slot)).sort((a,b)=>a.slot-b.slot).map(s=>
-                <span key={s.slot} data-slot={s.slot} data-tone={slotTone(s,p.now)} title={'Session slot '+s.slot} aria-label={'Session slot '+s.slot} className={'size-2 rounded-full '+tones[slotTone(s,p.now)]}/>)}
-              {(row.activity||row.admission)&&<span className="text-xs text-muted-foreground">{[row.activity,row.admission].filter(Boolean).join(' · ')}</span>}
-            </div>
+        const submitting=p.pendingWorkflowId===w.workflow_id;
+        return <div key={w.workflow_id} className="workflow-row flex h-14 min-w-0 items-center justify-between gap-2 rounded-xl border border-border bg-background px-3">
+          <div data-workflow-id={w.workflow_id} className="flex min-w-0 flex-1 items-center gap-1.5">
+            <span title={w.name.toUpperCase()} className="row-title min-w-0 flex-1 truncate font-medium">{w.name.toUpperCase()}</span>
+            <TriggerMarkers workflow={w} now={p.now}/>
+            {row.sessions.filter(s=>Number.isSafeInteger(s.slot)).sort((a,b)=>a.slot-b.slot).map(s=>
+              <span key={s.slot} data-session-slot={s.slot} data-tone={slotTone(s,p.now)} title={'Session slot '+s.slot} aria-label={'Session slot '+s.slot} className={'size-2 shrink-0 rounded-full '+tones[slotTone(s,p.now)]}/>)}
           </div>
-          {w.is_singleton_session&&row.control.mode!=='operation'?
-            <Switch checked={row.on} disabled={disabled} aria-label={row.label} onCheckedChange={activate} className="mr-2 after:-inset-y-4 data-checked:bg-[#269a60]" />:
-            <Button type="button" variant={row.control.mode==='operation'?'outline':'default'} size="icon" className="min-h-11 min-w-11" disabled={disabled} aria-label={row.label} title={row.label}
-              data-mode={row.control.mode} data-pending={row.pending} data-unknown={row.unknown} onClick={activate}>
-              {row.control.mode==='operation'?(row.pending?<LoaderCircle className="motion-safe:animate-spin"/>:<CircleHelp/>):<Play fill="currentColor"/>}
+          <div className="flex h-11 w-[46px] shrink-0 items-center justify-center">
+          {w.is_singleton_session&&row.control.mode!=='operation'&&!submitting?
+            <Switch checked={row.on} disabled={disabled} data-control-workflow={w.workflow_id} aria-label={row.label} onCheckedChange={activate} className="after:-inset-x-2 after:-inset-y-4 data-checked:bg-[#269a60]" />:
+            <Button type="button" variant={row.control.mode==='operation'||submitting?'outline':'default'} size="icon" className="h-11 w-[46px]" disabled={disabled} aria-label={row.label} title={row.label}
+              data-control-workflow={w.workflow_id} data-mode={row.control.mode} data-pending={submitting||row.pending} data-unknown={!submitting&&row.unknown} onClick={activate}>
+              {submitting||row.pending?<LoaderCircle className="motion-safe:animate-spin"/>:row.control.mode==='operation'?<CircleHelp/>:<Play fill="currentColor"/>}
             </Button>}
+          </div>
         </div>;
       })}
     </div>

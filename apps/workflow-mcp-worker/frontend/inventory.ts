@@ -1,3 +1,4 @@
+import {exactSessionIdentity} from './stop-intent.ts';
 // Projection of Owner API inventory. No network, DOM or admission side effects.
 export interface WorkflowSummary {
   workflow_id:string;
@@ -58,8 +59,17 @@ export interface InventoryRow {
   admission:string;
 }
 export const friendlyState=(value?:string)=>String(value||'unknown').replaceAll('_',' ').replace(/^./,c=>c.toUpperCase());
-export function sessionIdentity(runId:string,s:ActiveSession):string {
-  return JSON.stringify([runId,s.step_id,s.attempt_id??null,s.github_run_id??null,s.github_run_attempt??null]);
+export const sessionIdentity=exactSessionIdentity;
+export function runLabel(run:{created_at?:number;updated_at?:number},now=Date.now()):string {
+  const timestamp=(value?:number)=>{
+    if(typeof value!=='number'||!Number.isFinite(value)||value<=0)return '';
+    const date=new Date(value),today=new Date(now);
+    if(!Number.isFinite(date.getTime()))return '';
+    const time=date.toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'});
+    return date.toDateString()===today.toDateString()?'Today, '+time:date.toLocaleDateString(undefined,{...(date.getFullYear()===today.getFullYear()?{}:{year:'numeric'}),month:'short',day:'numeric'})+' · '+time;
+  };
+  const created=timestamp(run.created_at),updated=timestamp(run.updated_at);
+  return created||(updated?'Updated '+updated:'Time unavailable');
 }
 export function localCronDisplay(value:number,now=Date.now()) {
   const date=new Date(value);
