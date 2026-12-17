@@ -203,7 +203,10 @@ try {
   };
   await cdp('Emulation.setTimezoneOverride',{timezoneId:'Asia/Shanghai'});
   await cdp('Emulation.setLocaleOverride',{locale:'zh-CN'});
-  for (const width of [320, 390, 768, 1200]) for (const theme of ['light', 'dark']) {
+  const widths=[320,390,768,1200,1279,1280], themes=['light','dark'];
+  let initialOrder;
+  for (const width of widths) for (const theme of themes) {
+    const columns=width>=1280?2:1;
     await cdp('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: width < 768 });
     await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: theme }] });
     await call('/url', 'POST', { url: 'http://127.0.0.1:' + server.address().port });
@@ -224,8 +227,12 @@ try {
       const icon=lum(getComputedStyle(b.querySelector('svg')).color);
       const offTrack=lum(getComputedStyle(off).backgroundColor);
       const thumb=lum(getComputedStyle(off.querySelector('[data-slot=switch-thumb]')).backgroundColor);
-      return { viewport:innerWidth, scroll:document.documentElement.scrollWidth,
-        rows:rows.map(row=>({left:rect(row).left,right:rect(row).right,height:rect(row).height,button:rect(row.lastElementChild).width,touch:rect(row.lastElementChild).height})),
+      return { viewport:innerWidth, clientWidth:document.documentElement.clientWidth, scroll:document.documentElement.scrollWidth,
+        listWidth:list.width, fullWidthHeader:rect(q('header')).left===list.left&&rect(q('header')).right===list.right,
+        rows:rows.map(row=>{
+          const {left,right,top,height,width}=rect(row), action=rect(row.lastElementChild);
+          return {id:row.firstElementChild.dataset.workflowId,left,right,top,height,width,button:action.width,touch:action.height};
+        }),
         center:[i.x+i.width/2-r.x-r.width/2,i.y+i.height/2-r.y-r.height/2],
         target:document.elementFromPoint(i.x+i.width/2,i.y+i.height/2)?.closest('[data-control-workflow]')===b,
         runSize:[faceRect.width,faceRect.height,r.width,r.height],
@@ -256,7 +263,26 @@ try {
     assert.equal(await js('return document.querySelector(".portal-nav")===null'),true);
     assert.equal(await js('return ![...document.querySelectorAll("a")].some(a=>a.getAttribute("href")=="/configuration")'),true);
     assert.equal(layout.viewport, width); assert.ok(layout.scroll <= width, 'viewport overflow');
-    assert.ok(layout.rows.every(row=>row.left>=0&&row.right<=width&&row.touch>=44&&row.button===layout.rows[0].button&&row.height===layout.rows[0].height), 'row/control geometry');
+    assert.ok(layout.rows.every(row=>row.left>=0&&row.right<=width&&row.touch>=44&&row.button===46&&row.height===56), 'row/control geometry');
+    const {rows,listWidth}=layout, first=rows[0];
+    initialOrder??=rows.map(row=>row.id);
+    assert.deepEqual(rows.map(row=>row.id),initialOrder,'viewport does not reorder or duplicate tasks');
+    assert.equal(listWidth,Math.min(layout.clientWidth,columns===2?1152:896)-32,'centered list width at breakpoint');
+    assert.ok(layout.fullWidthHeader&&layout.slotsBelowTitle,'header and slots span the task grid');
+    assert.equal(first.left,(layout.clientWidth-listWidth)/2,'centered task grid');
+    const cell=(listWidth-(columns-1)*8)/columns;
+    assert.ok(rows.every((row,index)=>row.width===cell&&row.left===first.left+(index%columns)*(cell+8)&&
+      row.top===first.top+Math.floor(index/columns)*(first.height+8)), 'equal columns in row-major order, including the odd final item');
+    if(width===1280&&theme==='light'){
+      const expected=await js(`return [...document.querySelectorAll('[data-control-workflow]')]
+        .filter(e=>!e.matches(':disabled,[aria-disabled=true]')).map(e=>e.dataset.controlWorkflow);`);
+      await js(`document.querySelector('button[aria-label="Search workflows"]').focus()`);
+      const tab=String.fromCharCode(0xE004);
+      for(const id of expected){
+        await call('/actions','POST',{actions:[{type:'key',id:'keyboard',actions:[{type:'keyDown',value:tab},{type:'keyUp',value:tab}]}]});
+        assert.equal(await js('return document.activeElement.dataset.controlWorkflow'),id,'Tab follows visible row-major order');
+      }
+    }
     assert.ok(layout.center.every(n=>Math.abs(n)<1)&&layout.target, 'icon alignment and hit target');
     assert.deepEqual(layout.runSize,[32,32,46,44],'compact Run surface and full button');
     assert.ok(layout.runEdges,'Run remains clickable beyond the visible surface');
@@ -374,8 +400,20 @@ try {
     await eventually(()=>js('return ![...document.querySelectorAll("button")].find(b=>b.getAttribute("aria-label")==="Search workflows").disabled'),'run refresh complete');
     await click('button[aria-label="Search workflows"]');
     assert.equal(await js('return document.activeElement.type'),'search');
+    if(width===1280&&theme==='light'){
+      assert.ok(await js(`const r=s=>document.querySelector(s).getBoundingClientRect(),form=r('header form'),list=r('#workflow-list');
+        return form.left===list.left&&form.right===list.right;`),'search spans the same width as the grid');
+      await js(`const field=document.querySelector('input[type=search]');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,${JSON.stringify(longDialogName)});
+        field.dispatchEvent(new Event('input',{bubbles:true}));`);
+      const expected=initialOrder.filter(id=>['download','held','pending','scheduled','unknown'].includes(id));
+      await eventually(()=>js(`return JSON.stringify([...document.querySelectorAll('[data-workflow-id]')].map(e=>e.dataset.workflowId))===${JSON.stringify(JSON.stringify(expected))}`),
+        'wide search keeps matching task and existing active work in order');
+    }
     await click('button[aria-label="Close search"]');
     assert.equal(await js('return !document.querySelector("input[type=search]")'),true);
+    await eventually(()=>js(`return JSON.stringify([...document.querySelectorAll('[data-workflow-id]')].map(e=>e.dataset.workflowId))===${JSON.stringify(JSON.stringify(initialOrder))}`),
+      'closing search restores the same workflow order');
     assert.deepEqual(unexpected,[]);
     const shot=await cdp('Page.captureScreenshot',{format:'png',fromSurface:true});
     await writeFile(join(output,width+'-'+theme+'.png'),Buffer.from(shot.data,'base64'));
@@ -472,8 +510,8 @@ try {
   assert.equal(detailCalls.some(c=>c.path==="/owner-api/result"||c.body.run_id==="old-history"),false);
   console.log('Terminal Task summary and exact active Step cancellation PASS');
 
-  console.log('8/8 Workflow Chromium cases passed');
-  console.log('8/8 real Workflow Chromium cases passed in '+((performance.now()-started)/1000).toFixed(2)+'s; screenshots: '+output);
+  const cases=widths.length*themes.length;
+  console.log(`${cases}/${cases} Workflow Chromium viewport/theme cases passed in `+((performance.now()-started)/1000).toFixed(2)+'s; screenshots: '+output);
 } finally {
   if (sid) await wd('/session/'+sid,'DELETE').catch(()=>{});
   driver?.kill();

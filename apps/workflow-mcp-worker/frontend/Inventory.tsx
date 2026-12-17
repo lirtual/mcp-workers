@@ -34,7 +34,7 @@ interface Props{
   onControl:(control:WorkflowControl)=>void;
 }
 export function Inventory(p:Props){
-  return <section className="mx-auto w-full max-w-4xl space-y-4 px-4 py-6">
+  return <section className="mx-auto w-full max-w-4xl space-y-4 xl:max-w-6xl px-4 py-6">
     <header className="flex min-h-11 items-center justify-between gap-2">
       {p.searching?<form className="flex min-w-0 flex-1 items-center gap-2" onSubmit={event=>{event.preventDefault();p.onSearch();}}>
         <Input type="search" autoFocus aria-label="Search workflows" placeholder="Search name or ID" value={p.query} className="min-h-11" onChange={event=>p.onQuery(event.target.value)}/>
@@ -56,7 +56,7 @@ export function Inventory(p:Props){
     </ul>
     {p.status&&<p role="status" className="text-sm text-muted-foreground">{p.status}</p>}
     {p.inventoryUnavailable&&<Button type="button" variant="outline" disabled={p.busy} onClick={p.onSearch}>Retry</Button>}
-    <div className="space-y-2" id="workflow-list">
+    <div className="grid gap-2 xl:grid-cols-2" id="workflow-list">
       {p.rows.map(row=>{
         const w=row.workflow;
         const activate=()=>p.onControl(row.control);
