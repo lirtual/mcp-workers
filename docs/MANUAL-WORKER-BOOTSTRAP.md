@@ -7,8 +7,10 @@
 3. 按 [原生运行配置](runtime-configuration.md) 设置业务实际需要的原生 Variables / Secrets。配置值不得出现在仓库、CLI 参数、Issue 或日志。无需填充全部业务值，但仍要满足下一步的发布前提。
 4. 发布前按目标准备其门禁依赖：
    - 普通 Worker 的最新版本须是活跃版本。Database 按其 [连接配置说明](../apps/database-mcp-worker/README.md#connection-configuration-spec-760) 准备已审核的 Hyperdrive 资源（如使用）；不要从旧示例复制资源 ID，也不要把生产 `CONNECTIONS` 写进 Wrangler。
-   - Workflow 不能仅靠空占位版本和基础 Secret 进入普通发布。其活跃版本须具备受审核的 Actions Service Binding 和原生执行器身份 Variable `WORKFLOW_GITHUB_ACTION_IDENTITY`（JSON 字段 `repository`、`repositoryId`、`ciWorkflowId`，须与发布门禁的受审核仓库和有效 CI 一致），并先准备目标 D1 Schema、Workflow 和既有 Actions gate 所需状态。用 [发布约束](manual-worker-release.md) 核对前提，不绕过门禁。
+   - Workflow 不能仅靠空占位版本和基础 Secret 进入普通发布。先确认 `cloudflare-actions` 提供 `ActionsEntrypoint`。Workflow 与 Remote Control 同时从零初始化时，先准备导出 `SessionAuthorization` 的 Workflow 和导出 `WorkflowOwnerControl` 的 Remote Control，再接通并回读双方的活跃版本：Workflow 的 `ACTIONS` 指向 `cloudflare-actions.ActionsEntrypoint`，`REMOTE_CONTROL_OWNER` 指向 `remote-control-mcp-worker.WorkflowOwnerControl`；Remote Control 的 `WORKFLOW_SESSION_AUTHORIZATION` 指向 `workflow-mcp-worker.SessionAuthorization`。复用已存在且满足契约的服务。
+   - Workflow 活跃版本还须具备原生 Variable `WORKFLOW_GITHUB_ACTION_IDENTITY`（JSON 字段 `repository`、`repositoryId`、`ciWorkflowId`，须匹配受审核仓库和有效 CI）。预先准备目标 D1 Schema、Workflow 和既有 Actions gate 所需状态，按 [发布约束](manual-worker-release.md) 核对，不绕过门禁。
    - 首次初始化及随后受保护的发布须先在隔离环境验证，不以现网更新成功替代。通过后再按授权使用现有 Release Worker，选准确目标并填写审核后的 `main` SHA。发布后独立回读精确版本及实际路由。
+   - Workflow 的普通 Version 发布只部署候选版本，不会建立脚本级 Cron 或自定义域名。首次启用时按具体授权在 Cloudflare 原生设置中配置，启用后回读确认 `workflow-mcp-worker` 的 Cron 为 `* * * * *`、生产自定义域名为 `workflow.lirtual.dpdns.org`，且 `workers.dev` 和预览 URL 均关闭。隔离验证不接入生产域名或触发真实业务。
 5. 使用既有 Portal 注册入口或授权管理流程建立必要映射，验证健康、未认证拒绝和正式认证的安全操作。外部业务调用按具体授权验收。
 
 工程发布所需的 CLOUDFLARE_API_TOKEN、CLOUDFLARE_ACCOUNT_ID 和既有 CI 配置仍由 GitHub Repository 管理；不把 Worker 业务值复制为新 Release 映射。共享 Runner 配置与数据资产保持现有责任。没有自动配置同步服务、独立配置备份或新 GitHub Environment。

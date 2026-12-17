@@ -16,14 +16,16 @@ MCP client
 
 The credentials are intentionally independent:
 
-- `MCP_ACCESS_TOKEN` authenticates MCP Portal to this Worker. Its effective value is supplied by the shared GitHub Repository default or a reviewed same-name Worker Environment override; never infer value equality from its name.
+- `MCP_ACCESS_TOKEN` authenticates MCP Portal to this Worker. The same Secret name on another Worker does not imply the same value.
 - `RAINDROP_ACCESS_TOKEN` authenticates this Worker to Raindrop.io.
 
 Never reuse either value for the other purpose.
 
 ## 1. Configure Worker secrets
 
-Configure `RAINDROP_ACCESS_TOKEN` in the `raindrop-mcp-worker` GitHub Repository Secret and the default `MCP_ACCESS_TOKEN` in the GitHub Repository Secret (or a reviewed same-name Environment override). The main-only, manual **Release Worker** workflow synchronizes Secrets for the selected Worker with `--secrets-file`. Routine production releases do not use Cloudflare Builds or direct `wrangler secret put`. Never commit or log real values.
+Manage both credentials as [native Cloudflare Secrets](../../../docs/runtime-configuration.md) on `raindrop-mcp-worker`. **Release Worker** preserves these Secrets. Changing a GitHub Secret and releasing code does not rotate them.
+
+When rotating `MCP_ACCESS_TOKEN`, [coordinate the Worker and Portal updates](../../../docs/mcp-shared-token-runbook.md#rotation-and-verification) and verify a read-only Raindrop call through Portal. Rotate `RAINDROP_ACCESS_TOKEN` independently on the Worker, never in Portal, and verify a read-only call through the same path. Never commit or log either value.
 
 MCP Portal sends the Worker credential as:
 
@@ -71,7 +73,7 @@ Validate in this order:
 4. Direct `/mcp` with the correct `MCP_ACCESS_TOKEN` reaches MCP transport.
 5. Portal can discover the Raindrop server and its existing tools.
 6. Run one read-only tool and confirm a successful Raindrop result.
-7. Only after the read path is verified, run a write-capable tool and confirm the resulting change in Raindrop.
+7. For separately authorized write acceptance, first verify the read path, then run the approved write operation and confirm the change in Raindrop. A write is not required to verify credential rotation.
 8. Check Worker logs and confirm no Portal bearer or `RAINDROP_ACCESS_TOKEN` value is logged.
 
 ## Compatibility probe
