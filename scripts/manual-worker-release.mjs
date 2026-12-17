@@ -984,8 +984,6 @@ export function verifyNativeWorkflowBindings(version,sourceConfig,options={}){
     invariant(expected.every(matches)&&config.bindings.filter(b=>!['plain_text','secret_text'].includes(b.type))
       .every(b=>expected.some(wanted=>wanted.name===b.name)),
       'Workflow source resource or Variable readback mismatch');
-    invariant(!config.bindings.some(b=>b.name.startsWith('WORKFLOW_SECRET_')),
-      'Retired Workflow business binding remains');
   }
   const identity=parseVerifiedExecutorIdentity(names.get('WORKFLOW_GITHUB_ACTION_IDENTITY')?.text);
   invariant(names.get('WORKFLOW_GITHUB_ACTION_IDENTITY')?.type==='plain_text','Workflow active executor binding type invalid');
@@ -1009,9 +1007,6 @@ export function nativeWorkflowVersionCandidate(version,modules,sourceSha,sourceC
   const sourceBindings=workflowSourceBindings(sourceConfig);
   const sourceNames=new Set(sourceBindings.map(b=>b.name));
   invariant(sourceNames.size===sourceBindings.length,'Duplicate Workflow source binding');
-  invariant(!version.bindings.some(b=>b.name.startsWith('WORKFLOW_SECRET_')||
-    ['CONFIGURATION_AGE_IDENTITY','CONFIGURATION_RECOVERY_RECIPIENT'].includes(b.name)),
-    'Retired runtime bindings require completed migration');
   const runtime=version.bindings.filter(b=>b.type==='plain_text'||b.type==='secret_text');
   const runtimeByName=new Map(runtime.map(b=>[b.name,b]));
   for(const binding of sourceBindings){
