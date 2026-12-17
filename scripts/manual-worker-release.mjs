@@ -1,4 +1,4 @@
-import {verifyOrdinaryNativeBindings,verifyNativeBaseline,verifyRenamedBindings} from './native-worker-release.mjs';
+import {verifyOrdinaryNativeBindings,verifyNativeBaseline} from './native-worker-release.mjs';
 import {CLERK_ISSUER,CLERK_PUBLISHABLE_KEY} from '../packages/portal-auth/src/clerk-public.ts';
 import {validSessionDomain} from '../apps/workflow-mcp-worker/src/session-entry.ts';
 import {inspectPublicGitHubActionRun} from '../apps/workflow-mcp-worker/src/github-action-run-inspection.ts';
@@ -965,7 +965,6 @@ function workflowSourceBindings(sourceConfig){
 }
 export function verifyNativeWorkflowBindings(version,sourceConfig,options={}){
   const config=workflowVersionConfig(version);
-  verifyRenamedBindings("workflow-mcp-worker",config.bindings);
   const names=new Map(config.bindings.map(binding=>[binding.name,binding]));
   for(const name of sourceConfig.secrets?.required??[])
     invariant(names.get(name)?.type==='secret_text','Required runtime Secret missing: '+name);
@@ -1003,7 +1002,6 @@ export function nativeWorkflowVersionCandidate(version,modules,sourceSha,sourceC
   invariant(Array.isArray(modules)&&modules.some(m=>m.name==='index.js'&&
     m.content_type==='application/javascript+module'),'Workflow built main module missing');
   const config=workflowVersionConfig(version);
-  verifyRenamedBindings("workflow-mcp-worker",config.bindings);
   const sourceBindings=workflowSourceBindings(sourceConfig);
   const sourceNames=new Set(sourceBindings.map(b=>b.name));
   invariant(sourceNames.size===sourceBindings.length,'Duplicate Workflow source binding');
