@@ -13,10 +13,9 @@ const task = (id, name, extra = {}) => ({
   published_run_interface: { kind: 'generic', inputs: {} },
   recent_runs: [], active_runs: [], session_runs: [], active_sessions: [], ...extra,
 });
-const scheduledAt = (() => {
-  const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000);
-  return Date.UTC(tomorrow.getUTCFullYear(), tomorrow.getUTCMonth(), tomorrow.getUTCDate(), 8, 0);
-})();
+// Dec 17 is today in Shanghai and tomorrow in UTC at this instant.
+const fixtureNow = Date.UTC(2026, 11, 16, 20);
+const scheduledAt = Date.UTC(2026, 11, 17, 8);
 const scheduledName = 'Extremely-long-scheduled-workflow-name-'.repeat(5);
 const longDialogName = 'LongAPIWorkflowName'.repeat(6);
 const workflows = [
@@ -47,19 +46,18 @@ const active_runs = [
   { workflow_id: 'pending', name: 'Pending task', run_id: 'p1', start_state: 'started', recorded_outcome: 'running' },
   { workflow_id: 'unknown', name: 'Unknown task', run_id: 'u1', start_state: 'start_unknown' },
 ];
-const sessionStartedAt = Date.now();
 const active_sessions = [
-  {workflow_id:'scheduled',name:scheduledName,run_id:'scheduled-session',slot:1,recorded_state:'ready',deadline_at:sessionStartedAt+3600000},
+  {workflow_id:'scheduled',name:scheduledName,run_id:'scheduled-session',slot:1,recorded_state:'ready',deadline_at:fixtureNow+3600000},
   ...[2,3,4].map(slot => ({
     workflow_id:'held',name:'Held session',run_id:'held-'+slot,slot,recorded_state:'ready',
-    deadline_at:[null,sessionStartedAt+1200000,sessionStartedAt-1,null][slot-1],
+    deadline_at:[null,fixtureNow+1200000,fixtureNow-1,null][slot-1],
   })),
 ];
 let unexpected = [], staleAsset=false, signedIn=true, stopScenario=false, terminated=false;
 const stopWorkflow={...workflows.find(w=>w.workflow_id==='ubuntu'),is_fixed_ubuntu:true};
 const stopSession={workflow_id:'ubuntu',name:'Ubuntu',run_id:'held-ubuntu',step_id:'ubuntu',slot:1,
  recorded_state:'ready',session_mode:'fixed',attempt_id:'fixture-attempt',github_run_id:42,github_run_attempt:1,
- deadline_at:Date.now()+3600000};
+ deadline_at:fixtureNow+3600000};
 const stopCommands=[];
 let detailScenario="",detailCancelled=false;const detailCalls=[];
 let reads = 0;
@@ -86,7 +84,7 @@ const server = createServer(async (req, res) => {
     const body = JSON.parse(raw || '{}');
     let result;
     if(detailScenario){
-      const run={run_id:"detail-run",recorded_outcome:"running",start_state:"started",created_at:Date.now()-60000};
+      const run={run_id:"detail-run",recorded_outcome:"running",start_state:"started",created_at:fixtureNow-60000};
       const workflow=task("details",longDialogName,{active_runs:detailCancelled?[]:[run],recent_runs:[{run_id:"old-history",recorded_outcome:"succeeded",created_at:1}]});
       detailCalls.push({path:req.url,body});
       if(req.url==="/owner-api/inventory")result={workflows:[workflow],active_runs:workflow.active_runs.map(r=>({...r,workflow_id:"details",name:longDialogName})),active_sessions:[]};
@@ -206,6 +204,7 @@ try {
     assert.ok(layout.width>=44&&layout.height>=44&&layout.hits,'full dialog Close target');
     assert.ok(layout.widthFits&&layout.wrapped&&!layout.overlap,'long workflow title wraps without overflow or overlapping Close');
   };
+  await cdp('Page.addScriptToEvaluateOnNewDocument', {source: `Date.now = () => ${fixtureNow};`});
   await cdp('Emulation.setTimezoneOverride',{timezoneId:'Asia/Shanghai'});
   await cdp('Emulation.setLocaleOverride',{locale:'zh-CN'});
   const widths=[320,390,768,1200,1279,1280], themes=['light','dark'];
@@ -337,7 +336,7 @@ try {
     assert.equal(layout.unknownRowBorder,'dashed');
     assert.equal(layout.pending,'true'); assert.equal(layout.unknown,'true'); assert.ok(layout.paused);
     assert.deepEqual(layout.triggerTypes,['cron','webhook','github_event','email']);
-    assert.ok(layout.cronTime.includes('16:00'),'08:00 UTC is displayed as 16:00 in Asia/Shanghai');
+    assert.equal(layout.cronTime,'16:00','same-day 08:00 UTC shows only the local time in Shanghai');
     assert.ok(layout.cronTitle.includes('Asia/Shanghai'));
     assert.ok(layout.titleTruncated,'the long workflow name is ellipsized before the fixed markers');
     assert.ok(layout.titleBeforeTrigger&&layout.triggerBeforeSlot,'the long name, trigger icons and Slot marker do not overlap');
