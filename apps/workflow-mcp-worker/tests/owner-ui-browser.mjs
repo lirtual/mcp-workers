@@ -215,6 +215,10 @@ try {
         target:document.elementFromPoint(i.x+i.width/2,i.y+i.height/2)?.closest('[data-control-workflow]')===b,
         runContrast:contrast(icon,track), thumbContrast:contrast(thumb,offTrack),
         slots:[...q('#session-slots').children].map(e=>e.dataset.tone),
+        slotDescriptions:[...q('#session-slots').children].map(e=>e.textContent.trim()),
+        slotBorderStyles:[...q('#session-slots').children].map(e=>getComputedStyle(e).borderTopStyle),
+        unknownRowSlot:q('[data-session-slot="4"]').getAttribute('aria-label'),
+        unknownRowBorder:getComputedStyle(q('[data-session-slot="4"]')).borderTopStyle,
         markers:[...document.querySelectorAll('[data-session-slot]')].map(e=>e.dataset.tone),
         pending:q('[data-control-workflow=pending]').dataset.pending,
         unknown:q('[data-control-workflow=unknown]').dataset.unknown,
@@ -239,6 +243,16 @@ try {
       assert.ok(layout.thumbContrast >= 3, 'light off-switch thumb/track contrast');
     }
     assert.deepEqual(layout.slots,['green','yellow','red','unknown']); assert.deepEqual([...layout.markers].sort(),[...layout.slots].sort());
+    assert.deepEqual(layout.slotDescriptions,[
+      'Session slot 1: Ready, more than 30 minutes left',
+      'Session slot 2: Ready, 10 to 30 minutes left',
+      'Session slot 3: Ready, past scheduled end',
+      'Session slot 4: Ready, end time unknown',
+    ]);
+    assert.ok(layout.slotBorderStyles.slice(0,3).every(style=>style!=='dashed'));
+    assert.equal(layout.slotBorderStyles[3],'dashed');
+    assert.equal(layout.unknownRowSlot,layout.slotDescriptions[3]);
+    assert.equal(layout.unknownRowBorder,'dashed');
     assert.equal(layout.pending,'true'); assert.equal(layout.unknown,'true'); assert.ok(layout.paused);
     assert.deepEqual(layout.triggerTypes,['cron','webhook','github_event','email']);
     assert.ok(layout.cronTime.includes('16:00'),'08:00 UTC is displayed as 16:00 in Asia/Shanghai');
