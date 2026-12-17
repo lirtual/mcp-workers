@@ -1,6 +1,6 @@
 import type {OwnerCall} from './owner-api.ts';
 import {describeRunForm,initialValues,type RunInputs,type RunForm,type FormValues} from './run-form.ts';
-import {reconcileRun,storedRunIntent,submitRunIntent,workflowReadBody,type RunSelection,type IntentStorage,type RunSubmissionOutcome} from './run-intent.ts';
+import {needsRunRecovery,reconcileRun,storedRunIntent,submitRunIntent,workflowReadBody,type RunSelection,type IntentStorage,type RunSubmissionOutcome} from './run-intent.ts';
 import type {SessionAttempt,SessionDevice} from './stop-intent.ts';
 export interface RunRecord {run_id:string;created_at?:number;updated_at?:number;recorded_outcome?:string;start_state?:string}
 export interface WorkflowDetails extends RunSelection{
@@ -46,7 +46,7 @@ export async function readAdmission(storage:IntentStorage,call:OwnerCall,id:stri
 }
 export function entryMode(storage:IntentStorage,a:Admission):'operation'|'parameters'|'direct'{
   const w=a.workflow,intent=storedRunIntent(storage,w.workflow_id);
-  if(heldSession(w)||intent&&['unknown','rejected'].includes(intent.state))return 'operation';
+  if(heldSession(w)||needsRunRecovery(intent))return 'operation';
   if(!a.admissible||w.is_singleton_session||a.form.fields.length)return 'parameters';
   return 'direct';
 }

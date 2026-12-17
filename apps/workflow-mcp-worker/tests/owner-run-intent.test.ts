@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {OwnerApiError,ownerCall,type OwnerCall} from '../frontend/owner-api.ts';
-import {runKey,storedRunIntent,submitRunIntent,workflowReadBody,reconcileRun,type IntentStorage} from '../frontend/run-intent.ts';
+import {confirmRunStatus,runKey,storedRunIntent,submitRunIntent,workflowReadBody,reconcileRun,type IntentStorage} from '../frontend/run-intent.ts';
 const storage=():IntentStorage=>{
  const m=new Map<string,string>();return {getItem:k=>m.get(k)??null,setItem:(k,v)=>{m.set(k,v)},removeItem:k=>{m.delete(k)}};
 };
@@ -36,6 +36,23 @@ test('lost Run receipt and refresh retry keep exact key, version and original in
  assert.equal(storedRunIntent(s,'w')?.state,'unknown');
  reconcileRun(s,{...workflow,run_recovery:{run_id:'r',recorded_outcome:'succeeded'}});
  assert.equal(s.getItem(runKey('w')),null);
+});
+test('unverified exact Run survives re-admission attempts until an authoritative status',async()=>{
+ const s=storage();let calls=0;
+ const call=(async()=>({run_id:'r'+(++calls),status:'queued'})) as OwnerCall;
+ await submitRunIntent(s,call,workflow,{},()=> 'original');
+ assert.deepEqual(workflowReadBody(s,'w'),{workflow_id:'w',idempotency_key:'original'});
+ reconcileRun(s,{...workflow,run_recovery:{run_id:'r1',recorded_outcome:'running'}});
+ confirmRunStatus(s,'w',{run_id:'other',recorded_outcome:'succeeded'});
+ confirmRunStatus(s,'w',{run_id:'r1',recorded_outcome:'indeterminate'});
+ await submitRunIntent(s,call,workflow,{},()=>{throw Error('original result is unconfirmed');});
+ assert.equal(calls,1);
+ assert.equal(storedRunIntent(s,'w')?.awaiting_status,true);
+ confirmRunStatus(s,'w',{run_id:'r1',recorded_outcome:'running'});
+ assert.equal(storedRunIntent(s,'w')?.awaiting_status,undefined);
+ await submitRunIntent(s,call,workflow,{},()=> 'explicit-next');
+ assert.equal(calls,2);
+ assert.equal(storedRunIntent(s,'w')?.key,'explicit-next');
 });
 test('rejected inputs stay locked until authoritative absence; editable original is restored',async()=>{
  const s=storage();

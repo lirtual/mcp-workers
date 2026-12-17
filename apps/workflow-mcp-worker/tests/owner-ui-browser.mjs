@@ -278,6 +278,25 @@ try {
     assert.match(layout.slotPatterns[1],/^repeating-linear-gradient/);
     assert.match(layout.slotPatterns[2],/^linear-gradient/);
     for(const [tone,pattern] of layout.rowPatterns)assert.equal(pattern,layout.slotPatterns[layout.slots.indexOf(tone)]);
+    if(width===320){
+      await cdp('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:theme},{name:'forced-colors',value:'active'}]});
+      const forced=await js(`const style=e=>{const c=getComputedStyle(e);return [e.dataset.tone,c.backgroundImage,c.backgroundColor,c.borderTopStyle];};
+        return {active:matchMedia('(forced-colors: active)').matches,canvas:getComputedStyle(document.body).backgroundColor,
+          text:getComputedStyle(document.body).color,bodyAdjustment:getComputedStyle(document.body).forcedColorAdjust,
+          slots:[...document.querySelectorAll('#session-slots > li')].map(style),
+          markers:[...document.querySelectorAll('[data-session-slot]')].map(style)};`);
+      assert.equal(forced.active,true);
+      assert.notEqual(forced.canvas,forced.text,'the forced-color palette has visible foreground');
+      assert.equal(forced.bodyAdjustment,'auto','forced colors remain enabled for the rest of the page');
+      const [green,yellow,red,unknown]=forced.slots;
+      assert.deepEqual(green.slice(0,3),['green','none',forced.text]);
+      assert.match(yellow[1],/^repeating-linear-gradient/);
+      assert.match(red[1],/^linear-gradient/);
+      assert.ok([yellow,red].every(s=>s[1].includes(forced.text)&&s[1].includes(forced.canvas)),'patterns use both system colors');
+      assert.equal(unknown[3],'dashed');
+      for(const marker of forced.markers)assert.deepEqual(marker,forced.slots.find(s=>s[0]===marker[0]));
+      await cdp('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:theme}]});
+    }
     assert.equal(layout.unknownRowSlot,layout.slotDescriptions[3]);
     assert.equal(layout.unknownRowBorder,'dashed');
     assert.equal(layout.pending,'true'); assert.equal(layout.unknown,'true'); assert.ok(layout.paused);
