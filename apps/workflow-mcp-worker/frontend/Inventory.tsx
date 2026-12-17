@@ -64,7 +64,7 @@ export function Inventory(p:Props){
         const submitting=p.pendingWorkflowId===w.workflow_id;
         return <div key={w.workflow_id} className="workflow-row flex h-14 min-w-0 items-center justify-between gap-2 rounded-xl border border-border bg-background px-3">
           <div data-workflow-id={w.workflow_id} className="flex min-w-0 flex-1 items-center gap-1.5">
-            <span title={w.name.toUpperCase()} className="row-title min-w-0 flex-1 truncate font-medium">{w.name.toUpperCase()}</span>
+            <span title={w.name} className="row-title min-w-0 flex-1 truncate font-medium">{w.name}</span>
             <TriggerMarkers workflow={w} now={p.now}/>
             {row.sessions.filter(s=>Number.isSafeInteger(s.slot)).sort((a,b)=>a.slot-b.slot).map(s=>{
               const {tone,status}=slotPresentation(s,p.now,p.inventoryUnavailable);
