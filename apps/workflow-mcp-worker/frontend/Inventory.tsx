@@ -35,16 +35,6 @@ interface Props{
 }
 export function Inventory(p:Props){
   return <section className="mx-auto w-full max-w-4xl space-y-4 px-4 py-6">
-    <ul role="list" aria-label="Session slots" className="m-0 grid list-none grid-cols-4 gap-1.5 p-0" id="session-slots">
-      {[1,2,3,4].map(slot=>{
-        const holder=p.snapshot.active_sessions.find(s=>s.slot===slot);
-        const {tone,status}=slotPresentation(holder,p.now,p.inventoryUnavailable);
-        const label='Session slot '+slot+': '+status;
-        return <li key={slot} title={label} data-occupied={Boolean(holder)} data-tone={tone} className={'h-2 rounded-full '+tones[tone]}>
-          <span className="sr-only">{label}</span>
-        </li>;
-      })}
-    </ul>
     <header className="flex min-h-11 items-center justify-between gap-2">
       {p.searching?<form className="flex min-w-0 flex-1 items-center gap-2" onSubmit={event=>{event.preventDefault();p.onSearch();}}>
         <Input type="search" autoFocus aria-label="Search workflows" placeholder="Search name or ID" value={p.query} className="min-h-11" onChange={event=>p.onQuery(event.target.value)}/>
@@ -54,6 +44,16 @@ export function Inventory(p:Props){
         <Button type="button" variant="ghost" size="icon" className="min-h-11 min-w-11" aria-label="Search workflows" disabled={p.busy} onClick={p.onOpenSearch}><Search/></Button>
       </>}
     </header>
+    <ul role="list" aria-label="Session slots" className="grid list-none grid-cols-4 gap-1.5 p-0" id="session-slots">
+      {[1,2,3,4].map(slot=>{
+        const holder=p.snapshot.active_sessions.find(s=>s.slot===slot);
+        const {tone,status}=slotPresentation(holder,p.now,p.inventoryUnavailable);
+        const label='Session slot '+slot+': '+status;
+        return <li key={slot} title={label} data-occupied={Boolean(holder)} data-tone={tone} className={'h-2 rounded-full '+tones[tone]}>
+          <span className="sr-only">{label}</span>
+        </li>;
+      })}
+    </ul>
     {p.status&&<p role="status" className="text-sm text-muted-foreground">{p.status}</p>}
     {p.inventoryUnavailable&&<Button type="button" variant="outline" disabled={p.busy} onClick={p.onSearch}>Retry</Button>}
     <div className="space-y-2" id="workflow-list">
@@ -76,9 +76,11 @@ export function Inventory(p:Props){
           <div className="flex h-11 w-[46px] shrink-0 items-center justify-center">
           {w.is_singleton_session&&row.control.mode!=='operation'&&!submitting?
             <Switch checked={row.on} disabled={disabled} data-control-workflow={w.workflow_id} aria-label={row.label} title={row.label} onCheckedChange={activate} className="after:-inset-x-2 after:-inset-y-4 data-checked:bg-[#269a60]" />:
-            <Button type="button" variant={row.control.mode==='operation'||submitting||row.unavailable?'outline':'default'} size="icon" className="h-11 w-[46px]" disabled={disabled} aria-label={row.label} title={row.label}
+            <Button type="button" variant="ghost" size="icon" className="h-11 w-[46px] hover:bg-transparent dark:hover:bg-transparent" disabled={disabled} aria-label={row.label} title={row.label}
               data-control-workflow={w.workflow_id} data-mode={row.control.mode} data-pending={submitting||row.pending} data-unknown={!submitting&&row.unknown} onClick={activate}>
-              {submitting||row.pending?<LoaderCircle className="motion-safe:animate-spin"/>:row.control.mode==='operation'?<CircleHelp/>:<Play fill="currentColor"/>}
+              <span className="inline-flex size-8 items-center justify-center rounded-lg border border-border bg-background transition-colors group-hover/button:bg-muted">
+                {submitting||row.pending?<LoaderCircle className="motion-safe:animate-spin"/>:row.control.mode==='operation'?<CircleHelp/>:<Play fill="currentColor"/>}
+              </span>
             </Button>}
           </div>
         </div>;
