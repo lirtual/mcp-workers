@@ -38,7 +38,7 @@ GitHub Task 在 WORKFLOW_ACTION_CONFIGURATION 中声明 variables / secrets 数�
 
 切换期间，暂停受影响的新 Run、核实在途依赖；预置新名称并验证原值一致，再切换消费者。必要的短期旧绑定只用于切换及恢复，不参与新代码读取。完成真实消费验证后，经明确授权删除旧名称及来源，并退役临时迁移门禁。Secret 名称、类型及配置摘要不是原值证明；SSH 现有记录解密、Notion 历史备份恢复等必须独立验证。不生成或轮换无必要的凭据。
 
-旧 Configuration 的管理入口、两个专属 Access App、专属 Access Policy、Worker、自定义域名/DNS、R2 Bucket 及其中 19 个加密配置对象已从生产退役。发布脚本中的迁移期旧绑定拒绝规则同步移除。两个 Access Service Token（workflow-mcp-worker、mcp-gateway-worker）仍被其他 MCP 应用的共享 Gateway Policy 引用，因此保留；共享的 Default Allow Rule 也保留。旧实现与验收证据继续由 Git 历史及本 Issue 保存，不代表旧入口仍受支持。
+旧 Configuration 的管理入口、MCP Server 注册及 Portal 引用、两个专属 Access App、专属 Access Policy、Worker、自定义域名/DNS、R2 Bucket 及其中 19 个加密配置对象已从生产退役。六组旧 Worker 绑定名称已清理，SSH 仅使用 ENCRYPTION_KEY；发布脚本不再保留一次性绑定重命名门禁。两个 Access Service Token（workflow-mcp-worker、mcp-gateway-worker）仍被其他 MCP 应用的共享 Gateway Policy 引用，因此保留；共享的 Default Allow Rule 也保留。旧实现与验收证据继续由 Git 历史及本 Issue 保存，不代表旧入口仍受支持。
 
 发布见 [手动发布约束](manual-worker-release.md)，首次初始化见 [初始化指南](MANUAL-WORKER-BOOTSTRAP.md)，共享入口凭据轮换见 [轮换手册](mcp-shared-token-runbook.md)。
 
