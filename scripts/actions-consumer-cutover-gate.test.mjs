@@ -24,6 +24,21 @@ test('current release rejects old, mixed, extra or malformed Provider bindings',
   for(const state of ['open','frozen'])
    assert.throws(()=>verify(bindings,db(state)),/blocked/);
 });
+test('Configuration cutover permits only the exact old RPC in release preflight',()=>{
+ const rpc={name:'CONFIGURATION',type:'service',service:'configuration-worker',
+  entrypoint:'ConfigurationEntrypoint',environment:'production'};
+ assert.deepEqual(verify([...unified,rpc],db('open')),{gate:'open',physical_drain_proven:false});
+ for(const bindings of [
+  [...unified,rpc,rpc],
+  [...unified,{...rpc,environment:'staging'}],
+  [...unified,{...rpc,service:'other'}],
+  [...unified,{...rpc,entrypoint:'other'}],
+  [...unified,{...rpc,type:'plain_text'}],
+  [...unified,rpc,{name:'ACTIONS_DEPLOYMENT_ID',type:'plain_text',text:'retired'}],
+  [unified[0],rpc],
+ ])assert.throws(()=>verify(bindings,db('open')),/blocked/);
+});
+
 test('current unified releases verify the gate row without claiming physical drain',()=>{
  assert.deepEqual(verify(unified,db('open')),{gate:'open',physical_drain_proven:false});
  assert.deepEqual(verify(unified,db('frozen')),{gate:'frozen',physical_drain_proven:false});
