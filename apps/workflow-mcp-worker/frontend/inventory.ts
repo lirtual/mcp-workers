@@ -89,6 +89,19 @@ export function slotTone(holder:ActiveSession|undefined,now=Date.now()):'empty'|
   const remaining=deadline-now;
   return remaining>30*60000?'green':remaining>=10*60000?'yellow':'red';
 }
+export function slotPresentation(holder:ActiveSession|undefined,now:number,inventoryUnavailable=false){
+  if(inventoryUnavailable)return {tone:'unknown' as const,status:'Status unavailable'};
+  if(!holder)return {tone:'empty' as const,status:'Empty'};
+  if(['uncertain','unknown'].includes(holder.recorded_state))
+    return {tone:'unknown' as const,status:'Status unknown'};
+  const tone=slotTone(holder,now);
+  const state=friendlyState(holder.recorded_state);
+  const timing=tone==='unknown'?'end time unknown':
+    tone==='green'?'more than 30 minutes left':
+    tone==='yellow'?'10 to 30 minutes left':
+    Number(holder.deadline_at)<=now?'past scheduled end':'under 10 minutes left';
+  return {tone,status:state+', '+timing};
+}
 export function projectInventory(snapshot:InventorySnapshot,observation:InventoryObservation):InventoryRow[] {
   const records=new Map<string,{workflow:WorkflowSummary;runs:ActiveRun[];sessions:ActiveSession[]}>(
     snapshot.workflows.map(workflow=>[workflow.workflow_id,{workflow,runs:[],sessions:[]}]));
