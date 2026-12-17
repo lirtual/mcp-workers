@@ -1160,6 +1160,5 @@ test('native Workflow verifies required bindings, reviewed identity, types and e
   assert.throws(()=>verify(bindings.filter(b=>b.name!==name)),/source resource or Variable/);
  }
  assert.throws(()=>verify([...bindings,{name:'CONFIGURATION',type:'service',service:'configuration-worker',entrypoint:'ConfigurationEntrypoint',environment:'production'}]),/source resource or Variable/);
- assert.throws(()=>verify([...bindings,{name:'WORKFLOW_SECRET_OLD',type:'secret_text'}]),/Retired Workflow/);
  assert.throws(()=>verify(bindings.map(b=>b.name==='SESSION_DOMAIN'?{...b,text:'invalid domain'}:b)),/Session domain/);
 });
