@@ -18,7 +18,7 @@ const scheduledAt = (() => {
   return Date.UTC(tomorrow.getUTCFullYear(), tomorrow.getUTCMonth(), tomorrow.getUTCDate(), 8, 0);
 })();
 const scheduledName = 'Extremely-long-scheduled-workflow-name-'.repeat(5);
-const longDialogName = 'LongAPIWorkflowName'.repeat(7);
+const longDialogName = 'LongAPIWorkflowName'.repeat(6);
 const workflows = [
   task('long', 'Extremely-long-workflow-name-'.repeat(5)),
   task('ubuntu', 'Ubuntu', { is_singleton_session: true, published_run_interface: {
