@@ -4,7 +4,7 @@ import {Input} from './ui/input';
 import {Switch} from './ui/switch';
 import {localCronDisplay,slotPresentation,type InventorySnapshot,type InventoryRow,type WorkflowControl,type WorkflowSummary} from './inventory';
 const triggers={cron:{Icon:Clock,label:'Cron trigger'},webhook:{Icon:Link2,label:'Webhook trigger'},github_event:{Icon:GitBranch,label:'GitHub event trigger'},email:{Icon:Mail,label:'Email trigger'}};
-const tones={empty:'bg-border',unknown:'border border-dashed border-input bg-transparent',green:'bg-[#22a65b]',yellow:'bg-[#dba719]',red:'bg-[#e34c4c]'};
+const tones={empty:'border border-input bg-transparent',unknown:'border border-dashed border-input bg-transparent',green:'bg-[#22a65b]',yellow:'',red:'bg-[#e34c4c]'};
 function TriggerMarkers({workflow,now}:{workflow:WorkflowSummary;now:number}){
   return <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
     {Object.entries(triggers).filter(([key])=>workflow.trigger_types?.includes(key)).map(([key,{Icon,label}])=>{
@@ -49,7 +49,7 @@ export function Inventory(p:Props){
         const holder=p.snapshot.active_sessions.find(s=>s.slot===slot);
         const {tone,status}=slotPresentation(holder,p.now,p.inventoryUnavailable);
         const label='Session slot '+slot+': '+status;
-        return <li key={slot} title={label} data-occupied={Boolean(holder)} data-tone={tone} className={'h-2 rounded-full '+tones[tone]}>
+        return <li key={slot} title={label} data-occupied={Boolean(holder)} data-tone={tone} className={'session-slot h-2 rounded-full '+tones[tone]}>
           <span className="sr-only">{label}</span>
         </li>;
       })}
@@ -70,7 +70,7 @@ export function Inventory(p:Props){
               const {tone,status}=slotPresentation(s,p.now,p.inventoryUnavailable);
               const label='Session slot '+s.slot+': '+status;
               return <span key={s.slot} role="img" data-session-slot={s.slot} data-tone={tone}
-                title={label} aria-label={label} className={'size-2 shrink-0 rounded-full '+tones[tone]}/>;
+                title={label} aria-label={label} className={'session-slot size-2 shrink-0 rounded-full '+tones[tone]}/>;
             })}
           </div>
           <div className="flex h-11 w-[46px] shrink-0 items-center justify-center">
