@@ -4,9 +4,17 @@ import {resolve} from 'node:path';
 import {verifyConsumerBinding} from './reviewed-actions-provider-pin.mjs';
 const fail=(reason)=>{throw Error('Workflow Actions cutover blocked: '+reason);};
 export function verifyUnifiedActionsBindings(bindings){
- // Reuse the existing authoritative two-Service Consumer review (ACTIONS and
- // REMOTE_CONTROL_OWNER); don't maintain another stale topology predicate.
- verifyConsumerBinding({bindings});
+ // #1431: the active preflight may still use the exact Configuration RPC
+ // that this release removes. Keep the published Consumer check strict.
+ const legacy=Array.isArray(bindings)?bindings.filter(b=>b.name==='CONFIGURATION'):[];
+ if(legacy.length!==0){
+  const [binding]=legacy;
+  if(legacy.length!==1||binding.type!=='service'||
+     binding.service!=='configuration-worker'||binding.entrypoint!=='ConfigurationEntrypoint'||
+     (binding.environment!==undefined&&binding.environment!=='production'))
+   fail('legacy Configuration binding does not match the approved cutover baseline');
+ }
+ verifyConsumerBinding({bindings:legacy.length===1?bindings.filter(b=>b!==legacy[0]):bindings});
  return true;
 }
 export function verifyActionsCutoverReadback(currentBindings,rawD1){
