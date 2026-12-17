@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { projectInventory, sessionIdentity, slotTone, type ActiveSession, type InventoryObservation, type InventorySnapshot } from '../frontend/inventory.ts';
+import { projectInventory, sessionIdentity, slotPresentation, slotTone, type ActiveSession, type InventoryObservation, type InventorySnapshot } from '../frontend/inventory.ts';
 const observation:InventoryObservation={
   runIntent:()=>undefined,stopIntent:()=>undefined,pendingStop:()=>false,cancellationUnknown:()=>false,runUnknown:()=>false,watching:()=>false,
 };
@@ -60,4 +60,14 @@ test('slot tone distinguishes empty, unavailable deadline and actual threshold b
   assert.equal(slotTone(session,now),'unknown');
   for(const [delta,tone] of [[1800001,'green'],[1800000,'yellow'],[600000,'yellow'],[599999,'red'],[-1,'red']] as const)
     assert.equal(slotTone({...session,deadline_at:now+delta},now),tone);
+});
+
+test('slot presentation conveys state and timing without depending on color',()=>{
+  const now=10_000_000, future={...session,deadline_at:now+3_600_000};
+  assert.deepEqual(slotPresentation(undefined,now),{tone:'empty',status:'Empty'});
+  assert.deepEqual(slotPresentation(undefined,now,true),{tone:'unknown',status:'Status unavailable'});
+  assert.deepEqual(slotPresentation(future,now),{tone:'green',status:'Ready, more than 30 minutes left'});
+  assert.deepEqual(slotPresentation(session,now),{tone:'unknown',status:'Ready, end time unknown'});
+  assert.deepEqual(slotPresentation({...future,recorded_state:'uncertain'},now),{tone:'unknown',status:'Status unknown'});
+  assert.deepEqual(slotPresentation({...future,deadline_at:now-1},now),{tone:'red',status:'Ready, past scheduled end'});
 });
