@@ -17,8 +17,8 @@ export function OperationDialog({controller:c,state:p}:{controller:PortalControl
   const known=state!=='unknown'&&state!=='start_unknown';
   const steps=(r?.steps??[]).filter(s=>!sessions.some(a=>a.step_id===s.step_id)&&known&&!['succeeded','failed','cancelled','indeterminate'].includes(state)&&['waiting','waiting_approval','running'].includes(s.status));
   return <Dialog open={p.mode==='operation'||p.mode==='loading'} onOpenChange={open=>{if(!open&&!p.busy)c.close();}}>
-    {(p.mode==='operation'||p.mode==='loading')&&<DialogContent initialFocus={title} showCloseButton={!p.busy} className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
-      <DialogHeader><DialogTitle ref={title} tabIndex={-1} className="text-xl">{w?.name.toUpperCase()??'Workflow'}</DialogTitle>
+    {(p.mode==='operation'||p.mode==='loading')&&<DialogContent initialFocus={title} showCloseButton={!p.busy} closeButtonClassName="min-h-11 min-w-11" className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
+      <DialogHeader className="min-w-0"><DialogTitle ref={title} tabIndex={-1} className="pr-10 text-xl [overflow-wrap:anywhere]">{w?.name.toUpperCase()??'Workflow'}</DialogTitle>
         <DialogDescription className="sr-only">Run and Session status</DialogDescription></DialogHeader>
       <p role="status" aria-live="polite" className="text-sm">{p.mode==='loading'?'Loading workflow…':p.message}</p>
       {w&&w.state!=='active'&&<p className="text-sm text-muted-foreground">{friendlyState(w.state)}</p>}

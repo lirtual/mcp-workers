@@ -18,6 +18,7 @@ const scheduledAt = (() => {
   return Date.UTC(tomorrow.getUTCFullYear(), tomorrow.getUTCMonth(), tomorrow.getUTCDate(), 8, 0);
 })();
 const scheduledName = 'Extremely-long-scheduled-workflow-name-'.repeat(5);
+const longDialogName = 'LONGWORKFLOWNAME'.repeat(7);
 const workflows = [
   task('long', 'Extremely-long-workflow-name-'.repeat(5)),
   task('ubuntu', 'Ubuntu', { is_singleton_session: true, published_run_interface: {
@@ -26,7 +27,7 @@ const workflows = [
   task('paused', 'Paused task', { state: 'paused' }),
   task('pending', 'Pending task'), task('unknown', 'Unknown task'),
   task('held', 'Held session'),
-  task('download', 'Cloud download', {published_run_interface:{kind:'generic',undeclared_input_policy:'reject',inputs:{
+  task('download', longDialogName, {published_run_interface:{kind:'generic',undeclared_input_policy:'reject',inputs:{
     urls:{type:'array',description:'Download links',items:{type:'string',minLength:1},minItems:1,required:true},
     path:{type:'string',description:'Destination',required:true,minLength:1,examples:['/Storage/Folder']},
     tool:{type:'string',enum:['aria2','PikPak'],default:'aria2'},
@@ -86,9 +87,9 @@ const server = createServer(async (req, res) => {
     let result;
     if(detailScenario){
       const run={run_id:"detail-run",recorded_outcome:"running",start_state:"started",created_at:Date.now()-60000};
-      const workflow=task("details","Report",{active_runs:detailCancelled?[]:[run],recent_runs:[{run_id:"old-history",recorded_outcome:"succeeded",created_at:1}]});
+      const workflow=task("details",longDialogName,{active_runs:detailCancelled?[]:[run],recent_runs:[{run_id:"old-history",recorded_outcome:"succeeded",created_at:1}]});
       detailCalls.push({path:req.url,body});
-      if(req.url==="/owner-api/inventory")result={workflows:[workflow],active_runs:workflow.active_runs.map(r=>({...r,workflow_id:"details",name:"Report"})),active_sessions:[]};
+      if(req.url==="/owner-api/inventory")result={workflows:[workflow],active_runs:workflow.active_runs.map(r=>({...r,workflow_id:"details",name:longDialogName})),active_sessions:[]};
       else if(req.url==="/owner-api/workflow")result=workflow;
       else if(req.url==="/owner-api/status"){
         assert.equal(body.run_id,run.run_id);
@@ -188,6 +189,18 @@ try {
   const js = script => call('/execute/sync', 'POST', { script, args: [] });
   const element = async selector => Object.values(await call('/element', 'POST', { using: 'css selector', value: selector }))[0];
   const click = async selector => call('/element/' + await element(selector) + '/click', 'POST', {});
+  const checkLongDialog=async()=>{
+    await eventually(()=>js('return document.querySelector("[data-slot=dialog-close]")?.getBoundingClientRect().width>=44'),'full-size dialog Close');
+    const layout=await js(`const title=document.querySelector('[data-slot=dialog-title]'), button=document.querySelector('[data-slot=dialog-close]'), dialog=document.querySelector('[role=dialog]');
+      const rect=button.getBoundingClientRect(), range=document.createRange();range.selectNodeContents(title);
+      const lines=[...range.getClientRects()];
+      return {width:rect.width,height:rect.height,widthFits:dialog.scrollWidth<=dialog.clientWidth,wrapped:lines.length>1,
+        overlap:lines.some(r=>r.left<rect.right&&r.right>rect.left&&r.top<rect.bottom&&r.bottom>rect.top),
+        hits:[[rect.left+2,rect.y+rect.height/2],[rect.right-2,rect.y+rect.height/2],[rect.x+rect.width/2,rect.top+2],[rect.x+rect.width/2,rect.bottom-2]]
+          .every(([x,y])=>document.elementFromPoint(x,y)?.closest('[data-slot=dialog-close]')===button)};`);
+    assert.ok(layout.width>=44&&layout.height>=44&&layout.hits,'full dialog Close target');
+    assert.ok(layout.widthFits&&layout.wrapped&&!layout.overlap,'long workflow title wraps without overflow or overlapping Close');
+  };
   await cdp('Emulation.setTimezoneOverride',{timezoneId:'Asia/Shanghai'});
   await cdp('Emulation.setLocaleOverride',{locale:'zh-CN'});
   for (const width of [320, 390, 768, 1200]) for (const theme of ['light', 'dark']) {
@@ -222,6 +235,8 @@ try {
         slots:[...q('#session-slots').children].map(e=>e.dataset.tone),
         slotDescriptions:[...q('#session-slots').children].map(e=>e.textContent.trim()),
         slotBorderStyles:[...q('#session-slots').children].map(e=>getComputedStyle(e).borderTopStyle),
+        slotPatterns:[...q('#session-slots').children].map(e=>getComputedStyle(e).backgroundImage),
+        rowPatterns:[...document.querySelectorAll('[data-session-slot]')].map(e=>[e.dataset.tone,getComputedStyle(e).backgroundImage]),
         unknownRowSlot:q('[data-session-slot="4"]').getAttribute('aria-label'),
         unknownRowBorder:getComputedStyle(q('[data-session-slot="4"]')).borderTopStyle,
         markers:[...document.querySelectorAll('[data-session-slot]')].map(e=>e.dataset.tone),
@@ -259,6 +274,10 @@ try {
     ]);
     assert.ok(layout.slotBorderStyles.slice(0,3).every(style=>style!=='dashed'));
     assert.equal(layout.slotBorderStyles[3],'dashed');
+    assert.equal(layout.slotPatterns[0],'none');
+    assert.match(layout.slotPatterns[1],/^repeating-linear-gradient/);
+    assert.match(layout.slotPatterns[2],/^linear-gradient/);
+    for(const [tone,pattern] of layout.rowPatterns)assert.equal(pattern,layout.slotPatterns[layout.slots.indexOf(tone)]);
     assert.equal(layout.unknownRowSlot,layout.slotDescriptions[3]);
     assert.equal(layout.unknownRowBorder,'dashed');
     assert.equal(layout.pending,'true'); assert.equal(layout.unknown,'true'); assert.ok(layout.paused);
@@ -307,6 +326,7 @@ try {
     assert.equal(await js('return document.activeElement.dataset.controlWorkflow'),'ubuntu');
     await click('[data-control-workflow=download]');
     await eventually(()=>js('return !!document.querySelector("[role=dialog]") && document.querySelector("#input-urls")?.tagName==="TEXTAREA"'),'typed parameters');
+    if(width===320)await checkLongDialog();
     const native=await js('const q=s=>document.querySelector(s);return {json:!!q("#json-inputs"),tool:q("#input-tool").selectedOptions[0].textContent,count:q("#input-count").value,min:q("#input-count").min,max:q("#input-count").max,date:q("#input-date").type,scroll:document.documentElement.scrollWidth};');
     assert.ok(native.scroll<=width,'parameter dialog does not overflow');
     assert.deepEqual({...native,scroll:undefined},{json:false,tool:'Aria2',count:'60',min:'1',max:'300',date:'date',scroll:undefined});
@@ -410,10 +430,13 @@ try {
   assert.ok(stopCommands.every(c=>c.attempt_id===stopSession.attempt_id&&c.operation_id===original.operation_id));
   console.log('Direct Stop and exact original-operation recovery after reload PASS');
   stopScenario=false;detailScenario="failed";
+  await cdp('Emulation.setDeviceMetricsOverride', { width:320, height:844, deviceScaleFactor:1, mobile:true });
   await call('/url','POST',{url});
   await eventually(()=>js('return !!document.querySelector("[data-control-workflow=details]")'),'failed Run fixture');
+  assert.equal(await js('return [...document.querySelectorAll("#session-slots > li")].every(e=>e.dataset.tone==="empty"&&getComputedStyle(e).borderTopStyle==="solid"&&parseFloat(getComputedStyle(e).borderTopWidth)>0)'),true,'empty slots use a solid outline');
   await click('[data-control-workflow=details]');
   await eventually(()=>js('return document.querySelector("[role=dialog]")?.textContent.includes("Fixture task report: upload rejected")'),'original terminal Task report');
+  await checkLongDialog();
   assert.ok(await js('return document.querySelector("[role=dialog]").textContent.includes("Failed")'));
   assert.equal(await js('return [...document.querySelectorAll("[role=dialog] button")].some(b=>b.textContent==="Cancel")'),false);
   assert.equal(await js('return document.querySelector("[role=dialog]").textContent.includes("old-history")'),false);

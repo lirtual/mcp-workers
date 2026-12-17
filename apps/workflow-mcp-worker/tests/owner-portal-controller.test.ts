@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {PortalController} from '../frontend/portal-controller.ts';
-import {sessionIdentity,type InventorySnapshot,type WorkflowSummary} from '../frontend/inventory.ts';
+import {sessionIdentity,slotPresentation,type InventorySnapshot,type WorkflowSummary} from '../frontend/inventory.ts';
 import type {OwnerCall} from '../frontend/owner-api.ts';
 import {storedRunIntent,type IntentStorage} from '../frontend/run-intent.ts';
 import {storedStopIntent} from '../frontend/stop-intent.ts';
@@ -40,6 +40,34 @@ test('no-parameter task executes directly with one intent and no dialog',async t
  run.resolve({run_id:'r',status:'queued'});await selected;
  assert.equal(calls.filter(p=>p==='/run').length,1);assert.equal(c.getSnapshot().mode,'');assert.equal(c.getSnapshot().pendingWorkflowId,undefined);
  assert.equal(storedRunIntent(s,'w')?.run_id,'r');
+});
+test('a known Run is checked by exact ID when its workflow refresh fails',async t=>{
+ for(const confirmed of [true,false]){
+  const s=storage(),statusIds:unknown[]=[];
+  let admissions=0,inventoryReads=0;
+  const call=(async(path,body)=>{
+   if(path==='/inventory'){inventoryReads++;return inventory();}
+   if(path==='/workflow'){if(admissions)throw Error('workflow read failed');return normal;}
+   if(path==='/run'){admissions++;return {run_id:'original',status:'queued'};}
+   if(path==='/status'){
+    statusIds.push(body?.run_id);
+    return confirmed?{run_id:'original',status:'failed',error_code:'task_failed',steps:[]}:
+      {run_id:'other-run',status:'succeeded',steps:[]};
+   }
+   throw Error(path);
+  }) as OwnerCall;
+  const c=new PortalController(call,s);t.after(()=>c.dispose());await c.search();
+  await c.select(c.getSnapshot().rows[0]!.control);
+  assert.equal(admissions,1);
+  assert.ok(inventoryReads>1,'the workflow read failure does not prevent reading inventory');
+  assert.deepEqual(statusIds,['original']);
+  assert.equal(storedRunIntent(s,'w')?.run_id,'original');
+  assert.equal(c.getSnapshot().selectedRunId,'original');
+  assert.equal(c.getSnapshot().run?.status,confirmed?'failed':undefined);
+  if(!confirmed)assert.match(c.getSnapshot().message,/Run details unavailable.*run_status_mismatch/);
+  assert.equal(c.getSnapshot().mode,'operation');
+  c.dispose();
+ }
 });
 test('a stopped command receipt is not physical termination; reload retains it until exact status',async t=>{
  const s=storage(),commands:string[]=[];
@@ -177,6 +205,21 @@ test('Cron refreshes once at its local deadline, and when a hidden page returns;
  c.visibilityChanged(true);t.mock.timers.tick(60000);assert.equal(reads,2);
  next+=60000;c.visibilityChanged(false);await new Promise(r=>setImmediate(r));assert.equal(reads,3);
  paused=true;await c.search();t.mock.timers.tick(60000);await new Promise(r=>setImmediate(r));assert.equal(reads,4);
+});
+
+test('a visible Ready slot marks its scheduled end locally without reading the API again',async t=>{
+ const now=Date.now(),deadline=now+8*60000;
+ t.mock.timers.enable({apis:['setTimeout','Date'],now});
+ const held={workflow_id:'w',name:'Report',run_id:'r',slot:1,step_id:'s',recorded_state:'ready',deadline_at:deadline};
+ let reads=0;
+ const c=new PortalController((async(path)=>{
+  assert.equal(path,'/inventory');reads++;return {...inventory(),active_sessions:[held]};
+ }) as OwnerCall,storage());t.after(()=>c.dispose());
+ const label=()=>slotPresentation(held,c.getSnapshot().now).status;
+ await c.search();
+ t.mock.timers.tick(deadline-now-1);assert.equal(label(),'Ready, under 10 minutes left');
+ t.mock.timers.tick(1);assert.equal(label(),'Ready, past scheduled end');
+ assert.equal(reads,1);
 });
 
 test('bounded live observation does not renew or show permanent loading after status failure',async t=>{

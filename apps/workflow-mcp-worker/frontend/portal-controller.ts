@@ -73,7 +73,7 @@ export class PortalController {
     clearTimeout(this.clockTimer);this.clockTimer=undefined;
     if(this.disposed||this.hidden||this.state.inventoryUnavailable)return;
     const now=Date.now(),cron=this.state.inventory.workflows.filter(w=>w.state==='active').map(w=>w.next_cron_at).filter((t):t is number=>typeof t==='number'&&Number.isSafeInteger(t)&&t>now);
-    const slot=this.state.inventory.active_sessions.flatMap(s=>typeof s.deadline_at==='number'?[s.deadline_at-1800000+1,s.deadline_at-600000+1]:[]).filter(t=>t>now);
+    const slot=this.state.inventory.active_sessions.flatMap(s=>typeof s.deadline_at==='number'?[s.deadline_at-1800000+1,s.deadline_at-600000+1,s.deadline_at]:[]).filter(t=>t>now);
     const next=Math.min(...cron.map(t=>t+1000),...slot,now+2147483647);
     if(!cron.length&&!slot.length)return;
     this.clockTimer=setTimeout(()=>{this.clockTimer=undefined;if(cron.some(t=>t<=Date.now()))void this.refreshInventory();else this.project();},Math.max(1,next-now));
@@ -249,7 +249,18 @@ export class PortalController {
         admissible:saved.state==='unknown'&&!saved.run_id&&a.admissible,invalidField:undefined,message:outcome.message}});
       this.set({message:outcome.message});
       if(outcome.result?.run_id)this.set({mode:'',selectedRunId:outcome.result.run_id});
-      const next=await this.readSelection(w.workflow_id);
+      let next:Admission|undefined;
+      try{next=await this.readSelection(w.workflow_id);}
+      catch(e){
+        const runId=outcome.result?.run_id;
+        if(!runId)throw e;
+        // A temporary workflow read failure does not invalidate the exact admission receipt.
+        this.set({mode:'operation',message:'Workflow details unavailable: '+messageOf(e)});
+        await this.refreshInventory();
+        await this.loadRun(runId);
+        this.finishOperationView();
+        return;
+      }
       await this.refreshInventory();
       if(!next)return;
       const intent=storedRunIntent(this.storage,w.workflow_id);
