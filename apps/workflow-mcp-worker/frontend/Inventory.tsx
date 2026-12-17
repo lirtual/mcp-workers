@@ -2,9 +2,9 @@ import {Clock,GitBranch,Link2,Mail,Play,Search,X,LoaderCircle,CircleHelp} from '
 import {Button} from './ui/button';
 import {Input} from './ui/input';
 import {Switch} from './ui/switch';
-import {localCronDisplay,slotTone,type InventorySnapshot,type InventoryRow,type WorkflowControl,type WorkflowSummary} from './inventory';
+import {localCronDisplay,slotPresentation,type InventorySnapshot,type InventoryRow,type WorkflowControl,type WorkflowSummary} from './inventory';
 const triggers={cron:{Icon:Clock,label:'Cron trigger'},webhook:{Icon:Link2,label:'Webhook trigger'},github_event:{Icon:GitBranch,label:'GitHub event trigger'},email:{Icon:Mail,label:'Email trigger'}};
-const tones={empty:'bg-border',unknown:'bg-input',green:'bg-[#22a65b]',yellow:'bg-[#dba719]',red:'bg-[#e34c4c]'};
+const tones={empty:'bg-border',unknown:'border border-dashed border-input bg-transparent',green:'bg-[#22a65b]',yellow:'bg-[#dba719]',red:'bg-[#e34c4c]'};
 function TriggerMarkers({workflow,now}:{workflow:WorkflowSummary;now:number}){
   return <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
     {Object.entries(triggers).filter(([key])=>workflow.trigger_types?.includes(key)).map(([key,{Icon,label}])=>{
@@ -35,13 +35,16 @@ interface Props{
 }
 export function Inventory(p:Props){
   return <section className="mx-auto w-full max-w-4xl space-y-4 px-4 py-6">
-    <div role="img" aria-label={p.inventoryUnavailable?'Session capacity unavailable':p.snapshot.active_sessions.length+' of 4 Session slots occupied'} className="grid grid-cols-4 gap-1.5" id="session-slots">
+    <ul role="list" aria-label="Session slots" className="m-0 grid list-none grid-cols-4 gap-1.5 p-0" id="session-slots">
       {[1,2,3,4].map(slot=>{
         const holder=p.snapshot.active_sessions.find(s=>s.slot===slot);
-        const tone=p.inventoryUnavailable?'unknown':slotTone(holder,p.now);
-        return <span key={slot} aria-hidden="true" data-occupied={Boolean(holder)} data-tone={tone} className={'h-2 rounded-full '+tones[tone]}/>;
+        const {tone,status}=slotPresentation(holder,p.now,p.inventoryUnavailable);
+        const label='Session slot '+slot+': '+status;
+        return <li key={slot} title={label} data-occupied={Boolean(holder)} data-tone={tone} className={'h-2 rounded-full '+tones[tone]}>
+          <span className="sr-only">{label}</span>
+        </li>;
       })}
-    </div>
+    </ul>
     <header className="flex min-h-11 items-center justify-between gap-2">
       {p.searching?<form className="flex min-w-0 flex-1 items-center gap-2" onSubmit={event=>{event.preventDefault();p.onSearch();}}>
         <Input type="search" autoFocus aria-label="Search workflows" placeholder="Search name or ID" value={p.query} className="min-h-11" onChange={event=>p.onQuery(event.target.value)}/>
@@ -63,8 +66,12 @@ export function Inventory(p:Props){
           <div data-workflow-id={w.workflow_id} className="flex min-w-0 flex-1 items-center gap-1.5">
             <span title={w.name.toUpperCase()} className="row-title min-w-0 flex-1 truncate font-medium">{w.name.toUpperCase()}</span>
             <TriggerMarkers workflow={w} now={p.now}/>
-            {row.sessions.filter(s=>Number.isSafeInteger(s.slot)).sort((a,b)=>a.slot-b.slot).map(s=>
-              <span key={s.slot} data-session-slot={s.slot} data-tone={slotTone(s,p.now)} title={'Session slot '+s.slot} aria-label={'Session slot '+s.slot} className={'size-2 shrink-0 rounded-full '+tones[slotTone(s,p.now)]}/>)}
+            {row.sessions.filter(s=>Number.isSafeInteger(s.slot)).sort((a,b)=>a.slot-b.slot).map(s=>{
+              const {tone,status}=slotPresentation(s,p.now,p.inventoryUnavailable);
+              const label='Session slot '+s.slot+': '+status;
+              return <span key={s.slot} role="img" data-session-slot={s.slot} data-tone={tone}
+                title={label} aria-label={label} className={'size-2 shrink-0 rounded-full '+tones[tone]}/>;
+            })}
           </div>
           <div className="flex h-11 w-[46px] shrink-0 items-center justify-center">
           {w.is_singleton_session&&row.control.mode!=='operation'&&!submitting?
