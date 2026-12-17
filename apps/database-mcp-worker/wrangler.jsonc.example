@@ -26,8 +26,7 @@
     "DATABASE_MAX_RESULT_BYTES": "1048576",
     "DATABASE_MAX_SCHEMA_BYTES": "524288",
     "DATABASE_QUERY_TIMEOUT_MS": "15000",
-    "DATABASE_MAX_WRITE_AFFECTED_ROWS": "20",
-    "DATABASE_CONNECTIONS": "{}"
+    "DATABASE_MAX_WRITE_AFFECTED_ROWS": "20"
   },
   "ratelimits": [
     {
@@ -39,14 +38,5 @@
       }
     }
   ],
-  "hyperdrive": [
-    {
-      "binding": "HYPERDRIVE_AIVEN_MYSQL",
-      "id": "31fc05c77ac042ff927a6d3cbf5bbb7d"
-    },
-    {
-      "binding": "HYPERDRIVE_AIVEN_POSTGRES",
-      "id": "b2c7dab22f594bbca255827065e19bce"
-    }
-  ]
+  "hyperdrive": []
 }
