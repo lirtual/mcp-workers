@@ -69,6 +69,46 @@ test('a known Run is checked by exact ID when its workflow refresh fails',async 
   c.dispose();
  }
 });
+test('a known Run remains the only target after an unreadable status, close and reload',async t=>{
+ const s=storage(),statusIds:unknown[]=[],keys:unknown[]=[];
+ let details=false,secondStatus=false;
+ const call=(async(path,body)=>{
+  if(path==='/inventory')return inventory();
+  if(path==='/workflow'){if(keys.length&&!details)throw Error('workflow read failed');return normal;}
+  if(path==='/run'){keys.push(body?.idempotency_key);return {run_id:'original',status:'queued'};}
+  if(path==='/status'){
+   statusIds.push(body?.run_id);
+   if(statusIds.length===1)throw Error('status read failed');
+   if(!secondStatus)return {run_id:'different',status:'succeeded',steps:[]};
+   return {run_id:'original',status:'failed',steps:[]};
+  }
+  throw Error(path);
+ }) as OwnerCall;
+ const c=new PortalController(call,s);t.after(()=>c.dispose());await c.search();
+ await c.select(c.getSnapshot().rows[0]!.control);
+ await c.check();
+ assert.deepEqual(statusIds,['original','original']);
+ c.close();
+ assert.equal(c.getSnapshot().rows[0]?.control.mode,'operation');
+ c.dispose();
+ const reloaded=new PortalController(call,s);t.after(()=>reloaded.dispose());await reloaded.search();
+ assert.equal(reloaded.getSnapshot().rows[0]?.control.mode,'operation');
+ await reloaded.select(reloaded.getSnapshot().rows[0]!.control);
+ assert.deepEqual(statusIds,['original','original','original']);
+ assert.equal(reloaded.getSnapshot().run,null);
+ details=true;
+ await reloaded.check();
+ assert.equal(reloaded.getSnapshot().rows[0]?.control.mode,'operation');
+ assert.equal(storedRunIntent(s,'w')?.key,keys[0]);
+ secondStatus=true;details=false;
+ await reloaded.check();
+ assert.deepEqual(statusIds,new Array(5).fill('original'));
+ assert.equal(reloaded.getSnapshot().run?.status,'failed');
+ assert.equal(reloaded.getSnapshot().rows[0]?.control.mode,'start');
+ await reloaded.check();
+ assert.deepEqual(statusIds,new Array(6).fill('original'),'Check still reads the already-observed Run when workflow details stay unavailable');
+ assert.equal(keys.length,1);
+});
 test('a stopped command receipt is not physical termination; reload retains it until exact status',async t=>{
  const s=storage(),commands:string[]=[];
  const held={workflow_id:'ubuntu',name:'Ubuntu',run_id:'r',slot:1,step_id:'step',recorded_state:'ready',session_mode:'fixed',attempt_id:'a',github_run_id:42,github_run_attempt:1,deadline_at:Date.now()+3600000};

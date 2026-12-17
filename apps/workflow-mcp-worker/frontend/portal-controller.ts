@@ -1,7 +1,7 @@
 import type {OwnerCall} from './owner-api.ts';
 import {projectInventory,sessionIdentity,friendlyState,type InventorySnapshot,type InventoryRow,type WorkflowControl} from './inventory.ts';
 import {activeRunIds,heldSession,entryMode,readAdmission,submitAdmission,type Admission,type WorkflowDetails} from './admission.ts';
-import {storedRunIntent,type IntentStorage} from './run-intent.ts';
+import {confirmRunStatus,needsRunRecovery,storedRunIntent,type IntentStorage} from './run-intent.ts';
 import {executeStop,storedStopIntent,stopTarget,stopKey,type SessionAttempt} from './stop-intent.ts';
 import {initialValues,type RunInputs} from './run-form.ts';
 
@@ -28,6 +28,7 @@ export class PortalController {
   private listeners=new Set<()=>void>();
   private inventorySequence=0;
   private selectionSequence=0;
+  private selectedWorkflowId='';
   private searchTimer:ReturnType<typeof setTimeout>|undefined;
   private readingInventory=false;
   private watches=new Map<string,Watch>();
@@ -63,7 +64,7 @@ export class PortalController {
     for(const s of snapshot.active_sessions)if(['queued','starting','stopping'].includes(s.recorded_state)||this.pendingStop(s.run_id,s))this.track(s.run_id,true);
     for(const r of snapshot.active_runs)if(r.start_state!=='start_unknown'&&['queued','running'].includes(r.recorded_outcome??''))this.track(r.run_id,true);
     const rows=projectInventory(snapshot,{
-      runIntent:id=>storedRunIntent(this.storage,id)?.state,stopIntent:s=>this.stopIntent(s)?.state,
+      runIntent:id=>{const intent=storedRunIntent(this.storage,id);return intent?.awaiting_status?'unknown':intent?.state;},stopIntent:s=>this.stopIntent(s)?.state,
       pendingStop:s=>this.pendingStop(s.run_id,s),cancellationUnknown:s=>this.pendingStops.get(sessionIdentity(s.run_id,s))==='cancel_unknown',
       runUnknown:id=>this.watches.get(id)?.unknown===true,watching:id=>this.watching(id),
     });
@@ -92,6 +93,7 @@ export class PortalController {
         const result=await this.call<RunStatus>('/status',{run_id:id});
         if(this.disposed||this.hidden||this.state.busy||sequence!==this.selectionSequence)return;
         if(result.run_id!==id)throw Error('run_status_mismatch');
+        if(workflowId)confirmRunStatus(this.storage,workflowId,{...result,recorded_outcome:result.status??result.recorded_outcome});
         if(this.state.selectedRunId===id&&this.state.mode!=='parameters'){
           await this.observeRun(result,()=>!this.disposed&&!this.hidden&&!this.state.busy&&sequence===this.selectionSequence);
           if(this.disposed||this.hidden||this.state.busy||sequence!==this.selectionSequence)return;
@@ -188,7 +190,7 @@ export class PortalController {
     // An unresolved admission is distinct from other current Runs. A receipt
     // or a previously acknowledged exact Run ID is the only recovery target.
     if(w.run_recovery)return {runId:w.run_recovery.run_id};
-    if(intent&&['unknown','rejected'].includes(intent.state))return {runId:intent.run_id};
+    if(needsRunRecovery(intent))return {runId:intent?.run_id};
   }
   private async readSelection(id:string,resolveSuperseded=false,current=()=>true){
     const seq=this.selectionSequence;
@@ -202,6 +204,7 @@ export class PortalController {
   }
   select=async(control:WorkflowControl)=>{
     if(!this.begin())return;
+    this.selectedWorkflowId=control.workflowId;
     this.stopFeedbackKey='';
     this.set({admission:null,run:null,selectedRunId:'',mode:control.mode==='operation'?'loading':'',message:'',pendingWorkflowId:control.mode==='operation'?undefined:control.workflowId});
     try{
@@ -231,7 +234,10 @@ export class PortalController {
         await this.refreshInventory();
       }
       if(runId&&this.state.run?.run_id!==runId)await this.loadRun(runId);
-    }catch(e){this.set({mode:'operation',message:'Workflow unavailable: '+messageOf(e)});}
+    }catch(e){
+      this.set({mode:'operation',message:'Workflow unavailable: '+messageOf(e)});
+      await this.checkSavedRun(control.workflowId);
+    }
     finally{this.end();this.finishOperationView();}
   };
   submit=async(inputs:RunInputs)=>{
@@ -266,7 +272,7 @@ export class PortalController {
       const intent=storedRunIntent(this.storage,w.workflow_id);
       const admitted=next.workflow.run_recovery?.run_id||outcome.intent?.run_id;
       if(next.invalidField){this.set({mode:'parameters',message:next.message});return;}
-      if(intent?.state==='unknown'||intent?.state==='rejected'){
+      if(intent&&(intent.state==='unknown'||intent.state==='rejected')){
         const preserveForm=parameterMode&&next.locked&&!next.workflow.run_recovery&&!intent.run_id&&intent.published_version_id===next.workflow.published_version_id;
         this.set({mode:preserveForm?'parameters':'operation'});
       }
@@ -350,16 +356,23 @@ export class PortalController {
     // Preserve exact resource identity as a hint, not a fresh observation.
     this.set({run:{run_id:id,status:'unknown',sessions:prior?.sessions,steps:[]},message});
   }
-  private async loadRun(id:string){
+  private async checkSavedRun(workflowId:string,selectedRunId?:string){
+    const intent=storedRunIntent(this.storage,workflowId);
+    const runId=needsRunRecovery(intent)?intent?.run_id:selectedRunId;
+    if(runId)await this.loadRun(runId,workflowId);
+  }
+  private async loadRun(id:string,workflowId=this.state.admission?.workflow.workflow_id){
     this.set({selectedRunId:id,...(this.state.run?.run_id!==id?{run:null}:{})});
     try{
-      const result=await this.call<RunStatus>('/status',{run_id:id});if(result.run_id!==id)throw Error('run_status_mismatch');
+      const result=await this.call<RunStatus>('/status',{run_id:id});if(result?.run_id!==id)throw Error('run_status_mismatch');
+      if(workflowId)confirmRunStatus(this.storage,workflowId,{...result,recorded_outcome:result.status??result.recorded_outcome});
       const w=this.state.admission?.workflow;
       await this.observeRun(result);
       if(this.inventoryChanged(result))await this.refreshInventory();
       if(!this.state.mode&&['failed','indeterminate'].includes(result.status??''))this.showFailedRun(result,w?.name);
       return this.state.run??undefined;
     }catch(e){
+      if(workflowId&&storedRunIntent(this.storage,workflowId)?.awaiting_status)this.set({mode:'operation'});
       const prior=this.state.admission?.workflow.session_runs?.find(r=>r.run_id===id);
       this.set({run:prior?{run_id:id,status:'unknown',sessions:prior.sessions,steps:[]}:null,message:'Run details unavailable: '+messageOf(e)});
       const watch=this.watches.get(id);if(watch)watch.failed=true;
@@ -369,7 +382,7 @@ export class PortalController {
     const {mode,run,admission:a,message}=this.state;if(mode!=='operation'||!run||!a)return;
     const state=run.start_state==='start_unknown'?'start_unknown':run.status||run.recorded_outcome||'unknown',sessions=run.sessions??[];
     const intent=storedRunIntent(this.storage,a.workflow.workflow_id);
-    if(['unknown','start_unknown','failed','indeterminate'].includes(state)||['unknown','rejected'].includes(intent?.state??'')||run.error_code||run.steps?.some(s=>s.error_code))return;
+    if(['unknown','start_unknown','failed','indeterminate'].includes(state)||needsRunRecovery(intent)||run.error_code||run.steps?.some(s=>s.error_code))return;
     const s=sessions.length===1?sessions[0]:undefined;
     const ready=s?.recorded_state==='ready'&&this.currentSingletonTarget(run.run_id,s)&&this.state.inventory.active_sessions.some(h=>h.recorded_state==='ready'&&sessionIdentity(h.run_id,h)===sessionIdentity(run.run_id,s));
     if(ready&&s&&!message&&!this.pendingStop(run.run_id,s)&&(!a.workflow.is_fixed_ubuntu||this.normalStopTarget(sessionIdentity(run.run_id,s))&&!this.stopIntent(s))&&activeRunIds(a.workflow).length===1)this.set({mode:''});
@@ -383,10 +396,12 @@ export class PortalController {
   };
   check=async()=>{
     const w=this.state.admission?.workflow;
-    if(!w||!this.begin())return;
+    const workflowId=w?.workflow_id||this.selectedWorkflowId;
+    if(!workflowId||!this.begin())return;
+    const selectedRunId=this.state.selectedRunId;
     try{
-      const original=w.ubuntu_state?.session;
-      const a=await this.readSelection(w.workflow_id,true);
+      const original=w?.ubuntu_state?.session;
+      const a=await this.readSelection(workflowId,true);
       if(!a)return;
       if(original?.run_id&&original.recorded_state!=='terminated'&&
         (this.stopIntent(original)||this.pendingStop(original.run_id,original))){
@@ -404,8 +419,8 @@ export class PortalController {
       const id=recovery?recovery.runId:a.workflow.is_singleton_session&&ids.length===1?ids[0]:this.state.selectedRunId;
       if(recovery&&!id)this.set({run:null,selectedRunId:''});
       if(id)await this.loadRun(id);
-      else if(!ids.length&&!['unknown','rejected'].includes(storedRunIntent(this.storage,w.workflow_id)?.state??''))this.set({mode:''});
-    }catch(e){this.set({message:'Refresh failed: '+messageOf(e)});}
+      else if(!ids.length&&!needsRunRecovery(storedRunIntent(this.storage,workflowId)))this.set({mode:''});
+    }catch(e){this.set({message:'Refresh failed: '+messageOf(e)});await this.checkSavedRun(workflowId,selectedRunId);}
     finally{this.end();this.finishOperationView();}
   };
   retryOriginal=async()=>{
@@ -422,7 +437,7 @@ export class PortalController {
   };
   runAnother=()=>{
     const w=this.state.admission?.workflow;
-    if(w&&!w.is_singleton_session&&!['unknown','rejected'].includes(storedRunIntent(this.storage,w.workflow_id)?.state??''))void this.select({workflowId:w.workflow_id,mode:'start'});
+    if(w&&!w.is_singleton_session&&!needsRunRecovery(storedRunIntent(this.storage,w.workflow_id)))void this.select({workflowId:w.workflow_id,mode:'start'});
   };
   canRetryOriginal(){
     const a=this.state.admission;if(!a)return false;
@@ -431,7 +446,7 @@ export class PortalController {
   }
   canRunAnother(){
     const a=this.state.admission;if(!a)return false;
-    return Boolean(!a.workflow.is_singleton_session&&a.admissible&&activeRunIds(a.workflow).length&&!['unknown','rejected'].includes(storedRunIntent(this.storage,a.workflow.workflow_id)?.state??''));
+    return Boolean(!a.workflow.is_singleton_session&&a.admissible&&activeRunIds(a.workflow).length&&!needsRunRecovery(storedRunIntent(this.storage,a.workflow.workflow_id)));
   }
   stop=async(identity:string,check=false)=>{
     const w=this.state.admission?.workflow,s=w?.ubuntu_state?.session;

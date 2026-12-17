@@ -61,7 +61,7 @@ export function OperationDialog({controller:c,state:p}:{controller:PortalControl
         {r.error_code?<p className="text-sm text-destructive">{friendlyState(r.error_code)}</p>:r.sessions&&['failed','indeterminate'].includes(state)&&<p className="text-sm text-destructive">{sessions.some(s=>s.recorded_state==='ready')?'A workflow step did not complete.':state==='indeterminate'?'Run outcome is unknown. Refresh to check the original Run.':'Run failed.'}</p>}
       </section>}
       <div className="flex flex-wrap justify-center gap-2">
-        {w&&<Button variant="outline" disabled={p.busy} className="min-h-11" onClick={()=>void c.check()}>Check</Button>}
+        {(w||p.selectedRunId)&&<Button variant="outline" disabled={p.busy} className="min-h-11" onClick={()=>void c.check()}>Check</Button>}
         {c.canRetryOriginal()&&<Button variant="outline" disabled={p.busy} className="min-h-11" onClick={()=>void c.retryOriginal()}>Retry original Run</Button>}
         {c.canRunAnother()&&<Button variant="outline" disabled={p.busy} className="min-h-11" onClick={c.runAnother}>Run another</Button>}
       </div>
