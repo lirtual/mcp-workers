@@ -18,6 +18,8 @@ Workflow 使用独立原生 Version 路径：Wrangler dry-run 构建模块，以
 
 Workflow Acceptance 的 portal-readonly 仅验证 Portal 认证、发现和 workflow_list；production-* 可能创建真实 Run/Job；portal-register 和 transcript-portal-register 会修改正式 Portal，须明确 confirm_portal_write。Runner 输入有独立工程用途，不是 Worker 的运行配置权威。Workflow Maintenance 继续使用独立授权的 freeze/reopen、精确 Provider/Consumer 版本及严格执行围栏；普通 Release 不改变 gate。
 
-未知上传或激活结果先回读，不自动重复写入。配置更新与代码恢复分开：在新契约内重新发布经审核旧源码，保留当前凭据，不恢复已撤销 Secret；直接激活完整历史 Version 是另一项高影响操作。版本回退不回退 D1/R2。保留已应用迁移、有效历史回执和资源身份；不恢复已退役的旧接口或未经审核旧版，不重放 Unknown 业务结果。
+未知上传或激活结果先回读，不自动重复写入。配置更新与代码恢复分开：只还原需要回退的代码，保留现行配置、资源和发布契约，审核后以新提交合入 `main`。CI 通过并获发布授权后，将当前已审核的 `main` HEAD 完整 SHA 填入 `expected_release_sha`，按正常流程发布。回读活跃版本，并验证实际消费者仍使用当前凭据。不要直接派发历史 SHA，也不要恢复已撤销的 Secret。
+
+直接激活完整历史 Version 是另一项高影响操作。代码回退不会回退 D1/R2；保留已应用的迁移、有效历史回执和资源身份，不恢复已退役的接口或未经审核的旧版，不重放 Unknown 业务结果。
 
 详见 [原生配置](runtime-configuration.md) 与 [首次初始化](MANUAL-WORKER-BOOTSTRAP.md)。旧机制与验收证据保留于 Git 和原 Issue。
