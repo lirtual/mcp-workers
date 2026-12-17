@@ -205,7 +205,9 @@ try {
       const title=q('[data-workflow-id=scheduled] .row-title'),slot=q('[data-workflow-id=scheduled] [data-session-slot]');
       const triggerRect=rect(trigger),titleRect=rect(title),slotRect=rect(slot),actionRect=rect(scheduledName.parentElement.lastElementChild);
       const contrast=(a,c)=>(Math.max(a,c)+.05)/(Math.min(a,c)+.05);
-      const track=lum(getComputedStyle(b).backgroundColor);
+      const face=b.querySelector('svg').parentElement, faceRect=rect(face);
+      const track=lum(getComputedStyle(face).backgroundColor);
+      const slots=rect(q('#session-slots')), list=rect(q('#workflow-list'));
       const icon=lum(getComputedStyle(b.querySelector('svg')).color);
       const offTrack=lum(getComputedStyle(off).backgroundColor);
       const thumb=lum(getComputedStyle(off.querySelector('[data-slot=switch-thumb]')).backgroundColor);
@@ -213,6 +215,9 @@ try {
         rows:rows.map(row=>({left:rect(row).left,right:rect(row).right,height:rect(row).height,button:rect(row.lastElementChild).width,touch:rect(row.lastElementChild).height})),
         center:[i.x+i.width/2-r.x-r.width/2,i.y+i.height/2-r.y-r.height/2],
         target:document.elementFromPoint(i.x+i.width/2,i.y+i.height/2)?.closest('[data-control-workflow]')===b,
+        runSize:[faceRect.width,faceRect.height,r.width,r.height],
+        runEdges:[[r.left+2,i.y+i.height/2],[r.right-2,i.y+i.height/2],[i.x+i.width/2,r.top+2],[i.x+i.width/2,r.bottom-2]].every(([x,y])=>document.elementFromPoint(x,y)?.closest('[data-control-workflow]')===b),
+        slotsBelowTitle:rect(q('header')).bottom<slots.top&&slots.bottom+8<=list.top&&slots.left===list.left&&slots.right===list.right,
         runContrast:contrast(icon,track), thumbContrast:contrast(thumb,offTrack),
         slots:[...q('#session-slots').children].map(e=>e.dataset.tone),
         slotDescriptions:[...q('#session-slots').children].map(e=>e.textContent.trim()),
@@ -238,8 +243,11 @@ try {
     assert.equal(layout.viewport, width); assert.ok(layout.scroll <= width, 'viewport overflow');
     assert.ok(layout.rows.every(row=>row.left>=0&&row.right<=width&&row.touch>=44&&row.button===layout.rows[0].button&&row.height===layout.rows[0].height), 'row/control geometry');
     assert.ok(layout.center.every(n=>Math.abs(n)<1)&&layout.target, 'icon alignment and hit target');
+    assert.deepEqual(layout.runSize,[32,32,46,44],'compact Run surface and full button');
+    assert.ok(layout.runEdges,'Run remains clickable beyond the visible surface');
+    assert.ok(layout.slotsBelowTitle,'full-width slots between header and workflows');
+    assert.ok(layout.runContrast >= 3, 'Run icon/surface contrast');
     if (theme === 'light') {
-      assert.ok(layout.runContrast >= 3, 'light Run icon/track contrast');
       assert.ok(layout.thumbContrast >= 3, 'light off-switch thumb/track contrast');
     }
     assert.deepEqual(layout.slots,['green','yellow','red','unknown']); assert.deepEqual([...layout.markers].sort(),[...layout.slots].sort());
