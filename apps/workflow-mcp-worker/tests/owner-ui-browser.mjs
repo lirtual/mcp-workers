@@ -18,14 +18,14 @@ const scheduledAt = (() => {
   return Date.UTC(tomorrow.getUTCFullYear(), tomorrow.getUTCMonth(), tomorrow.getUTCDate(), 8, 0);
 })();
 const scheduledName = 'Extremely-long-scheduled-workflow-name-'.repeat(5);
-const longDialogName = 'LONGWORKFLOWNAME'.repeat(7);
+const longDialogName = 'LongAPIWorkflowName'.repeat(7);
 const workflows = [
   task('long', 'Extremely-long-workflow-name-'.repeat(5)),
   task('ubuntu', 'Ubuntu', { is_singleton_session: true, published_run_interface: {
     kind: 'generic', inputs: { duration_minutes: { type: 'integer', description: 'Session lifetime (minutes)', default: 300, minimum: 1, maximum: 300 } },
   }}),
   task('paused', 'Paused task', { state: 'paused' }),
-  task('pending', 'Pending task'), task('unknown', 'Unknown task'),
+  task('pending', 'Pending task'), task('unknown', 'UNKNOWN TASK'),
   task('held', 'Held session'),
   task('download', longDialogName, {published_run_interface:{kind:'generic',undeclared_input_policy:'reject',inputs:{
     urls:{type:'array',description:'Download links',items:{type:'string',minLength:1},minItems:1,required:true},
@@ -189,6 +189,11 @@ try {
   const js = script => call('/execute/sync', 'POST', { script, args: [] });
   const element = async selector => Object.values(await call('/element', 'POST', { using: 'css selector', value: selector }))[0];
   const click = async selector => call('/element/' + await element(selector) + '/click', 'POST', {});
+  const checkDialogName=async()=>{
+    const name=await js(`const dialog=document.querySelector('[role=dialog]'),title=dialog.querySelector('[data-slot=dialog-title]');
+      return {text:title.textContent,accessible:dialog.getAttribute('aria-labelledby')?.split(' ').includes(title.id)};`);
+    assert.deepEqual(name,{text:longDialogName,accessible:true},'dialog preserves the original visible and accessible workflow name');
+  };
   const checkLongDialog=async()=>{
     await eventually(()=>js('return document.querySelector("[data-slot=dialog-close]")?.getBoundingClientRect().width>=44'),'full-size dialog Close');
     const layout=await js(`const title=document.querySelector('[data-slot=dialog-title]'), button=document.querySelector('[data-slot=dialog-close]'), dialog=document.querySelector('[role=dialog]');
@@ -260,6 +265,11 @@ try {
         slotTone:slot.dataset.tone,
         slotBeforeAction:slotRect.right<actionRect.left,
         actionVisible:actionRect.width===46&&actionRect.right<=innerWidth };`);
+    const names=await js(`const q=s=>document.querySelector(s),title=q('[data-workflow-id=download] .row-title');
+      return {text:title.textContent,tooltip:title.title,transform:getComputedStyle(title).textTransform,
+        control:q('[data-control-workflow=download]').getAttribute('aria-label'),uppercase:q('[data-workflow-id=unknown] .row-title').textContent};`);
+    assert.deepEqual(names,{text:longDialogName,tooltip:longDialogName,transform:'none',control:'Run '+longDialogName,uppercase:'UNKNOWN TASK'},
+      'list and tooltip preserve mixed-case and explicitly uppercase names');
     assert.equal(await js('return document.querySelector(".portal-nav")===null'),true);
     assert.equal(await js('return ![...document.querySelectorAll("a")].some(a=>a.getAttribute("href")=="/configuration")'),true);
     assert.equal(layout.viewport, width); assert.ok(layout.scroll <= width, 'viewport overflow');
@@ -371,6 +381,7 @@ try {
     assert.equal(await js('return document.activeElement.dataset.controlWorkflow'),'ubuntu');
     await click('[data-control-workflow=download]');
     await eventually(()=>js('return !!document.querySelector("[role=dialog]") && document.querySelector("#input-urls")?.tagName==="TEXTAREA"'),'typed parameters');
+    await checkDialogName();
     if(width===320)await checkLongDialog();
     const native=await js('const q=s=>document.querySelector(s);return {json:!!q("#json-inputs"),tool:q("#input-tool").selectedOptions[0].textContent,count:q("#input-count").value,min:q("#input-count").min,max:q("#input-count").max,date:q("#input-date").type,scroll:document.documentElement.scrollWidth};');
     assert.ok(native.scroll<=width,'parameter dialog does not overflow');
@@ -493,6 +504,7 @@ try {
   assert.equal(await js('return [...document.querySelectorAll("#session-slots > li")].every(e=>e.dataset.tone==="empty"&&getComputedStyle(e).borderTopStyle==="solid"&&parseFloat(getComputedStyle(e).borderTopWidth)>0)'),true,'empty slots use a solid outline');
   await click('[data-control-workflow=details]');
   await eventually(()=>js('return document.querySelector("[role=dialog]")?.textContent.includes("Fixture task report: upload rejected")'),'original terminal Task report');
+  await checkDialogName();
   await checkLongDialog();
   assert.ok(await js('return document.querySelector("[role=dialog]").textContent.includes("Failed")'));
   assert.equal(await js('return [...document.querySelectorAll("[role=dialog] button")].some(b=>b.textContent==="Cancel")'),false);

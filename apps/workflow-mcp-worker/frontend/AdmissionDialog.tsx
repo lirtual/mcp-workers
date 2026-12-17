@@ -13,7 +13,7 @@ export function AdmissionDialog({admission,busy,capacityFull,onClose,onField,onS
   },[admission?.invalidField,busy]);
   return <Dialog open={admission!==null} onOpenChange={open=>{if(!open&&!busy)onClose();}}>
     {admission&&<DialogContent initialFocus={title} showCloseButton={!busy} closeButtonClassName="min-h-11 min-w-11" className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
-      <DialogHeader className="min-w-0"><DialogTitle ref={title} tabIndex={-1} className="pr-10 text-xl [overflow-wrap:anywhere]">{admission.workflow.name.toUpperCase()}</DialogTitle>
+      <DialogHeader className="min-w-0"><DialogTitle ref={title} tabIndex={-1} className="pr-10 text-xl [overflow-wrap:anywhere]">{admission.workflow.name}</DialogTitle>
         <DialogDescription className="sr-only">Workflow parameters</DialogDescription></DialogHeader>
       {admission.message&&<p role="status" aria-live="polite" className="text-sm">{admission.message}</p>}
       {!admission.workflow.published_version_id?<p role="status" className="text-sm text-destructive">This workflow is not published and cannot be run here.</p>:<>
