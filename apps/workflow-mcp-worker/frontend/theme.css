@@ -21,23 +21,3 @@
 }
 @layer base{body{@apply bg-background text-foreground font-sans}button:not(:disabled){cursor:pointer}}
 
-/* Keep slot urgency distinguishable without depending on its color. */
-.session-slot[data-tone=yellow] {
-  background-color: #9b6b00;
-  background-image: repeating-linear-gradient(135deg, transparent 0 4px, var(--background) 4px 6px);
-}
-.session-slot[data-tone=red] {
-  background-image: linear-gradient(transparent 40%, var(--background) 40% 60%, transparent 60%);
-}
-@media (prefers-color-scheme: dark) {
-  .session-slot[data-tone=yellow] { background-color: #dba719; }
-}
-
-@media (forced-colors: active) {
-  /* Preserve the patterns with the user's system colors, not the regular palette. */
-  .session-slot { forced-color-adjust: none; background-color: Canvas; }
-  .session-slot:is([data-tone=empty], [data-tone=unknown]) { border-color: CanvasText; }
-  .session-slot[data-tone=green] { background-color: CanvasText; }
-  .session-slot[data-tone=yellow] { background-image: repeating-linear-gradient(135deg, CanvasText 0 4px, Canvas 4px 6px); }
-  .session-slot[data-tone=red] { background-image: linear-gradient(CanvasText 40%, Canvas 40% 60%, CanvasText 60%); }
-}
