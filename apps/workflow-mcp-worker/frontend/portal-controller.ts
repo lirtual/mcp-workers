@@ -301,7 +301,7 @@ export class PortalController {
     for(const s of result.sessions??[])if(s.recorded_state==='terminated'){
       const key=sessionIdentity(result.run_id,s);this.pendingStops.delete(key);
       if(this.stopIntent(s)?.state==='stopped')this.storage.removeItem(stopKey(s));
-      if(this.stopFeedbackKey===key)this.set({message:'Session terminated.'});
+      if(this.stopFeedbackKey===key)this.set({message:''});
     }
     const unknown=result.start_state==='start_unknown'||['unknown','start_unknown'].includes(result.status??'');
     const sessions=result.sessions;
@@ -498,7 +498,8 @@ export class PortalController {
     this.set({message:'Requesting cancellation…'});
     try{
       const result=await this.call<{cancellation?:string;status?:string}>('/cancel',{run_id:runId,step_id:stepId});
-      this.set({message:'Cancellation: '+(result.cancellation||result.status||'requested')+'. Physical termination remains separately verified.'});
+      // The refreshed Run/Session state is the user-facing outcome; keep protocol receipts out of the page banner.
+      this.set({message:''});
       if(s&&['cancel_requested','cancel_unknown','already_requested','terminal_confirmed','requested','requested_unverified'].includes(result.cancellation??'')){
         const key=sessionIdentity(runId,s);this.watches.delete(runId);this.track(runId,true);this.pendingStops.set(key,result.cancellation!);this.stopFeedbackKey=key;
       }
