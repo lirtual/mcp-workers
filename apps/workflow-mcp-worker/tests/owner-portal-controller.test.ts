@@ -139,7 +139,7 @@ test('a stopped command receipt is not physical termination; reload retains it u
  assert.deepEqual(commands,['request-stop','read-output']);
  assert.equal(storedStopIntent(s,held),undefined);
  assert.equal(refreshed.getSnapshot().rows[0]?.control.mode,'start');
- assert.equal(refreshed.getSnapshot().message,'Session terminated.');
+ assert.equal(refreshed.getSnapshot().message,'');
 });
 test('an unavailable Run receipt and failed workflow read retain a locked parameter form and the same admission key',async t=>{
  for(const failRefresh of [false,true]){
@@ -337,7 +337,7 @@ test('lost Stop receipt never becomes termination unless the physical identity i
   }) as OwnerCall,s);t.after(()=>c.dispose());
   await c.search();await c.select(c.getSnapshot().rows[0]!.control);
   assert.deepEqual(commands,['request-stop']);assert.equal(storedStopIntent(s,held)?.state,'unknown');
-  assert.match(c.getSnapshot().message,exact?/^Session terminated\.$/:/Stop result is unknown/);
+  if(exact)assert.equal(c.getSnapshot().message,'');else assert.match(c.getSnapshot().message,/Stop result is unknown/);
   c.dispose();
  }
 });
@@ -371,11 +371,11 @@ test('temporary Session cancellation is observed until exact termination without
    throw Error(path);
   }) as OwnerCall,storage());t.after(()=>c.dispose());
   await c.search();await c.select(c.getSnapshot().rows[0]!.control);
-  await c.cancel('r','web');assert.equal(c.pendingStop('r',held),true);
+  await c.cancel('r','web');assert.equal(c.pendingStop('r',held),true);assert.equal(c.getSnapshot().message,'');
   assert.equal(c.cancellationUnknown('r',held),receipt==='cancel_unknown');
   await c.cancel('r','web');assert.equal(cancels,1);
   t.mock.timers.tick(12000);await new Promise(r=>setImmediate(r));
-  assert.equal(c.getSnapshot().mode,'');assert.equal(c.getSnapshot().message,'Session terminated.');
+  assert.equal(c.getSnapshot().mode,'');assert.equal(c.getSnapshot().message,'');
   assert.equal(c.pendingStop('r',held),false);assert.equal(cancels,1);
   c.dispose();
  }
