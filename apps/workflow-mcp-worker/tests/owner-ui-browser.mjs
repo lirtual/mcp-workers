@@ -307,12 +307,9 @@ try {
       'Session slot 3: Ready, past scheduled end',
       'Session slot 4: Ready, end time unknown',
     ]);
-    assert.ok(layout.slotBorderStyles.slice(0,3).every(style=>style!=='dashed'));
-    assert.equal(layout.slotBorderStyles[3],'dashed');
-    assert.equal(layout.slotPatterns[0],'none');
-    assert.match(layout.slotPatterns[1],/^repeating-linear-gradient/);
-    assert.match(layout.slotPatterns[2],/^linear-gradient/);
-    for(const [tone,pattern] of layout.rowPatterns)assert.equal(pattern,layout.slotPatterns[layout.slots.indexOf(tone)]);
+    assert.ok(layout.slotBorderStyles.every(style=>style!=='dashed'),'all slot markers use solid fills, not dashed outlines');
+    assert.ok(layout.slotPatterns.every(pattern=>pattern==='none'),'slot indicators have no stripe or double-line patterns');
+    for(const [tone,pattern] of layout.rowPatterns)assert.equal(pattern,'none',`${tone} list marker is solid`);
     if(width===320){
       await cdp('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:theme},{name:'forced-colors',value:'active'}]});
       const forced=await js(`const style=e=>{const c=getComputedStyle(e);return [e.dataset.tone,c.backgroundImage,c.backgroundColor,c.borderTopStyle];};
@@ -325,15 +322,14 @@ try {
       assert.equal(forced.bodyAdjustment,'auto','forced colors remain enabled for the rest of the page');
       const [green,yellow,red,unknown]=forced.slots;
       assert.deepEqual(green.slice(0,3),['green','none',forced.text]);
-      assert.match(yellow[1],/^repeating-linear-gradient/);
-      assert.match(red[1],/^linear-gradient/);
-      assert.ok([yellow,red].every(s=>s[1].includes(forced.text)&&s[1].includes(forced.canvas)),'patterns use both system colors');
-      assert.equal(unknown[3],'dashed');
+      assert.equal(yellow[1],'none');
+      assert.equal(red[1],'none');
+      assert.ok(forced.slots.every(s=>s[1]==='none'&&s[3]!=='dashed'),'forced-colors keeps solid markers without decorative patterns');
       for(const marker of forced.markers)assert.deepEqual(marker,forced.slots.find(s=>s[0]===marker[0]));
       await cdp('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:theme}]});
     }
     assert.equal(layout.unknownRowSlot,layout.slotDescriptions[3]);
-    assert.equal(layout.unknownRowBorder,'dashed');
+    assert.notEqual(layout.unknownRowBorder,'dashed');
     assert.equal(layout.pending,'true'); assert.equal(layout.unknown,'true'); assert.ok(layout.paused);
     assert.deepEqual(layout.triggerTypes,['cron','webhook','github_event','email']);
     assert.equal(layout.cronTime,'16:00','same-day 08:00 UTC shows only the local time in Shanghai');
