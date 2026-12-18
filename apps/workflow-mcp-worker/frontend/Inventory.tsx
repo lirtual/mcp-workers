@@ -4,7 +4,7 @@ import {Input} from './ui/input';
 import {Switch} from './ui/switch';
 import {localCronDisplay,slotPresentation,type InventorySnapshot,type InventoryRow,type WorkflowControl,type WorkflowSummary} from './inventory';
 const triggers={cron:{Icon:Clock,label:'Cron trigger'},webhook:{Icon:Link2,label:'Webhook trigger'},github_event:{Icon:GitBranch,label:'GitHub event trigger'},email:{Icon:Mail,label:'Email trigger'}};
-const tones={empty:'border border-input bg-transparent',unknown:'border border-dashed border-input bg-transparent',green:'bg-[#22a65b]',yellow:'',red:'bg-[#e34c4c]'};
+const tones={empty:'bg-muted-foreground/30',unknown:'bg-neutral-500',green:'bg-[#22a65b]',yellow:'bg-[#dba719]',red:'bg-[#e34c4c]'};
 function TriggerMarkers({workflow,now}:{workflow:WorkflowSummary;now:number}){
   return <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
     {Object.entries(triggers).filter(([key])=>workflow.trigger_types?.includes(key)).map(([key,{Icon,label}])=>{
