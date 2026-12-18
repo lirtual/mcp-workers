@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
+import {exportJWK,generateKeyPair,SignJWT} from 'jose';
+import {CLERK_ISSUER} from '@mcp-workers/portal-auth/clerk-public';
+import {handleOwnerUi,WORKFLOW_OWNER_ORIGIN} from '../src/owner-ui.ts';
 import {WorkflowService,StateError,type Env} from '../src/store.ts';
 
 const definition=(name:string)=>JSON.stringify({version:1,name,steps:[
@@ -18,7 +21,7 @@ function setup(t:test.TestContext){
     '0006_action_attempt_capabilities','0007_session_executions',
     '0008_session_locator','0009_fixed_sessions','0010_session_runtime_data',
     '0011_awaited_child_capacity','0012_event_wait_receipts',
-    '0013_cloudflare_action_invocations','0014_workflow_deletion','0025_trigger_context'];
+    '0013_cloudflare_action_invocations','0014_workflow_deletion','0025_trigger_context','0029_failure_notifications'];
   for(let i=1;i<=names.length;i++)
     db.exec(readFileSync(new URL('../migrations/'+names[i-1]+'.sql',import.meta.url),'utf8'));
   const env={
@@ -110,4 +113,79 @@ test('Published active or paused parent references prevent child deletion',async
   db.prepare("UPDATE workflows SET active_version_id=NULL,state='draft' WHERE id=?")
     .run(parent.workflow_id);
   await service.delete(child.workflow_id,1);
+});
+
+test('Owner Workflow controls require owner origin and exact revisions and expose confirmed tombstones',async t=>{
+  const {db,env,service}=setup(t);
+  const {publicKey,privateKey}=await generateKeyPair('RS256',{extractable:true});
+  const jwk=await exportJWK(publicKey);
+  const kid='owner-workflow-control-test';
+  const owner='user_fixture';
+  const now=Math.floor(Date.now()/1000);
+  t.mock.method(globalThis,'fetch',async (input:RequestInfo|URL)=>{
+    assert.equal(String(input),CLERK_ISSUER+'/.well-known/jwks.json');
+    return Response.json({keys:[{...jwk,kid,alg:'RS256',use:'sig'}]});
+  });
+  const token=await new SignJWT({azp:WORKFLOW_OWNER_ORIGIN,v:2,sid:'sess_fixture'})
+    .setProtectedHeader({alg:'RS256',typ:'JWT',kid}).setIssuer(CLERK_ISSUER).setSubject(owner)
+    .setIssuedAt(now).setNotBefore(now).setExpirationTime(now+30).sign(privateKey);
+  const call=(route:string,body:object,options:{auth?:boolean;origin?:string}={})=>
+    handleOwnerUi(new Request(WORKFLOW_OWNER_ORIGIN+'/owner-api/'+route,{
+      method:'POST',headers:{origin:options.origin??WORKFLOW_OWNER_ORIGIN,'content-type':'application/json',
+        ...(options.auth===false?{}:{authorization:'Bearer '+token})},body:JSON.stringify(body),
+    }),{...env,CLERK_OWNER_USER_ID:owner});
+  const {workflow_id}=await service.create(definition('Owner control draft'));
+  const valid={workflow_id,action:'delete',expected_revision:1};
+  assert.equal((await call('workflow-control',valid,{auth:false})).status,401);
+  assert.equal((await call('workflow-control',valid,{origin:'https://other.example'})).status,403);
+  for(const body of [{workflow_id,action:'delete'},{...valid,expected_revision:'1'},
+    {...valid,expected_revision:0},{...valid,expected_revision:1.5},{...valid,action:'pause'}])
+    assert.equal((await call('workflow-control',body)).status,400);
+  const stale=await call('workflow-control',{...valid,expected_revision:2});
+  assert.equal(stale.status,409);
+  assert.deepEqual(await stale.json(),{error:'revision_conflict'});
+  assert.equal((await call('workflow',{workflow_id})).status,200);
+
+  await service.publish(workflow_id,1);
+  const active=await call('workflow-control',valid);
+  assert.equal(active.status,409);
+  assert.deepEqual(await active.json(),{error:'workflow_not_paused'});
+  const run=await service.start(workflow_id);
+  const paused=await call('workflow-control',{workflow_id,action:'pause'});
+  assert.equal(paused.status,200);
+  assert.deepEqual(await paused.json(),{workflow_id,state:'paused'});
+  const published=await service.get(workflow_id);
+  const runInput={workflow_id,idempotency_key:crypto.randomUUID(),
+    expected_published_version_id:published.published_version_id,inputs:{}};
+  const blocked=await call('run',runInput);
+  assert.equal(blocked.status,409);
+  assert.deepEqual(await blocked.json(),{error:'workflow_not_active'});
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM runs WHERE workflow_id=?').get(workflow_id)?.n,1);
+  assert.equal(db.prepare('SELECT outcome FROM runs WHERE id=?').get(run.run_id)?.outcome,'queued');
+  const malformed=await call('workflow-control',{workflow_id,action:['resume']});
+  assert.equal(malformed.status,400);
+  const stillPaused=await (await call('workflow',{workflow_id})).json() as {state:string};
+  assert.equal(stillPaused.state,'paused');
+  const unsettled=await call('workflow-control',valid);
+  assert.equal(unsettled.status,409);
+  assert.deepEqual(await unsettled.json(),{error:'workflow_has_unsettled_runs'});
+  const resumed=await call('workflow-control',{workflow_id,action:'resume'});
+  assert.equal(resumed.status,200);
+  assert.deepEqual(await resumed.json(),{workflow_id,state:'active'});
+  const admitted=await call('run',runInput);
+  assert.equal(admitted.status,200);
+  const admittedRun=await admitted.json() as {run_id:string};
+  assert.notEqual(admittedRun.run_id,run.run_id);
+  await service.pause(workflow_id);
+  db.prepare("UPDATE runs SET outcome='succeeded' WHERE id=?").run(run.run_id);
+  db.prepare("UPDATE runs SET outcome='succeeded' WHERE id=?").run(admittedRun.run_id);
+  const deleted=await call('workflow-control',valid);
+  assert.equal(deleted.status,200);
+  assert.deepEqual(await deleted.json(),{workflow_id,state:'deleted',history_preserved:true});
+  const missing=await call('workflow',{workflow_id});
+  assert.equal(missing.status,409);
+  assert.deepEqual(await missing.json(),{error:'workflow_not_found'});
+  const replay=await call('workflow-control',valid);
+  assert.deepEqual(await replay.json(),{workflow_id,state:'deleted',already_deleted:true,history_preserved:true});
+  assert.equal((await service.result(run.run_id)).status,'succeeded');
 });

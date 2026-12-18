@@ -1,5 +1,5 @@
-import type {OwnerCall} from './owner-api.ts';
-import {projectInventory,sessionIdentity,friendlyState,type InventorySnapshot,type InventoryRow,type WorkflowControl} from './inventory.ts';
+import {OwnerApiError,type OwnerCall} from './owner-api.ts';
+import {workflowLifecycleActions,type WorkflowLifecycleAction,type WorkflowSummary,projectInventory,sessionIdentity,friendlyState,type InventorySnapshot,type InventoryRow,type WorkflowControl} from './inventory.ts';
 import {activeRunIds,heldSession,entryMode,readAdmission,submitAdmission,type Admission,type WorkflowDetails} from './admission.ts';
 import {confirmRunStatus,needsRunRecovery,storedRunIntent,type IntentStorage} from './run-intent.ts';
 import {executeStop,storedStopIntent,stopTarget,stopKey,type SessionAttempt} from './stop-intent.ts';
@@ -15,16 +15,31 @@ interface Watch{until:number;finished?:boolean;failed?:boolean;unknown?:boolean}
 export interface PortalState {
   inventory:InventorySnapshot;rows:InventoryRow[];now:number;busy:boolean;searching:boolean;query:string;
   inventoryUnavailable:boolean;status:string;message:string;admission:Admission|null;pendingWorkflowId?:string;
+  lifecycleFeedback:Record<string,string>;
   mode:''|'loading'|'parameters'|'operation';run:RunStatus|null;selectedRunId:string;
 }
 const empty=():InventorySnapshot=>({workflows:[],active_runs:[],active_sessions:[]});
 const terminal=(state?:string)=>['succeeded','failed','cancelled','indeterminate'].includes(state??'');
 const active=(state?:string)=>['queued','running','waiting','starting','start_unknown'].includes(state??'');
+const lifecycleErrors:Record<string,string>={
+  revision_conflict:'Workflow changed. Review the current workflow before trying again.',
+  poll_trigger_retired:'Replace the retired Poll trigger and republish before resuming.',
+  weixin_action_retired:'Replace the retired Weixin action and republish before resuming.',
+  http_plan_requires_republish:'Republish this Workflow to update its HTTP steps before resuming.',
+  tagged_plan_admission_retired:'Replace the retired tagged GitHub Action and republish before resuming.',
+  published_plan_invalid:'Review the published Workflow Plan and republish a valid version before resuming.',
+  workflow_not_paused:'Pause this workflow before deleting it.',
+  workflow_has_unsettled_runs:'This workflow still has unfinished Runs.',
+  workflow_has_active_sessions:'This workflow still has active Sessions.',
+  workflow_referenced_by_parent:'Another published Workflow still references this workflow.',
+  workflow_delete_conflict:'Workflow changed while Delete was requested. Review it before trying again.',
+};
+const lifecycleFailure=(code:string)=>(Object.hasOwn(lifecycleErrors,code)?lifecycleErrors[code]:undefined)??'The workflow action was rejected. Check the current workflow.';
 const messageOf=(e:unknown)=>e instanceof Error?e.message:String(e);
 
 /** Owner API interactions, independent of React rendering. */
 export class PortalController {
-  private state:PortalState={inventory:empty(),rows:[],now:Date.now(),busy:false,searching:false,query:'',inventoryUnavailable:false,status:'Loading workflows…',message:'',admission:null,mode:'',run:null,selectedRunId:''};
+  private state:PortalState={inventory:empty(),rows:[],now:Date.now(),busy:false,searching:false,query:'',inventoryUnavailable:false,status:'Loading workflows…',lifecycleFeedback:{},message:'',admission:null,mode:'',run:null,selectedRunId:''};
   private listeners=new Set<()=>void>();
   private inventorySequence=0;
   private selectionSequence=0;
@@ -142,7 +157,7 @@ export class PortalController {
     this.readingInventory=true;++this.selectionSequence;this.set({busy:true});
     await this.refreshInventory(true);
   };
-  private async refreshInventory(fromSearch=false){
+  private async refreshInventory(fromSearch=false,onUnavailable?:()=>void){
     const seq=++this.inventorySequence,query=this.state.query.trim();
     try{
       const result=await this.call<InventorySnapshot>('/inventory',query?{query}:{});
@@ -168,7 +183,8 @@ export class PortalController {
     }catch(e){
       if(this.disposed||seq!==this.inventorySequence)return;
       clearTimeout(this.clockTimer);this.clockTimer=undefined;
-      this.set({inventoryUnavailable:true,status:'Workflow inventory unavailable: '+messageOf(e)});
+      if(onUnavailable)onUnavailable();
+      else this.set({inventoryUnavailable:true,status:'Workflow inventory unavailable: '+messageOf(e)});
     }finally{
       if(seq===this.inventorySequence&&(fromSearch||this.readingInventory)){this.readingInventory=false;this.set({busy:false});this.armLive();}
     }
@@ -179,6 +195,67 @@ export class PortalController {
     this.set({busy:true});return true;
   }
   private end(){this.set({busy:false,pendingWorkflowId:undefined});this.project();}
+  controlWorkflow=async(workflow:WorkflowSummary,action:WorkflowLifecycleAction)=>{
+    if(!this.begin())return;
+    const id=workflow.workflow_id;
+    const feedback=(message:string)=>this.set({lifecycleFeedback:{...this.state.lifecycleFeedback,[id]:message}});
+    feedback('');
+    try{
+      const expected=action==='delete'?'deleted':action==='pause'?'paused':'active';
+      const current=this.state.inventory.workflows.find(w=>w.workflow_id===id);
+      if(!current||!workflowLifecycleActions(current).includes(action)||
+          (action==='delete'&&current.draft_revision!==workflow.draft_revision)){
+        feedback('Workflow changed. Refresh and check its current state.');return;
+      }
+      if(action==='delete'){
+        // A failed read is not permission to replay a previous Delete.
+        try{
+          const exact=await this.call<WorkflowSummary>('/workflow',{workflow_id:id});
+          if(exact?.workflow_id!==id||exact.draft_revision!==workflow.draft_revision||!workflowLifecycleActions(exact).includes('delete')){
+            feedback('Workflow changed. Refresh and check its current state.');return;
+          }
+        }catch{
+          feedback('Workflow state unavailable. Refresh before requesting Delete again.');return;
+        }
+      }
+      let failure:unknown;
+      try{
+        await this.call('/workflow-control',{workflow_id:id,action,
+          ...(action==='delete'?{expected_revision:workflow.draft_revision}:{})});
+      }catch(e){failure=e;}
+      // A mutation receipt or a filtered list is not proof of the actual state.
+      let observed:WorkflowSummary|undefined;
+      let gone=false;
+      try{
+        const result=await this.call<WorkflowSummary>('/workflow',{workflow_id:id});
+        if(result?.workflow_id===id)observed=result;
+      }catch(e){gone=e instanceof OwnerApiError&&e.status===409&&e.code==='workflow_not_found';}
+      // A clock read may have started while the control request was pending.
+      ++this.inventorySequence;
+      const snapshot=this.state.inventory;
+      if(gone){
+        this.project({...snapshot,workflows:snapshot.workflows.filter(w=>w.workflow_id!==id),
+          active_runs:snapshot.active_runs.filter(r=>r.workflow_id!==id),
+          active_sessions:snapshot.active_sessions.filter(s=>s.workflow_id!==id)});
+      }else if(observed){
+        const resumed=action==='resume'&&observed.state==='active';
+        this.project({...snapshot,workflows:snapshot.workflows.map(w=>w.workflow_id===id?
+          {...w,...observed,...(resumed?{next_cron_at:null}:{})}:w)});
+        // Exact details confirm the state but do not carry the inventory's next Cron.
+        if(resumed){
+          clearTimeout(this.clockTimer);this.clockTimer=undefined;
+          await this.refreshInventory(false,()=>feedback('Workflow resumed. Refresh to check its next scheduled Run.'));
+        }
+      }
+      if((gone&&expected==='deleted')||observed?.state===expected)return;
+      if(failure instanceof OwnerApiError&&failure.status<500){
+        feedback(lifecycleFailure(failure.code));return;
+      }
+      feedback(gone?'This workflow no longer exists.':
+        observed?'The action was not confirmed. Check the workflow before trying again.':
+          'Workflow state unavailable. Refresh to check the result.');
+    }finally{this.end();}
+  };
   close=()=>{if(this.state.busy)return;++this.selectionSequence;this.set({mode:''});};
   field=(key:string,value:string)=>{
     const a=this.state.admission;if(!a||a.locked||this.state.busy)return;

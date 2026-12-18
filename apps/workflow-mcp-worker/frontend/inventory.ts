@@ -4,10 +4,18 @@ export interface WorkflowSummary {
   workflow_id:string;
   name:string;
   state?:string;
+  draft_revision?:number;
   published_version_id?:string|null;
   is_singleton_session?:boolean;
   trigger_types?:string[];
   next_cron_at?:number|null;
+}
+export type WorkflowLifecycleAction='pause'|'resume'|'delete';
+export function workflowLifecycleActions(workflow:WorkflowSummary):WorkflowLifecycleAction[]{
+  if(workflow.state==='active')return ['pause'];
+  if(workflow.state==='paused')return Number.isSafeInteger(workflow.draft_revision)&&Number(workflow.draft_revision)>0?['resume','delete']:['resume'];
+  if(workflow.state==='draft'&&!workflow.published_version_id&&Number.isSafeInteger(workflow.draft_revision)&&Number(workflow.draft_revision)>0)return ['delete'];
+  return [];
 }
 export interface ActiveRun {
   workflow_id:string;

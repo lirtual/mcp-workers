@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {PortalController} from '../frontend/portal-controller.ts';
 import {sessionIdentity,slotPresentation,type InventorySnapshot,type WorkflowSummary} from '../frontend/inventory.ts';
-import type {OwnerCall} from '../frontend/owner-api.ts';
+import {OwnerApiError,type OwnerCall} from '../frontend/owner-api.ts';
 import {storedRunIntent,type IntentStorage} from '../frontend/run-intent.ts';
 import {storedStopIntent} from '../frontend/stop-intent.ts';
 const storage=():IntentStorage=>{
@@ -575,4 +575,124 @@ test('failed background read cannot leave the previous Run status as current in 
  assert.match(c.getSnapshot().message,/Run status unavailable/);
  assert.equal(c.getSnapshot().run?.status,'unknown');
  await c.cancel('r','step');assert.equal(mutations,0);
+});
+
+test('lifecycle uses exact readback and keeps uncertainty at the affected row',async t=>{
+ const seen:string[]=[];
+ const call=(async(path,body)=>{
+  seen.push(path);
+  if(path==='/inventory')return inventory();
+  assert.equal(body?.workflow_id,'w');
+  if(path==='/workflow-control')return {state:'paused'};
+  if(path==='/workflow')return normal;
+  throw Error(path);
+ }) as OwnerCall;
+ const c=new PortalController(call,storage());t.after(()=>c.dispose());await c.search();
+ await c.controlWorkflow(normal,'pause');
+ assert.deepEqual(seen,['/inventory','/workflow-control','/workflow']);
+ const state=c.getSnapshot();
+ assert.equal(state.rows[0]?.workflow.state,'active');
+ assert.match(state.lifecycleFeedback.w!,/not confirmed/);
+ assert.equal(state.status,'');
+});
+
+test('ambiguous Delete reconciles by exact workflow, never by resend',async t=>{
+ const paused={...normal,state:'paused',draft_revision:4};
+ const seen:string[]=[];let sent=false;
+ const call=(async(path,body)=>{
+  seen.push(path);
+  if(path==='/inventory')return inventory(paused);
+  if(path==='/workflow-control'){
+   assert.deepEqual(body,{workflow_id:'w',action:'delete',expected_revision:4});
+   sent=true;throw Error('response lost');
+  }
+  if(path==='/workflow'){
+   assert.deepEqual(body,{workflow_id:'w'});
+   if(sent)throw new OwnerApiError(409,'workflow_not_found');
+   return paused;
+  }
+  throw Error(path);
+ }) as OwnerCall;
+ const c=new PortalController(call,storage());t.after(()=>c.dispose());await c.search();
+ await Promise.all([c.controlWorkflow(paused,'delete'),c.controlWorkflow(paused,'delete')]);
+ assert.deepEqual(seen,['/inventory','/workflow','/workflow-control','/workflow']);
+ assert.deepEqual(c.getSnapshot().rows,[]);
+});
+
+test('confirmed Resume refreshes Cron from current scoped inventory, not workflow details',async t=>{
+ const paused={...normal,state:'paused',next_cron_at:null};
+ const cron=Date.now()+3600000;
+ const seen:string[]=[];let resumed=false;
+ const call=(async(path,body)=>{
+  seen.push(path);
+  if(path==='/inventory'){
+   assert.deepEqual(body,{query:'Report'});
+   return inventory(resumed?{...normal,next_cron_at:cron}:paused);
+  }
+  if(path==='/workflow-control'){
+   assert.deepEqual(body,{workflow_id:'w',action:'resume'});
+   resumed=true;return {state:'active'};
+  }
+  if(path==='/workflow')return normal;
+  throw Error(path);
+ }) as OwnerCall;
+ const c=new PortalController(call,storage());t.after(()=>c.dispose());c.query('Report');await c.search();
+ await c.controlWorkflow(paused,'resume');
+ assert.deepEqual(seen,['/inventory','/workflow-control','/workflow','/inventory']);
+ assert.equal(c.getSnapshot().rows[0]?.workflow.state,'active');
+ assert.equal(c.getSnapshot().rows[0]?.workflow.next_cron_at,cron);
+});
+
+test('Resume keeps confirmed state and local feedback if the schedule read fails',async t=>{
+ const paused={...normal,state:'paused',next_cron_at:Date.now()-60000};
+ let sent=0;
+ const c=new PortalController((async(path)=>{
+  if(path==='/inventory'){if(sent)throw Error('offline');return inventory(paused);}
+  if(path==='/workflow-control'){sent++;return {state:'active'};}
+  if(path==='/workflow')return normal;
+  throw Error(path);
+ }) as OwnerCall,storage());t.after(()=>c.dispose());await c.search();
+ await c.controlWorkflow(paused,'resume');
+ const state=c.getSnapshot();
+ assert.equal(sent,1);
+ assert.equal(state.status,'');
+ assert.equal(state.rows[0]?.workflow.state,'active');
+ assert.equal(state.rows[0]?.workflow.next_cron_at,null);
+ assert.match(state.lifecycleFeedback.w!,/resumed.*next scheduled Run/);
+});
+
+test('rejected Resume shows the known Plan requirement in its row',async t=>{
+ const paused={...normal,state:'paused'};
+ const c=new PortalController((async(path)=>{
+  if(path==='/inventory')return inventory(paused);
+  if(path==='/workflow-control')throw new OwnerApiError(409,'http_plan_requires_republish');
+  if(path==='/workflow')return paused;
+  throw Error(path);
+ }) as OwnerCall,storage());t.after(()=>c.dispose());await c.search();
+ await c.controlWorkflow(paused,'resume');
+ assert.equal(c.getSnapshot().rows[0]?.workflow.state,'paused');
+ assert.match(c.getSnapshot().lifecycleFeedback.w!,/Republish.*HTTP steps/);
+});
+
+test('a delayed Cron inventory read cannot overwrite the exact Pause result',async t=>{
+ const now=Date.now();
+ t.mock.timers.enable({apis:['setTimeout','Date'],now});
+ const active={...normal,next_cron_at:now+1000};
+ const paused={...normal,state:'paused'};
+ const mutation=deferred<{state:string}>(),stale=deferred<InventorySnapshot>();
+ let reads=0,mutations=0;
+ const c=new PortalController((async(path)=>{
+  if(path==='/inventory')return ++reads===1?inventory(active):stale.promise;
+  if(path==='/workflow-control'){mutations++;return mutation.promise;}
+  if(path==='/workflow')return paused;
+  throw Error(path);
+ }) as OwnerCall,storage());t.after(()=>c.dispose());await c.search();
+ const pending=c.controlWorkflow(active,'pause');
+ t.mock.timers.tick(2000);
+ assert.equal(reads,2);
+ mutation.resolve({state:'paused'});await pending;
+ stale.resolve(inventory(active));await new Promise(r=>setImmediate(r));
+ assert.equal(mutations,1);
+ assert.equal(c.getSnapshot().rows[0]?.workflow.state,'paused');
+ assert.equal(c.getSnapshot().status,'');
 });
