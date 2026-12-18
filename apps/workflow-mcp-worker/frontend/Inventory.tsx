@@ -34,30 +34,10 @@ interface Props{
   onControl:(control:WorkflowControl)=>void;
 }
 export function Inventory(p:Props){
-  return <section className="mx-auto w-full max-w-4xl space-y-4 xl:max-w-6xl px-4 py-6">
-    <header className="flex min-h-11 items-center justify-between gap-2">
-      {p.searching?<form className="flex min-w-0 flex-1 items-center gap-2" onSubmit={event=>{event.preventDefault();p.onSearch();}}>
-        <Input type="search" autoFocus aria-label="Search workflows" placeholder="Search name or ID" value={p.query} className="min-h-11" onChange={event=>p.onQuery(event.target.value)}/>
-        <Button type="button" variant="ghost" size="icon" className="min-h-11 min-w-11" aria-label="Close search" onClick={p.onCloseSearch}><X/></Button>
-      </form>:<>
-        <h1 className="text-2xl font-semibold tracking-tight">Workflows</h1>
-        <Button type="button" variant="ghost" size="icon" className="min-h-11 min-w-11" aria-label="Search workflows" disabled={p.busy} onClick={p.onOpenSearch}><Search/></Button>
-      </>}
-    </header>
-    <ul role="list" aria-label="Session slots" className="grid list-none grid-cols-4 gap-1.5 p-0" id="session-slots">
-      {[1,2,3,4].map(slot=>{
-        const holder=p.snapshot.active_sessions.find(s=>s.slot===slot);
-        const {tone,status}=slotPresentation(holder,p.now,p.inventoryUnavailable);
-        const label='Session slot '+slot+': '+status;
-        return <li key={slot} title={label} data-occupied={Boolean(holder)} data-tone={tone} className={'session-slot h-2 rounded-full '+tones[tone]}>
-          <span className="sr-only">{label}</span>
-        </li>;
-      })}
-    </ul>
-    {p.status&&<p role="status" className="text-sm text-muted-foreground">{p.status}</p>}
-    {p.inventoryUnavailable&&<Button type="button" variant="outline" disabled={p.busy} onClick={p.onSearch}>Retry</Button>}
-    <div className="grid gap-2 xl:grid-cols-2" id="workflow-list">
-      {p.rows.map(row=>{
+  const sessions=p.rows.filter(row=>row.workflow.is_singleton_session===true);
+  const tasks=p.rows.filter(row=>row.workflow.is_singleton_session!==true);
+  const renderRows=(rows:InventoryRow[])=><div className="grid gap-2 xl:grid-cols-2">
+      {rows.map(row=>{
         const w=row.workflow;
         const activate=()=>p.onControl(row.control);
         const disabled=p.busy||row.unavailable;
@@ -85,6 +65,38 @@ export function Inventory(p:Props){
           </div>
         </div>;
       })}
+    </div>;
+  return <section className="mx-auto w-full max-w-4xl space-y-4 xl:max-w-6xl px-4 py-6">
+    <header className="flex min-h-11 items-center justify-between gap-2">
+      {p.searching?<form className="flex min-w-0 flex-1 items-center gap-2" onSubmit={event=>{event.preventDefault();p.onSearch();}}>
+        <Input type="search" autoFocus aria-label="Search workflows" placeholder="Search name or ID" value={p.query} className="min-h-11" onChange={event=>p.onQuery(event.target.value)}/>
+        <Button type="button" variant="ghost" size="icon" className="min-h-11 min-w-11" aria-label="Close search" onClick={p.onCloseSearch}><X/></Button>
+      </form>:<>
+        <h1 className="text-2xl font-semibold tracking-tight">Workflows</h1>
+        <Button type="button" variant="ghost" size="icon" className="min-h-11 min-w-11" aria-label="Search workflows" disabled={p.busy} onClick={p.onOpenSearch}><Search/></Button>
+      </>}
+    </header>
+    {p.status&&<p role="status" className="text-sm text-muted-foreground">{p.status}</p>}
+    {p.inventoryUnavailable&&<Button type="button" variant="outline" disabled={p.busy} onClick={p.onSearch}>Retry</Button>}
+    <div id="workflow-list" className="space-y-4">
+      {sessions.length>0&&<section id="workflow-sessions" aria-labelledby="workflow-sessions-heading" className="space-y-2">
+        <h2 id="workflow-sessions-heading" className="text-sm font-medium text-muted-foreground">Sessions</h2>
+        <ul role="list" aria-label="Session slots" className="grid list-none grid-cols-4 gap-1.5 p-0" id="session-slots">
+          {[1,2,3,4].map(slot=>{
+            const holder=p.snapshot.active_sessions.find(s=>s.slot===slot);
+            const {tone,status}=slotPresentation(holder,p.now,p.inventoryUnavailable);
+            const label='Session slot '+slot+': '+status;
+            return <li key={slot} title={label} data-occupied={Boolean(holder)} data-tone={tone} className={'session-slot h-2 rounded-full '+tones[tone]}>
+              <span className="sr-only">{label}</span>
+            </li>;
+          })}
+        </ul>
+        {renderRows(sessions)}
+      </section>}
+      {tasks.length>0&&<section id="workflow-tasks" aria-labelledby="workflow-tasks-heading" className="space-y-2">
+        <h2 id="workflow-tasks-heading" className="text-sm font-medium text-muted-foreground">Tasks</h2>
+        {renderRows(tasks)}
+      </section>}
     </div>
     {!p.rows.length&&!p.busy&&!p.inventoryUnavailable&&<p className="text-sm text-muted-foreground">No workflows found.</p>}
     {p.snapshot.truncated&&<p className="text-xs text-muted-foreground">Showing the latest 100; search spans all workflows.</p>}

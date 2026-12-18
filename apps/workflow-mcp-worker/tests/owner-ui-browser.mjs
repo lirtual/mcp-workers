@@ -53,12 +53,17 @@ const active_sessions = [
     deadline_at:[null,fixtureNow+1200000,fixtureNow-1,null][slot-1],
   })),
 ];
-let unexpected = [], staleAsset=false, signedIn=true, stopScenario=false, terminated=false;
+let unexpected = [], staleAsset=false, signedIn=true, stopScenario=false, terminated=false, groupSearchScenario=false;
+let stopObservedState='ready';
 const stopWorkflow={...workflows.find(w=>w.workflow_id==='ubuntu'),is_fixed_ubuntu:true};
 const stopSession={workflow_id:'ubuntu',name:'Ubuntu',run_id:'held-ubuntu',step_id:'ubuntu',slot:1,
  recorded_state:'ready',session_mode:'fixed',attempt_id:'fixture-attempt',github_run_id:42,github_run_attempt:1,
  deadline_at:fixtureNow+3600000};
 const stopCommands=[];
+const groupSearchWorkflows=[
+  task('group-task','Pair Task',{is_singleton_session:false}),
+  task('group-session','Pair Session',{is_singleton_session:true}),
+];
 let detailScenario="",detailCancelled=false;const detailCalls=[];
 let reads = 0;
 const submitted=[];
@@ -97,13 +102,18 @@ const server = createServer(async (req, res) => {
       else throw Error("Unexpected detail fixture path "+req.url);
       res.writeHead(200,{"content-type":"application/json"});return res.end(JSON.stringify(result));
     }
+    if(groupSearchScenario&&req.method==='POST'&&req.url==='/owner-api/inventory'){
+      result={workflows:groupSearchWorkflows.filter(w=>!body.query||[w.name,w.workflow_id].some(value=>value.toLowerCase().includes(body.query.toLowerCase()))),active_runs:[],active_sessions:[]};
+      res.writeHead(200,{'content-type':'application/json'});return res.end(JSON.stringify(result));
+    }
     if(stopScenario){
       if(req.method!=='POST')throw Error('Unexpected Stop fixture request');
-      if(req.url==='/owner-api/inventory')result={workflows:[stopWorkflow],active_runs:[],active_sessions:terminated?[]:[stopSession]};
+      const observedSession={...stopSession,recorded_state:stopObservedState};
+      if(req.url==='/owner-api/inventory')result={workflows:[stopWorkflow],active_runs:[],active_sessions:terminated?[]:[observedSession]};
       else if(req.url==='/owner-api/workflow'&&body.workflow_id==='ubuntu')result={...stopWorkflow,
-        session_runs:terminated?[]:[{run_id:stopSession.run_id,sessions:[stopSession]}],
-        ubuntu_state:{session:terminated?null:stopSession,device:{device_id:'fixture-device',status:'online',match_count:1,capability_hints:{shell:'reported_enabled'}}}};
-      else if(req.url==='/owner-api/status'&&body.run_id===stopSession.run_id)result={run_id:body.run_id,status:'succeeded',steps:[],sessions:[{...stopSession,recorded_state:terminated?'terminated':'ready'}]};
+        session_runs:terminated?[]:[{run_id:stopSession.run_id,sessions:[observedSession]}],
+        ubuntu_state:{session:terminated?null:observedSession,device:{device_id:'fixture-device',status:'online',match_count:1,capability_hints:{shell:'reported_enabled'}}}};
+      else if(req.url==='/owner-api/status'&&body.run_id===stopSession.run_id)result={run_id:body.run_id,status:'succeeded',steps:[],sessions:[{...observedSession,recorded_state:terminated?'terminated':stopObservedState}]};
       else if(req.url==='/owner-api/session-command'){
         stopCommands.push(body);
         if(body.action==='request-stop'&&stopCommands.length===1){
@@ -121,7 +131,10 @@ const server = createServer(async (req, res) => {
     }
     if (req.method === 'POST' && req.url === '/owner-api/inventory') {
       reads++;
-      result = { workflows: workflows.filter(w => !body.query || w.name.toLowerCase().includes(body.query.toLowerCase())), active_runs, active_sessions };
+      // The real inventory includes declared metadata for active work that is outside the search matches.
+      const activeIds=new Set([...active_runs,...active_sessions].map(run=>run.workflow_id));
+      result={workflows:workflows.filter(w=>!body.query||activeIds.has(w.workflow_id)||
+        [w.name,w.workflow_id].some(value=>value.toLowerCase().includes(body.query.toLowerCase()))),active_runs,active_sessions};
     } else if (req.method === 'POST' && req.url === '/owner-api/workflow' && ['ubuntu','download','long'].includes(body.workflow_id)) {
       reads++; result = {...workflows.find(w => w.workflow_id === body.workflow_id),...(body.idempotency_key?{run_recovery:null}:{})};
     } else if(req.method==='POST'&&req.url==='/owner-api/run'&&body.workflow_id==='long'){
@@ -227,7 +240,12 @@ try {
       const contrast=(a,c)=>(Math.max(a,c)+.05)/(Math.min(a,c)+.05);
       const face=b.querySelector('svg').parentElement, faceRect=rect(face);
       const track=lum(getComputedStyle(face).backgroundColor);
-      const slots=rect(q('#session-slots')), list=rect(q('#workflow-list'));
+      const slotList=q('#session-slots'), slots=rect(slotList), list=rect(q('#workflow-list'));
+      const groups=[...q('#workflow-list').children].map(group=>{
+        const heading=q('#'+group.getAttribute('aria-labelledby'));
+        return {name:heading?.textContent, rows:[...group.querySelectorAll('[data-workflow-id]')].map(row=>row.dataset.workflowId)};
+      });
+      const slotHeading=q('#workflow-sessions-heading'), sessionFirst=q('#workflow-sessions .workflow-row');
       const icon=lum(getComputedStyle(b.querySelector('svg')).color);
       const offTrack=lum(getComputedStyle(off).backgroundColor);
       const thumb=lum(getComputedStyle(off.querySelector('[data-slot=switch-thumb]')).backgroundColor);
@@ -241,7 +259,8 @@ try {
         target:document.elementFromPoint(i.x+i.width/2,i.y+i.height/2)?.closest('[data-control-workflow]')===b,
         runSize:[faceRect.width,faceRect.height,r.width,r.height],
         runEdges:[[r.left+2,i.y+i.height/2],[r.right-2,i.y+i.height/2],[i.x+i.width/2,r.top+2],[i.x+i.width/2,r.bottom-2]].every(([x,y])=>document.elementFromPoint(x,y)?.closest('[data-control-workflow]')===b),
-        slotsBelowTitle:rect(q('header')).bottom<slots.top&&slots.bottom+8<=list.top&&slots.left===list.left&&slots.right===list.right,
+        groups,slotsBelowTitle:slotHeading?.nextElementSibling===slotList&&slotList.parentElement.id==='workflow-sessions'&&
+          rect(slotHeading).bottom<slots.top&&slots.bottom+8<=rect(sessionFirst).top&&slots.left===list.left&&slots.right===list.right,
         runContrast:contrast(icon,track), thumbContrast:contrast(thumb,offTrack),
         slots:[...q('#session-slots').children].map(e=>e.dataset.tone),
         slotDescriptions:[...q('#session-slots').children].map(e=>e.textContent.trim()),
@@ -273,15 +292,24 @@ try {
     assert.equal(await js('return ![...document.querySelectorAll("a")].some(a=>a.getAttribute("href")=="/configuration")'),true);
     assert.equal(layout.viewport, width); assert.ok(layout.scroll <= width, 'viewport overflow');
     assert.ok(layout.rows.every(row=>row.left>=0&&row.right<=width&&row.touch>=44&&row.button===46&&row.height===56), 'row/control geometry');
-    const {rows,listWidth}=layout, first=rows[0];
+    const {rows,listWidth,groups}=layout;
     initialOrder??=rows.map(row=>row.id);
-    assert.deepEqual(rows.map(row=>row.id),initialOrder,'viewport does not reorder or duplicate tasks');
+    assert.deepEqual(rows.map(row=>row.id),initialOrder,'viewport does not reorder inventory');
+    assert.deepEqual(groups,[
+      {name:'Sessions',rows:['scheduled','ubuntu']},
+      {name:'Tasks',rows:['berlin-after','berlin-before','long','held','download','la-after','la-before','la-date','paused','pending','unknown']},
+    ],'stable type, canonical order within groups, no omissions or duplicate rows; held work without singleton metadata is a Task');
+    assert.deepEqual(rows.map(row=>row.id),groups.flatMap(group=>group.rows),'every displayed workflow is in exactly one group');
     assert.equal(listWidth,Math.min(layout.clientWidth,columns===2?1152:896)-32,'centered list width at breakpoint');
-    assert.ok(layout.fullWidthHeader&&layout.slotsBelowTitle,'header and slots span the task grid');
-    assert.equal(first.left,(layout.clientWidth-listWidth)/2,'centered task grid');
+    assert.ok(layout.fullWidthHeader&&layout.slotsBelowTitle,'global header and Session slots span their grids');
     const cell=(listWidth-(columns-1)*8)/columns;
-    assert.ok(rows.every((row,index)=>row.width===cell&&row.left===first.left+(index%columns)*(cell+8)&&
-      row.top===first.top+Math.floor(index/columns)*(first.height+8)), 'equal columns in row-major order, including the odd final item');
+    for(const group of groups){
+      const items=group.rows.map(id=>rows.find(row=>row.id===id));
+      const first=items[0];
+      assert.equal(first.left,(layout.clientWidth-listWidth)/2,'centered '+group.name+' grid');
+      assert.ok(items.every((row,index)=>row.width===cell&&row.left===first.left+(index%columns)*(cell+8)&&
+        row.top===first.top+Math.floor(index/columns)*(first.height+8)), group.name+' grid remains row-major at this viewport');
+    }
     if(width===1280&&theme==='light'){
       const expected=await js(`return [...document.querySelectorAll('[data-control-workflow]')]
         .filter(e=>!e.matches(':disabled,[aria-disabled=true]')).map(e=>e.dataset.controlWorkflow);`);
@@ -295,7 +323,7 @@ try {
     assert.ok(layout.center.every(n=>Math.abs(n)<1)&&layout.target, 'icon alignment and hit target');
     assert.deepEqual(layout.runSize,[32,32,46,44],'compact Run surface and full button');
     assert.ok(layout.runEdges,'Run remains clickable beyond the visible surface');
-    assert.ok(layout.slotsBelowTitle,'full-width slots between header and workflows');
+    assert.ok(layout.slotsBelowTitle,'full-width slots directly below the Sessions heading and before its rows');
     assert.ok(layout.runContrast >= 3, 'Run icon/surface contrast');
     if (theme === 'light') {
       assert.ok(layout.thumbContrast >= 3, 'light off-switch thumb/track contrast');
@@ -474,10 +502,20 @@ try {
   signedIn=true;
   console.log('Stale asset reload and signed-out bootstrap PASS');
   stopScenario=true;
+  const ubuntuInSessions=()=>js('return !!document.querySelector("#workflow-sessions [data-workflow-id=ubuntu]")&&!document.querySelector("#workflow-tasks")');
+  for(const state of ['starting','stopping']){
+    stopObservedState=state;
+    await call('/url','POST',{url});
+    await eventually(()=>js('return document.querySelector("[data-control-workflow=ubuntu]")?.dataset.mode==="operation"'),'transitional Singleton '+state);
+    assert.equal(await ubuntuInSessions(),true,state+' Session remains in Sessions');
+  }
+  stopObservedState='ready';
   await call('/url','POST',{url});
   await eventually(()=>js('return document.querySelector("[data-control-workflow=ubuntu]")?.getAttribute("aria-checked")==="true"'),'Ready Stop control');
+  assert.equal(await ubuntuInSessions(),true,'Ready Session remains in Sessions');
   await click('[data-control-workflow=ubuntu]');
   await eventually(()=>js('return document.querySelector("[data-control-workflow=ubuntu]")?.dataset.unknown==="true"'),'unknown original Stop');
+  assert.equal(await ubuntuInSessions(),true,'Unknown Session remains in Sessions');
   assert.equal(await js('return !!document.querySelector("[role=dialog]")'),false,'Ready switch stops directly');
   assert.equal(stopCommands.length,1);
   const original=await js('return JSON.parse(sessionStorage.getItem("workflow-owner-stop:fixture-attempt:42:1"))');
@@ -489,14 +527,42 @@ try {
   const check=Object.values(await call('/element','POST',{using:'xpath',value:'//*[@role="dialog"]//button[normalize-space(.)="Check stop result"]'}))[0];
   await call('/element/'+check+'/click','POST',{});
   await eventually(()=>js('return document.querySelector("[data-control-workflow=ubuntu]")?.getAttribute("aria-checked")==="false"'),'confirmed physical termination');
+  assert.equal(await ubuntuInSessions(),true,'Stopped Session remains in Sessions');
+  await eventually(()=>js(`const slots=[...document.querySelectorAll('#session-slots > li')];
+    return slots.length===4&&slots.every(e=>e.dataset.tone==='empty'&&e.dataset.occupied==='false'&&
+      getComputedStyle(e).backgroundImage==='none'&&getComputedStyle(e).borderTopWidth==='0px');`),'Stopped Session shows four empty solid slot indicators');
   assert.deepEqual(stopCommands.map(c=>c.action),['request-stop','operation-status','read-output']);
   assert.ok(stopCommands.every(c=>c.attempt_id===stopSession.attempt_id&&c.operation_id===original.operation_id));
   console.log('Direct Stop and exact original-operation recovery after reload PASS');
-  stopScenario=false;detailScenario="failed";
+  stopScenario=false;groupSearchScenario=true;
+  await call('/url','POST',{url});
+  await eventually(()=>js('return !!document.querySelector("#workflow-sessions [data-workflow-id=group-session]")&&!!document.querySelector("#workflow-tasks [data-workflow-id=group-task]")'),'ready grouped search fixture');
+  await click('button[aria-label="Search workflows"]');
+  const groupSearchState=()=>js(`const q=s=>document.querySelector(s);
+    return {sessions:q('#workflow-sessions')!==null,tasks:q('#workflow-tasks')!==null,slots:q('#session-slots')!==null,
+      empty:[...document.querySelectorAll('p')].filter(p=>p.textContent==='No workflows found.').length};`);
+  for(const [query,expected] of [
+    ['group-session',{sessions:true,tasks:false,slots:true,empty:0}],
+    ['group-task',{sessions:false,tasks:true,slots:false,empty:0}],
+    ['Pair',{sessions:true,tasks:true,slots:true,empty:0}],
+    ['no-such-workflow',{sessions:false,tasks:false,slots:false,empty:1}],
+  ]){
+    await js(`const field=document.querySelector('input[type=search]');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,${JSON.stringify(query)});
+      field.dispatchEvent(new Event('input',{bubbles:true}));`);
+    await eventually(async()=>{
+      const actual=await groupSearchState();
+      return Object.entries(expected).every(([key,value])=>actual[key]===value);
+    },'grouped search: '+query);
+  }
+  await click('button[aria-label="Close search"]');
+  await eventually(async()=>{const state=await groupSearchState();return state.sessions&&state.tasks&&state.slots&&state.empty===0;},'close search restores both groups');
+  console.log('Stable Session grouping and shared search PASS');
+  groupSearchScenario=false;detailScenario="failed";
   await cdp('Emulation.setDeviceMetricsOverride', { width:320, height:844, deviceScaleFactor:1, mobile:true });
   await call('/url','POST',{url});
   await eventually(()=>js('return !!document.querySelector("[data-control-workflow=details]")'),'failed Run fixture');
-  assert.equal(await js('return [...document.querySelectorAll("#session-slots > li")].every(e=>e.dataset.tone==="empty"&&getComputedStyle(e).borderTopStyle==="solid"&&parseFloat(getComputedStyle(e).borderTopWidth)>0)'),true,'empty slots use a solid outline');
+  assert.equal(await js('return !!document.querySelector("#workflow-tasks [data-workflow-id=details]")&&!document.querySelector("#workflow-sessions,#session-slots")'),true,'Task-only inventory hides Sessions and its capacity indicators');
   await click('[data-control-workflow=details]');
   await eventually(()=>js('return document.querySelector("[role=dialog]")?.textContent.includes("Fixture task report: upload rejected")'),'original terminal Task report');
   await checkDialogName();
