@@ -650,19 +650,27 @@ Remote Control when its current connection or capability matters.
 
 ### Owner Workflow page
 
-For local visual and interaction feedback, install the workspace dependencies as usual and run `pnpm --filter workflow-mcp-worker build:portal && node --experimental-strip-types apps/workflow-mcp-worker/tests/owner-ui-browser.mjs` from the repository root (Linux with Chromium and matching ChromeDriver on PATH). It uses the built React page and embedded resources, synthetic loopback data, and an isolated browser to check narrow and wide viewports in both themes, local Cron time/DST, typed Run and Stop recovery, stale assets and signed-out bootstrap, and save screenshots in a temporary directory. No credentials or production operations; this is an optional development check, not a new CI gate or a substitute for physical-device acceptance.
+For local visual and interaction feedback, install the workspace dependencies as usual and run `pnpm --filter workflow-mcp-worker build:portal && node --experimental-strip-types apps/workflow-mcp-worker/tests/owner-ui-browser.mjs` from the repository root (Linux with Chromium and matching ChromeDriver on PATH). It uses the built React page and embedded resources, synthetic loopback data, and an isolated browser to check narrow and wide viewports in both themes, local Cron time/DST, typed Run and Stop recovery, workflow Pause/Resume/Delete and a lost Delete receipt, stale assets and signed-out bootstrap, and save screenshots in a temporary directory. No credentials or production operations; this is an optional development check, not a new CI gate or a substitute for physical-device acceptance.
 
 The same-origin Owner page at `https://workflow.lirtual.dpdns.org/` discovers
 the current Workflow inventory and searches by name or ID. Workflow names retain
 their original casing in the list, tooltips, and dialogs. Names are static labels;
-the capsule is the sole operation entry. Run inputs come only from the immutable Published interface:
+the capsule handles Run and Session operations. Run inputs come only from the immutable Published interface:
 declared simple types use native controls and undeclared types require explicit
 JSON; file inputs unsupported by the page remain available through the
 existing Workflow MCP interface. The inventory shows each Workflow once, with
 stable global name ordering (workflow ID breaks name ties). Automatic trigger icons summarize only
 the current Published Plan; active Cron includes its next planned time in the browser's local time zone.
 Paused Workflows retain the trigger icons but do not show or refresh a next Cron run time.
-One list serves every viewport.
+The right-hand menu manages the Workflow itself. Pause blocks new Runs without
+cancelling an existing Run, Task or Session; Resume allows new admissions again.
+A Published Active Workflow must be paused manually before Delete is offered.
+An unpublished Draft can be deleted directly. Delete confirms the named Workflow
+once, uses the exact Draft revision, and retains Run, Version and receipt history.
+Unsettled Runs, live Sessions or a published Parent reference can block deletion.
+The page reads the actual Workflow state if the receipt is lost; it does not
+send another Delete automatically. Problems appear beside the affected row.
+The same inventory groups serve every viewport.
 The header only offers inline search: the search icon expands and focuses the input; typing filters after a short debounce and closing restores the full inventory. Native browser refresh reloads the inventory.
 The right-hand 46 × 28 px capsule uses one shared neutral track and geometry:
 a white thumb switch for a physically singleton Session, derived from the

@@ -2,17 +2,18 @@ import {Clock,GitBranch,Link2,Mail,Play,Search,X,LoaderCircle,CircleHelp} from '
 import {Button} from './ui/button';
 import {Input} from './ui/input';
 import {Switch} from './ui/switch';
-import {localCronDisplay,slotPresentation,type InventorySnapshot,type InventoryRow,type WorkflowControl,type WorkflowSummary} from './inventory';
+import {WorkflowLifecycleMenu} from './WorkflowLifecycleMenu';
+import {localCronDisplay,slotPresentation,type InventorySnapshot,type InventoryRow,type WorkflowControl,type WorkflowSummary,type WorkflowLifecycleAction} from './inventory';
 const triggers={cron:{Icon:Clock,label:'Cron trigger'},webhook:{Icon:Link2,label:'Webhook trigger'},github_event:{Icon:GitBranch,label:'GitHub event trigger'},email:{Icon:Mail,label:'Email trigger'}};
 const tones={empty:'bg-muted-foreground/30',unknown:'bg-neutral-500',green:'bg-[#22a65b]',yellow:'bg-[#dba719]',red:'bg-[#e34c4c]'};
-function TriggerMarkers({workflow,now}:{workflow:WorkflowSummary;now:number}){
-  return <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+function TriggerMarkers({workflow,now,compact}:{workflow:WorkflowSummary;now:number;compact:boolean}){
+  return <span className={'inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground'+(compact?' max-[399px]:min-w-0 max-[399px]:shrink max-[399px]:gap-1':'')}>
     {Object.entries(triggers).filter(([key])=>workflow.trigger_types?.includes(key)).map(([key,{Icon,label}])=>{
       const paused=workflow.state==='paused';
       const next=key==='cron'&&!paused&&typeof workflow.next_cron_at==='number'&&Number.isSafeInteger(workflow.next_cron_at)?localCronDisplay(workflow.next_cron_at,now):null;
       const title=key==='cron'?(paused?label+'. Paused':next?label+'. '+next.title:label+'. Next time unavailable'):label;
-      return <span key={key} data-trigger-type={key} className="inline-flex items-center gap-1 whitespace-nowrap" role="img" aria-label={title} title={title}>
-        <Icon size={15} aria-hidden="true"/>{next&&<span aria-hidden="true">{next.text}</span>}
+      return <span key={key} data-trigger-type={key} className={'inline-flex items-center gap-1 whitespace-nowrap'+(compact&&key==='cron'?' max-[399px]:min-w-0 max-[399px]:gap-0.5':'')} role="img" aria-label={title} title={title}>
+        <Icon size={15} className={compact?'shrink-0 max-[399px]:size-3':undefined} aria-hidden="true"/>{next&&<span aria-hidden="true" className={compact?'max-[399px]:truncate':undefined}>{next.text}</span>}
       </span>;
     })}
   </span>;
@@ -32,6 +33,8 @@ interface Props{
   onQuery:(query:string)=>void;
   onSearch:()=>void;
   onControl:(control:WorkflowControl)=>void;
+  lifecycleFeedback:Record<string,string>;
+  onLifecycle:(workflow:WorkflowSummary,action:WorkflowLifecycleAction)=>void;
 }
 export function Inventory(p:Props){
   const sessions=p.rows.filter(row=>row.workflow.is_singleton_session===true);
@@ -40,18 +43,23 @@ export function Inventory(p:Props){
       {rows.map(row=>{
         const w=row.workflow;
         const activate=()=>p.onControl(row.control);
-        const disabled=p.busy||row.unavailable;
+        const disabled=p.busy||row.unavailable||(w.state==='paused'&&row.control.mode==='start');
         const submitting=p.pendingWorkflowId===w.workflow_id;
-        return <div key={w.workflow_id} className="workflow-row flex h-14 min-w-0 items-center justify-between gap-2 rounded-xl border border-border bg-background px-3">
-          <div data-workflow-id={w.workflow_id} className="flex min-w-0 flex-1 items-center gap-1.5">
+        const paused=w.state==='paused';
+        const compact=paused||(w.trigger_types?.length??0)+row.sessions.length>=3;
+        return <div key={w.workflow_id} className="min-w-0"><div className="workflow-row flex h-14 min-w-0 items-center justify-between gap-2 rounded-xl border border-border bg-background px-3">
+          <div data-workflow-id={w.workflow_id} className={'flex min-w-0 flex-1 items-center gap-1.5'+(compact?' max-[399px]:grid max-[399px]:grid-cols-[minmax(0,1fr)_auto] max-[399px]:content-center max-[399px]:gap-x-1.5 max-[399px]:gap-y-0':'')}>
             <span title={w.name} className="row-title min-w-0 flex-1 truncate font-medium">{w.name}</span>
-            <TriggerMarkers workflow={w} now={p.now}/>
+            {paused&&<span data-workflow-state="paused" className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground"><span aria-hidden="true" className="size-2 rounded-full bg-neutral-500"/>Paused</span>}
+            <div className={'contents'+(compact?' max-[399px]:col-span-2 max-[399px]:flex max-[399px]:items-center max-[399px]:gap-1':'')}>
+            <TriggerMarkers workflow={w} now={p.now} compact={compact}/>
             {row.sessions.filter(s=>Number.isSafeInteger(s.slot)).sort((a,b)=>a.slot-b.slot).map(s=>{
               const {tone,status}=slotPresentation(s,p.now,p.inventoryUnavailable);
               const label='Session slot '+s.slot+': '+status;
               return <span key={s.slot} role="img" data-session-slot={s.slot} data-tone={tone}
                 title={label} aria-label={label} className={'session-slot size-2 shrink-0 rounded-full '+tones[tone]}/>;
             })}
+            </div>
           </div>
           <div className="flex h-11 w-[46px] shrink-0 items-center justify-center">
           {w.is_singleton_session&&row.control.mode!=='operation'&&!submitting?
@@ -63,6 +71,9 @@ export function Inventory(p:Props){
               </span>
             </Button>}
           </div>
+          <WorkflowLifecycleMenu workflow={w} disabled={p.busy||p.inventoryUnavailable} onAction={action=>p.onLifecycle(w,action)}/>
+        </div>
+        {p.lifecycleFeedback[w.workflow_id]&&<p role="status" data-workflow-control-status={w.workflow_id} className="mt-1 break-words px-3 text-xs text-destructive">{p.lifecycleFeedback[w.workflow_id]}</p>}
         </div>;
       })}
     </div>;

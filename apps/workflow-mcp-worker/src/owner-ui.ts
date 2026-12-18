@@ -121,8 +121,14 @@ export async function handleOwnerUi(request: Request, env: Env): Promise<Respons
       return Response.json(result,{headers});
     }
     if(url.pathname===base+'/workflow-control'){
+      if(input.action==='delete'){
+        if(!exactKeys(input,['workflow_id','action','expected_revision'])||!isOwnerUiId(input.workflow_id)||
+          typeof input.expected_revision!=='number'||!Number.isSafeInteger(input.expected_revision)||input.expected_revision<1)
+          return json(400,'bad_request');
+        return Response.json(await service.delete(input.workflow_id,input.expected_revision),{headers});
+      }
       if(!exactKeys(input,['workflow_id','action'])||!isOwnerUiId(input.workflow_id)||
-        !['pause','resume'].includes(String(input.action)))return json(400,'bad_request');
+        (input.action!=='pause'&&input.action!=='resume'))return json(400,'bad_request');
       const result=input.action==='pause'?await service.pause(input.workflow_id):await service.resume(input.workflow_id);
       return Response.json(result,{headers});
     }

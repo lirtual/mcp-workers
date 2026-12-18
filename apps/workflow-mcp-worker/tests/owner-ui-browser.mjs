@@ -65,6 +65,26 @@ const groupSearchWorkflows=[
   task('group-session','Pair Session',{is_singleton_session:true}),
 ];
 let detailScenario="",detailCancelled=false;const detailCalls=[];
+let lifecycle;
+const lifecycleName='Lifecycle test workflow';
+const lifecycleDraft='Unpublished fixture workflow';
+const lifecycleRow=()=>task('lifecycle',lifecycleName,{
+  state:lifecycle.state,draft_revision:7,trigger_types:['cron'],
+  next_cron_at:lifecycle.state==='active'?lifecycle.cronAt:null,
+});
+const pausedSession=task('paused-session','Paused Session with a very long workflow name'.repeat(3),{
+  is_singleton_session:true,state:'paused',draft_revision:4,trigger_types:['cron','webhook','github_event','email'],
+});
+const multiTask=task('pause-multi','Task with a very long workflow name'.repeat(3),{
+  state:'paused',draft_revision:4,trigger_types:['cron','webhook','github_event','email'],
+});
+const pauseHolders=[1,2,3,4].map(slot=>({
+  workflow_id:slot===1?'paused-session':'pause-multi',run_id:'existing-session-'+slot,slot,
+  recorded_state:'ready',deadline_at:fixtureNow+3600000,
+}));
+const draftRow=()=>task('draft-lifecycle',lifecycleDraft,{
+  state:'draft',draft_revision:3,published_version_id:null,published_run_interface:null,
+});
 let reads = 0;
 const submitted=[];
 const server = createServer(async (req, res) => {
@@ -88,6 +108,55 @@ const server = createServer(async (req, res) => {
     let raw = ''; for await (const chunk of req) raw += chunk;
     const body = JSON.parse(raw || '{}');
     let result;
+    if(lifecycle){
+      const route=req.url;
+      lifecycle.calls.push({route,body});
+      const reply=(status,value)=>{
+        res.writeHead(status,{'content-type':'application/json'});
+        return res.end(JSON.stringify(value));
+      };
+      if(route==='/owner-api/inventory'){
+        const rows=[pausedSession,lifecycle.denseActive?{...multiTask,state:'active',next_cron_at:Date.UTC(2027,3,10,19)}:multiTask,...(lifecycle.state!=='deleted'?[lifecycleRow()]:[]),...(!lifecycle.draftDeleted?[draftRow()]:[])];
+        return reply(200,{workflows:rows,active_runs:[],active_sessions:pauseHolders});
+      }
+      if(route==='/owner-api/workflow'){
+        const w=body.workflow_id==='lifecycle'&&lifecycle.state!=='deleted'?lifecycleRow():
+          body.workflow_id==='draft-lifecycle'&&!lifecycle.draftDeleted?draftRow():null;
+        if(!w)return reply(409,{error:'workflow_not_found'});
+        const {next_cron_at,...details}=w; // Only inventory projects next Cron, not the exact detail read.
+        return reply(200,details);
+      }
+      if(route!=='/owner-api/workflow-control')throw Error('Unexpected lifecycle fixture route '+route);
+      lifecycle.mutations.push(body);
+      assert.ok(['lifecycle','draft-lifecycle'].includes(body.workflow_id));
+      if(body.action==='pause'||body.action==='resume'){
+        assert.deepEqual(Object.keys(body).sort(),['action','workflow_id']);
+        const desired=body.action==='pause'?'paused':'active';
+        assert.notEqual(lifecycle.state,desired);
+        lifecycle.state=desired;
+        if(desired==='active')lifecycle.cronAt+=3_600_000;
+        return reply(200,{workflow_id:body.workflow_id,state:lifecycle.state});
+      }
+      assert.equal(body.action,'delete');
+      if(body.workflow_id==='draft-lifecycle'){
+        assert.deepEqual(body,{workflow_id:'draft-lifecycle',action:'delete',expected_revision:3});
+        lifecycle.draftDeleted=true;
+        return reply(200,{workflow_id:body.workflow_id,state:'deleted',history_preserved:true});
+      }
+      assert.deepEqual(body,{workflow_id:'lifecycle',action:'delete',expected_revision:7});
+      assert.equal(lifecycle.state,'paused','no implicit pause; only pre-paused target can be deleted');
+      if(lifecycle.reject){
+        lifecycle.reject=false;
+        return reply(409,{error:'workflow_has_unsettled_runs'});
+      }
+      lifecycle.state='deleted';
+      if(lifecycle.loseReceipt){
+        // Transport loses the response after the server committed the only attempt.
+        res.writeHead(200,{'content-type':'application/json','content-length':'1000','connection':'close'});
+        return res.end('{');
+      }
+      return reply(200,{workflow_id:body.workflow_id,state:'deleted',history_preserved:true});
+    }
     if(detailScenario){
       const run={run_id:"detail-run",recorded_outcome:"running",start_state:"started",created_at:fixtureNow-60000};
       const workflow=task("details",longDialogName,{active_runs:detailCancelled?[]:[run],recent_runs:[{run_id:"old-history",recorded_outcome:"succeeded",created_at:1}]});
@@ -221,6 +290,107 @@ try {
   await cdp('Emulation.setTimezoneOverride',{timezoneId:'Asia/Shanghai'});
   await cdp('Emulation.setLocaleOverride',{locale:'zh-CN'});
   const widths=[320,390,768,1200,1279,1280], themes=['light','dark'];
+  // Probe the real Portal using only an isolated, simulated Owner service.
+  const lifecycleUrl='http://127.0.0.1:'+server.address().port;
+  const menuItems=()=>js('return [...document.querySelectorAll("[role=menuitem]")].map(item=>item.textContent.trim())');
+  const clickLabel=async(role,label)=>{
+    const selector=role==='menuitem'?'//*[@role="menuitem"]':'//*[@role="dialog"]//button';
+    const id=Object.values(await call('/element','POST',{using:'xpath',value:selector+'[normalize-space(.)="'+label+'"]'}))[0];
+    return call('/element/'+id+'/click','POST',{});
+  };
+  const workflowMenu=id=>'[data-manage-workflow='+id+']';
+  const openMenu=async(id,method='mouse')=>{
+    const trigger=workflowMenu(id);
+    if(method==='keyboard'){
+      const key='\uE007';
+      await call('/element/'+await element(trigger)+'/value','POST',{text:key,value:[key]});
+    }else if(method==='touch'){
+      await js('document.querySelector('+JSON.stringify(trigger)+').scrollIntoView({block:"center"})');
+      const point=await js('const r=document.querySelector('+JSON.stringify(trigger)+').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}');
+      await cdp('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[point]});
+      await cdp('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+    }else await click(trigger);
+    await eventually(async()=>(await menuItems()).length>0,'visible workflow management menu');
+  };
+  const terminalDialog=()=>js('return document.querySelector("[role=dialog]")?.textContent');
+  const deleteDialog=async name=>{
+    await clickLabel('menuitem','Delete');
+    await eventually(async()=>(await terminalDialog())?.includes(name),'explicit Delete confirmation');
+    assert.match(await terminalDialog(),/history will be retained/i);
+  };
+  const portalState=()=>js('return {paused:document.querySelector("[data-workflow-id=lifecycle] [data-workflow-state=paused]")?.textContent,cron:document.querySelector("[data-workflow-id=lifecycle] [data-trigger-type=cron] > span")?.textContent??"",disabled:!!document.querySelector("[data-control-workflow=lifecycle]")?.matches(":disabled,[aria-disabled=true]"),row:!!document.querySelector("[data-workflow-id=lifecycle]"),top:document.querySelector("#workflow-list")?.getBoundingClientRect().top}');
+  for(const width of [320,1280])for(const theme of themes){
+    lifecycle={state:'active',cronAt:scheduledAt,denseActive:theme==='light',draftDeleted:false,calls:[],mutations:[],reject:width===320&&theme==='dark',loseReceipt:theme==='dark'};
+    await cdp('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile:width===320});
+    await cdp('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:theme}]});
+    await call('/url','POST',{url:lifecycleUrl});
+    await eventually(()=>js('return !!document.querySelector("[data-manage-workflow=lifecycle]")'),'lifecycle controls');
+    const initial=await portalState();
+    const held=await js(`return ['paused-session','pause-multi'].map(id=>{
+      const row=document.querySelector('[data-workflow-id='+id+']');
+      const control=document.querySelector('[data-control-workflow='+id+']'), manage=document.querySelector('[data-manage-workflow='+id+']');
+      const right=Math.max(...[...row.querySelectorAll('[data-trigger-type],[data-session-slot]')].map(e=>e.getBoundingClientRect().right));
+      return {visibleName:row.querySelector('.row-title').getBoundingClientRect().width>=20,
+        triggers:row.querySelectorAll('[data-trigger-type]').length,slots:row.querySelectorAll('[data-session-slot]').length,
+        running:!control.disabled&&(id==='paused-session'?control.getAttribute('aria-checked')==='true':control.dataset.mode==='operation'),
+        fits:right<=control.parentElement.getBoundingClientRect().left&&manage.getBoundingClientRect().right<=document.documentElement.clientWidth};
+    });`);
+    assert.deepEqual(held,[
+      {visibleName:true,triggers:4,slots:1,running:true,fits:true},
+      {visibleName:true,triggers:4,slots:3,running:true,fits:true},
+    ],'dense rows retain their identity, markers and live controls, without overlap');
+    assert.equal(initial.cron,'16:00','active displays its next Cron time');
+    await openMenu('lifecycle',width===320?'touch':'keyboard');
+    assert.deepEqual(await menuItems(),['Pause'],'active menu does not offer Delete or Resume');
+    await clickLabel('menuitem','Pause');
+    await eventually(async()=>/Paused/.test((await portalState()).paused??''),'server-confirmed pause');
+    assert.equal((await portalState()).disabled,true,'paused cannot start a new Run');
+    assert.equal((await portalState()).cron,'','paused hides next Cron');
+    await openMenu('lifecycle');
+    assert.deepEqual(await menuItems(),['Resume','Delete'],'paused menu permits Resume or Delete');
+    await clickLabel('menuitem','Resume');
+    await eventually(async()=>(await portalState()).cron==='17:00','server-confirmed resume restores fresh next Cron from inventory');
+    assert.equal((await portalState()).disabled,false,'resume allows a new Run');
+    await openMenu('lifecycle');
+    await clickLabel('menuitem','Pause');
+    await eventually(async()=>/Paused/.test((await portalState()).paused??''),'paused before independent delete');
+    await openMenu('lifecycle');
+    await deleteDialog(lifecycleName);
+    const prior=lifecycle.mutations.length;
+    await clickLabel('button','Cancel');
+    await eventually(async()=>!await terminalDialog(),'cancel confirmation closes without mutation');
+    assert.equal(lifecycle.mutations.length,prior);
+    await eventually(()=>js('return document.activeElement?.dataset.manageWorkflow==="lifecycle"'),'cancelling Delete restores focus to the workflow menu');
+    await openMenu('lifecycle');
+    await deleteDialog(lifecycleName);
+    const exerciseRejection=lifecycle.reject;
+    await clickLabel('button','Delete');
+    if(exerciseRejection){
+      await eventually(()=>js('return !!document.querySelector("[data-workflow-control-status=lifecycle]")?.textContent.trim()'),'row-local actionable deletion refusal');
+      assert.equal((await portalState()).row,true);
+      assert.equal((await portalState()).top,initial.top,'row failure does not add a global banner');
+      await openMenu('lifecycle');
+      await deleteDialog(lifecycleName);
+      await clickLabel('button','Delete');
+    }
+    await eventually(async()=>!(await portalState()).row,'confirmed absence removes the deleted row');
+    await eventually(()=>js('return document.activeElement?.getAttribute("aria-label")==="Search workflows"'),'deleted target restores keyboard focus to search');
+    const deletes=lifecycle.mutations.filter(m=>m.action==='delete'&&m.workflow_id==='lifecycle');
+    assert.equal(deletes.length,exerciseRejection?2:1,'a lost receipt is read back, never retried');
+    const lastWrite=lifecycle.calls.findLastIndex(x=>x.route==='/owner-api/workflow-control');
+    assert.ok(lifecycle.calls.slice(lastWrite+1).some(c=>c.route==='/owner-api/workflow'&&c.body.workflow_id==='lifecycle'),'postflight reads the exact target');
+    await call('/url','POST',{url:lifecycleUrl});
+    await eventually(()=>js('return !!document.querySelector("[data-manage-workflow=draft-lifecycle]")'),'draft visible after refresh');
+    assert.equal((await portalState()).row,false,'refresh cannot resurrect a deleted Workflow');
+    await openMenu('draft-lifecycle');
+    assert.deepEqual(await menuItems(),['Delete'],'unpublished Draft never needs Pause');
+    await deleteDialog(lifecycleDraft);
+    await clickLabel('button','Delete');
+    await eventually(()=>js('return !document.querySelector("[data-workflow-id=draft-lifecycle]")'),'confirmed Draft deletion');
+    assert.deepEqual(lifecycle.mutations.filter(m=>m.workflow_id==='draft-lifecycle').map(m=>m.action),['delete']);
+    lifecycle=null;
+    console.log(width+' '+theme+' Workflow lifecycle PASS');
+  }
   let initialOrder;
   for (const width of widths) for (const theme of themes) {
     const columns=width>=1280?2:1;
@@ -236,7 +406,7 @@ try {
       const off=q('[data-control-workflow=ubuntu]');
       const scheduledName=q('[data-workflow-id=scheduled]'),trigger=q('[data-workflow-id=scheduled] [data-trigger-type]').parentElement;
       const title=q('[data-workflow-id=scheduled] .row-title'),slot=q('[data-workflow-id=scheduled] [data-session-slot]');
-      const triggerRect=rect(trigger),titleRect=rect(title),slotRect=rect(slot),actionRect=rect(scheduledName.parentElement.lastElementChild);
+      const triggerRect=rect(trigger),titleRect=rect(title),slotRect=rect(slot),actionRect=rect(q('[data-control-workflow=scheduled]').parentElement);
       const contrast=(a,c)=>(Math.max(a,c)+.05)/(Math.min(a,c)+.05);
       const face=b.querySelector('svg').parentElement, faceRect=rect(face);
       const track=lum(getComputedStyle(face).backgroundColor);
@@ -252,7 +422,7 @@ try {
       return { viewport:innerWidth, clientWidth:document.documentElement.clientWidth, scroll:document.documentElement.scrollWidth,
         listWidth:list.width, fullWidthHeader:rect(q('header')).left===list.left&&rect(q('header')).right===list.right,
         rows:rows.map(row=>{
-          const {left,right,top,height,width}=rect(row), action=rect(row.lastElementChild);
+          const {left,right,top,height,width}=rect(row), action=rect(row.querySelector('[data-control-workflow]').parentElement);
           return {id:row.firstElementChild.dataset.workflowId,left,right,top,height,width,button:action.width,touch:action.height};
         }),
         center:[i.x+i.width/2-r.x-r.width/2,i.y+i.height/2-r.y-r.height/2],
@@ -277,7 +447,7 @@ try {
         cronTime:trigger.querySelector('[data-trigger-type=cron] span')?.textContent,
         cronTitle:trigger.children[0].title,
         titleTruncated:title.scrollWidth>title.clientWidth,
-        titleBeforeTrigger:titleRect.right<=triggerRect.left,
+        titleBeforeTrigger:titleRect.right<=triggerRect.left||titleRect.bottom<=triggerRect.top,
         triggerBeforeSlot:triggerRect.right<=slotRect.left,
         slotMarkers:scheduledName.querySelectorAll('[data-session-slot]').length,
         slotTone:slot.dataset.tone,
@@ -311,13 +481,17 @@ try {
         row.top===first.top+Math.floor(index/columns)*(first.height+8)), group.name+' grid remains row-major at this viewport');
     }
     if(width===1280&&theme==='light'){
-      const expected=await js(`return [...document.querySelectorAll('[data-control-workflow]')]
-        .filter(e=>!e.matches(':disabled,[aria-disabled=true]')).map(e=>e.dataset.controlWorkflow);`);
+      const expected=await js(`return [...document.querySelectorAll('.workflow-row')].flatMap(row=>{
+        const run=row.querySelector('[data-control-workflow]'),manage=row.querySelector('[data-manage-workflow]');
+        return [run,manage].filter(e=>e&&!e.matches(':disabled,[aria-disabled=true]'))
+          .map(e=>[e.dataset.controlWorkflow??null,e.dataset.manageWorkflow??null]);
+      });`);
       await js(`document.querySelector('button[aria-label="Search workflows"]').focus()`);
       const tab=String.fromCharCode(0xE004);
-      for(const id of expected){
+      for(const target of expected){
         await call('/actions','POST',{actions:[{type:'key',id:'keyboard',actions:[{type:'keyDown',value:tab},{type:'keyUp',value:tab}]}]});
-        assert.equal(await js('return document.activeElement.dataset.controlWorkflow'),id,'Tab follows visible row-major order');
+        assert.deepEqual(await js('return [document.activeElement.dataset.controlWorkflow??null,document.activeElement.dataset.manageWorkflow??null]'),target,
+          'Tab follows visible row-major order and includes each enabled Manage control');
       }
     }
     assert.ok(layout.center.every(n=>Math.abs(n)<1)&&layout.target, 'icon alignment and hit target');
