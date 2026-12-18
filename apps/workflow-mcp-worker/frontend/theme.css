@@ -21,3 +21,7 @@
 }
 @layer base{body{@apply bg-background text-foreground font-sans}button:not(:disabled){cursor:pointer}}
 
+
+@media (forced-colors: active) {
+  .session-slot { forced-color-adjust: none; background-color: CanvasText; }
+}
