@@ -127,7 +127,7 @@ async function verifyComposedProviderActions(){
  const {WorkflowOrchestrator}=await import('../src/runner.ts').finally(()=>hook.deregister());
  const sqlite=new DatabaseSync(':memory:');
  const priorFetch=globalThis.fetch;
- let mode='accepted',emailCalls=0,barkCalls=0;
+ let mode='accepted',emailCalls=0,barkCalls=0,barkUnknown=false;
  const notes=[];
  const counters={list:0,contracts:0,execute:0,reads:0,writes:0,batches:0};
  const measure=async(fn)=>{for(const key of Object.keys(counters))counters[key]=0;const cpu=process.cpuUsage();const value=await fn();const used=process.cpuUsage(cpu);return {value,cost:{...counters,node_cpu_ms:Math.round((used.user+used.system)/100)/10}};};
@@ -146,11 +146,16 @@ async function verifyComposedProviderActions(){
   const outer=JSON.parse(String(init.body));
   const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(testKey),{name:'AES-GCM'},false,['decrypt']);
   const clear=await crypto.subtle.decrypt({name:'AES-GCM',iv:new TextEncoder().encode(outer.iv)},key,Uint8Array.from(atob(outer.ciphertext),c=>c.charCodeAt(0)));
-  notes.push(JSON.parse(new TextDecoder().decode(clear)));return Response.json({code:200});
+  notes.push(JSON.parse(new TextDecoder().decode(clear)));return Response.json({code:200},{status:barkUnknown?503:200});
  };
  try{
-  for(const file of ['0001_s1.sql','0014_workflow_deletion.sql','0016_portal_connection_revocation.sql','0002_native_complete_seen.sql','0023_execution_terminal_proof.sql','0003_s3_attempt_claim.sql','0004_s3_callback_receipts.sql','0005_github_workflow_check.sql','0011_awaited_child_capacity.sql','0012_event_wait_receipts.sql','0025_trigger_context.sql','0013_cloudflare_action_invocations.sql','0018_cloudflare_action_migration_fence.sql'])
-   sqlite.exec(readFileSync(new URL('../migrations/'+file,import.meta.url),'utf8'));
+  const directory=new URL('../migrations/',import.meta.url);
+  const files=readdirSync(directory).filter(name=>/^\d{4}_.+\.sql$/.test(name)).sort();
+  sqlite.exec('CREATE TABLE d1_migrations(name TEXT NOT NULL UNIQUE)');
+  for(const file of files){
+   sqlite.exec(readFileSync(new URL(file,directory),'utf8'));
+   sqlite.prepare('INSERT INTO d1_migrations VALUES(?)').run(file);
+  }
   const DB={prepare(sql){let args=[];return {bind(...values){args=values;return this;},
    async first(){counters.reads++;return sqlite.prepare(sql).get(...args)??null;},
    async all(){counters.reads++;return {results:sqlite.prepare(sql).all(...args)};},
@@ -165,6 +170,40 @@ async function verifyComposedProviderActions(){
   const bark=(id,body,needs=[],condition)=>({id,uses:'action.run',needs,...(condition===undefined?{}:{if:condition}),with:{action_id:'bark.send',input:{body}}});
   const mail=(id,needs=[])=>({id,uses:'action.run',needs,with:{action_id:'email.send',input:providerContractInputs['email.send']}});
   const create=steps=>service.create(JSON.stringify({version:1,name:'Provider composition fixture',steps}));
+  const closureContract=await dispatcher.getContract('bark.send');
+  const advertises=closureContract.execution_closure==='synchronous-v1';
+  const closureWorkflow=await create([bark('note','Private execution proof fixture')]);
+  const grant=(await service.validate(closureWorkflow.workflow_id,1)).required_action_approvals;
+  const closurePlan=await service.publishReviewed(closureWorkflow.workflow_id,1,{approved_actions:grant});
+  const closureRun=await service.start(closureWorkflow.workflow_id,{});
+  barkUnknown=true;
+  const closureResult=await measure(()=>run(closureRun.run_id));
+  barkUnknown=false;
+  const outcome=await service.result(closureRun.run_id);
+  assert.equal(outcome.status,'indeterminate');
+  assert.equal(closureResult.cost.execute,1);
+  assert.doesNotMatch(JSON.stringify(outcome),/execution_closure|synchronous-v1/);
+  if(advertises){
+   assert.equal(closureResult.value?.kind,'cloudflare-execution-closures-v1',
+    'Real Provider needs to emit a native execution proof without a duplicate identity envelope');
+   assert.equal(closureResult.value?.version_id,closurePlan.published_version_id);
+  }else assert.equal(closureResult.value,undefined,'Older Provider remains usable without opting in to proof');
+  const {observeInstance,recordNativeTerminalObservation}=await import('../src/instance-observation.ts');
+  const native=await observeInstance({get:async()=>({status:async()=>({status:'complete',output:closureResult.value})})},closureRun.run_id);
+  await recordNativeTerminalObservation(DB,{id:closureRun.run_id,instance_id:closureRun.run_id,version_id:closurePlan.published_version_id},native);
+  const {workflowReleaseProof}=await import('../../../scripts/manual-worker-release.mjs');
+  const io={sourceFiles:files,query:async(sql,bindings=[])=>{
+   assert.match(sql,/^\s*(SELECT|WITH)\b/);return sqlite.prepare(sql).all(...bindings);
+  },maintenance:async()=>{}};
+  const proofBefore=sqlite.prepare('SELECT * FROM runs WHERE id=?').get(closureRun.run_id);
+  for(const name of ['workflow-freeze-check','workflow-maintenance-check']){
+   const inspect=()=>workflowReleaseProof(name,io,{ACTIONS_INGRESS_QUIESCED:'true'});
+   if(advertises)assert.equal((await inspect()).proofs[closureRun.run_id].cloudflare_executions.closures.length,1);
+   else await assert.rejects(inspect,/execution closure not proven/);
+  }
+  assert.deepEqual(sqlite.prepare('SELECT * FROM runs WHERE id=?').get(closureRun.run_id),proofBefore);
+  assert.equal((await measure(()=>run(closureRun.run_id))).cost.execute,0);
+  console.log(JSON.stringify({private_provider_execution_closure:advertises?'pass':'legacy-denied',business_unknown_retained:true,external_network_calls:0}));
   const cost=[];
   for(const n of [1,2]){
    const wf=await create(Array.from({length:n},(_,i)=>bark('note_'+i,'note '+i)));

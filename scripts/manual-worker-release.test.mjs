@@ -1312,3 +1312,79 @@ test('native Workflow verifies required bindings, reviewed identity, types and e
  assert.throws(()=>verify([...bindings,{name:'CONFIGURATION',type:'service',service:'configuration-worker',entrypoint:'ConfigurationEntrypoint',environment:'production'}]),/source resource or Variable/);
  assert.throws(()=>verify(bindings.map(b=>b.name==='SESSION_DOMAIN'?{...b,text:'invalid domain'}:b)),/Session domain/);
 });
+
+test('maintenance accepts only a complete, identity-bound private execution fact without changing business Unknown',async t=>{
+ const {workflowReleaseProof}=await import('./manual-worker-release.mjs');
+ const dir=new URL('../apps/workflow-mcp-worker/migrations/',import.meta.url);
+ const files=readdirSync(dir).filter(f=>/^\d{4}_.+\.sql$/.test(f)).sort();
+ const run='11111111-1111-4111-8111-111111111111',version='22222222-2222-4222-8222-222222222222';
+ const invocation='33333333-3333-4333-8333-333333333333',deployment='44444444-4444-4444-8444-444444444444';
+ const other='55555555-5555-4555-8555-555555555555',digest='a'.repeat(64),input='b'.repeat(64);
+ const step='effect',grant={executor:'cloudflare',provider:'fixture',action:'fixture.effect',contract_digest:digest,deployment_id:deployment};
+ for(const scenario of [
+  'exact','compatible Provider deployment','missing private closure','wrong run','wrong Plan','wrong Step','wrong Invocation','wrong deployment',
+  'wrong input digest','wrong contract digest','unknown closure kind','awaiting continuation',
+  'duplicate proof','missing reservation','late reservation','missing approval','malformed original deployment','ambiguous original approval',
+  'disputed native status','current cancellation','still waiting','affected resource drift',
+ ])await t.test(scenario,async()=>{
+  const db=new DatabaseSync(':memory:');
+  const plan={version:1,cloudflare_execution_approved:scenario!=='missing approval',
+   cloudflare_action_approvals:[{...grant,deployment_id:scenario==='compatible Provider deployment'?other:
+    scenario==='malformed original deployment'?'unbound':deployment},...(scenario==='ambiguous original approval'?[{...grant,deployment_id:other}]:[])],
+   steps:[{id:step,uses:'action.run',with:{...grant,input:{value:'synthetic'}}}]};
+  const closure={kind:'synchronous-v1',run_id:run,step_id:step,invocation_id:invocation,deployment_id:deployment,input_digest:input,contract_digest:digest};
+  const changes={
+   'wrong run':{run_id:other},'wrong Step':{step_id:'different'},
+   'wrong Invocation':{invocation_id:other},'wrong deployment':{deployment_id:other},
+   'wrong input digest':{input_digest:'c'.repeat(64)},'wrong contract digest':{contract_digest:'c'.repeat(64)},
+   'unknown closure kind':{kind:'unknown-future'},'awaiting continuation':{continuation:'queued'},
+  };
+  Object.assign(closure,changes[scenario]);
+  const completed={kind:'cloudflare-execution-closures-v1',run_id:run,version_id:scenario==='wrong Plan'?other:version,closures:[closure]};
+  if(scenario==='duplicate proof')completed.closures.push(closure);
+  const native={instance_id:run,status:scenario==='disputed native status'?'errored':'complete',observed_at:30,
+   ...(scenario==='missing private closure'?{}:{cloudflare_executions:completed})};
+  try{
+   db.exec('CREATE TABLE d1_migrations(name TEXT NOT NULL UNIQUE)');
+   for(const file of files){
+    db.exec(readFileSync(new URL(file,dir),'utf8'));
+    db.prepare('INSERT INTO d1_migrations VALUES(?)').run(file);
+   }
+   db.exec("INSERT INTO workflows(id,name,draft,created_at,updated_at) VALUES('wf','fixture','{}',1,1)");
+   db.prepare("INSERT INTO workflow_versions(id,workflow_id,digest,plan,created_at) VALUES(?,'wf','d',?,1)").run(version,JSON.stringify(plan));
+   db.prepare("INSERT INTO runs(id,workflow_id,version_id,instance_id,request_digest,inputs,start_state,outcome,error_code,created_at,updated_at,execution_terminal_proof) VALUES(?,'wf',?,?,'d','{}','started','indeterminate','cloudflare_outcome_unknown',1,2,?)").run(run,version,run,JSON.stringify(native));
+   db.prepare("INSERT INTO run_steps(run_id,step_id,status,error_code,updated_at) VALUES(?,?,'indeterminate','cloudflare_outcome_unknown',2)").run(run,step);
+   if(scenario==='still waiting')
+    db.prepare("INSERT INTO run_steps(run_id,step_id,status,updated_at) VALUES(?,'wait','running',2)").run(run);
+   if(scenario!=='missing reservation')
+    db.prepare("INSERT INTO cloudflare_action_invocations(run_id,step_id,invocation_id,source_attempt_id,input_digest,binding_generation,contract_digest,deployment_id,created_at) VALUES(?,?,?,?,?,0,?,?,?)")
+     .run(run,step,invocation,invocation,input,digest,deployment,scenario==='late reservation'?31:2);
+   if(scenario==='current cancellation')
+    db.prepare("INSERT INTO cloudflare_action_cancellations(run_id,step_id,created_at) VALUES(?,?,10)").run(run,step);
+   const snapshot=()=>Object.fromEntries(['runs','run_steps','cloudflare_action_invocations'].map(t=>
+    [t,db.prepare('SELECT * FROM '+t).all()]));
+   const before=snapshot();
+   let resourceChecks=0,nativeFallbacks=0;
+   const io={sourceFiles:files,query:async(sql,params=[])=>{
+    assert.match(sql,/^\s*(SELECT|WITH)\b/i);return db.prepare(sql).all(...params);
+   },observe:async()=>{nativeFallbacks++;throw Error('unexpected lookup');},
+   maintenance:async()=>{
+    resourceChecks++;
+    if(scenario==='affected resource drift'&&resourceChecks===2)throw Error('changed relevant release resource');
+   },nativeDrain:async ids=>assert.deepEqual(ids,[])};
+   for(const mode of ['workflow-freeze-check','workflow-maintenance-check']){
+    resourceChecks=0;
+    if(['exact','compatible Provider deployment'].includes(scenario)){
+     const verified=await workflowReleaseProof(mode,io,{ACTIONS_INGRESS_QUIESCED:'true'});
+     assert.deepEqual(verified.proofs[run].cloudflare_executions,completed);
+     assert.equal(resourceChecks,2);
+    }else{
+     await assert.rejects(()=>workflowReleaseProof(mode,io,{ACTIONS_INGRESS_QUIESCED:'true'}),/execution|terminal|identity|related|resource|authorization/i);
+    }
+    assert.deepEqual(snapshot(),before);
+   }
+   assert.equal(nativeFallbacks,0);
+   if(scenario==='exact')await workflowReleaseProof('workflow-check',io,{});
+  }finally{db.close();}
+ });
+});

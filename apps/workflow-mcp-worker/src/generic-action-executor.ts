@@ -1,3 +1,4 @@
+import {parseCloudflareExecutionClosure,type CloudflareExecutionClosure} from './cloudflare-execution-closure.ts';
 import {evaluateCloudflareInput} from './cloudflare-public-inputs.ts';
 import type {Env} from './store.ts';
 import type {Plan,Step} from './plan.ts';
@@ -5,9 +6,9 @@ import {canonical,reviewedActionDeployment} from './cloudflare-action-contract.t
 import {validateJsonActionInput} from './action-input-schema.ts';
 import {evaluateArguments} from './basic-expressions.ts';
 
-type Result={status:'succeeded'|'failed'|'indeterminate'|'skipped';error_code?:string;output?:{status:string;[key:string]:unknown}};
-const failed=(error_code:string):Result=>({status:'failed',error_code});
-const unknown=(error_code='cloudflare_outcome_unknown'):Result=>({status:'indeterminate',error_code});
+export type JsonActionResult={status:'succeeded'|'failed'|'indeterminate'|'skipped';error_code?:string;output?:{status:string;[key:string]:unknown};execution_closure?:CloudflareExecutionClosure};
+const failed=(error_code:string):JsonActionResult=>({status:'failed',error_code});
+const unknown=(error_code='cloudflare_outcome_unknown'):JsonActionResult=>({status:'indeterminate',error_code});
 export function evaluateGenericActionInput(plan:Plan,step:Step,ctx?:Parameters<typeof evaluateArguments>[1],strict=false){
  const manifest=plan.cloudflare_action_contracts?.[step.id];
  if(!manifest)throw Error('cloudflare_action_not_reviewed');
@@ -17,7 +18,7 @@ export function evaluateGenericActionInput(plan:Plan,step:Step,ctx?:Parameters<t
 }
 /** One-shot normal JSON action. Never infer success from a lost Provider ACK. */
 export async function runGenericJsonAction(env:Env,plan:Plan,step:Step,runId:string,
- ctx?:{inputs:Record<string,unknown>;steps:Record<string,{status:string;output?:unknown}>}):Promise<Result>{
+ ctx?:{inputs:Record<string,unknown>;steps:Record<string,{status:string;output?:unknown}>}):Promise<JsonActionResult>{
  const manifest=plan.cloudflare_action_contracts?.[step.id];
  const effect=String(manifest?.side_effect??'');
  const {contract_digest:declared,...sealed}=manifest??{};
@@ -44,6 +45,7 @@ export async function runGenericJsonAction(env:Env,plan:Plan,step:Step,runId:str
    const contracted=await provider.getContract(String(step.with.action),String(step.with.contract_digest));
    const deployment=reviewedActionDeployment(contracted,String(step.with.contract_digest));
    if(!deployment)return failed('cloudflare_provider_identity_mismatch');
+   // Generic Provider manifests do not attest a reviewed synchronous lifetime.
    return await dispatchReviewedJsonAction(env,step,runId,manifest,input,deployment);
  }catch{return unknown('cloudflare_dispatch_unconfirmed');}
 }
@@ -53,7 +55,7 @@ export async function runGenericJsonAction(env:Env,plan:Plan,step:Step,runId:str
  * evidence predicate, never a caller-controlled SQL fragment. */
 export async function dispatchReviewedJsonAction(env:Env,step:Step,runId:string,
  manifest:Record<string,unknown>,input:Record<string,unknown>,deployment:string,
- source?:{attemptId:string;predicate:string;bindings:unknown[]}):Promise<Result>{
+ source?:{attemptId:string;predicate:string;bindings:unknown[]},synchronousClosure=false):Promise<JsonActionResult>{
  const db=env.DB,provider=env.ACTIONS!;
  const current=()=>db.prepare('SELECT invocation_id FROM cloudflare_action_invocations WHERE run_id=? AND step_id=?')
    .bind(runId,step.id).first<{invocation_id:string}>();
@@ -82,8 +84,19 @@ export async function dispatchReviewedJsonAction(env:Env,step:Step,runId:string,
      return failed('cloudflare_dispatch_not_admitted');
    }
    try{
-     const output=await provider.execute(String(step.with.action),{...input,invocation_id,
-       deployment_id:deployment,contract_digest:step.with.contract_digest,input_digest});
+     const {execution_closure:rawClosure,...output}=await provider.execute(String(step.with.action),{...input,invocation_id,
+       deployment_id:deployment,contract_digest:step.with.contract_digest,input_digest,
+       ...(synchronousClosure?{execution_context:{run_id:runId,step_id:step.id}}:{})});
+     if(rawClosure!==undefined&&!synchronousClosure)return unknown();
+     // The complete private fact carries its own identity. The old business
+     // envelope need not repeat invocation/deployment; if present they must
+     // still match below. Known outcomes need no extra lifecycle evidence.
+     const entry=output.status==='unknown'?parseCloudflareExecutionClosure(rawClosure):null;
+     const closed=entry&&
+       entry.run_id===runId&&entry.step_id===step.id&&entry.invocation_id===invocation_id&&
+       entry.deployment_id===deployment&&entry.input_digest===input_digest&&
+       entry.contract_digest===step.with.contract_digest ? entry : undefined;
+     const attach=(result:JsonActionResult):JsonActionResult=>closed?{...result,execution_closure:closed}:result;
      if(output.input_digest!==input_digest)return unknown('cloudflare_digest_conflict');
      const receipt=output as Record<string,unknown>;
      if((receipt.invocation_id!==undefined&&receipt.invocation_id!==invocation_id)||
@@ -99,7 +112,7 @@ export async function dispatchReviewedJsonAction(env:Env,step:Step,runId:string,
            if(receipt.invocation_id!==invocation_id||receipt.deployment_id!==deployment||
               typeof receipt.error_code!=='string'||!manifest.error_codes.includes(receipt.error_code))
              return unknown();
-           return output.status==='rejected'?failed(receipt.error_code):unknown(receipt.error_code);
+           return attach(output.status==='rejected'?failed(receipt.error_code):unknown(receipt.error_code));
          }
        }
      }
@@ -119,7 +132,7 @@ export async function dispatchReviewedJsonAction(env:Env,step:Step,runId:string,
        return {status:'succeeded',output:projected as {status:string}};
      }
      if(output.status==='rejected')return failed('cloudflare_provider_rejected');
-     return unknown();
+     return attach(unknown());
    }catch{return unknown();}
  }catch{return unknown('cloudflare_dispatch_unconfirmed');}
 }

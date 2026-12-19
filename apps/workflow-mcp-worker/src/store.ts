@@ -89,8 +89,8 @@ export type Env = {
   // Current unified Actions service binding.
   ACTIONS?: {
     listActions():Promise<Array<{action_id:string}>>;
-    getContract(action_id:string,contract_digest?:string):Promise<{deployment_id:string;contract_digest:string;manifest?:unknown}>;
-    execute(action_id:string,input:unknown):Promise<{status:string;input_digest:string}>;
+    getContract(action_id:string,contract_digest?:string):Promise<{deployment_id:string;contract_digest:string;manifest?:unknown;execution_closure?:unknown}>;
+    execute(action_id:string,input:unknown):Promise<{status:string;input_digest:string;execution_closure?:unknown}>;
     getReceipt(action_id:string,query:unknown):Promise<{status:string}>;
     getBinding(action_id:string):Promise<{generation:number;ready:boolean}>;
   };

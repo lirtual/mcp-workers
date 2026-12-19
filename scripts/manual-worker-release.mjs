@@ -4,6 +4,7 @@ import {validSessionDomain} from '../apps/workflow-mcp-worker/src/session-entry.
 import {inspectPublicGitHubActionRun} from '../apps/workflow-mcp-worker/src/github-action-run-inspection.ts';
 import {resolvePersistedGitHubAction,observeGitHubTaskTerminalFact} from '../apps/workflow-mcp-worker/src/github-action-attempt-inspection.ts';
 import {selectWorkflowSchemaRelease} from './workflow-release-schema-selection.mjs';
+import {parseCompletedCloudflareExecutions} from '../apps/workflow-mcp-worker/src/cloudflare-execution-closure.ts';
 // Narrow, credential-free-to-import Cloudflare release checks for #19.
 // Never log API bodies: Workers settings can include runtime plain-text values.
 import { appendFile, readFile, writeFile } from "node:fs/promises";
@@ -267,7 +268,14 @@ export function verifyWorkflowTerminalEvidence(run,native,evidence) {
       a.step_id===cancellation.step_id&&a.capability_id==='github.action'&&
       (['succeeded','failed','cancelled'].includes(a.state)||usedFacts.has(a.attempt_id))),
       'GitHub cancellation '+cancellation.step_id+' physical termination unresolved');
-  const boundPlan=evidence.plan?.id===run.version_id?evidence.plan?.plan:null;
+  const completed=native.cloudflare_executions===undefined?null:parseCompletedCloudflareExecutions(native.cloudflare_executions);
+ if(native.cloudflare_executions!==undefined)
+   require(completed&&native.status==='complete'&&!native.retired_invocation&&
+     run.instance_id===run.id&&completed.run_id===run.id&&completed.version_id===run.version_id,
+     'Cloudflare execution closure native identity mismatch');
+ const closures=new Map((completed?.closures??[]).map(fact=>[fact.step_id,fact]));
+ const usedClosures=new Set();
+ const boundPlan=evidence.plan?.id===run.version_id?evidence.plan?.plan:null;
   const immutableSteps=Array.isArray(boundPlan?.steps)?boundPlan.steps:null;
   const plannedStep=id=>{
     require(immutableSteps,'immutable Plan unavailable or mismatched');
@@ -374,14 +382,39 @@ export function verifyWorkflowTerminalEvidence(run,native,evidence) {
       'invocation '+invocation.step_id+' authorization or source evidence mismatch');
     const result=receipt(invocation.step_id);
     const rejection={bark:'bark_rejected',dub:'dub_rejected',envshare:'envshare_rejected',litterbox:'litterbox_rejected'}[step.with.provider];
-    // A confirmed reply proves this synchronous call closed. A reservation
-    // prevents replay but cannot substitute for a lost completion receipt.
+    const closure=closures.get(invocation.step_id);
+    if(closure){
+      // A native completion carries only private evidence already validated
+      // against the actual reservation. Match original authority and evidence
+      // again here; silence, lost transport and older records prove nothing.
+      const grants=boundPlan.cloudflare_action_approvals.filter(g=>
+        g?.executor==='cloudflare'&&g.provider===step.with.provider&&g.action===step.with.action&&
+        g.contract_digest===step.with.contract_digest);
+      const source=invocation.source_attempt_id===invocation.invocation_id?null:
+        evidence.attempts.find(a=>a.attempt_id===invocation.source_attempt_id);
+      // A reviewed same-contract deployment is allowed to rotate while an
+      // unchanged Plan keeps its original grant. Authorization follows that
+      // immutable contract; the actual execution follows the reserved version.
+      require(grants.length===1&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(grants[0].deployment_id)&&
+        evidence.invocations.filter(i=>i.step_id===step.id).length===1&&
+        closure.invocation_id===invocation.invocation_id&&closure.deployment_id===invocation.deployment_id&&
+        closure.input_digest===invocation.input_digest&&closure.contract_digest===invocation.contract_digest&&
+        positive(invocation.created_at)&&invocation.created_at<=native.observed_at&&
+        (invocation.source_attempt_id===invocation.invocation_id||source&&resolvePersistedGitHubAction(boundPlan,source))&&
+        !evidence.cloudflareCancellations.some(c=>c.step_id===step.id),
+        'invocation '+invocation.step_id+' Cloudflare execution closure identity or authorization mismatch');
+      usedClosures.add(invocation.step_id);
+    }
+    // A known business reply remains sufficient for the old protocol.
+    // Only the bounded synchronous closure can separate an Unknown result
+    // from related execution risk. The other lifecycle checks still apply.
     const rejected=result?.status==='failed'&&
       [rejection,'cloudflare_provider_rejected','selected_file_provider_rejected',
         ].filter(Boolean).includes(result.error_code);
-    require(result?.status==='succeeded'||rejected,
+    require(result?.status==='succeeded'||rejected||(result?.status==='indeterminate'&&closure),
       'invocation '+invocation.step_id+' requires related terminal evidence (Cloudflare execution closure not proven)');
   }
+  require(usedClosures.size===closures.size,'Cloudflare execution closure has no matching original Invocation');
   for(const cancellation of evidence.cloudflareCancellations){
     const step=plannedStep(cancellation.step_id);
     require(step.uses==='action.run'&&step.with?.executor==='cloudflare'&&positive(cancellation.created_at)&&
@@ -475,7 +508,8 @@ export function verifyWorkflowTerminalEvidence(run,native,evidence) {
     ...(native.historical_source?{historical_source:native.historical_source}:{}),
     ...(facts.length?{github_attempts:facts}:{}),
     ...(native.no_dispatch_step_id?{no_dispatch_step_id:native.no_dispatch_step_id}:{}),
-    ...(native.retired_invocation?{retired_invocation:native.retired_invocation}:{})};
+    ...(native.retired_invocation?{retired_invocation:native.retired_invocation}:{}),
+    ...(completed?{cloudflare_executions:completed}:{})};
 }
 
 // Read the complete related execution from one D1 statement. Only identity,

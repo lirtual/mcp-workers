@@ -153,3 +153,19 @@ test('generic cancellation before reservation prevents any side effect',async t=
  assert.deepEqual(await f.runWith('hello'),{status:'failed',error_code:'cloudflare_dispatch_not_admitted'});
  assert.equal(f.calls(),0);
 });
+
+test('an arbitrary generic Action cannot opt into the private bounded execution contract',async t=>{
+ const f=await largerInputFixture(t);
+ const api=f.env.ACTIONS!;
+ const getContract=api.getContract.bind(api);
+ api.getContract=async(...args)=>({...await getContract(...args),execution_closure:'synchronous-v1'});
+ f.receipts(p=>{
+  assert.equal(p.execution_context,undefined);
+  return {status:'unknown',input_digest:p.input_digest,execution_closure:{
+   kind:'synchronous-v1',run_id:runId,step_id:f.step.id,invocation_id:p.invocation_id,
+   deployment_id:p.deployment_id,input_digest:p.input_digest,contract_digest:p.contract_digest}};
+ });
+ assert.deepEqual(await f.runWith('hello'),{status:'indeterminate',error_code:'cloudflare_outcome_unknown'});
+ assert.equal((await f.runWith('hello')).status,'indeterminate');
+ assert.equal(f.calls(),1);
+});
