@@ -16,7 +16,7 @@ Workflow 使用独立原生 Version 路径：Wrangler dry-run 构建模块，以
 
 核对正式活跃版本、原生配置、源码资源、持久化 DO namespace、观测设置及真实使用路径。健康接口和未认证拒绝仅证明相应边界；还需通过正式 Portal 认证、tools/list 和授权的实际只读操作。真实外部效果必须另外授权。
 
-Workflow Acceptance 的 portal-readonly 仅验证 Portal 认证、发现和 workflow_list；production-* 可能创建真实 Run/Job；portal-register 和 transcript-portal-register 会修改正式 Portal，须明确 confirm_portal_write。Runner 输入有独立工程用途，不是 Worker 的运行配置权威。Workflow Maintenance 继续使用独立授权的 freeze/reopen、精确 Provider/Consumer 版本及严格执行围栏；普通 Release 不改变 gate。
+Workflow Acceptance 的 portal-readonly 仅验证 Portal 认证、发现和 workflow_list；production-* 可能创建真实 Run/Job；portal-register 和 transcript-portal-register 会修改正式 Portal，须明确 confirm_portal_write。Runner 输入有独立工程用途，不是 Worker 的运行配置权威。Workflow Maintenance 继续使用独立授权的 freeze/reopen、精确 Provider/Consumer 版本及严格执行围栏；普通 Release 不改变 gate。改变仍在使用的 Bark 契约时，必须先按既有 Workflow Maintenance 过程冻结，另由 Owner 证实入口已停止（Release Worker 的 workflow_ingress_quiesced）；版本上传和激活分别复核同一严格停窗。冻结状态不能用普通发布检查替代，当前 Published Plan 的旧名会阻止普通上传/激活；历史版本不计入这个契约检查。恢复到另一契约也要重新验对应版本和旧/新版已审批 Plan。严格停窗还检查独立调度的失败通知：冻结前先让待发通知按原流程自然清空，不补发；已取得发送保留而尚未结束的一律阻断。冻结后的待发记录不能取得发送保留，也不阻止恢复，解冻后仍按原 Plan 与有效批准处理，不把未发或结果未知的通知当作已投递。
 
 严格维护区分一次性 Invocation 保留和执行结束。已有原生 Workflow 终态不等于 Provider 终态；Invocation 的业务结果不明时，独立排空仍需要匹配的执行证据。缺少唯一保留记录是缺证，不是“没有派发”。已有经验证的旧退役证明仍可使用，但须与原不可变 Plan、Step、契约及来源一致；不因旧版本零流量、入口消失或查询 404 推断执行结束。校验只读，不重发、不修写历史。
 
