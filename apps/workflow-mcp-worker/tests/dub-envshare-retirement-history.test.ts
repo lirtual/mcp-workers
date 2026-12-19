@@ -40,13 +40,13 @@ async function historicalPlan(provider:'dub'|'envshare'):Promise<Plan>{
    {id:provider==='dub'?'shorten':'share',uses:'action.run',needs:[],with:{
     executor:'cloudflare',provider,action,contract_digest:oldDigest[provider],input}},
    {id:'notify_bark',uses:'action.run',needs:[provider==='dub'?'shorten':'share'],with:{
-    executor:'cloudflare',provider:'bark',action:'bark.send_notification',
+    executor:'cloudflare',provider:'bark',action:'bark.send',
     contract_digest:bark.contract_digest,input:{notification:{body:'Completed'}}}},
   ],
   cloudflare_execution_approved:true,
   cloudflare_action_approvals:[
    {executor:'cloudflare',provider,action,contract_digest:oldDigest[provider],deployment_id:versionId},
-   {executor:'cloudflare',provider:'bark',action:'bark.send_notification',
+   {executor:'cloudflare',provider:'bark',action:'bark.send',
     contract_digest:bark.contract_digest,deployment_id:versionId},
   ],
   cloudflare_action_contracts:{
@@ -113,7 +113,7 @@ async function fixture(t:test.TestContext,options:{
 const EMAIL_CONTRACT_DIGEST='c0065f2b1ad554ab466f2f799380fc12af092f3f3dc89fbec8f5d410d47f49ef';
 async function retainedPlan(provider:'bark'|'email'):Promise<Plan>{
  const bark=await cloudflareActionManifest('bark');
- const action=provider==='bark'?'bark.send_notification':'email.send';
+ const action=provider==='bark'?'bark.send':'email.send';
  const contract_digest=provider==='bark'?bark.contract_digest:EMAIL_CONTRACT_DIGEST;
  const input=provider==='bark'?{notification:{body:'Retained action'}}:
   {to:'agent@example.invalid',subject:'Retained action',text:'Recovered safely'};
@@ -193,7 +193,7 @@ test('retained Bark and Email contracts permit start_unknown recovery after posi
  for(const provider of ['bark','email'] as const){
   await t.test(provider,async sub=>{
    const plan=await retainedPlan(provider);
-   const action=provider==='bark'?'bark.send_notification':'email.send';
+   const action=provider==='bark'?'bark.send':'email.send';
    const f=await fixture(sub,{plan,outcome:'queued',start:'start_unknown',
     native:'missing_then_created',provider:'available'});
    const result=await f.service.start(workflowId,{},'legacy-key');
@@ -216,7 +216,7 @@ test('temporary Provider outage preserves start_unknown and the existing recover
  assert.equal(pending.status,'start_unknown');
  assert.equal(pending.start_state,'start_unknown');
  assert.deepEqual(f.counters,{create:0,get:1,write:0,
-  contract:['bark.send_notification'],execute:0});
+  contract:['bark.send'],execute:0});
  const beforeExpiry=f.sqlite.prepare('SELECT outcome,start_state,error_code FROM runs WHERE id=?').get(runId);
  assert.deepEqual({...beforeExpiry},{outcome:'queued',start_state:'start_unknown',error_code:null});
 
@@ -226,7 +226,7 @@ test('temporary Provider outage preserves start_unknown and the existing recover
  assert.equal(expired.status,'indeterminate');
  assert.equal(expired.start_state,'start_unknown');
  assert.deepEqual(f.counters,{create:0,get:2,write:1,
-  contract:['bark.send_notification'],execute:0});
+  contract:['bark.send'],execute:0});
  const afterExpiry=f.sqlite.prepare('SELECT outcome,start_state,error_code FROM runs WHERE id=?').get(runId);
  assert.deepEqual({...afterExpiry},{outcome:'indeterminate',start_state:'start_unknown',
   error_code:'start_unconfirmed'});

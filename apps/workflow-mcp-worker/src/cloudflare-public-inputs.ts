@@ -12,7 +12,7 @@ const object=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&
 export function cloudflareBusinessInput(action:string,effect:string,key:string):boolean{
  if(effect==='none'||effect==='read_only')return true;
  if(action==='email.send')return ['subject','text','html'].includes(key);
- if(action==='bark.send_notification')return ['body','title','subtitle','markdown'].includes(key);
+ if(action==='bark.send')return ['body','title','subtitle','markdown'].includes(key);
  return false;
 }
 

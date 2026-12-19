@@ -24,7 +24,8 @@ import {toolSchemaDigest, PLAN_LIMITS} from './plan.ts';
 import {hasRetiredPollTrigger,auxiliaryBarkStepId,type Plan,type Step} from './plan.ts';
 import {settleVerifiedAuxiliaryBusiness} from './auxiliary-bark-recovery.ts';
 import {hasHistoricalTaggedGitHubAction} from './github-action-main.ts';
-import {hasRetiredWeixinAction} from './cloudflare-action-contract.ts';
+import {hasRetiredGitHubFileAction} from './github-file-retirement.ts';
+import {hasRetiredBarkAction,hasRetiredWeixinAction} from './cloudflare-action-contract.ts';
 import type { Env } from './store.ts';
 import { limitResult,WorkflowService } from './store.ts';
 import { scopedPublicMcpFetch, PRODUCTION_PORTAL_ENDPOINT, type PortalServiceToken } from './mcp-public-fetch.ts';
@@ -738,6 +739,8 @@ async function runAwaitedChild(
      return {status:'failed',error_code:'child_approved_version_changed'};
    let childPlan:unknown;
    try{childPlan=JSON.parse(published.plan);}catch{return {status:'failed',error_code:'published_plan_invalid'};}
+   if(hasRetiredGitHubFileAction(childPlan))return {status:'failed',error_code:'github_file_action_retired'};
+   if(hasRetiredBarkAction(childPlan))return {status:'failed',error_code:'bark_action_retired'};
    if(hasRetiredPollTrigger(childPlan))return {status:'failed',error_code:'poll_trigger_retired'};
    if(hasHistoricalTaggedGitHubAction(childPlan)){
      const existing=await env.DB.prepare(
@@ -910,6 +913,8 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
     // Native wake/restore must never run an immutable Weixin Plan. Do not
     // rewrite its previous step/terminal facts or attempt a replacement send.
     if(hasRetiredWeixinAction(plan))throw Error('weixin_action_retired');
+    if(hasRetiredBarkAction(plan))throw Error('bark_action_retired');
+    if(hasRetiredGitHubFileAction(plan))throw Error('github_file_action_retired');
     if(Object.hasOwn(plan,'http_approvals'))throw Error('http_plan_requires_republish');
     const triggerType=admittedTriggerType(plan.triggers,row.admission_key,row.created_at,row.parent_run_id);
     const scheduledAt=triggerType==='cron'?cronScheduledAt(row.admission_key,row.created_at):null;

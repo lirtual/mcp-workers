@@ -31,7 +31,7 @@ import {compilePublicPlan, assertPublicActionSyntax, validateStaticOutputReferen
 import {settleVerifiedAuxiliaryBusiness} from './auxiliary-bark-recovery.ts';
 import {observeInstance, recordNativeTerminalObservation, type InstanceObservation, shouldExpireUnconfirmedOutcome, unresolvedNativeTerminalError, OUTCOME_SETTLE_WINDOW_MS} from './instance-observation.ts';
 import YAML from 'yaml';
-import {reviewedActionDeployment,cloudflareActionManifest,hasRetiredWeixinAction} from './cloudflare-action-contract.ts';
+import {reviewedActionDeployment,cloudflareActionManifest,hasRetiredWeixinAction,hasRetiredBarkAction} from './cloudflare-action-contract.ts';
 import {publishedRunInterface} from './published-run-interface.ts';
 import {isFixedUbuntuPlan} from './owner-ui-contract.ts';
 import {cloudflareSelectedFilePlan} from './cloudflare-selected-file.ts';
@@ -586,6 +586,8 @@ export class WorkflowService {
     if(!Array.isArray(childPlan.steps)||childPlan.steps.some(s=>s.uses==='flow.child'))
       throw new PlanError('child_nesting_unsupported','/steps');
     if(hasRetiredPollTrigger(childPlan))throw new PlanError('poll_trigger_retired','/steps');
+    if(hasRetiredGitHubFileAction(childPlan))throw new PlanError('github_file_action_retired','/steps');
+    if(hasRetiredBarkAction(childPlan))throw new PlanError('bark_action_retired','/steps');
     if(hasRetiredWeixinAction(childPlan))
       throw new PlanError('weixin_action_retired','/steps');
     // Until child cancellation/physical terminal propagation has independent
@@ -1169,6 +1171,8 @@ if(required.length){
     let plan:unknown;
     try{plan=JSON.parse(version?.plan??'');}catch{throw new StateError('published_plan_invalid');}
     if(hasRetiredPollTrigger(plan))throw new StateError('poll_trigger_retired');
+    if(hasRetiredGitHubFileAction(plan))throw new StateError('github_file_action_retired');
+    if(hasRetiredBarkAction(plan))throw new StateError('bark_action_retired');
     if(hasRetiredWeixinAction(plan))throw new StateError('weixin_action_retired');
     if(plan&&typeof plan==='object'&&Object.hasOwn(plan,'http_approvals'))throw new StateError('http_plan_requires_republish');
     if(hasHistoricalTaggedGitHubAction(plan))throw new StateError('tagged_plan_admission_retired');
@@ -1271,7 +1275,7 @@ throw new StateError('reserved_idempotency_key');
         if(!oldPlan)throw new StateError('published_version_missing');
         let parsed:Plan;
         try{parsed=JSON.parse(oldPlan.plan) as Plan;}catch{throw new StateError('published_plan_invalid');}
-        const retired=hasRetiredPollTrigger(parsed)?'poll_trigger_retired':hasRetiredWeixinAction(parsed)?'weixin_action_retired':null;
+        const retired=hasRetiredPollTrigger(parsed)?'poll_trigger_retired':hasRetiredWeixinAction(parsed)?'weixin_action_retired':hasRetiredBarkAction(parsed)?'bark_action_retired':hasRetiredGitHubFileAction(parsed)?'github_file_action_retired':null;
         if(retired){
           if(!['succeeded','failed','indeterminate','cancelled'].includes(original.outcome))
             throw new StateError(retired);
@@ -1284,7 +1288,6 @@ throw new StateError('reserved_idempotency_key');
         }
         if(parsed.steps?.some(s=>s.uses==='action.run'&&s.with.provider==='litterbox'))
           throw new StateError('litterbox_action_retired');
-        if(hasRetiredGitHubFileAction(parsed))throw new StateError('github_file_action_retired');
         if(cloudflareSelectedFilePlan(parsed))
           throw new StateError('selected_file_tool_required');
         // Legacy one-time-key inputs cannot be reconstructed; never replay them.
@@ -1317,6 +1320,7 @@ throw new StateError('reserved_idempotency_key');
     if(trustedEmail&&!activePlan.triggers?.some(trigger=>trigger.type==='email'&&trigger.address===emailAddress&&(!triggerContext?.source_id||trigger.id===triggerContext.source_id)))throw new StateError('invalid_email_admission');
     if(Object.hasOwn(activePlan,'http_approvals'))throw new StateError('http_plan_requires_republish');
     if(hasRetiredPollTrigger(activePlan))throw new StateError('poll_trigger_retired');
+    if(hasRetiredBarkAction(activePlan))throw new StateError('bark_action_retired');
     if(hasRetiredWeixinAction(activePlan))throw new StateError('weixin_action_retired');
     if(hasHistoricalTaggedGitHubAction(activePlan))throw new StateError('tagged_plan_admission_retired');
     if(activePlan.steps.some(s=>s.approval?.required))
@@ -1397,7 +1401,7 @@ throw new StateError('reserved_idempotency_key');
         try{plan=JSON.parse(version?.plan??'');}catch{throw new StateError('published_plan_invalid');}
         // Old unresolved retired instances keep their original uncertain slot;
         // never reconcile them into a new physical execution or rewrite facts.
-        if(hasRetiredWeixinAction(plan)||hasRetiredPollTrigger(plan))continue;
+        if(hasRetiredGitHubFileAction(plan)||hasRetiredBarkAction(plan)||hasRetiredWeixinAction(plan)||hasRetiredPollTrigger(plan))continue;
         const observed=await observeInstance(this.env.WORKFLOW,run.instance_id);
         if(observed.kind==='found'){
           await this.rememberNativeTerminal(run,observed);
@@ -1445,7 +1449,7 @@ throw new StateError('reserved_idempotency_key');
         .bind(row.version_id).first<{plan:string}>();
       let plan:unknown;
       try{plan=JSON.parse(v?.plan??'');}catch{throw new StateError('published_plan_invalid');}
-      if(hasRetiredWeixinAction(plan)||hasRetiredPollTrigger(plan))return {run_id:row.id,
+      if(hasRetiredGitHubFileAction(plan)||hasRetiredBarkAction(plan)||hasRetiredWeixinAction(plan)||hasRetiredPollTrigger(plan))return {run_id:row.id,
         published_version_id:row.version_id,
         status:row.start_state==='started'?row.outcome:'start_unknown',
         start_state:row.start_state,idempotent_replay:true};
@@ -1556,7 +1560,7 @@ throw new StateError('reserved_idempotency_key');
   async reconcileFailureNotificationRuns(limit:number){
     if(limit<=0)return;
     const t=now(),cutoff=t-START_RECONCILE_WINDOW_MS;
-    const {results}=await this.db.prepare(`SELECT r.* FROM runs r
+    const {results}=await this.db.prepare(`SELECT r.*,v.plan FROM runs r
       JOIN workflow_versions v ON v.id=r.version_id AND v.workflow_id=r.workflow_id
       WHERE r.outcome IN ('queued','running')
         AND CASE WHEN json_valid(v.plan) THEN json_extract(v.plan,'$.failure_notification')=1 ELSE 0 END
@@ -1566,9 +1570,11 @@ throw new StateError('reserved_idempotency_key');
           AND r.created_at<=?
           AND NOT EXISTS(SELECT 1 FROM workflow_failure_notifications n WHERE n.run_id=r.id)))
       ORDER BY r.updated_at,r.id LIMIT ?`)
-      .bind(t-OUTCOME_SETTLE_WINDOW_MS,cutoff,limit).all<RunRow>();
+      .bind(t-OUTCOME_SETTLE_WINDOW_MS,cutoff,limit).all<RunRow & {plan:string}>();
     for(const row of results){
       try{
+        const plan=JSON.parse(row.plan) as unknown;
+        if(hasRetiredGitHubFileAction(plan)||hasRetiredBarkAction(plan))continue;
         if(row.start_state!=='started'){
           await this.reconcileStart(row);
           await recordUnconfirmedRunStart(this.db,row.id,cutoff,t);
@@ -1589,7 +1595,7 @@ throw new StateError('reserved_idempotency_key');
     if(!version)throw new StateError('version_missing');
     let publishedPlan:Plan;
     try{publishedPlan=JSON.parse(version.plan) as Plan;}catch{throw new StateError('published_plan_invalid');}
-    const legacy=hasRetiredWeixinAction(publishedPlan)||hasRetiredPollTrigger(publishedPlan);
+    const legacy=hasRetiredGitHubFileAction(publishedPlan)||hasRetiredBarkAction(publishedPlan)||hasRetiredWeixinAction(publishedPlan)||hasRetiredPollTrigger(publishedPlan);
     // Historical snapshots are readable without re-creating unknown native
     // instances or rewriting original Run/Step outcome facts.
     if(!legacy&&(row.start_state==='reserved'||row.start_state==='start_unknown')){
@@ -1747,7 +1753,7 @@ throw new StateError('reserved_idempotency_key');
       s.with.capability==='github.action'&&(s.with.action as {type?:unknown})?.type==='session').map(s=>s.id));
     const hasBusinessResult=!sessionIds.size||publishedPlan.steps.some(s=>
       !sessionIds.has(s.id)&&!(s.uses==='action.run'&&s.with.executor==='cloudflare'&&
-      s.with.provider==='bark'&&s.with.action==='bark.send_notification'&&
+      s.with.provider==='bark'&&(s.with.action==='bark.send'||s.with.action==='bark.send_notification')&&
       sessionIds.has((s.with.input as {session_step_id?:string})?.session_step_id??'')));
     const taskReport=terminal?await selectedTaskReport(this.db,publishedPlan,run_id):undefined;
     const notification=publishedPlan.failure_notification===true?await readFailureNotification(this.db,run_id):null;

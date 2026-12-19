@@ -1,3 +1,15 @@
+import type {Plan} from './plan.ts';
+
+/** Historical identity, not a runnable alias. */
+export function hasRetiredBarkAction(plan:unknown):boolean {
+ const pinned=plan as Plan|undefined;
+ const steps=pinned?.steps;
+ return (Array.isArray(steps)&&steps.some(step=>step?.uses==='action.run'&&
+  step.with?.executor==='cloudflare'&&step.with.action==='bark.send_notification'))||
+  (pinned?.failure_notification===true&&Array.isArray(pinned.cloudflare_action_approvals)&&
+   pinned.cloudflare_action_approvals.some(grant=>grant?.action==='bark.send_notification'));
+}
+
 /** Static, source-reviewed Cloudflare Provider catalog. Discovery is not authority. */
 // Only reviewed GitHub Session Actions with signed Ready and a live claimed
 // physical attempt may supply ephemeral URLs to an Owner notification.
@@ -66,7 +78,7 @@ export const DOWNLOAD_CLOUDFLARE_ACTION=Object.freeze({
   required:['status'],properties:{status:{enum:['accepted','rejected','unknown']}}},
 });
 export const BARK_CLOUDFLARE_ACTION=Object.freeze({
- executor:'cloudflare',provider:'bark',action:'bark.send_notification',version:1,
+ executor:'cloudflare',provider:'bark',action:'bark.send',version:1,
  source_repository:'lirtual/actions',service:'cloudflare-actions',
  entrypoint:'ActionsEntrypoint',side_effect:'send_to_configured_owner_only',
  input_schema:{type:'object',additionalProperties:false,required:['body'],

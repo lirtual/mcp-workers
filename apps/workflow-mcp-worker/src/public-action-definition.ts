@@ -114,6 +114,7 @@ export async function resolvePublicActionDefinition(definition:string,env:Pick<E
      throw new PlanError('action_id_invalid','/steps');
    if(Object.keys(withData).some(k=>!['action_id','input'].includes(k))||!record(withData.input))
      throw new PlanError('invalid_action_input','/steps');
+   if(actionId==='bark.send_notification')throw new PlanError('bark_action_retired','/steps');
    if(actionId.startsWith('github.')){
      github??=await listAvailableGitHubActions(env);
      const action=github.actions.find(a=>'github.'+a.workflowPath.split('/').at(-1)!.replace(/\.ya?ml$/,'')===actionId);
