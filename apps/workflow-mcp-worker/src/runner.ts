@@ -2,6 +2,7 @@ import {explicitWorkflowOutput,isOutputContractError} from './workflow-output.ts
 import {checkCloudflarePublicAdmission} from './cloudflare-public-inputs.ts';
 import {resolveWorkflowParameters,WorkflowInputError} from './workflow-parameters.ts';
 import {admittedTriggerType,cronScheduledAt} from './cron.ts';
+import {parseCompletedCloudflareExecutions,type CloudflareExecutionClosure} from './cloudflare-execution-closure.ts';
 import {runPublishedCloudflareAction} from './cloudflare-action-executor.ts';
 import {cloudflareSelectedFilePlan} from './cloudflare-selected-file.ts';
 import {recordedCloudflareFileStep} from './cloudflare-selected-file-ingress.ts';
@@ -880,6 +881,7 @@ async function awaitSelectedFileReceipt(env:Env,plan:Plan,s:Step,runId:string,st
 export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}> {
   async run(event:WorkflowEvent<{run_id:string}>,step:WorkflowStep){
     const id=event.payload.run_id;
+    const executionClosures=new Map<string,CloudflareExecutionClosure>();
     const db=this.env.DB;
     const row=await db.prepare('SELECT version_id,inputs,trigger_context,outcome,error_code,admission_key,created_at,parent_run_id FROM runs WHERE id=?').bind(id).first<{version_id:string;inputs:string;trigger_context:string|null;outcome:string;error_code:string|null;admission_key:string|null;created_at:number;parent_run_id:string|null}>();
     if(!row)throw Error('run_missing');
@@ -1022,8 +1024,9 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
               cloudflareSelectedFilePlan(plan)?.step_id===s.id
             ? await awaitSelectedFileReceipt(this.env,plan,s,id,step)
             : s.uses==='action.run'
-            ? await step.do('workflow-'+s.id,
-              {retries:{limit:0,delay:'1 second'},timeout:'90 seconds'},async():Promise<Outcome>=>{
+            ? await (async():Promise<Outcome>=>{
+              const {execution_closure,...outcome}=await step.do('workflow-'+s.id,
+              {retries:{limit:0,delay:'1 second'},timeout:'90 seconds'},async():Promise<Outcome & {execution_closure?:CloudflareExecutionClosure}>=>{
                 try{
                   await db.prepare("INSERT INTO run_steps(run_id,step_id,status,updated_at) VALUES(?,?,'running',?) ON CONFLICT(run_id,step_id) DO NOTHING")
                     .bind(id,s.id,now()).run();
@@ -1031,7 +1034,10 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
                   if(preflight)return preflight;
                   return await runPublishedCloudflareAction(this.env,plan,s,id,undefined,ctx);
                 }catch{return {status:'indeterminate',error_code:'cloudflare_dispatch_unconfirmed'};}
-              })
+              });
+              if(execution_closure)executionClosures.set(s.id,execution_closure);
+              return outcome;
+            })()
             : s.uses==='github.run'
             ? await (async()=>{
               try{
@@ -1196,6 +1202,7 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
           JSON.stringify(output),uncertain?'indeterminate':failed?'failed':'succeeded',uncertainCode,
           ordinaryFailure?null:outputFailure,now(),id).run();
     }catch{
+      executionClosures.clear();
       let recovered=false;
       try{recovered=await settleVerifiedAuxiliaryBusiness(db,plan,id);}catch{}
       if(!recovered){
@@ -1215,5 +1222,9 @@ export class WorkflowOrchestrator extends WorkflowEntrypoint<Env,{run_id:string}
         await finishLifecycle(owner.outcome,owner.error_code);
       }
     }
+    if(executionClosures.size)return parseCompletedCloudflareExecutions({
+      kind:'cloudflare-execution-closures-v1',run_id:id,version_id:row.version_id,
+      closures:[...executionClosures.values()].sort((a,b)=>a.step_id.localeCompare(b.step_id)),
+    })??undefined;
   }
 }

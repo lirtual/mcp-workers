@@ -1,4 +1,4 @@
-import {dispatchReviewedJsonAction} from './generic-action-executor.ts';
+import {dispatchReviewedJsonAction,type JsonActionResult} from './generic-action-executor.ts';
 import {validSessionLocator} from './session-entry.ts';
 import {evaluateCloudflareInput} from './cloudflare-public-inputs.ts';
 import type {Env} from './store.ts';
@@ -53,7 +53,7 @@ export function checkedBarkNotification(values:Record<string,unknown>,schema:{pr
 }
 export async function runBarkAction(env:Env,plan:Plan,action:Step,runId:string,
  ctx?:{inputs:Record<string,unknown>;steps:Record<string,{status:string;output?:unknown}>},
- inspect:typeof inspectPersistedGitHubActionAttempt=inspectPersistedGitHubActionAttempt):Promise<Result>{
+ inspect:typeof inspectPersistedGitHubActionAttempt=inspectPersistedGitHubActionAttempt):Promise<JsonActionResult>{
  const provider=env.ACTIONS;
  const manifest=await cloudflareActionManifest('bark');
  const grant=plan.cloudflare_action_approvals?.find(g=>g.executor==='cloudflare'&&
@@ -206,14 +206,15 @@ export async function runBarkAction(env:Env,plan:Plan,action:Step,runId:string,
   // trusted notifications share the JSON executor's reservation and RPC.
   const source=ready?{attemptId:ready.attempt_id,predicate:sourceFence,
     bindings:[runId,sourceId,...(tailnet?[]:[ready.session_url]),ready.attempt_id,ready.repository,trustedWorkflowRef]}:undefined;
-  const result=await dispatchReviewedJsonAction(env,action,runId,manifest,notification,version,source);
+  const result=await dispatchReviewedJsonAction(env,action,runId,manifest,notification,version,source,bound.execution_closure==='synchronous-v1');
   // Preserve the established public Bark diagnostic codes for historical
   // Plans and current consumers; no separate dispatch implementation.
+  const evidence=result.execution_closure?{execution_closure:result.execution_closure}:{};
   switch(result.error_code){
-   case 'cloudflare_receipt_unavailable':return unknown('bark_receipt_unavailable');
-   case 'cloudflare_digest_conflict':return unknown('bark_digest_conflict');
-   case 'cloudflare_provider_rejected':return deny('bark_rejected');
-   case 'cloudflare_outcome_unknown':return unknown();
+   case 'cloudflare_receipt_unavailable':return {...unknown('bark_receipt_unavailable'),...evidence};
+   case 'cloudflare_digest_conflict':return {...unknown('bark_digest_conflict'),...evidence};
+   case 'cloudflare_provider_rejected':return {...deny('bark_rejected'),...evidence};
+   case 'cloudflare_outcome_unknown':return {...unknown(),...evidence};
    default:return result;
   }
  }catch{return unknown('cloudflare_dispatch_unconfirmed');}

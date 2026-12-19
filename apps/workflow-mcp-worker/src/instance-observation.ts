@@ -1,19 +1,21 @@
 import {observeGitHubTaskTerminalFact,type GitHubTaskTerminalFact,type PersistedGitHubAttemptIdentity} from './github-action-attempt-inspection.ts';
 import type {Plan} from './plan.ts';
+import {parseCompletedCloudflareExecutions,type CompletedCloudflareExecutions} from './cloudflare-execution-closure.ts';
 // Interpret Cloudflare Workflows lookups conservatively. Its Workers API does
 // not formally document a stable exception type for missing instances.
 // Only the exact observed marker is considered missing; anything else is unavailable.
 export type InstanceObservation =
-  | {kind:'found';status:string}
+  | {kind:'found';status:string;cloudflare_executions?:CompletedCloudflareExecutions}
   | {kind:'missing'}
   | {kind:'unavailable'};
-type WorkflowLookup = {get(id:string):Promise<{status():Promise<{status:string}>}>};
+type WorkflowLookup = {get(id:string):Promise<{status():Promise<{status:string;output?:unknown}>}>};
 export async function observeInstance(binding:WorkflowLookup,id:string):Promise<InstanceObservation> {
   try{
     const instance=await binding.get(id);
     const details=await instance.status();
     if(!details || !details.status || details.status==='unknown')return {kind:'unavailable'};
-    return {kind:'found',status:details.status};
+    const completed=details.status==='complete'?parseCompletedCloudflareExecutions(details.output):null;
+    return {kind:'found',status:details.status,...(completed?.run_id===id?{cloudflare_executions:completed}:{})};
   }catch(error){
     // Only exact vendor marker, never fuzzy substring or generic 404 messages.
     if(error instanceof Error && (error.message.trim()==='instance.not_found' || error.message.trim()==='(instance.not_found) Instance not found'))return {kind:'missing'};
@@ -37,7 +39,8 @@ export function shouldExpireUnconfirmedOutcome(native:string,outcome:string,firs
 }
 
 export type NativeTerminalStatus='complete'|'errored'|'terminated';
-export type NativeTerminalFact={instance_id:string;status:NativeTerminalStatus;observed_at:number;github_attempts?:GitHubTaskTerminalFact[]};
+export type NativeTerminalFact={instance_id:string;status:NativeTerminalStatus;observed_at:number;github_attempts?:GitHubTaskTerminalFact[];
+ cloudflare_executions?:CompletedCloudflareExecutions};
 export type NativeTerminalRecordResult='not_terminal'|'recorded'|'already_recorded'|'conflict';
 type RunIdentity={id:string;instance_id:string;version_id:string};
 export function isNativeTerminalStatus(status:unknown):status is NativeTerminalStatus{
@@ -51,10 +54,23 @@ export async function recordNativeTerminalObservation(
 ):Promise<NativeTerminalRecordResult>{
  if(observation.kind!=='found'||!isNativeTerminalStatus(observation.status))return 'not_terminal';
  if(!Number.isSafeInteger(observedAt)||observedAt<=0)return 'conflict';
+ const completed=observation.cloudflare_executions===undefined?null:parseCompletedCloudflareExecutions(observation.cloudflare_executions);
+ if(observation.cloudflare_executions!==undefined&&(!completed||observation.status!=='complete'||
+  completed.run_id!==run.id||completed.version_id!==run.version_id||run.instance_id!==run.id))return 'conflict';
  const fact:NativeTerminalFact={instance_id:run.instance_id,status:observation.status,observed_at:observedAt};
- const changed=await db.prepare(`UPDATE runs SET execution_terminal_proof=?
+ const plain=JSON.stringify(fact);
+ // Preserve the shared proof budget needed by the existing Task terminal
+ // collector. This CAS admits optional Cloudflare evidence only after business
+ // settlement and with no non-Session Task still awaiting a physical proof.
+ const unresolvedTask=completed?`CASE WHEN outcome IN ('succeeded','failed','cancelled','indeterminate')
+   AND NOT EXISTS(SELECT 1 FROM step_attempts a
+     WHERE a.run_id=runs.id AND a.capability_id='github.action' AND a.state IN ('confirmed','claimed')
+     AND NOT EXISTS(SELECT 1 FROM session_executions x WHERE x.run_id=a.run_id AND x.step_id=a.step_id))
+   THEN ? ELSE ? END`:'?';
+ const values=completed?[JSON.stringify({...fact,cloudflare_executions:completed}),plain]:[plain];
+ const changed=await db.prepare(`UPDATE runs SET execution_terminal_proof=${unresolvedTask}
   WHERE id=? AND instance_id=? AND version_id=? AND start_state='started' AND execution_terminal_proof IS NULL`)
-  .bind(JSON.stringify(fact),run.id,run.instance_id,run.version_id).run();
+  .bind(...values,run.id,run.instance_id,run.version_id).run();
  if(changed.meta.changes===1)return 'recorded';
  const existing=await db.prepare(`SELECT execution_terminal_proof FROM runs
   WHERE id=? AND instance_id=? AND version_id=? AND start_state='started'`)
@@ -62,7 +78,9 @@ export async function recordNativeTerminalObservation(
  try{
   const saved=JSON.parse(existing?.execution_terminal_proof??'null') as NativeTerminalFact|null;
   if(saved?.instance_id===fact.instance_id&&saved.status===fact.status&&
-   Number.isSafeInteger(saved.observed_at)&&saved.observed_at>0)return 'already_recorded';
+   Number.isSafeInteger(saved.observed_at)&&saved.observed_at>0&&
+   (!completed||saved.cloudflare_executions===undefined||
+    JSON.stringify(parseCompletedCloudflareExecutions(saved.cloudflare_executions))===JSON.stringify(completed)))return 'already_recorded';
  }catch{/* Invalid persisted evidence is a conflict, not a permit. */}
  return 'conflict';
 }

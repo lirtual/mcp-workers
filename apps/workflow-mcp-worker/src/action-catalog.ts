@@ -47,7 +47,7 @@ function inspectedManifest(actionId:string,raw:unknown){
  validSchema(raw.input_schema);
  // Invocation metadata belongs to the executor, never to a caller schema.
  if(Object.keys((raw.input_schema as {properties:object}).properties).some(k=>
-   ['invocation_id','deployment_id','contract_digest','input_digest'].includes(k)))reject();
+   ['invocation_id','deployment_id','contract_digest','input_digest','execution_context','execution_closure'].includes(k)))reject();
  if(raw.output_schema!==undefined)validSchema(raw.output_schema);
  if(raw.selected_file!==undefined&&(!reviewedCloudflareFilePolicy(raw.selected_file)||
      raw.output_schema===undefined))reject();
