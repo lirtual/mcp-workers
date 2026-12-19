@@ -43,6 +43,24 @@ export type NativeTerminalFact={instance_id:string;status:NativeTerminalStatus;o
  cloudflare_executions?:CompletedCloudflareExecutions};
 export type NativeTerminalRecordResult='not_terminal'|'recorded'|'already_recorded'|'conflict';
 type RunIdentity={id:string;instance_id:string;version_id:string};
+// Shared by recovery selection and its CAS. A raw claimed Task remains live
+// until its exact persisted physical terminal fact proves otherwise.
+const noUnprovenTask=(run:string)=>`NOT EXISTS(SELECT 1 FROM step_attempts a
+ WHERE a.run_id=${run}.id AND a.capability_id='github.action' AND a.state IN ('confirmed','claimed')
+ AND NOT EXISTS(SELECT 1 FROM session_executions x WHERE x.run_id=a.run_id AND x.step_id=a.step_id)
+ AND NOT EXISTS(SELECT 1 FROM json_each(${run}.execution_terminal_proof,'$.github_attempts') t
+   WHERE json_extract(t.value,'$.attempt_id')=a.attempt_id
+    AND json_extract(t.value,'$.repository_id')=a.repository_id
+    AND json_extract(t.value,'$.run_id')=a.candidate_run_id
+    AND json_extract(t.value,'$.run_attempt')=a.candidate_run_attempt
+    AND ((a.state='claimed' AND a.owner_run_id=a.candidate_run_id AND a.owner_run_attempt=a.candidate_run_attempt)
+       OR (a.state='confirmed' AND a.owner_run_id IS NULL AND a.owner_run_attempt IS NULL))
+    AND json_extract(t.value,'$.workflow_ref')=a.workflow_ref
+    AND a.resolved_sha IS NOT NULL AND json_extract(t.value,'$.head_sha')=a.resolved_sha
+    AND json_extract(t.value,'$.conclusion') IN ('success','failure','cancelled','timed_out')
+    AND json_type(t.value,'$.observed_at')='integer' AND json_extract(t.value,'$.observed_at')>0))`;
+const plainNativeClosureSource=(v:NativeTerminalFact)=>
+ !['historical_source','retired_invocation','no_dispatch_step_id'].some(k=>Object.hasOwn(v,k));
 export function isNativeTerminalStatus(status:unknown):status is NativeTerminalStatus{
  return status==='complete'||status==='errored'||status==='terminated';
 }
@@ -83,7 +101,7 @@ export async function recordNativeTerminalObservation(
   if(saved.cloudflare_executions!==undefined)return (
    JSON.stringify(parseCompletedCloudflareExecutions(saved.cloudflare_executions))===JSON.stringify(completed)
     ?'already_recorded':'conflict');
-  if(saved.observed_at>observedAt||
+  if(!plainNativeClosureSource(saved)||saved.observed_at>observedAt||
      (saved.github_attempts!==undefined&&!Array.isArray(saved.github_attempts)))return 'conflict';
   const next=JSON.stringify({...saved,cloudflare_executions:completed});
   if(new TextEncoder().encode(next).byteLength>4096)return 'conflict';
@@ -93,15 +111,15 @@ export async function recordNativeTerminalObservation(
    WHERE id=? AND instance_id=? AND version_id=? AND start_state='started'
    AND outcome IN ('succeeded','failed','cancelled','indeterminate')
    AND execution_terminal_proof=?
-   AND NOT EXISTS(SELECT 1 FROM step_attempts a
-     WHERE a.run_id=runs.id AND a.capability_id='github.action' AND a.state IN ('confirmed','claimed')
-     AND NOT EXISTS(SELECT 1 FROM session_executions x WHERE x.run_id=a.run_id AND x.step_id=a.step_id))
+   AND ${noUnprovenTask('runs')}
    AND NOT EXISTS(SELECT 1 FROM json_each(?,'$.closures') c
      WHERE NOT EXISTS(SELECT 1 FROM cloudflare_action_invocations i
        JOIN run_steps s ON s.run_id=i.run_id AND s.step_id=i.step_id
        JOIN workflow_versions v ON v.id=runs.version_id AND v.workflow_id=runs.workflow_id
        JOIN json_each(v.plan,'$.steps') p ON json_extract(p.value,'$.id')=i.step_id
        WHERE i.run_id=runs.id AND i.binding_generation=0
+         AND typeof(i.created_at)='integer' AND i.created_at>0 AND i.created_at<=?
+         AND NOT EXISTS(SELECT 1 FROM cloudflare_action_cancellations cc WHERE cc.run_id=i.run_id AND cc.step_id=i.step_id)
          AND s.status IN ('succeeded','failed','indeterminate')
          AND json_extract(p.value,'$.uses')='action.run'
          AND json_extract(p.value,'$.with.executor')='cloudflare'
@@ -117,8 +135,17 @@ export async function recordNativeTerminalObservation(
          AND i.deployment_id=json_extract(c.value,'$.deployment_id')
          AND i.input_digest=json_extract(c.value,'$.input_digest')
          AND i.contract_digest=json_extract(c.value,'$.contract_digest')))`)
-   .bind(next,run.id,run.instance_id,run.version_id,existing!.execution_terminal_proof,JSON.stringify(completed)).run();
-  return updated.meta.changes===1?'recorded':'conflict';
+   .bind(next,run.id,run.instance_id,run.version_id,existing!.execution_terminal_proof,JSON.stringify(completed),saved.observed_at).run();
+  if(updated.meta.changes===1)return 'recorded';
+  const current=await db.prepare(`SELECT execution_terminal_proof FROM runs
+    WHERE id=? AND instance_id=? AND version_id=? AND start_state='started'`)
+   .bind(run.id,run.instance_id,run.version_id).first<{execution_terminal_proof:string|null}>();
+  const latest=JSON.parse(current?.execution_terminal_proof??'null') as NativeTerminalFact|null;
+  if(latest?.instance_id===saved.instance_id&&latest.status===saved.status&&latest.observed_at===saved.observed_at&&
+     plainNativeClosureSource(latest)&&
+     JSON.stringify(parseCompletedCloudflareExecutions(latest.cloudflare_executions))===JSON.stringify(completed))
+   return 'already_recorded';
+  return 'conflict';
  }catch{/* Invalid persisted evidence is a conflict, not a permit. */}
  return 'conflict';
 }
@@ -198,7 +225,7 @@ export async function collectNativeTerminalProofs(
  }catch{stats.unavailable++;}
 
  // Recheck only recent completed instances with a real unconfirmed effect.
- // Give this optional recovery a small share without displacing fresh proof.
+ // Give this optional recovery a small share while retaining at least three fresh slots.
  let late:RunIdentity[]=[];
  try{
   ({results:late}=await env.DB.prepare(`SELECT r.id,r.instance_id,r.version_id FROM runs r
@@ -207,11 +234,15 @@ export async function collectNativeTerminalProofs(
      AND json_valid(r.execution_terminal_proof)
      AND json_extract(r.execution_terminal_proof,'$.status')='complete'
      AND json_type(r.execution_terminal_proof,'$.cloudflare_executions') IS NULL
-     AND NOT EXISTS(SELECT 1 FROM step_attempts a WHERE a.run_id=r.id
-       AND a.capability_id='github.action' AND a.state IN ('confirmed','claimed')
-       AND NOT EXISTS(SELECT 1 FROM session_executions x WHERE x.run_id=a.run_id AND x.step_id=a.step_id))
+     AND json_type(r.execution_terminal_proof,'$.historical_source') IS NULL
+     AND json_type(r.execution_terminal_proof,'$.retired_invocation') IS NULL
+     AND json_type(r.execution_terminal_proof,'$.no_dispatch_step_id') IS NULL
+     AND ${noUnprovenTask('r')}
      AND EXISTS(SELECT 1 FROM cloudflare_action_invocations i JOIN run_steps s ON s.run_id=i.run_id AND s.step_id=i.step_id
-       WHERE i.run_id=r.id AND i.binding_generation=0 AND s.status='indeterminate')
+       WHERE i.run_id=r.id AND i.binding_generation=0 AND s.status='indeterminate'
+         AND typeof(i.created_at)='integer' AND i.created_at>0
+         AND i.created_at<=json_extract(r.execution_terminal_proof,'$.observed_at')
+         AND NOT EXISTS(SELECT 1 FROM cloudflare_action_cancellations cc WHERE cc.run_id=i.run_id AND cc.step_id=i.step_id))
    ORDER BY r.updated_at DESC,r.id ASC LIMIT ?`)
    .bind(now-NATIVE_PROOF_RECENT_MS,Math.floor(NATIVE_PROOF_HOURLY_LIMIT/4)).all<RunIdentity>());
  }catch{stats.unavailable++;}

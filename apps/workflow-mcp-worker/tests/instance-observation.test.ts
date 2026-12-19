@@ -232,6 +232,7 @@ test('native completion retains an exact internal RPC fact without changing an u
 test('late native closure appends only to the exact settled Run and existing proof',async t=>{
  const {DatabaseSync}=await import('node:sqlite');
  const {readFileSync,readdirSync}=await import('node:fs');
+ const {BARK_CLOUDFLARE_ACTION}=await import('../src/cloudflare-action-contract.ts');
  const {recordNativeTerminalObservation,collectNativeTerminalProofs}=await import('../src/instance-observation.ts');
  const sql=new DatabaseSync(':memory:');t.after(()=>sql.close());
  const dir=new URL('../migrations/',import.meta.url);
@@ -245,18 +246,28 @@ test('late native closure appends only to the exact settled Run and existing pro
    async first(){return sql.prepare(statement).get(...args)??null;}};
  }} as unknown as D1Database;
  const now=3600000;
- for(const mode of ['direct','automatic','conflicting-invocation','not-settled','unresolved-task'])await t.test(mode,async()=>{
+ for(const mode of ['direct','automatic','conflicting-invocation','not-settled','unresolved-task','task-proof','task-proof-mismatch','future-invocation','cancelled-invocation','historical-proof'])await t.test(mode,async()=>{
   const id=crypto.randomUUID(),version=crypto.randomUUID(),inv=crypto.randomUUID(),dep=crypto.randomUUID();
   const digest='b'.repeat(64),input='a'.repeat(64);
   sql.prepare("INSERT INTO workflows(id,name,draft,created_at,updated_at) VALUES(?,?,'{}',1,1)").run(id,mode);
-  const grant={executor:'cloudflare',provider:'bark',action:'bark.send',contract_digest:digest};
+  const grant={executor:'cloudflare',provider:'bark',action:BARK_CLOUDFLARE_ACTION.action,contract_digest:digest,deployment_id:dep};
   const plan={cloudflare_execution_approved:true,cloudflare_action_approvals:[grant],steps:[{id:'notify',uses:'action.run',with:grant}]};
   sql.prepare("INSERT INTO workflow_versions(id,workflow_id,digest,plan,created_at) VALUES(?,?,'d',?,1)").run(version,id,JSON.stringify(plan));
-  const proof={instance_id:id,status:'complete',observed_at:99,github_attempts:[]};
+  const sha='d'.repeat(40);
+  const task=crypto.randomUUID();
+  const taskRef='fixture/repo/.github/workflows/test.yml@refs/heads/main';
+  const proof={instance_id:id,status:'complete',observed_at:99,
+   ...(mode==='historical-proof'?{historical_source:{release_run_id:1}}:{}),
+   github_attempts:['task-proof','task-proof-mismatch'].includes(mode)?[
+    {attempt_id:task,repository_id:'1',run_id:1,run_attempt:1,workflow_ref:taskRef,head_sha:mode==='task-proof'?sha:'e'.repeat(40),conclusion:'success',observed_at:103},
+   ]:[]};
   sql.prepare("INSERT INTO runs(id,workflow_id,version_id,instance_id,request_digest,inputs,start_state,outcome,error_code,created_at,updated_at,execution_terminal_proof) VALUES(?,?,?,?,'d','{}','started',?,'cloudflare_outcome_unknown',1,?,?)").run(id,id,version,id,mode==='not-settled'?'running':'indeterminate',now,JSON.stringify(proof));
   sql.prepare("INSERT INTO run_steps(run_id,step_id,status,updated_at) VALUES(?,'notify','indeterminate',?)").run(id,now);
-  sql.prepare("INSERT INTO cloudflare_action_invocations(run_id,step_id,invocation_id,source_attempt_id,input_digest,binding_generation,contract_digest,deployment_id,created_at) VALUES(?,'notify',?,?,?,0,?,?,?)").run(id,inv,inv,input,digest,dep,now);
-  if(mode==='unresolved-task')sql.prepare("INSERT INTO step_attempts(attempt_id,run_id,step_id,capability_id,dispatch_id,state,repository,repository_id,workflow_ref,ref,candidate_run_id,candidate_run_attempt,created_at,updated_at) VALUES('attempt',?,'task','github.action','dispatch','claimed','fixture/repo','1','fixture/repo/.github/workflows/test.yml@refs/heads/main','refs/heads/main',1,1,1,2)").run(id);
+  sql.prepare("INSERT INTO cloudflare_action_invocations(run_id,step_id,invocation_id,source_attempt_id,input_digest,binding_generation,contract_digest,deployment_id,created_at) VALUES(?,'notify',?,?,?,0,?,?,?)").run(id,inv,inv,input,digest,dep,mode==='future-invocation'?100:80);
+  if(mode==='cancelled-invocation')
+   sql.prepare("INSERT INTO cloudflare_action_cancellations(run_id,step_id,created_at) VALUES(?,'notify',85)").run(id);
+  if(['unresolved-task','task-proof','task-proof-mismatch'].includes(mode))
+   sql.prepare("INSERT INTO step_attempts(attempt_id,run_id,step_id,capability_id,dispatch_id,state,repository,repository_id,workflow_ref,ref,candidate_run_id,candidate_run_attempt,owner_run_id,owner_run_attempt,created_at,updated_at,resolved_sha) VALUES(?,?,'task','github.action',?,'claimed','fixture/repo','1',?,'refs/heads/main',1,1,1,1,1,2,?)").run(task,id,task,taskRef,sha);
   const versioned={kind:'cloudflare-execution-closures-v1' as const,run_id:id,version_id:version,closures:[{
    kind:'synchronous-v1' as const,run_id:id,step_id:'notify',invocation_id:mode==='conflicting-invocation'?crypto.randomUUID():inv,deployment_id:dep,input_digest:input,contract_digest:digest}]};
   let calls=0;
@@ -266,9 +277,10 @@ test('late native closure appends only to the exact settled Run and existing pro
   const outcome=()=>sql.prepare('SELECT outcome,error_code,updated_at,execution_terminal_proof FROM runs WHERE id=?').get(id)!;
   const initial=outcome();
   if(mode==='direct'){
-   assert.equal(await recordNativeTerminalObservation(db,{id,instance_id:id,version_id:version},obs,120),'recorded');
+   const race=await Promise.all([120,121].map(time=>recordNativeTerminalObservation(db,{id,instance_id:id,version_id:version},obs,time)));
+   assert.deepEqual(race.sort(),['already_recorded','recorded']);
    assert.equal(await recordNativeTerminalObservation(db,{id,instance_id:id,version_id:version},obs,130),'already_recorded');
-  }else if(mode==='automatic'){
+  }else if(mode==='automatic'||mode==='task-proof'){
    const before=calls;
    const stats=await collectNativeTerminalProofs({DB:db,WORKFLOW:binding},now,now);
    assert.ok(calls>before);assert.equal(stats.recorded,1);
