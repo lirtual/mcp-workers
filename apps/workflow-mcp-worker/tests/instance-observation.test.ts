@@ -228,3 +228,54 @@ test('native completion retains an exact internal RPC fact without changing an u
   assert.deepEqual(await get(status,value),{kind:'found',status});
  }
 });
+
+test('late native closure appends only to the exact settled Run and existing proof',async t=>{
+ const {DatabaseSync}=await import('node:sqlite');
+ const {readFileSync,readdirSync}=await import('node:fs');
+ const {recordNativeTerminalObservation,collectNativeTerminalProofs}=await import('../src/instance-observation.ts');
+ const sql=new DatabaseSync(':memory:');t.after(()=>sql.close());
+ const dir=new URL('../migrations/',import.meta.url);
+ for(const name of readdirSync(dir).filter(f=>/^\d{4}_.+\.sql$/.test(f)).sort())
+  sql.exec(readFileSync(new URL(name,dir),'utf8'));
+ const db={prepare(statement:string){
+  let args:any[]=[];
+  return {bind(...values:any[]){args=values;return this;},
+   async run(){return {meta:{changes:Number(sql.prepare(statement).run(...args).changes)}};},
+   async all(){return {results:sql.prepare(statement).all(...args)};},
+   async first(){return sql.prepare(statement).get(...args)??null;}};
+ }} as unknown as D1Database;
+ const now=3600000;
+ for(const mode of ['direct','automatic','conflicting-invocation','not-settled','unresolved-task'])await t.test(mode,async()=>{
+  const id=crypto.randomUUID(),version=crypto.randomUUID(),inv=crypto.randomUUID(),dep=crypto.randomUUID();
+  const digest='b'.repeat(64),input='a'.repeat(64);
+  sql.prepare("INSERT INTO workflows(id,name,draft,created_at,updated_at) VALUES(?,?,'{}',1,1)").run(id,mode);
+  const grant={executor:'cloudflare',provider:'bark',action:'bark.send',contract_digest:digest};
+  const plan={cloudflare_execution_approved:true,cloudflare_action_approvals:[grant],steps:[{id:'notify',uses:'action.run',with:grant}]};
+  sql.prepare("INSERT INTO workflow_versions(id,workflow_id,digest,plan,created_at) VALUES(?,?,'d',?,1)").run(version,id,JSON.stringify(plan));
+  const proof={instance_id:id,status:'complete',observed_at:99,github_attempts:[]};
+  sql.prepare("INSERT INTO runs(id,workflow_id,version_id,instance_id,request_digest,inputs,start_state,outcome,error_code,created_at,updated_at,execution_terminal_proof) VALUES(?,?,?,?,'d','{}','started',?,'cloudflare_outcome_unknown',1,?,?)").run(id,id,version,id,mode==='not-settled'?'running':'indeterminate',now,JSON.stringify(proof));
+  sql.prepare("INSERT INTO run_steps(run_id,step_id,status,updated_at) VALUES(?,'notify','indeterminate',?)").run(id,now);
+  sql.prepare("INSERT INTO cloudflare_action_invocations(run_id,step_id,invocation_id,source_attempt_id,input_digest,binding_generation,contract_digest,deployment_id,created_at) VALUES(?,'notify',?,?,?,0,?,?,?)").run(id,inv,inv,input,digest,dep,now);
+  if(mode==='unresolved-task')sql.prepare("INSERT INTO step_attempts(attempt_id,run_id,step_id,capability_id,dispatch_id,state,repository,repository_id,workflow_ref,ref,candidate_run_id,candidate_run_attempt,created_at,updated_at) VALUES('attempt',?,'task','github.action','dispatch','claimed','fixture/repo','1','fixture/repo/.github/workflows/test.yml@refs/heads/main','refs/heads/main',1,1,1,2)").run(id);
+  const versioned={kind:'cloudflare-execution-closures-v1' as const,run_id:id,version_id:version,closures:[{
+   kind:'synchronous-v1' as const,run_id:id,step_id:'notify',invocation_id:mode==='conflicting-invocation'?crypto.randomUUID():inv,deployment_id:dep,input_digest:input,contract_digest:digest}]};
+  let calls=0;
+  const binding={get:async(asked:string)=>({status:async()=>{
+   calls++;return asked===id?{status:'complete',output:versioned}:{status:'complete'};}})};
+  const obs=await observeInstance(binding,id);
+  const outcome=()=>sql.prepare('SELECT outcome,error_code,updated_at,execution_terminal_proof FROM runs WHERE id=?').get(id)!;
+  const initial=outcome();
+  if(mode==='direct'){
+   assert.equal(await recordNativeTerminalObservation(db,{id,instance_id:id,version_id:version},obs,120),'recorded');
+   assert.equal(await recordNativeTerminalObservation(db,{id,instance_id:id,version_id:version},obs,130),'already_recorded');
+  }else if(mode==='automatic'){
+   const before=calls;
+   const stats=await collectNativeTerminalProofs({DB:db,WORKFLOW:binding},now,now);
+   assert.ok(calls>before);assert.equal(stats.recorded,1);
+  }else{
+   await recordNativeTerminalObservation(db,{id,instance_id:id,version_id:version},obs,120);
+   assert.deepEqual(outcome(),initial);return;
+  }
+  assert.deepEqual({...outcome()},{...initial,execution_terminal_proof:JSON.stringify({...proof,cloudflare_executions:versioned})});
+ });
+});
