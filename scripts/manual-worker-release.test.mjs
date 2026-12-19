@@ -947,6 +947,119 @@ test('#1175 compatible inventory selects execution risk, not ended business Unkn
  }finally{db.close();}
 });
 
+test('#265 strict maintenance keeps unknown Provider effects fenced across the complete inventory',async t=>{
+ const {workflowReleaseProof}=await import('./manual-worker-release.mjs');
+ const dir=new URL('../apps/workflow-mcp-worker/migrations/',import.meta.url);
+ const files=readdirSync(dir).filter(f=>/^\d{4}_.+\.sql$/.test(f)).sort();
+ const digest='a'.repeat(64),deployment='11111111-1111-4111-8111-111111111111';
+ const ref='refs/heads/main';
+ const action={repository:'fixture/repo',repositoryId:1234,workflowId:12,
+  workflowPath:'.github/workflows/ubuntu.yml',type:'session',ref,commitSha:'b'.repeat(40),contractDigest:digest};
+ const modes=['workflow-freeze-check','workflow-maintenance-check'];
+ const env={ACTIONS_INGRESS_QUIESCED:'true'};
+ async function scenario({provider='bark',attempt='succeeded',proof='none',mutation,settled=false}={}){
+  const db=new DatabaseSync(':memory:');
+  try{
+   db.exec('CREATE TABLE d1_migrations(name TEXT NOT NULL UNIQUE)');
+   for(const name of files){
+    db.exec(readFileSync(new URL(name,dir),'utf8'));
+    db.prepare('INSERT INTO d1_migrations VALUES(?)').run(name);
+   }
+   const bark=provider==='bark',name=bark?'bark.send_notification':provider+'.execute';
+   const errorCode=bark?'bark_outcome_unknown':provider+'_outcome_unknown';
+   const withAction={executor:'cloudflare',provider,action:name,contract_digest:digest,
+    input:bark?{session_step_id:'source'}:{}};
+   const notify={id:'notify',uses:'action.run',needs:bark?['source']:[],with:withAction};
+   const plan={version:1,github_execution_approved:bark,github_action_approvals:bark?[action]:[],
+    cloudflare_execution_approved:true,
+    cloudflare_action_approvals:[{executor:'cloudflare',provider,action:name,contract_digest:digest,deployment_id:deployment}],
+    steps:[...(bark?[{id:'source',uses:'github.run',with:{capability:'github.action',action}}]:[]),notify]};
+   const native={instance_id:'run',status:'complete',observed_at:1000};
+   if(proof==='retired')Object.assign(native,{
+    historical_source:{release_run_id:11,job_id:22,step:'Read synthetic retirement evidence'},
+    retired_invocation:{invocation_id:'effect',deployment_id:deployment,retirement_release_id:33,observed_at:900},
+   });
+   const rows={
+    step:'notify',source:bark?'physical-source':'effect',deployment,
+    generation:0,
+   };
+   if(mutation==='wrong scope'){
+    rows.step='different';
+    plan.steps.push({id:'different',uses:'result.emit',with:{data:null}});
+   }
+   if(mutation==='wrong deployment')rows.deployment='22222222-2222-4222-8222-222222222222';
+   if(mutation==='wrong native identity')native.instance_id='unrelated';
+   if(mutation==='wrong source')rows.source='unrelated-attempt';
+   if(mutation==='wrong contract')plan.cloudflare_action_approvals[0].contract_digest='c'.repeat(64);
+   if(mutation==='unapproved')plan.cloudflare_action_approvals=[];
+   if(mutation==='untrusted proof')delete native.historical_source;
+   db.exec("INSERT INTO workflows(id,name,draft,created_at,updated_at) VALUES('wf','fixture','{}',1,1)");
+   db.prepare("INSERT INTO workflow_versions(id,workflow_id,digest,plan,created_at) VALUES('v','wf','d',?,1)").run(JSON.stringify(plan));
+   if(mutation==='wrong version'){
+    const differentPlan=structuredClone(plan);
+    differentPlan.steps.find(s=>s.id==='notify').with.contract_digest='d'.repeat(64);
+    differentPlan.cloudflare_action_approvals[0].contract_digest='d'.repeat(64);
+    db.prepare("INSERT INTO workflow_versions(id,workflow_id,digest,plan,created_at) VALUES('other-version','wf','different',?,1)")
+     .run(JSON.stringify(differentPlan));
+   }
+   db.prepare("INSERT INTO runs(id,workflow_id,version_id,instance_id,request_digest,inputs,start_state,outcome,error_code,created_at,updated_at,execution_terminal_proof) VALUES('run','wf','v','run','d','{}','started',?,?,1,2,?)")
+    .run(bark||settled?'succeeded':'indeterminate',bark||settled?null:errorCode,JSON.stringify(native));
+   if(mutation==='wrong version')db.exec("UPDATE runs SET version_id='other-version' WHERE id='run'");
+   const step=db.prepare("INSERT INTO run_steps(run_id,step_id,status,error_code,updated_at) VALUES('run',?,?,?,2)");
+   step.run('notify',settled?'succeeded':'indeterminate',settled?null:errorCode);
+   if(rows.step!=='notify')step.run(rows.step,'indeterminate',errorCode);
+   if(bark){
+    step.run('source','succeeded',null);
+    db.exec("INSERT INTO session_executions(run_id,step_id,slot,state,created_at,updated_at) VALUES('run','source',1,'terminated',1,2)");
+    if(attempt!=='absent'){
+     db.prepare("INSERT INTO step_attempts(attempt_id,run_id,step_id,capability_id,dispatch_id,state,repository,repository_id,workflow_ref,ref,resolved_sha,candidate_run_id,candidate_run_attempt,owner_run_id,owner_run_attempt,created_at,updated_at) VALUES('physical-source','run','source','github.action','dispatch',?,?,?,?,?,?,42,1,42,1,1,2)")
+      .run(attempt,action.repository,String(action.repositoryId),action.repository+'/'+action.workflowPath+'@'+ref,ref,action.commitSha);
+    }
+   }
+   if(mutation!=='no invocation'){
+    db.prepare("INSERT INTO cloudflare_action_invocations(run_id,step_id,invocation_id,source_attempt_id,input_digest,binding_generation,contract_digest,deployment_id,created_at) VALUES('run',?,'effect',?,?,?,?,?,1)")
+     .run(rows.step,rows.source,digest,rows.generation,digest,rows.deployment);
+   }
+   const snapshot=()=>Object.fromEntries(['runs','run_steps','step_attempts','cloudflare_action_invocations'].map(table=>
+    [table,db.prepare('SELECT * FROM '+table+' ORDER BY rowid').all()]));
+   const before=snapshot(),maintenance=[];
+   const io={sourceFiles:files,query:async(sql,params=[])=>db.prepare(sql).all(...params),
+    observe:async()=>{throw Error('unexpected native request');},
+    observeRelated:async(_run,fact)=>fact,
+    nativeDrain:async ids=>assert.deepEqual(ids,[]),
+    maintenance:async phase=>maintenance.push(phase),
+   };
+   const rejects=!settled&&(proof!=='retired'||!!mutation||(bark&&attempt!=='succeeded'));
+   for(const mode of modes){
+    if(rejects)await assert.rejects(()=>workflowReleaseProof(mode,io,env),/terminal evidence/i,mode);
+    else{
+     const result=await workflowReleaseProof(mode,io,env);
+     if(proof==='retired')assert.deepEqual(result.proofs.run,native);
+    }
+    assert.deepEqual(snapshot(),before,'maintenance must not rewrite or replay historical business evidence');
+   }
+   if(attempt!=='claimed'){
+    await workflowReleaseProof('workflow-check',io,{});
+    assert.deepEqual(snapshot(),before,'ordinary release must remain read-only');
+   }
+   assert(maintenance.length>=2);
+  }finally{db.close();}
+ }
+ for(const [label,opts] of [
+  ['Bark completed source alone is not Provider proof',{}],
+  ['Bark absent source', {attempt:'absent'}],
+  ['Bark claimed source', {attempt:'claimed'}],
+  ['Litterbox self-source alone', {provider:'litterbox'}],
+  ['new unrelated Provider is not implicitly exempt', {provider:'fixture-provider'}],
+  ['deleting the sole invocation does not turn Unknown into success', {provider:'litterbox',mutation:'no invocation'}],
+  ['matching already recorded retirement evidence', {proof:'retired'}],
+  ['retirement without its matching invocation', {proof:'retired',mutation:'no invocation'}],
+  ...['wrong scope','wrong deployment','wrong native identity','wrong source','wrong contract','unapproved','wrong version','untrusted proof']
+   .map(mutation=>[mutation,{proof:'retired',mutation}]),
+  ['actually completed Provider remains accepted', {settled:true}],
+ ])await t.test(label,()=>scenario(opts));
+});
+
 test('#1046 arbitrary new Task identity can be proven by live physical read and persisted additively, not a historical exception',async()=>{
  const {workflowReleaseProof,observeRelatedTaskFacts}=await import('./manual-worker-release.mjs');
  const {observeGitHubTaskTerminalFact}=await import('../apps/workflow-mcp-worker/src/github-action-attempt-inspection.ts');

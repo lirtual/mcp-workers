@@ -267,25 +267,49 @@ export function verifyWorkflowTerminalEvidence(run,native,evidence) {
       a.step_id===cancellation.step_id&&a.capability_id==='github.action'&&
       (['succeeded','failed','cancelled'].includes(a.state)||usedFacts.has(a.attempt_id))),
       'GitHub cancellation '+cancellation.step_id+' physical termination unresolved');
+  const boundPlan=evidence.plan?.id===run.version_id?evidence.plan?.plan:null;
+  const immutableSteps=Array.isArray(boundPlan?.steps)?boundPlan.steps:null;
+  const plannedStep=id=>{
+    require(immutableSteps,'immutable Plan unavailable or mismatched');
+    const step=immutableSteps.find(s=>s?.id===id);
+    require(step,'related Plan Step '+id+' missing');
+    return step;
+  };
+  const isCloudflareStep=step=>step?.uses==='action.run'&&step.with?.executor==='cloudflare';
+  const hasRecordedCloudflareGrant=step=>boundPlan?.cloudflare_execution_approved===true&&
+    Array.isArray(boundPlan.cloudflare_action_approvals)&&boundPlan.cloudflare_action_approvals.some(g=>
+      g?.executor==='cloudflare'&&g.provider===step.with.provider&&g.action===step.with.action&&
+      g.contract_digest===step.with.contract_digest);
+  // The immutable Plan, not a Provider name or error code, identifies Steps
+  // where dispatch may have happened. Missing a one-shot fence is not proof
+  // of no dispatch. The existing positive historical no-dispatch proof above
+  // is separate and cannot be inferred from this empty relation.
+  for(const step of immutableSteps??[]){
+    if(isCloudflareStep(step)&&evidence.steps.some(row=>row.step_id===step.id&&row.status==='indeterminate'))
+      require(evidence.invocations.filter(row=>row.step_id===step.id).length===1,
+        'Cloudflare Step '+step.id+' indeterminate without exactly one Invocation reservation');
+  }
   if(native.retired_invocation){
+    // Existing trusted retirement facts were attested at collection against
+    // the original Plan, provider release, and complete version inventory.
+    // Preserve their evidence category; no new receipt or grant is inferred.
     const fact=native.retired_invocation, invocation=evidence.invocations[0];
     require(native.historical_source&&evidence.invocations.length===1&&
       typeof fact.invocation_id==='string'&&fact.invocation_id===invocation.invocation_id&&
       typeof fact.deployment_id==='string'&&fact.deployment_id===invocation.deployment_id&&
-      positive(fact.retirement_release_id)&&positive(fact.observed_at)&&
-      evidence.steps.some(step=>step.step_id===invocation.step_id&&step.status==='indeterminate')&&
+      positive(fact.retirement_release_id)&&positive(fact.observed_at),
+      'retired invocation identity or execution proof unresolved');
+    const step=plannedStep(invocation.step_id);
+    require(isCloudflareStep(step)&&/^[a-f0-9]{64}$/.test(invocation.contract_digest)&&
+      step.with.contract_digest===invocation.contract_digest&&
+      (!Object.hasOwn(boundPlan,'cloudflare_action_approvals')||hasRecordedCloudflareGrant(step))&&
+      evidence.steps.some(row=>row.step_id===step.id&&row.status==='indeterminate')&&
       (invocation.source_attempt_id===invocation.invocation_id||
        evidence.attempts.some(a=>a.attempt_id===invocation.source_attempt_id&&
+         a.capability_id==='github.action'&&a.step_id===step.with.input?.session_step_id&&
          ['succeeded','failed','cancelled'].includes(a.state))),
-      'retired invocation identity or execution proof unresolved');
+      'retired invocation immutable Step or source evidence mismatch');
   }
-  const plannedStep=id=>{
-    const plan=evidence.plan?.plan;
-    require(evidence.plan?.id===run.version_id&&Array.isArray(plan?.steps),'immutable Plan unavailable or mismatched');
-    const step=plan.steps.find(s=>s.id===id);
-    require(step,'related Plan Step '+id+' missing');
-    return step;
-  };
   const receipt=id=>evidence.steps.find(s=>s.step_id===id);
   // A completed Bark notification can reference a closed GitHub Session,
   // completed Download Task, or the preceding Provider receipt. Bind that
@@ -326,23 +350,22 @@ export function verifyWorkflowTerminalEvidence(run,native,evidence) {
     return invocation.source_attempt_id===invocation.invocation_id;
   };
   if(!native.retired_invocation)for(const invocation of evidence.invocations){
-    const step=plannedStep(invocation.step_id),plan=evidence.plan.plan;
-    const result=receipt(invocation.step_id);
-    const rejection={bark:'bark_rejected',dub:'dub_rejected',envshare:'envshare_rejected',litterbox:'litterbox_rejected'}[step.with?.provider];
-    // Persisted success, or a failed Step written after a matched rejected
-    // response, proves that the synchronous call ended. Lost responses do not.
-    const rejected=result?.status==='failed'&&
-      [rejection,'cloudflare_provider_rejected','selected_file_provider_rejected',
-        ].filter(Boolean).includes(result.error_code);
-    require(step.uses==='action.run'&&step.with?.executor==='cloudflare'&&
-      plan.cloudflare_execution_approved===true&&plan.cloudflare_action_approvals?.some(g=>
-        g.executor==='cloudflare'&&g.provider===step.with.provider&&g.action===step.with.action&&g.contract_digest===step.with.contract_digest)&&
+    const step=plannedStep(invocation.step_id);
+    require(isCloudflareStep(step)&&hasRecordedCloudflareGrant(step)&&
       typeof invocation.invocation_id==='string'&&invocation.invocation_id.length>0&&
       typeof invocation.deployment_id==='string'&&invocation.deployment_id.length>0&&
       invocation.binding_generation===0&&/^[a-f0-9]{64}$/.test(invocation.contract_digest)&&
-      invocation.contract_digest===step.with.contract_digest&&
-      (result?.status==='succeeded'||rejected)&&sourceMatches(invocation,step),
-      'invocation '+invocation.step_id+' requires related terminal evidence');
+      invocation.contract_digest===step.with.contract_digest&&sourceMatches(invocation,step),
+      'invocation '+invocation.step_id+' authorization or source evidence mismatch');
+    const result=receipt(invocation.step_id);
+    const rejection={bark:'bark_rejected',dub:'dub_rejected',envshare:'envshare_rejected',litterbox:'litterbox_rejected'}[step.with.provider];
+    // A confirmed reply proves this synchronous call closed. A reservation
+    // prevents replay but cannot substitute for a lost completion receipt.
+    const rejected=result?.status==='failed'&&
+      [rejection,'cloudflare_provider_rejected','selected_file_provider_rejected',
+        ].filter(Boolean).includes(result.error_code);
+    require(result?.status==='succeeded'||rejected,
+      'invocation '+invocation.step_id+' requires related terminal evidence (Cloudflare execution closure not proven)');
   }
   for(const cancellation of evidence.cloudflareCancellations){
     const step=plannedStep(cancellation.step_id);
