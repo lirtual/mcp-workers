@@ -1,4 +1,4 @@
-import {observeGitHubTaskTerminalFact,type GitHubTaskTerminalFact,type PersistedGitHubAttemptIdentity} from './github-action-attempt-inspection.ts';
+import {observeGitHubTaskTerminalFact,resolvePersistedGitHubAction,type GitHubTaskTerminalFact,type PersistedGitHubAttemptIdentity} from './github-action-attempt-inspection.ts';
 import type {Plan} from './plan.ts';
 import {parseCompletedCloudflareExecutions,type CompletedCloudflareExecutions} from './cloudflare-execution-closure.ts';
 // Interpret Cloudflare Workflows lookups conservatively. Its Workers API does
@@ -45,7 +45,7 @@ export type NativeTerminalRecordResult='not_terminal'|'recorded'|'already_record
 type RunIdentity={id:string;instance_id:string;version_id:string};
 // Shared by recovery selection and its CAS. A raw claimed Task remains live
 // until its exact persisted physical terminal fact proves otherwise.
-const noUnprovenTask=(run:string)=>`NOT EXISTS(SELECT 1 FROM step_attempts a
+const noUnprovenTask=(run:'r'|'runs',checkTagPin=false)=>`NOT EXISTS(SELECT 1 FROM step_attempts a
  WHERE a.run_id=${run}.id AND a.capability_id='github.action' AND a.state IN ('confirmed','claimed')
  AND NOT EXISTS(SELECT 1 FROM session_executions x WHERE x.run_id=a.run_id AND x.step_id=a.step_id)
  AND NOT EXISTS(SELECT 1 FROM json_each(${run}.execution_terminal_proof,'$.github_attempts') t
@@ -54,13 +54,37 @@ const noUnprovenTask=(run:string)=>`NOT EXISTS(SELECT 1 FROM step_attempts a
     AND json_extract(t.value,'$.run_id')=a.candidate_run_id
     AND json_extract(t.value,'$.run_attempt')=a.candidate_run_attempt
     AND ((a.state='claimed' AND a.owner_run_id=a.candidate_run_id AND a.owner_run_attempt=a.candidate_run_attempt)
-       OR (a.state='confirmed' AND a.owner_run_id IS NULL AND a.owner_run_attempt IS NULL))
+       OR (a.state='confirmed' AND a.owner_run_id IS NULL AND a.owner_run_attempt IS NULL
+           AND json_extract(t.value,'$.conclusion')<>'success'))
     AND json_extract(t.value,'$.workflow_ref')=a.workflow_ref
-    AND a.resolved_sha IS NOT NULL AND json_extract(t.value,'$.head_sha')=a.resolved_sha
+    AND (json_extract(t.value,'$.head_sha')=a.resolved_sha
+       OR (a.resolved_sha IS NULL AND a.ref LIKE 'refs/tags/%'${checkTagPin?` AND EXISTS(SELECT 1 FROM json_each(?) tag
+         WHERE json_extract(tag.value,'$.attempt_id')=a.attempt_id
+          AND json_extract(tag.value,'$.step_id')=a.step_id
+          AND json_extract(tag.value,'$.ref')=a.ref
+          AND json_extract(tag.value,'$.head_sha')=json_extract(t.value,'$.head_sha'))`:''}))
     AND json_extract(t.value,'$.conclusion') IN ('success','failure','cancelled','timed_out')
     AND json_type(t.value,'$.observed_at')='integer' AND json_extract(t.value,'$.observed_at')>0))`;
 const plainNativeClosureSource=(v:NativeTerminalFact)=>
  !['historical_source','retired_invocation','no_dispatch_step_id'].some(k=>Object.hasOwn(v,k));
+
+// Historical fixed tags have no separately resolved SHA. Use the existing
+// immutable Plan resolver (including its approval and nested Steps), not a
+// missing-SHA exception. The selected identity is rechecked inside the CAS.
+async function taggedTaskPins(db:Pick<D1Database,'prepare'>,run:RunIdentity,saved:NativeTerminalFact){
+ if(!saved.github_attempts?.length)return [];
+ const {results}=await db.prepare(`SELECT a.*,v.plan FROM step_attempts a JOIN runs r ON r.id=a.run_id
+   JOIN workflow_versions v ON v.id=r.version_id AND v.workflow_id=r.workflow_id
+   WHERE r.id=? AND r.instance_id=? AND r.version_id=? AND a.capability_id='github.action'
+    AND a.state IN ('confirmed','claimed') AND a.resolved_sha IS NULL AND a.ref LIKE 'refs/tags/%'`)
+  .bind(run.id,run.instance_id,run.version_id).all<PersistedGitHubAttemptIdentity&{plan:string}>();
+ return results.flatMap(a=>{
+  if(!saved.github_attempts?.some(t=>t?.attempt_id===a.attempt_id))return [];
+  const action=resolvePersistedGitHubAction(JSON.parse(a.plan) as Plan,a);
+  return action?.type==='task'&&/^[a-f0-9]{40}$/.test(action.commitSha)
+   ?[{attempt_id:a.attempt_id,step_id:a.step_id,ref:a.ref,head_sha:action.commitSha}]:[];
+ });
+}
 export function isNativeTerminalStatus(status:unknown):status is NativeTerminalStatus{
  return status==='complete'||status==='errored'||status==='terminated';
 }
@@ -107,11 +131,12 @@ export async function recordNativeTerminalObservation(
   if(new TextEncoder().encode(next).byteLength>4096)return 'conflict';
   // Bind each native closure to the same durable effect and immutable Plan.
   // The original terminal fact and any existing Task observations stay intact.
+  const tags=await taggedTaskPins(db,run,saved);
   const updated=await db.prepare(`UPDATE runs SET execution_terminal_proof=?
    WHERE id=? AND instance_id=? AND version_id=? AND start_state='started'
    AND outcome IN ('succeeded','failed','cancelled','indeterminate')
    AND execution_terminal_proof=?
-   AND ${noUnprovenTask('runs')}
+   AND ${noUnprovenTask('runs',true)}
    AND NOT EXISTS(SELECT 1 FROM json_each(?,'$.closures') c
      WHERE NOT EXISTS(SELECT 1 FROM cloudflare_action_invocations i
        JOIN run_steps s ON s.run_id=i.run_id AND s.step_id=i.step_id
@@ -135,7 +160,7 @@ export async function recordNativeTerminalObservation(
          AND i.deployment_id=json_extract(c.value,'$.deployment_id')
          AND i.input_digest=json_extract(c.value,'$.input_digest')
          AND i.contract_digest=json_extract(c.value,'$.contract_digest')))`)
-   .bind(next,run.id,run.instance_id,run.version_id,existing!.execution_terminal_proof,JSON.stringify(completed),saved.observed_at).run();
+   .bind(next,run.id,run.instance_id,run.version_id,existing!.execution_terminal_proof,JSON.stringify(tags),JSON.stringify(completed),saved.observed_at).run();
   if(updated.meta.changes===1)return 'recorded';
   const current=await db.prepare(`SELECT execution_terminal_proof FROM runs
     WHERE id=? AND instance_id=? AND version_id=? AND start_state='started'`)
