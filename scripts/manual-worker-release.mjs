@@ -285,29 +285,44 @@ export function verifyWorkflowTerminalEvidence(run,native,evidence) {
   // of no dispatch. The existing positive historical no-dispatch proof above
   // is separate and cannot be inferred from this empty relation.
   for(const step of immutableSteps??[]){
-    if(isCloudflareStep(step)&&evidence.steps.some(row=>row.step_id===step.id&&row.status==='indeterminate'))
+    if(!isCloudflareStep(step))continue;
+    const execution=evidence.steps.find(row=>row.step_id===step.id);
+    if(!execution){
+      // Preserve the existing confirmed pre-dispatch cancellation case, not
+      // a general inference from an absent Step and an absent Invocation.
+      require(run.outcome==='cancelled'&&run.error_code==='cloudflare_action_cancel_requested'&&
+        evidence.cloudflareCancellations.some(c=>c.step_id===step.id&&positive(c.created_at))&&
+        !evidence.invocations.some(row=>row.step_id===step.id),
+        'Cloudflare Step '+step.id+' execution receipt missing');
+    }else if(execution.status==='indeterminate'){
       require(evidence.invocations.filter(row=>row.step_id===step.id).length===1,
         'Cloudflare Step '+step.id+' indeterminate without exactly one Invocation reservation');
+    }
   }
   if(native.retired_invocation){
     // Existing trusted retirement facts were attested at collection against
     // the original Plan, provider release, and complete version inventory.
     // Preserve their evidence category; no new receipt or grant is inferred.
     const fact=native.retired_invocation, invocation=evidence.invocations[0];
-    require(native.historical_source&&evidence.invocations.length===1&&
+    const provenance=native.historical_source;
+    require(positive(provenance?.release_run_id)&&positive(provenance?.job_id)&&
+      typeof provenance?.step==='string'&&provenance.step.length>0&&
+      evidence.invocations.length===1&&invocation.binding_generation===1&&
       typeof fact.invocation_id==='string'&&fact.invocation_id===invocation.invocation_id&&
       typeof fact.deployment_id==='string'&&fact.deployment_id===invocation.deployment_id&&
-      positive(fact.retirement_release_id)&&positive(fact.observed_at),
+      positive(fact.retirement_release_id)&&positive(fact.observed_at)&&fact.observed_at>=native.observed_at,
       'retired invocation identity or execution proof unresolved');
     const step=plannedStep(invocation.step_id);
+    const {session_step_id:sessionId,download_step_id:downloadId}=step.with?.input??{};
+    const sourceMatchesRetirement=downloadId===undefined&&(sessionId===undefined
+      ?invocation.source_attempt_id===invocation.invocation_id
+      :typeof sessionId==='string'&&evidence.attempts.some(a=>a.attempt_id===invocation.source_attempt_id&&
+        a.capability_id==='github.action'&&a.step_id===sessionId&&
+        ['succeeded','failed','cancelled'].includes(a.state)));
     require(isCloudflareStep(step)&&/^[a-f0-9]{64}$/.test(invocation.contract_digest)&&
       step.with.contract_digest===invocation.contract_digest&&
       (!Object.hasOwn(boundPlan,'cloudflare_action_approvals')||hasRecordedCloudflareGrant(step))&&
-      evidence.steps.some(row=>row.step_id===step.id&&row.status==='indeterminate')&&
-      (invocation.source_attempt_id===invocation.invocation_id||
-       evidence.attempts.some(a=>a.attempt_id===invocation.source_attempt_id&&
-         a.capability_id==='github.action'&&a.step_id===step.with.input?.session_step_id&&
-         ['succeeded','failed','cancelled'].includes(a.state))),
+      evidence.steps.some(row=>row.step_id===step.id&&row.status==='indeterminate')&&sourceMatchesRetirement,
       'retired invocation immutable Step or source evidence mismatch');
   }
   const receipt=id=>evidence.steps.find(s=>s.step_id===id);
@@ -500,7 +515,11 @@ export async function readWorkflowTerminalEvidence(query,id,{observe,observeRela
  const parse=(field)=>{
    try{return JSON.parse(row[field]);}catch{throw Error('Workflow terminal evidence projection invalid '+field+' for '+id);}
  };
- const evidence={plan:{id:row.version_id,plan:parse('immutable_plan')}};
+ const immutablePlan=parse('immutable_plan');
+ invariant(Array.isArray(immutablePlan?.steps)&&immutablePlan.steps.length>0&&
+   immutablePlan.steps.every(step=>typeof step?.id==='string'&&typeof step.uses==='string'),
+   'Workflow terminal evidence immutable Plan invalid: '+id);
+ const evidence={plan:{id:row.version_id,plan:immutablePlan}};
  for(const key of [...Object.keys(terminalProjectionTables),'callbacks','childCancellations','children']){
    const value=parse(key);
    invariant(Array.isArray(value),'Workflow terminal evidence projection incomplete '+key+' for '+id);
@@ -568,6 +587,9 @@ export function currentWorkflowExecutionSql(){
 }
 
 function strictWorkflowReleaseInventorySql(){
+ // A successful parent business result may precede its auxiliary Step
+ // receipt. Missing both rows cannot make an immutable Cloudflare Step
+ // disappear from the maintenance inventory. Ordinary release is separate.
  const ready='SELECT run_id,step_id,attempt_id FROM step_attempts WHERE 0';
  const tables=Object.values(terminalProjectionTables).map(([table])=>table);
  const orphans=tables.map(t=>"SELECT count(*) AS n FROM "+t+" x WHERE NOT EXISTS(SELECT 1 FROM runs r WHERE r.id=x.run_id)")
@@ -581,6 +603,13 @@ function strictWorkflowReleaseInventorySql(){
   SELECT DISTINCT coalesce(r.parent_run_id,r.id) AS id FROM runs r
   WHERE r.outcome IS NULL OR r.outcome NOT IN ('succeeded','failed','cancelled')
     OR r.start_state IS NULL OR r.start_state NOT IN ('started','cancelled_before_start','cancelled')
+    OR (r.outcome='succeeded' AND r.start_state='started' AND EXISTS(
+       SELECT 1 FROM workflow_versions v JOIN json_each(v.plan,'$.steps') p
+       WHERE v.id=r.version_id AND v.workflow_id=r.workflow_id
+         AND json_extract(p.value,'$.uses')='action.run'
+         AND json_extract(p.value,'$.with.executor')='cloudflare'
+         AND NOT EXISTS(SELECT 1 FROM run_steps st WHERE st.run_id=r.id
+           AND st.step_id=json_extract(p.value,'$.id'))))
     OR EXISTS(SELECT 1 FROM run_steps s WHERE s.run_id=r.id AND
       (s.status IS NULL OR s.status NOT IN ('succeeded','failed','skipped','cancelled') OR
        (s.status='cancelled' AND (r.outcome IS NOT 'cancelled' OR r.error_code IS NOT s.error_code

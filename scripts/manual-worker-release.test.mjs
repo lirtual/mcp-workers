@@ -957,7 +957,7 @@ test('#265 strict maintenance keeps unknown Provider effects fenced across the c
   workflowPath:'.github/workflows/ubuntu.yml',type:'session',ref,commitSha:'b'.repeat(40),contractDigest:digest};
  const modes=['workflow-freeze-check','workflow-maintenance-check'];
  const env={ACTIONS_INGRESS_QUIESCED:'true'};
- async function scenario({provider='bark',attempt='succeeded',proof='none',mutation,settled=false}={}){
+ async function scenario({provider='bark',attempt='succeeded',proof='none',mutation,settled=false,sessionLinked=provider==='bark'}={}){
   const db=new DatabaseSync(':memory:');
   try{
    db.exec('CREATE TABLE d1_migrations(name TEXT NOT NULL UNIQUE)');
@@ -965,23 +965,26 @@ test('#265 strict maintenance keeps unknown Provider effects fenced across the c
     db.exec(readFileSync(new URL(name,dir),'utf8'));
     db.prepare('INSERT INTO d1_migrations VALUES(?)').run(name);
    }
-   const bark=provider==='bark',name=bark?'bark.send_notification':provider+'.execute';
+   const bark=provider==='bark',weixin=provider==='weixin';
+   const name=bark?'bark.send_notification':weixin?'weixin.send_text':
+    provider==='litterbox'?'litterbox.upload_file':provider+'.execute';
    const errorCode=bark?'bark_outcome_unknown':provider+'_outcome_unknown';
    const withAction={executor:'cloudflare',provider,action:name,contract_digest:digest,
-    input:bark?{session_step_id:'source'}:{}};
-   const notify={id:'notify',uses:'action.run',needs:bark?['source']:[],with:withAction};
-   const plan={version:1,github_execution_approved:bark,github_action_approvals:bark?[action]:[],
+    input:sessionLinked?{session_step_id:'source'}:provider==='litterbox'?
+      {file_name:'sample.txt',size_bytes:12,sha256:digest,time:'1h'}:{text:'historical fixture'}};
+   const notify={id:'notify',uses:'action.run',needs:sessionLinked?['source']:[],with:withAction};
+   const plan={version:1,github_execution_approved:sessionLinked,github_action_approvals:sessionLinked?[action]:[],
     cloudflare_execution_approved:true,
     cloudflare_action_approvals:[{executor:'cloudflare',provider,action:name,contract_digest:digest,deployment_id:deployment}],
-    steps:[...(bark?[{id:'source',uses:'github.run',with:{capability:'github.action',action}}]:[]),notify]};
+    steps:[...(sessionLinked?[{id:'source',uses:'github.run',with:{capability:'github.action',action}}]:[]),notify]};
    const native={instance_id:'run',status:'complete',observed_at:1000};
    if(proof==='retired')Object.assign(native,{
     historical_source:{release_run_id:11,job_id:22,step:'Read synthetic retirement evidence'},
-    retired_invocation:{invocation_id:'effect',deployment_id:deployment,retirement_release_id:33,observed_at:900},
+    retired_invocation:{invocation_id:'effect',deployment_id:deployment,retirement_release_id:33,observed_at:1100},
    });
    const rows={
-    step:'notify',source:bark?'physical-source':'effect',deployment,
-    generation:0,
+    step:'notify',source:sessionLinked?'physical-source':'effect',deployment,
+    generation:weixin?1:0,
    };
    if(mutation==='wrong scope'){
     rows.step='different';
@@ -990,8 +993,16 @@ test('#265 strict maintenance keeps unknown Provider effects fenced across the c
    if(mutation==='wrong deployment')rows.deployment='22222222-2222-4222-8222-222222222222';
    if(mutation==='wrong native identity')native.instance_id='unrelated';
    if(mutation==='wrong source')rows.source='unrelated-attempt';
+   // Historical self-sourced Weixin plans predate explicit action grants.
+   if(weixin&&!sessionLinked)delete plan.cloudflare_action_approvals;
+   if(mutation==='self-source for linked notification')rows.source='effect';
+   if(mutation==='retirement observation precedes native observation')native.retired_invocation.observed_at=999;
+   if(mutation==='wrong generation')rows.generation=0;
+   if(mutation==='invalid historical artifact')native.historical_source.job_id=0;
+   if(mutation==='steps null')plan.steps=null;
+   if(mutation==='malformed source input')withAction.input.session_step_id=42;
    if(mutation==='wrong contract')plan.cloudflare_action_approvals[0].contract_digest='c'.repeat(64);
-   if(mutation==='unapproved')plan.cloudflare_action_approvals=[];
+   if(mutation==='unapproved')plan.cloudflare_execution_approved=false;
    if(mutation==='untrusted proof')delete native.historical_source;
    db.exec("INSERT INTO workflows(id,name,draft,created_at,updated_at) VALUES('wf','fixture','{}',1,1)");
    db.prepare("INSERT INTO workflow_versions(id,workflow_id,digest,plan,created_at) VALUES('v','wf','d',?,1)").run(JSON.stringify(plan));
@@ -1004,11 +1015,12 @@ test('#265 strict maintenance keeps unknown Provider effects fenced across the c
    }
    db.prepare("INSERT INTO runs(id,workflow_id,version_id,instance_id,request_digest,inputs,start_state,outcome,error_code,created_at,updated_at,execution_terminal_proof) VALUES('run','wf','v','run','d','{}','started',?,?,1,2,?)")
     .run(bark||settled?'succeeded':'indeterminate',bark||settled?null:errorCode,JSON.stringify(native));
+   if(mutation==='no immutable plan')db.exec("UPDATE workflow_versions SET plan='null' WHERE id='v'");
    if(mutation==='wrong version')db.exec("UPDATE runs SET version_id='other-version' WHERE id='run'");
    const step=db.prepare("INSERT INTO run_steps(run_id,step_id,status,error_code,updated_at) VALUES('run',?,?,?,2)");
-   step.run('notify',settled?'succeeded':'indeterminate',settled?null:errorCode);
+   if(mutation!=='no step or invocation')step.run('notify',settled?'succeeded':'indeterminate',settled?null:errorCode);
    if(rows.step!=='notify')step.run(rows.step,'indeterminate',errorCode);
-   if(bark){
+   if(sessionLinked){
     step.run('source','succeeded',null);
     db.exec("INSERT INTO session_executions(run_id,step_id,slot,state,created_at,updated_at) VALUES('run','source',1,'terminated',1,2)");
     if(attempt!=='absent'){
@@ -1016,7 +1028,7 @@ test('#265 strict maintenance keeps unknown Provider effects fenced across the c
       .run(attempt,action.repository,String(action.repositoryId),action.repository+'/'+action.workflowPath+'@'+ref,ref,action.commitSha);
     }
    }
-   if(mutation!=='no invocation'){
+   if(!['no invocation','no step or invocation'].includes(mutation)){
     db.prepare("INSERT INTO cloudflare_action_invocations(run_id,step_id,invocation_id,source_attempt_id,input_digest,binding_generation,contract_digest,deployment_id,created_at) VALUES('run',?,'effect',?,?,?,?,?,1)")
      .run(rows.step,rows.source,digest,rows.generation,digest,rows.deployment);
    }
@@ -1029,9 +1041,27 @@ test('#265 strict maintenance keeps unknown Provider effects fenced across the c
     nativeDrain:async ids=>assert.deepEqual(ids,[]),
     maintenance:async phase=>maintenance.push(phase),
    };
-   const rejects=!settled&&(proof!=='retired'||!!mutation||(bark&&attempt!=='succeeded'));
+   const rejectionReason={
+    'no invocation':/without exactly one Invocation reservation/,
+    'wrong scope':/without exactly one Invocation reservation/,
+    'no step or invocation':/execution receipt missing/,
+    'steps null':/immutable Plan invalid/,
+    'no immutable plan':/immutable Plan invalid/,
+    'wrong native identity':/native terminal observation unavailable or mismatched/,
+    'wrong contract':/immutable Step or source evidence mismatch/,
+    'unapproved':/immutable Step or source evidence mismatch/,
+    'wrong version':/immutable Step or source evidence mismatch/,
+    'wrong source':/immutable Step or source evidence mismatch/,
+    'self-source for linked notification':/immutable Step or source evidence mismatch/,
+    'malformed source input':/authorization or source evidence mismatch/,
+   }[mutation]??(attempt==='claimed'?/physical termination or identity unresolved/:
+    attempt==='absent'?/authorization or source evidence mismatch/:
+    proof==='retired'?/retired invocation identity or execution proof unresolved/:
+    /Cloudflare execution closure not proven/);
+   const rejects=mutation==='malformed source input'||
+    (!settled&&(proof!=='retired'||!weixin||!!mutation||(sessionLinked&&attempt!=='succeeded')));
    for(const mode of modes){
-    if(rejects)await assert.rejects(()=>workflowReleaseProof(mode,io,env),/terminal evidence/i,mode);
+    if(rejects)await assert.rejects(()=>workflowReleaseProof(mode,io,env),rejectionReason,mode);
     else{
      const result=await workflowReleaseProof(mode,io,env);
      if(proof==='retired')assert.deepEqual(result.proofs.run,native);
@@ -1049,13 +1079,20 @@ test('#265 strict maintenance keeps unknown Provider effects fenced across the c
   ['Bark completed source alone is not Provider proof',{}],
   ['Bark absent source', {attempt:'absent'}],
   ['Bark claimed source', {attempt:'claimed'}],
+  ['successful Bark parent with neither Step nor Invocation is still inspected', {mutation:'no step or invocation'}],
   ['Litterbox self-source alone', {provider:'litterbox'}],
   ['new unrelated Provider is not implicitly exempt', {provider:'fixture-provider'}],
   ['deleting the sole invocation does not turn Unknown into success', {provider:'litterbox',mutation:'no invocation'}],
-  ['matching already recorded retirement evidence', {proof:'retired'}],
-  ['retirement without its matching invocation', {proof:'retired',mutation:'no invocation'}],
-  ...['wrong scope','wrong deployment','wrong native identity','wrong source','wrong contract','unapproved','wrong version','untrusted proof']
-   .map(mutation=>[mutation,{proof:'retired',mutation}]),
+  ['old Weixin retirement evidence with a terminal Session source', {provider:'weixin',proof:'retired',sessionLinked:true}],
+  ['old Weixin self-sourced retirement evidence without an explicit grant', {provider:'weixin',proof:'retired'}],
+  ['Bark cannot borrow historical retirement evidence', {proof:'retired'}],
+  ['Litterbox cannot borrow historical retirement evidence', {provider:'litterbox',proof:'retired'}],
+  ...['no invocation','wrong scope','wrong deployment','wrong native identity','wrong source',
+   'wrong contract','unapproved','wrong version','untrusted proof','invalid historical artifact',
+   'steps null','no immutable plan','no step or invocation','self-source for linked notification',
+   'retirement observation precedes native observation','wrong generation']
+   .map(mutation=>[mutation,{provider:'weixin',proof:'retired',sessionLinked:true,mutation}]),
+  ['malformed old source input cannot authenticate an unknown receipt', {mutation:'malformed source input'}],
   ['actually completed Provider remains accepted', {settled:true}],
  ])await t.test(label,()=>scenario(opts));
 });
