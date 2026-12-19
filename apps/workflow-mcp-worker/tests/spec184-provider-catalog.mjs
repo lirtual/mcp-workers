@@ -171,7 +171,10 @@ async function verifyComposedProviderActions(){
    const validated=await measure(()=>service.validate(wf.workflow_id,1));
    assert.equal(validated.value.valid,true,JSON.stringify(validated.value));
    assert.equal(validated.value.reviewed_actions.length,1);assert.equal(validated.cost.contracts,1);
-   const published=await measure(()=>service.publishReviewed(wf.workflow_id,1));
+   const grants=validated.value.required_action_approvals;
+   assert.equal(grants.length,1);assert.equal(grants[0].action_id,'bark.send');
+   await assert.rejects(service.publishReviewed(wf.workflow_id,1),/cloudflare_action_explicit_authorization_required/);
+   const published=await measure(()=>service.publishReviewed(wf.workflow_id,1,{approved_actions:grants}));
    assert.equal(published.cost.contracts,2);
    const start=await service.start(wf.workflow_id,{});
    const executed=await measure(()=>run(start.run_id));
