@@ -294,7 +294,7 @@ export function verifyWorkflowTerminalEvidence(run,native,evidence) {
     const plan=evidence.plan.plan;
     const input=step.with.input;
     const sessionId=input?.session_step_id,downloadId=input?.download_step_id;
-    if(step.with.provider==='bark'&&step.with.action==='bark.send_notification'){
+    if(step.with.provider==='bark'&&['bark.send_notification','bark.send'].includes(step.with.action)){
       if(sessionId!==undefined&&downloadId!==undefined)return false;
       const sourceId=sessionId??downloadId;
       if(sourceId!==undefined){

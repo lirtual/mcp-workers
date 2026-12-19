@@ -54,7 +54,7 @@ export function isAuxiliarySessionBark(plan:Pick<Plan,'name'|'steps'|'triggers'|
     (business.with.action as {type?:unknown;workflowPath?:unknown}|undefined)?.type!=='session'||
     (business.with.action as {workflowPath?:unknown}|undefined)?.workflowPath!==allowed[plan.name]||
     notify?.uses!=='action.run'||notify.with.executor!=='cloudflare'||
-    notify.with.provider!=='bark'||notify.with.action!=='bark.send_notification'||
+    notify.with.provider!=='bark'||(notify.with.action!=='bark.send'&&notify.with.action!=='bark.send_notification')||
     notify.needs?.length!==1||notify.needs[0]!==business.id||notify.if!==undefined||
     notify.approval!==undefined||notify.needs_policy!==undefined)return false;
  const input=notify.with.input;

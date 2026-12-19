@@ -7,20 +7,13 @@ import {CLOUDFLARE_ACTION_ID, type PublicActionContract} from './action-contract
 
 const DEPLOYMENT=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const AUDITED_EFFECTS:Record<string,string>={
- 'bark.send_notification':'send_to_configured_owner_only',
+ 'bark.send':'send_to_configured_owner_only',
 };
 const EFFECT=/^[a-z][a-z0-9_]{0,80}$/;
 const RESERVED_EFFECTS=new Set(Object.values(AUDITED_EFFECTS));
-/** A Provider manifest cannot grant itself additional execution privileges.
- * Auto-grants cover only the existing exact audited Action/effect pairs or
- * declared effect-free/read-only actions. All new write effects require an
- * independently approved exact grant through the existing privileged path.
- * Existing Provider manifests may contain auto_grant_reviewed metadata;
- * it cannot authorize a new write effect. */
+// A renamed write effect receives a fresh exact grant; Provider metadata cannot
+// grant additional privileges. Effect-free/read-only contracts need no grant.
 export function needsExplicitCloudflareEffectGrant(manifest:Record<string,unknown>):boolean{
- const action=String(manifest.action??'');
- if(Object.hasOwn(AUDITED_EFFECTS,action)&&AUDITED_EFFECTS[action]===manifest.side_effect)
-   return false;
  return manifest.side_effect!=='none'&&manifest.side_effect!=='read_only';
 }
 
@@ -80,7 +73,7 @@ export async function discoverCloudflareActionCatalog(env:Pick<Env,'ACTIONS'>,re
  const seen=new Set<string>();let deployment:string|undefined;
  for(const item of found){
   // Retired action may still appear in an older live Provider inventory.
-  if(record(item)&&item.action_id==='litterbox.upload_file')continue;
+  if(record(item)&&(item.action_id==='litterbox.upload_file'||item.action_id==='bark.send_notification'))continue;
   if(!record(item)||typeof item.action_id!=='string'||!CLOUDFLARE_ACTION_ID.test(item.action_id)||
     seen.has(item.action_id)||item.action_id.startsWith('weixin.'))reject();
   seen.add(item.action_id);

@@ -73,7 +73,7 @@ export async function runBarkAction(env:Env,plan:Plan,action:Step,runId:string,
   if(prior){
    // Historical identity comes from immutable original grant, never current deployment.
    const approved=plan.cloudflare_action_approvals?.some(g=>g.executor==='cloudflare'&&
-     g.provider==='bark'&&g.action==='bark.send_notification'&&
+     g.provider==='bark'&&g.action==='bark.send'&&
      g.contract_digest===prior.contract_digest&&g.deployment_id===prior.deployment_id);
    return unknown(approved&&prior.binding_generation===0?'bark_receipt_unavailable':'cloudflare_invocation_conflict');
   }

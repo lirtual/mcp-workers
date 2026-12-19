@@ -1,3 +1,4 @@
+import {hasRetiredBarkAction} from './cloudflare-action-contract.ts';
 import {workflowOutputInterface} from './workflow-output.ts';
 import type {Plan} from './plan.ts';
 import {hasRetiredGitHubFileAction} from './github-file-retirement.ts';
@@ -38,6 +39,8 @@ export function publishedRunInterface(plan:Plan,published_version_id:string){
      idempotency_key:'required',approval:'fresh_owner_public_upload_authorization_required',
      unknown_result:'never_retry'};
  }
+ if(hasRetiredBarkAction(plan))
+   return {...base,kind:'retired_action',available:false,reason:'bark_action_retired'};
  if(hasRetiredGitHubFileAction(plan))
    return {...base,kind:'retired_action',available:false,reason:'github_file_action_retired'};
  if(plan.steps.some(s=>s.uses==='action.run'&&s.with.provider==='litterbox'))

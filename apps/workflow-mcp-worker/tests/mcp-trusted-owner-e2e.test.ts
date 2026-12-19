@@ -532,21 +532,21 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
     let barkSends=0;
     const {contract_digest:barkDigest,...barkManifest}=bark;
     env.ACTIONS={
-      listActions:async()=>[{action_id:'bark.send_notification'}],
+      listActions:async()=>[{action_id:'bark.send'}],
       getContract:async(_action_id:string)=>({deployment_id:deployment,contract_digest:barkDigest,manifest:barkManifest}),
       execute:async()=>{barkSends++;throw Error('must_not_send');},
     } as any;
     const barkDefinition={version:1,name:'Reviewed Bark publish boundary',steps:[
       {id:'source',uses:'result.emit',with:{data:{id:42}}},
       {id:'notify',uses:'action.run',needs:['source'],with:{
-        executor:'cloudflare',provider:'bark',action:'bark.send_notification',
+        executor:'cloudflare',provider:'bark',action:'bark.send',
         contract_digest:bark.contract_digest,
         input:{notification:{body:{ref:'steps.source.output'},title:'Done'}},
       }},
     ]};
     const checked=await call('workflow_validate',{definition:JSON.stringify(barkDefinition)});
     assert.equal(checked.valid,true);
-    const barkCatalog=await call('workflow_action_list',{query:'bark.send_notification'});
+    const barkCatalog=await call('workflow_action_list',{query:'bark.send'});
     assert.equal(barkCatalog.actions.length,1);
     assert.deepEqual(barkCatalog.actions[0].input_schema,barkManifest.input_schema);
     const publicBarkDefinition=(input:Record<string,unknown>)=>({
@@ -563,12 +563,11 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
     const publicDefinition=publicBarkDefinition(ordinaryInput);
     const publicChecked=await call('workflow_validate',{definition:JSON.stringify(publicDefinition)});
     assert.equal(publicChecked.valid,true,JSON.stringify(publicChecked));
-    assert.equal(publicChecked.required_action_approvals,undefined,'audited Bark effect remains auto-granted');
     const draft=await call('workflow_create',{definition:JSON.stringify(publicDefinition)});
     const target={workflow_id:draft.workflow_id,expected_revision:1};
-    const barkGrant={executor:'cloudflare',provider:'bark',action_id:'bark.send_notification',
+    const barkGrant={executor:'cloudflare',provider:'bark',action_id:'bark.send',
       contract_digest:bark.contract_digest,deployment_id:deployment};
-    const barkGrantInternal={executor:'cloudflare',provider:'bark',action:'bark.send_notification',
+    const barkGrantInternal={executor:'cloudflare',provider:'bark',action:'bark.send',
       contract_digest:bark.contract_digest,deployment_id:deployment};
     // Caller cannot invent or widen Action grants by submitting the retired fields.
     const forged=await client.callTool({name:'workflow_publish',arguments:{
@@ -576,8 +575,9 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
     }});
     assert.equal(forged.isError,true,'executor-specific approval fields are rejected');
     assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM workflow_versions').get()?.n,2);
-    await call('workflow_publish',{...target,approved_actions:[barkGrant]},'cloudflare_action_explicit_authorization_required');
-    const barkPublished=await call('workflow_publish',target);
+    assert.deepEqual(publicChecked.required_action_approvals,[barkGrant]);
+    await call('workflow_publish',target,'cloudflare_action_explicit_authorization_required');
+    const barkPublished=await call('workflow_publish',{...target,approved_actions:[barkGrant]});
     const frozen=JSON.parse((sqlite.prepare('SELECT plan FROM workflow_versions WHERE id=?')
       .get(barkPublished.published_version_id) as {plan:string}).plan);
     assert.deepEqual(frozen.cloudflare_action_approvals,[barkGrantInternal]);

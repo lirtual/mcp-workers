@@ -3459,7 +3459,7 @@ test('deterministic condition failures precede all external dispatches and block
   {id:'emit',uses:'result.emit',if:condition,with:{data:'never'}},
   {id:'after',uses:'result.emit',needs:['github','http','mcp','emit'],with:{data:'never'}},
  ]});
- plan.steps.push({id:'cloudflare',uses:'action.run',needs:[],if:condition,with:{executor:'cloudflare',provider:'bark',action:'bark.send_notification',input:{notification:{title:'test',body:'test'}}}});
+ plan.steps.push({id:'cloudflare',uses:'action.run',needs:[],if:condition,with:{executor:'cloudflare',provider:'bark',action:'bark.send',input:{notification:{title:'test',body:'test'}}}});
  plan.steps.find(s=>s.id==='after')!.needs.push('cloudflare');
  plan.github_execution_approved=true;plan.github_action_approvals=[identity];
  sqlite.prepare('UPDATE workflow_versions SET plan=? WHERE id=(SELECT version_id FROM runs WHERE id=?)').run(JSON.stringify(plan),started.run_id);
@@ -3639,7 +3639,8 @@ test('Cloudflare cancellation before native wait admission does not start a new 
   const deployment='22222222-2222-4222-8222-222222222222';
   env.ACTIONS={listActions:async()=>[{action_id:manifest.action}],getContract:async()=>({manifest:Object.fromEntries(Object.entries(manifest).filter(([key])=>key!=='contract_digest')),contract_digest:manifest.contract_digest,deployment_id:deployment}),execute:async()=>{throw Error('unexpected notification');}} as any;
   const created=await service.create(JSON.stringify({version:1,name:'Cancel before wait',steps:[wait,{id:'note',uses:'action.run',with:{action_id:manifest.action,input:{body:'never'}}}]}));
-  await service.publishReviewed(created.workflow_id,1);
+  await service.publishReviewed(created.workflow_id,1,{approved_actions:[{executor:'cloudflare',provider:'bark',
+   action_id:'bark.send',contract_digest:manifest.contract_digest,deployment_id:deployment}]});
   const start=await service.start(created.workflow_id,{});
   const released=deferred();let calls=0,intercepted=false;
   const originalContract=env.ACTIONS!.getContract;
