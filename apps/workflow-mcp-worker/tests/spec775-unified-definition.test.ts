@@ -229,16 +229,16 @@ test('Validate falls back to pinned lookup when inspected deployment identity is
  const reads:Array<[string,string|undefined]>=[];
  const svc=new WorkflowService({ACTIONS:{...provider,getContract:async(id:string,pin?:string)=>{
   reads.push([id,pin]);
-  if(id==='bark.send')throw Error('unavailable');
+  if(id==='bark.send_notification')throw Error('unavailable');
   return {manifest,contract_digest,deployment_id:pin?deployment:'11111111-1111-0111-0111-111111111111'};
  }}} as any);
  const source=JSON.stringify({...JSON.parse(definition({message:'hello'})),failure_notification:true});
  const result=await svc.validateDefinition(source);
  assert.equal(result.valid,true,JSON.stringify(result));
- assert.deepEqual(reads.map(([id])=>id).sort(),['bark.send','json.report','json.report']);
+ assert.deepEqual(reads.map(([id])=>id).sort(),['bark.send_notification','json.report','json.report']);
  assert.ok(reads.some(([id,pin])=>id==='json.report'&&pin===contract_digest));
- assert.ok(reads.some(([id,pin])=>id==='bark.send'&&typeof pin==='string'));
+ assert.ok(reads.some(([id,pin])=>id==='bark.send_notification'&&typeof pin==='string'));
  const reviewed=(result as any).reviewed_actions;
  assert.equal(reviewed.find((x:any)=>x.action_id==='json.report').deployment_id,deployment);
- assert.equal(reviewed.find((x:any)=>x.action_id==='bark.send').deployment_id,null);
+ assert.equal(reviewed.find((x:any)=>x.action_id==='bark.send_notification').deployment_id,null);
 });

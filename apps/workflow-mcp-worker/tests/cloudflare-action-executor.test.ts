@@ -39,5 +39,5 @@ test('non-reviewed Cloudflare Action variants fail without Provider RPC',async()
   {status:'failed',error_code:'cloudflare_action_not_reviewed'});
  assert.equal(rpc,0);
  const bark=await cloudflareActionManifest('bark');
- assert.equal(bark.action,'bark.send');
+ assert.equal(bark.action,'bark.send_notification');
 });

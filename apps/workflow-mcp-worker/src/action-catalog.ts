@@ -7,13 +7,15 @@ import {CLOUDFLARE_ACTION_ID, type PublicActionContract} from './action-contract
 
 const DEPLOYMENT=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const AUDITED_EFFECTS:Record<string,string>={
- 'bark.send':'send_to_configured_owner_only',
+ 'bark.send_notification':'send_to_configured_owner_only',
 };
 const EFFECT=/^[a-z][a-z0-9_]{0,80}$/;
 const RESERVED_EFFECTS=new Set(Object.values(AUDITED_EFFECTS));
 // A renamed write effect receives a fresh exact grant; Provider metadata cannot
 // grant additional privileges. Effect-free/read-only contracts need no grant.
 export function needsExplicitCloudflareEffectGrant(manifest:Record<string,unknown>):boolean{
+ const action=String(manifest.action??'');
+ if(Object.hasOwn(AUDITED_EFFECTS,action)&&AUDITED_EFFECTS[action]===manifest.side_effect)return false;
  return manifest.side_effect!=='none'&&manifest.side_effect!=='read_only';
 }
 
@@ -47,7 +49,7 @@ function inspectedManifest(actionId:string,raw:unknown){
  validSchema(raw.input_schema);
  // Invocation metadata belongs to the executor, never to a caller schema.
  if(Object.keys((raw.input_schema as {properties:object}).properties).some(k=>
-   ['invocation_id','deployment_id','contract_digest','input_digest'].includes(k)))reject();
+   ['invocation_id','deployment_id','contract_digest','input_digest','execution_context','execution_closure'].includes(k)))reject();
  if(raw.output_schema!==undefined)validSchema(raw.output_schema);
  if(raw.selected_file!==undefined&&(!reviewedCloudflareFilePolicy(raw.selected_file)||
      raw.output_schema===undefined))reject();
@@ -73,7 +75,7 @@ export async function discoverCloudflareActionCatalog(env:Pick<Env,'ACTIONS'>,re
  const seen=new Set<string>();let deployment:string|undefined;
  for(const item of found){
   // Retired action may still appear in an older live Provider inventory.
-  if(record(item)&&(item.action_id==='litterbox.upload_file'||item.action_id==='bark.send_notification'))continue;
+  if(record(item)&&(item.action_id==='litterbox.upload_file'||item.action_id==='bark.send'))continue;
   if(!record(item)||typeof item.action_id!=='string'||!CLOUDFLARE_ACTION_ID.test(item.action_id)||
     seen.has(item.action_id)||item.action_id.startsWith('weixin.'))reject();
   seen.add(item.action_id);

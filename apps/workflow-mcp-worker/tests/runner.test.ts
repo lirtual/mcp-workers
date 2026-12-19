@@ -3459,7 +3459,7 @@ test('deterministic condition failures precede all external dispatches and block
   {id:'emit',uses:'result.emit',if:condition,with:{data:'never'}},
   {id:'after',uses:'result.emit',needs:['github','http','mcp','emit'],with:{data:'never'}},
  ]});
- plan.steps.push({id:'cloudflare',uses:'action.run',needs:[],if:condition,with:{executor:'cloudflare',provider:'bark',action:'bark.send',input:{notification:{title:'test',body:'test'}}}});
+ plan.steps.push({id:'cloudflare',uses:'action.run',needs:[],if:condition,with:{executor:'cloudflare',provider:'bark',action:'bark.send_notification',input:{notification:{title:'test',body:'test'}}}});
  plan.steps.find(s=>s.id==='after')!.needs.push('cloudflare');
  plan.github_execution_approved=true;plan.github_action_approvals=[identity];
  sqlite.prepare('UPDATE workflow_versions SET plan=? WHERE id=(SELECT version_id FROM runs WHERE id=?)').run(JSON.stringify(plan),started.run_id);
@@ -3639,8 +3639,7 @@ test('Cloudflare cancellation before native wait admission does not start a new 
   const deployment='22222222-2222-4222-8222-222222222222';
   env.ACTIONS={listActions:async()=>[{action_id:manifest.action}],getContract:async()=>({manifest:Object.fromEntries(Object.entries(manifest).filter(([key])=>key!=='contract_digest')),contract_digest:manifest.contract_digest,deployment_id:deployment}),execute:async()=>{throw Error('unexpected notification');}} as any;
   const created=await service.create(JSON.stringify({version:1,name:'Cancel before wait',steps:[wait,{id:'note',uses:'action.run',with:{action_id:manifest.action,input:{body:'never'}}}]}));
-  await service.publishReviewed(created.workflow_id,1,{approved_actions:[{executor:'cloudflare',provider:'bark',
-   action_id:'bark.send',contract_digest:manifest.contract_digest,deployment_id:deployment}]});
+  await service.publishReviewed(created.workflow_id,1);
   const start=await service.start(created.workflow_id,{});
   const released=deferred();let calls=0,intercepted=false;
   const originalContract=env.ACTIONS!.getContract;
@@ -3704,4 +3703,54 @@ test('Workflow runtime blocks Configuration tools even when a published Plan is 
  // before the Portal service token could be used.
  assert.equal(result.steps[0].error_code,'step_execution_failed');
  assert.equal(networkCalls,0);
+});
+
+test('Provider closure is native-private, independent of business outcome, and never retried',async t=>{
+ for(const mode of ['closed-unknown','closed-accepted','old','unsolicited','missing-closure','conflict','wrong-kind','transport-unknown']){
+  await t.test(mode,async t=>{
+   const {service,env,sqlite}=setup(t);
+   for(const file of ['0013_cloudflare_action_invocations.sql','0018_cloudflare_action_migration_fence.sql'])
+    sqlite.exec(readFileSync(new URL('../migrations/'+file,import.meta.url),'utf8'));
+   const manifest=await failureBarkManifest('bark');
+   const deployment='22222222-2222-4222-8222-222222222222';
+   let sends=0;
+   let fact:unknown;
+   env.ACTIONS={
+    listActions:async()=>[{action_id:manifest.action}],
+    getContract:async()=>({manifest:Object.fromEntries(Object.entries(manifest).filter(([k])=>k!=='contract_digest')),
+     deployment_id:deployment,contract_digest:manifest.contract_digest,...(['old','unsolicited'].includes(mode)?{}:{execution_closure:'synchronous-v1'})}),
+    execute:async(_action:string,input:any)=>{
+     sends++;
+     if(['old','unsolicited'].includes(mode))assert.equal(input.execution_context,undefined);
+     else assert.deepEqual(input.execution_context,{run_id:started.run_id,step_id:'note'});
+     if(mode==='transport-unknown')throw Error('simulated lost acknowledgement');
+     const {invocation_id,deployment_id,input_digest,contract_digest}=input;
+     fact={kind:'synchronous-v1',run_id:started.run_id,step_id:'note',invocation_id,deployment_id,input_digest,contract_digest};
+     const base={status:mode==='closed-accepted'?'accepted':'unknown',invocation_id,deployment_id,input_digest};
+     return ['old','missing-closure'].includes(mode)?base:{...base,execution_closure:
+      mode==='conflict'?{...fact as object,step_id:'wrong'}:mode==='wrong-kind'?{...fact as object,kind:'unsupported'}:fact};
+    },
+   } as any;
+   const created=await service.create(JSON.stringify({version:1,name:'Provider native evidence fixture',
+    steps:[{id:'note',uses:'action.run',with:{action_id:manifest.action,input:{body:'synthetic'}}}]}));
+   const published=await service.publishReviewed(created.workflow_id,1);
+   const started=await service.start(created.workflow_id,{});
+   const runner=new WorkflowOrchestrator({} as ExecutionContext,env);
+   const run=()=>runner.run({payload:{run_id:started.run_id}} as WorkflowEvent<{run_id:string}>,{
+    do:async(_name:unknown,_opts:unknown,cb:()=>Promise<unknown>)=>cb(),
+   } as any);
+   const native=await run();
+   if(mode==='closed-unknown')
+    assert.deepEqual(native,{kind:'cloudflare-execution-closures-v1',run_id:started.run_id,version_id:published.published_version_id,closures:[fact]});
+   else assert.equal(native,undefined);
+   const expected=mode==='closed-accepted'?'succeeded':'indeterminate';
+   const business=await service.result(started.run_id);
+   assert.equal(business.status,expected);
+   assert.doesNotMatch(JSON.stringify(business),/execution_closure|invocation_id|synchronous-v1/);
+   const output=sqlite.prepare("SELECT output FROM run_steps WHERE run_id=? AND step_id='note'").get(started.run_id);
+   assert.doesNotMatch(JSON.stringify(output),/execution_closure|invocation_id|synchronous-v1/);
+   assert.equal(await run(),undefined);
+   assert.equal(sends,1);
+  });
+ }
 });

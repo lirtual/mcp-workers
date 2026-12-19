@@ -77,7 +77,7 @@ test('old terminal idempotency keys preserve identity, Run/Step status and immut
 test('legacy one-time-key Run marker blocks replay without restoring key recovery',async t=>{
  const f=await fixture(t,'active','succeeded','started');
  const retainedPlan=JSON.stringify({version:1,name:'Retained',steps:[{id:'notify',uses:'action.run',
-  with:{executor:'cloudflare',provider:'bark',action:'bark.send'}}]});
+  with:{executor:'cloudflare',provider:'bark',action:'bark.send_notification'}}]});
  f.sqlite.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(retainedPlan,version);
  f.sqlite.prepare('UPDATE runs SET inputs=? WHERE id=?')
   .run(JSON.stringify({key_digest:'legacy-only'}),run);
@@ -137,7 +137,7 @@ test('Weixin reservation attribution follows the original Run/Version/Step, not 
  const otherRun='66666666-6666-4666-8666-666666666666';
  const barkPlan=JSON.stringify({version:1,name:'Different provider',steps:[{
   id:'notify',uses:'action.run',with:{executor:'cloudflare',provider:'bark',
-   action:'bark.send',input:{body:'synthetic'}}}]});
+   action:'bark.send_notification',input:{body:'synthetic'}}}]});
  f.sqlite.prepare('INSERT INTO workflows(id,name,draft,state,active_version_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?)')
   .run(otherWf,'Other',barkPlan,'active',otherVersion,1,1);
  f.sqlite.prepare('INSERT INTO workflow_versions(id,workflow_id,digest,plan,created_at) VALUES(?,?,?,?,?)')
@@ -195,7 +195,7 @@ test('Weixin reservation attribution follows the original Run/Version/Step, not 
   {id:'notify',uses:'action.run',with:{executor:'cloudflare',
    provider:'bark',action:'WeIxIn_legacy'}},
   {id:'notify',uses:'action.run',with:{executor:'cloudflare',
-   provider:'bark',action:'bark.send'}},
+   provider:'bark',action:'bark.send_notification'}},
  ]});
  f.sqlite.prepare('UPDATE workflow_versions SET plan=? WHERE id=?')
   .run(duplicateAliasPlan,aliasVersion);
@@ -250,7 +250,7 @@ test('stale historical Weixin start cannot block unrelated reviewed Workflow adm
 test('spec 265 historical Run reads do not create or rewrite a retired GitHub Task or Bark effect',async t=>{
  for(const [reason,step] of Object.entries({
   github_file_action_retired:{id:'notify',uses:'github.run',with:{action:{workflowPath:'.github/workflows/notion-backup.yml',type:'task'}}},
-  bark_action_retired:{id:'notify',uses:'action.run',with:{executor:'cloudflare',provider:'bark',action:'bark.send_notification'}},
+  bark_action_retired:{id:'notify',uses:'action.run',with:{executor:'cloudflare',provider:'bark',action:'bark.send'}},
  })){
   await t.test(reason,async sub=>{
    const f=await fixture(sub,'active','queued','start_unknown');

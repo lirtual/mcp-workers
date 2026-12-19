@@ -13,14 +13,14 @@ const ctx={inputs:{message:'private'},steps:{source:{status:'succeeded',output:{
 async function sample(){
  const manifest=await cloudflareActionManifest('bark');
  const action:Step={id:'notify',uses:'action.run',needs:['source'],with:{
-  executor:'cloudflare',provider:'bark',action:'bark.send',
+  executor:'cloudflare',provider:'bark',action:'bark.send_notification',
   contract_digest:manifest.contract_digest,
   input:{notification:{body:{ref:'steps.source.output'},title:'Done'}}}};
  const plan:Plan={version:1,name:'Bark',steps:[
   {id:'source',uses:'result.emit',needs:[],with:{data:{id:42,ok:true}}},action],
   cloudflare_execution_approved:true,
   cloudflare_action_approvals:[{executor:'cloudflare',provider:'bark',
-   action:'bark.send',contract_digest:manifest.contract_digest,deployment_id:version}]};
+   action:'bark.send_notification',contract_digest:manifest.contract_digest,deployment_id:version}]};
  return {manifest,action,plan};
 }
 test('compiler permits only explicit dependent result and reviewed Bark contract',async()=>{
@@ -129,7 +129,7 @@ test('legacy Bark immutable grant preserves an earlier reserved unknown without 
  f.sql.prepare('UPDATE cloudflare_action_invocations SET contract_digest=?,deployment_id=?')
    .run(previousContract,previousVersion);
  f.plan.cloudflare_action_approvals=[{executor:'cloudflare',provider:'bark',
-   action:'bark.send',contract_digest:previousContract,
+   action:'bark.send_notification',contract_digest:previousContract,
    deployment_id:previousVersion}];
  f.action.with.contract_digest=previousContract;
  const historical=await runBarkAction(f.env,f.plan,f.action,runId,ctx);

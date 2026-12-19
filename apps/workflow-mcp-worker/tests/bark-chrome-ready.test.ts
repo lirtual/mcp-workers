@@ -23,14 +23,14 @@ async function fixture(t:test.TestContext){
  const chrome:Step={id:'chrome_session',uses:'github.run',needs:[],
   with:{capability:'github.action',action:structuredClone(sourceAction)}};
  const bark:Step={id:'notify_bark',uses:'action.run',needs:['chrome_session'],
-  with:{executor:'cloudflare',provider:'bark',action:'bark.send',
+  with:{executor:'cloudflare',provider:'bark',action:'bark.send_notification',
    contract_digest:manifest.contract_digest,
    input:{session_step_id:'chrome_session',notification:{
     title:'Chrome Session Ready',body:'Open the temporary session',ttl:600}}}};
  const plan:Plan={version:1,name:'Chrome via Bark',inputs:{duration_minutes:300},
   steps:[chrome,bark],cloudflare_execution_approved:true,
   cloudflare_action_approvals:[{executor:'cloudflare',provider:'bark',
-   action:'bark.send',contract_digest:manifest.contract_digest,
+   action:'bark.send_notification',contract_digest:manifest.contract_digest,
    deployment_id:version}]};
  const sql=new DatabaseSync(':memory:');t.after(()=>sql.close());
  sql.exec("CREATE TABLE runs(id TEXT PRIMARY KEY,outcome TEXT,error_code TEXT);");

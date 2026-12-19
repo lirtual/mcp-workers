@@ -89,8 +89,8 @@ export type Env = {
   // Current unified Actions service binding.
   ACTIONS?: {
     listActions():Promise<Array<{action_id:string}>>;
-    getContract(action_id:string,contract_digest?:string):Promise<{deployment_id:string;contract_digest:string;manifest?:unknown}>;
-    execute(action_id:string,input:unknown):Promise<{status:string;input_digest:string}>;
+    getContract(action_id:string,contract_digest?:string):Promise<{deployment_id:string;contract_digest:string;manifest?:unknown;execution_closure?:unknown}>;
+    execute(action_id:string,input:unknown):Promise<{status:string;input_digest:string;execution_closure?:unknown}>;
     getReceipt(action_id:string,query:unknown):Promise<{status:string}>;
     getBinding(action_id:string):Promise<{generation:number;ready:boolean}>;
   };
@@ -1753,7 +1753,7 @@ throw new StateError('reserved_idempotency_key');
       s.with.capability==='github.action'&&(s.with.action as {type?:unknown})?.type==='session').map(s=>s.id));
     const hasBusinessResult=!sessionIds.size||publishedPlan.steps.some(s=>
       !sessionIds.has(s.id)&&!(s.uses==='action.run'&&s.with.executor==='cloudflare'&&
-      s.with.provider==='bark'&&(s.with.action==='bark.send'||s.with.action==='bark.send_notification')&&
+      s.with.provider==='bark'&&(s.with.action==='bark.send_notification'||s.with.action==='bark.send')&&
       sessionIds.has((s.with.input as {session_step_id?:string})?.session_step_id??'')));
     const taskReport=terminal?await selectedTaskReport(this.db,publishedPlan,run_id):undefined;
     const notification=publishedPlan.failure_notification===true?await readFailureNotification(this.db,run_id):null;

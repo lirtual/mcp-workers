@@ -14,7 +14,7 @@ test('same Draft, changed actual action Worker version gets new immutable grant;
   sqlite.exec(readFileSync(new URL('../migrations/'+file,import.meta.url),'utf8'));
  const manifest=await cloudflareActionManifest('bark');
  const definition={version:1,name:'Bark',steps:[{id:'notify',uses:'action.run',with:{
-  executor:'cloudflare',provider:'bark',action:'bark.send',
+  executor:'cloudflare',provider:'bark',action:'bark.send_notification',
   contract_digest:manifest.contract_digest,input:{notification:{body:'Hello'}}}}]};
  sqlite.prepare(`INSERT INTO workflows(id,name,draft,draft_revision,state,created_at,updated_at)
   VALUES(?,?,?,1,'draft',1,1)`).run(wf,'Bark',JSON.stringify(definition));
@@ -28,12 +28,12 @@ test('same Draft, changed actual action Worker version gets new immutable grant;
    sqlite.exec('BEGIN');try{const results=[];for(const stmt of statements)results.push(await stmt.run());
     sqlite.exec('COMMIT');return results;}catch(e){sqlite.exec('ROLLBACK');throw e;}
   }},
-  ACTIONS:{async getContract(actionId:string){assert.equal(actionId,'bark.send');
+  ACTIONS:{async getContract(actionId:string){assert.equal(actionId,'bark.send_notification');
     return {deployment_id:live,contract_digest:manifest.contract_digest};}},
  } as unknown as Env;
  const service=new WorkflowService(env);
  const publish=()=>service.publish(wf,1,[],false,false,[],[],[{executor:'cloudflare',
-  provider:'bark',action:'bark.send',contract_digest:manifest.contract_digest,
+  provider:'bark',action:'bark.send_notification',contract_digest:manifest.contract_digest,
   deployment_id:live}],true);
  const first=await publish();
  assert.equal((await publish()).published_version_id,first.published_version_id);

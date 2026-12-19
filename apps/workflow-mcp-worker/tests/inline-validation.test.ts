@@ -191,7 +191,7 @@ test('reviewed closed Cloudflare output schema rejects undeclared fields but acc
  const service=new WorkflowService({DB:{prepare(){throw Error('no D1 access');}}} as unknown as Env);
  const {contract_digest}=await cloudflareActionManifest('bark');
  const source={id:'notify',uses:'action.run',with:{executor:'cloudflare',provider:'bark',
-   action:'bark.send',contract_digest,input:{notification:{body:'reviewed'}}}};
+   action:'bark.send_notification',contract_digest,input:{notification:{body:'reviewed'}}}};
  const output={id:'done',needs:['notify'],uses:'result.emit',with:{data:{ref:'steps.notify.output.unknown_key'}}};
  const validate=()=>validateWorkflowTarget(service,{definition:JSON.stringify({version:1,name:'Reviewed contract',steps:[source,output]})});
  const rejected=await validate();
@@ -297,7 +297,7 @@ test('ordinary Bark sample normalizes content and rejects a wrong field type wit
  const {contract_digest}=await cloudflareActionManifest('bark');
  const definition=JSON.stringify({version:1,name:'Notification sample',steps:[
   {id:'notify',uses:'action.run',with:{executor:'cloudflare',provider:'bark',
-   action:'bark.send',contract_digest,input:{notification:{body:{ref:'inputs.body'},title:{ref:'inputs.title'}}}}}
+   action:'bark.send_notification',contract_digest,input:{notification:{body:{ref:'inputs.body'},title:{ref:'inputs.title'}}}}}
  ]});
  const evaluate=(title:unknown)=>service.validateDefinition(definition,{step_id:'notify',inputs:{body:{count:3},title}});
  const good=await evaluate('Report');

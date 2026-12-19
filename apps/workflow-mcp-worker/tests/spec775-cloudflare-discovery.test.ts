@@ -56,9 +56,9 @@ test('a new reviewed side effect needs no Consumer action name',async()=>{
   listActions:async()=>[{action_id:'json.mark'}],
   getContract:async()=>({manifest:borrowed,deployment_id:deployment,contract_digest:await digest(borrowed)}),
  } as any}));
- const relabeled={...report,action:'bark.send',provider:'bark',side_effect:'none'};
+ const relabeled={...report,action:'bark.send_notification',provider:'bark',side_effect:'none'};
  await assert.rejects(()=>discoverCloudflareActionCatalog({ACTIONS:{
-  listActions:async()=>[{action_id:'bark.send'}],
+  listActions:async()=>[{action_id:'bark.send_notification'}],
   getContract:async()=>({manifest:relabeled,deployment_id:deployment,contract_digest:await digest(relabeled)}),
  } as any}));
 });

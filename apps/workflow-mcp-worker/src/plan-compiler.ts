@@ -862,7 +862,7 @@ if(!Array.isArray(spec.on)||spec.on.length<1||spec.on.length>2||
       keys(withData,['token_sha256','timeout_seconds'],stepPath+'/with');
     }else if(s.uses==='action.run'){
       keys(withData,['executor','provider','action','contract_digest','input'],stepPath+'/with');
-      if(withData.action==='bark.send_notification')throw new PlanError('bark_action_retired',stepPath+'/with');
+      if(withData.action==='bark.send')throw new PlanError('bark_action_retired',stepPath+'/with');
       if(withData.provider==='litterbox'||withData.action==='litterbox.upload_file')
         throw new PlanError('litterbox_action_retired',stepPath+'/with');
       if(isRetiredWeixinAction({uses:'action.run',with:withData}))

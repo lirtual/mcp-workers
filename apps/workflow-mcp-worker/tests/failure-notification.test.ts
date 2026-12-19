@@ -345,7 +345,7 @@ test('Bark rename does not replay an old notification with an unknown outcome',a
  const {plan}=s.sqlite.prepare('SELECT plan FROM workflow_versions WHERE id=?').get(s.published.published_version_id) as {plan:string};
  // Seed the exact old identity without rewriting historical receipt evidence.
  const old=JSON.parse(plan);
- old.cloudflare_action_approvals[0].action='bark.send_notification';
+ old.cloudflare_action_approvals[0].action='bark.send';
  s.sqlite.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify(old),s.published.published_version_id);
  await deliverPendingFailureNotifications(s.env,1);
  await s.service.reconcileFailureNotificationRuns(1);
