@@ -11,7 +11,7 @@ type NotificationRow={
  outcome:FailureOutcome;error_code:string|null;occurred_at:number;status:string;
  invocation_id:string|null;receipt_code:string|null;updated_at:number;
 };
-type Pending=NotificationRow&{plan:string};
+type Pending=NotificationRow&{plan:string;gate_changed_at:number};
 export type MissedCron={workflow_id:string;version_id:string;admission_key:string;
  outcome:'not_started'|'indeterminate';error_code:string;occurred_at:number};
 
@@ -94,8 +94,9 @@ async function notificationBody(db:D1Database,row:NotificationRow,plan:Plan){
 async function sendPending(env:Env,row:Pending){
  const db=env.DB;
  const settle=async(code:string)=>db.prepare(`UPDATE workflow_failure_notifications
-  SET status='not_sent',receipt_code=?,updated_at=? WHERE id=? AND status='pending'`)
-  .bind(code,Date.now(),row.id).run();
+  SET status='not_sent',receipt_code=?,updated_at=? WHERE id=? AND status='pending'
+  AND EXISTS(SELECT 1 FROM cloudflare_action_gate WHERE id=1 AND state='open' AND changed_at=?)`)
+  .bind(code,Date.now(),row.id,row.gate_changed_at).run();
  const plan=JSON.parse(row.plan) as Plan;
  const manifest=await cloudflareActionManifest('bark');
  if(plan.failure_notification!==true||plan.cloudflare_execution_approved!==true||
@@ -119,15 +120,12 @@ async function sendPending(env:Env,row:Pending){
  const reserved=await db.prepare(`UPDATE workflow_failure_notifications
   SET status='unknown',invocation_id=?,input_digest=?,deployment_id=?,contract_digest=?,
   receipt_code='bark_outcome_unconfirmed',updated_at=?
-  WHERE id=? AND status='pending' AND EXISTS(SELECT 1 FROM cloudflare_action_gate WHERE id=1 AND state='open')`)
-  .bind(id,digest,deployment,manifest.contract_digest,Date.now(),row.id).run();
- if(reserved.meta.changes!==1){
-  await db.prepare(`UPDATE workflow_failure_notifications SET status='not_sent',
-   receipt_code='cloudflare_dispatch_not_admitted',updated_at=? WHERE id=? AND status='pending'
-   AND NOT EXISTS(SELECT 1 FROM cloudflare_action_gate WHERE id=1 AND state='open')`)
-   .bind(Date.now(),row.id).run();
-  return;
- }
+  WHERE id=? AND status='pending'
+    AND EXISTS(SELECT 1 FROM cloudflare_action_gate WHERE id=1 AND state='open' AND changed_at=?)`)
+  .bind(id,digest,deployment,manifest.contract_digest,Date.now(),row.id,row.gate_changed_at).run();
+ // Freeze or a concurrent reservation leaves this send unadmitted. Only the
+ // durable reservation winner may execute; maintenance is not a receipt.
+ if(reserved.meta.changes!==1)return;
  let status:'accepted'|'rejected'|'unknown'='unknown',code='bark_outcome_unknown';
  try{
   const result=await provider.execute(manifest.action,{invocation_id:id,deployment_id:deployment,
@@ -144,8 +142,9 @@ async function sendPending(env:Env,row:Pending){
 /** Indexed pending intents only; no historical Run scan or extra scheduler. */
 export async function deliverPendingFailureNotifications(env:Env,limit:number){
  if(limit<=0)return;
- const {results}=await env.DB.prepare(`SELECT n.*,v.plan FROM workflow_failure_notifications n
+ const {results}=await env.DB.prepare(`SELECT n.*,v.plan,g.changed_at AS gate_changed_at FROM workflow_failure_notifications n
   JOIN workflow_versions v ON v.id=n.version_id AND v.workflow_id=n.workflow_id
+  JOIN cloudflare_action_gate g ON g.id=1 AND g.state='open'
   WHERE n.status='pending' ORDER BY n.occurred_at,n.id LIMIT ?`).bind(limit).all<Pending>();
  for(const row of results){
   try{await sendPending(env,row);}
