@@ -353,3 +353,63 @@ test('Bark rename does not replay an old notification with an unknown outcome',a
  assert.deepEqual(s.notices(),before);
  await assert.rejects(s.service.start(s.wf.workflow_id,{}),/bark_action_retired/);
 });
+
+test('a frozen Action gate preserves unsent failure notifications without Provider calls',async t=>{
+ const s=await runtime(t);
+ const rid=s.run();s.finish(rid,'failed');
+ const before=s.notices(),get=s.env.ACTIONS!.getContract;
+ let lookups=0;
+ s.env.ACTIONS!.getContract=async(...args)=>{lookups++;return get(...args);};
+ s.sqlite.exec("UPDATE cloudflare_action_gate SET state='frozen' WHERE id=1");
+ await deliverPendingFailureNotifications(s.env,1);
+ assert.deepEqual(s.notices(),before);
+ assert.equal(lookups,0);assert.equal(s.messages.length,0);
+ s.sqlite.exec("UPDATE cloudflare_action_gate SET state='open' WHERE id=1");
+ await deliverPendingFailureNotifications(s.env,1);
+ assert.equal(s.notices()[0].status,'accepted');
+ assert.equal(s.messages.length,1);
+});
+
+test('freeze during Provider preflight cannot reserve or settle a pending failure notification',async t=>{
+ for(const mode of ['matches','mismatch','throws']){
+  await t.test(mode,async t=>{
+   const s=await runtime(t);
+   const rid=s.run();s.finish(rid,'failed');
+   const before=s.notices(),get=s.env.ACTIONS!.getContract;
+   s.env.ACTIONS!.getContract=async(...args)=>{
+    s.sqlite.exec("UPDATE cloudflare_action_gate SET state='frozen' WHERE id=1");
+    if(mode==='throws')throw Error('unexpected Provider identity');
+    const current=await get(...args);
+    return mode==='matches'?current:{...current,contract_digest:'0'.repeat(64)};
+   };
+   await deliverPendingFailureNotifications(s.env,1);
+   assert.deepEqual(s.notices(),before);
+   assert.equal(s.messages.length,0);
+  });
+ }
+});
+
+test('a reopened gate cannot use preflight from before the cutover or adopt another Bark identity',async t=>{
+ const s=await runtime(t);
+ const rid=s.run();s.finish(rid,'failed');
+ const before=s.notices(),get=s.env.ACTIONS!.getContract;
+ s.env.ACTIONS!.getContract=async(...args)=>{
+  // Simulate freeze and a full re-open while the former Provider read was pending.
+  s.sqlite.exec("UPDATE cloudflare_action_gate SET state='open',changed_at=2 WHERE id=1");
+  return {...await get(...args),contract_digest:'0'.repeat(64)};
+ };
+ await deliverPendingFailureNotifications(s.env,1);
+ assert.deepEqual(s.notices(),before);
+ assert.equal(s.messages.length,0);
+ s.env.ACTIONS!.getContract=get;
+ const {plan}=s.sqlite.prepare('SELECT plan FROM workflow_versions WHERE id=?')
+  .get(s.published.published_version_id) as {plan:string};
+ const other=JSON.parse(plan);
+ const grant=other.cloudflare_action_approvals[0];
+ grant.action=grant.action==='bark.send'?'bark.send_notification':'bark.send';
+ s.sqlite.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify(other),s.published.published_version_id);
+ await deliverPendingFailureNotifications(s.env,1);
+ assert.equal(s.notices()[0].status,'not_sent');
+ assert.equal(s.notices()[0].receipt_code,'failure_notification_approval_required');
+ assert.equal(s.messages.length,0);
+});
