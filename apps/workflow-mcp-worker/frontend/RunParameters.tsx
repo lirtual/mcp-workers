@@ -1,6 +1,6 @@
 import {Button} from './ui/button';
 import {Input} from './ui/input';
-import {collectRunInputs,fieldChoices,fieldPlaceholder,type RunForm,type FormValues,type RunInputs} from './run-form';
+import {arrayChoices,choiceLabel,collectRunInputs,fieldChoices,fieldPlaceholder,selectedArrayValues,type RunForm,type FormValues,type RunInputs} from './run-form';
 interface Props{
   form:RunForm;values:FormValues;locked:boolean;busy:boolean;admissible:boolean;singleton:boolean;
   invalidField?:string;onField:(key:string,text:string)=>void;onSubmit:(inputs:RunInputs)=>void;
@@ -13,6 +13,20 @@ export function RunParameters(p:Props){
       const id='input-'+key,label=shape.description?.trim()||key;
       if(shape.const===true)return <div key={key} className="text-sm">{label}{shape.required?' *':''} <span>True</span></div>;
       const common={id,value:p.values[key]?.text??'',disabled:p.locked||p.busy,'aria-invalid':p.invalidField===key||undefined, onChange:(e:React.ChangeEvent<HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement>)=>p.onField(key,e.target.value)};
+      const options=arrayChoices(shape);
+      if(options){
+        const selected=selectedArrayValues(p.values[key]);
+        return <fieldset key={key} id={id} tabIndex={-1} disabled={common.disabled} aria-invalid={common['aria-invalid']} className="space-y-1.5 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          <legend className="text-sm font-medium">{label}{(shape.required||Number(shape.minItems)>0)?' *':''}</legend>
+          <div className="flex flex-wrap gap-x-2">
+            {options.map(value=><label key={value} className="flex min-h-11 items-center gap-2 rounded-lg px-2 text-sm">
+              <input type="checkbox" value={value} checked={selected.includes(value)} className="size-4 accent-primary"
+                onChange={e=>p.onField(key,JSON.stringify(e.target.checked?[...selected,value]:selected.filter(item=>item!==value)))}/>
+              <span>{choiceLabel(value)}</span>
+            </label>)}
+          </div>
+        </fieldset>;
+      }
       const placeholder=fieldPlaceholder(shape);
       return <div key={key} className="space-y-1.5">
         <label htmlFor={id} className="block text-sm font-medium">{label}{shape.required?' *':''}</label>

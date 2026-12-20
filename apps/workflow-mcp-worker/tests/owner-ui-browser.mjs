@@ -30,6 +30,7 @@ const workflows = [
     urls:{type:'array',description:'Download links',items:{type:'string',minLength:1},minItems:1,required:true},
     path:{type:'string',description:'Destination',required:true,minLength:1,examples:['/Storage/Folder']},
     tool:{type:'string',enum:['aria2','PikPak'],default:'aria2'},
+    media:{type:'array',description:'Media',items:{type:'string',enum:['video','audio','subtitles']},minItems:1,default:['video']},
     operation:{type:'string',enum:['copy','move'],default:'copy'},
     enabled:{type:'boolean',default:false},
     count:{type:'integer',minimum:1,maximum:300,default:60},
@@ -213,7 +214,10 @@ const server = createServer(async (req, res) => {
       result={run_id:'fixture-long',status:'succeeded',steps:[],sessions:[]};
     } else if(req.method==='POST'&&req.url==='/owner-api/run'&&body.workflow_id==='download'){
       submitted.push(body);
-      if(submitted.length%2===1){res.writeHead(422,{'content-type':'application/json'});return res.end(JSON.stringify({error:'invalid_input_constraint',field:'urls'}));}
+      if(!body.inputs.media?.length||body.inputs.urls[0]==='https://example.test/a'){
+        const field=body.inputs.media?.length?'urls':'media';
+        res.writeHead(422,{'content-type':'application/json'});return res.end(JSON.stringify({error:'invalid_input_constraint',field}));
+      }
       result={run_id:'fixture-download',status:'queued'};
     } else if(req.method==='POST'&&req.url==='/owner-api/status'&&body.run_id==='fixture-download'){
       result={run_id:'fixture-download',status:'succeeded',steps:[],sessions:[]};
@@ -597,14 +601,22 @@ try {
     await click('#run-submit');
     await eventually(()=>js('return document.querySelector("#input-urls")?.getAttribute("aria-invalid")==="true"&&!document.querySelector("#input-urls").disabled'),'parameter rejection restores editable fields');
     assert.equal(await js('return document.activeElement.id'),'input-urls');
-    assert.deepEqual(submitted.at(-1).inputs,{urls:['https://example.test/a','https://example.test/b'],path:'/download',tool:'PikPak',operation:'copy',enabled:false,count:60});
+    assert.deepEqual(submitted.at(-1).inputs,{urls:['https://example.test/a','https://example.test/b'],path:'/download',tool:'PikPak',media:['video'],operation:'copy',enabled:false,count:60});
+    const displayed=await js("return [...document.querySelectorAll('#input-media input')].map(e=>[e.value,e.labels[0].textContent.trim(),e.checked]);");
+    assert.deepEqual(displayed,[['video','Video',true],['audio','Audio',false],['subtitles','Subtitles',false]]);
+    await click('#input-media input[value=video]');
+    await click('#run-submit');
+    await eventually(()=>js('return document.activeElement?.id==="input-media" && document.querySelector("#input-media")?.getAttribute("aria-invalid")==="true"'),'explicit empty array remains rejected and focusable');
+    assert.deepEqual(submitted.at(-1).inputs.media,[]);
+    await click('#input-media input[value=audio]');
+    await click('#input-media input[value=subtitles]');
     const typedShot=await cdp('Page.captureScreenshot',{format:'png',fromSurface:true});
     await writeFile(join(output,width+'-'+theme+'-typed.png'),Buffer.from(typedShot.data,'base64'));
     await js("const field=document.querySelector('#input-urls');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,'https://example.test/c');field.dispatchEvent(new Event('input',{bubbles:true}));");
     await click('#run-submit');
     await eventually(()=>js('return !document.querySelector("[role=dialog]")'),'typed submitted');
     assert.notEqual(submitted.at(-1).idempotency_key,submitted.at(-2).idempotency_key);
-    assert.deepEqual(submitted.at(-1).inputs,{urls:['https://example.test/c'],path:'/download',tool:'PikPak',operation:'copy',enabled:false,count:60});
+    assert.deepEqual(submitted.at(-1).inputs,{urls:['https://example.test/c'],path:'/download',tool:'PikPak',media:['audio','subtitles'],operation:'copy',enabled:false,count:60});
     await eventually(()=>js('return ![...document.querySelectorAll("button")].find(b=>b.getAttribute("aria-label")==="Search workflows").disabled'),'run refresh complete');
     await click('button[aria-label="Search workflows"]');
     assert.equal(await js('return document.activeElement.type'),'search');

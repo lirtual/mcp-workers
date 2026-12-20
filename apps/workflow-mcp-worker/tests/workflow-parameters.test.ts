@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {parseGitHubAction,githubActionInputSchema} from '../src/github-action-contract.ts';
 import {compilePublicPlan} from '../src/plan-compiler.ts';
 import {PlanError} from '../src/plan.ts';
 import {normalizeParameterContract,intersectParameterRule,resolveWorkflowParameters,WorkflowInputError} from '../src/workflow-parameters.ts';
@@ -180,6 +181,72 @@ test('reviewed native Task parameters bind once, compile to refs and inherit cho
  const independentPlan=await compilePublicPlan((await resolvePublicActionDefinition(JSON.stringify(independent),env)).definition);
  assert.equal(independentPlan.plan.parameters?.path.minLength,1);
  assert.deepEqual(independentPlan.plan.parameters?.tool.enum,['aria2']);
+});
+
+const mediaOptions=['video','audio','subtitles'];
+const mediaRule={type:'array',items:{type:'string',enum:mediaOptions},minItems:1};
+function enumArrayYAML(rule:Record<string,unknown>,nativeDefault='["video"]'){
+ return yaml.replace('      path: {type: string, required: true}',
+   "      media: {type: string, default: '"+nativeDefault+"'}\n      path: {type: string, required: true}")
+  .replace('"urls":{"type":"array"', '"media":'+JSON.stringify(rule)+',"urls":{"type":"array"');
+}
+test('native input rules reject invalid nested enums and defaults without adding a scalar choice dialect',()=>{
+ const contract=parseGitHubAction(enumArrayYAML(mediaRule));
+ const schema=githubActionInputSchema(contract) as {properties:Record<string,unknown>};
+ assert.deepEqual(schema.properties.media,{...mediaRule,default:['video']});
+ assert.deepEqual(schema.properties.tool,{type:'string',enum:['aria2','PikPak'],default:'aria2'});
+ for(const choices of [[],['video','video'],[1],['fake $'+'{{ expression }}'],null])
+  assert.throws(()=>parseGitHubAction(enumArrayYAML({...mediaRule,items:{type:'string',enum:choices}})),/invalid_input_rules/);
+ assert.throws(()=>parseGitHubAction(enumArrayYAML({...mediaRule,items:{...mediaRule.items,minLength:12}})),/invalid_input_rules/);
+ assert.throws(()=>parseGitHubAction(enumArrayYAML({enum:['video']})),/invalid_input_rules/);
+ for(const bad of ['[]','"video"','["missing"]','[0]'])
+  assert.throws(()=>parseGitHubAction(enumArrayYAML(mediaRule,bad)),/invalid_default/);
+});
+test('a reviewed native enum array publishes and encodes all seven combinations; only narrowed values are admitted',async t=>{
+ const previous=globalThis.fetch;t.after(()=>{globalThis.fetch=previous;});
+ globalThis.fetch=(async (request:Request)=>{
+  const p=new URL(request.url).pathname;
+  assert.equal(request.method,'GET');
+  if(p==='/repos/'+repo)return Response.json({id:repositoryId,full_name:repo,default_branch:'main'});
+  if(p.endsWith('/commits/main')||p.endsWith('/commits/'+sha))return new Response(sha);
+  if(p.endsWith('/actions/workflows'))return Response.json({workflows:[{id:workflowId,path,state:'active'}]});
+  if(p.endsWith('/actions/workflows/'+workflowId))return Response.json({id:workflowId,path,state:'active'});
+  if(p.endsWith('/contents/'+path))return Response.json({path,encoding:'base64',content:btoa(enumArrayYAML(mediaRule))});
+  if(p.endsWith('/git/ref/heads/main'))return Response.json({ref:'refs/heads/main',object:{type:'commit',sha}});
+  throw Error('unexpected request '+p);
+ }) as typeof fetch;
+ const definition={...base,parameters:{...base.parameters,media:{bind:{step:'download',input:'media'}}}};
+ const f=setup(t);
+ const validated=await f.service.validateDefinition(JSON.stringify(definition));
+ assert.equal(validated.valid,true,JSON.stringify(validated));
+ const workflow=await f.service.create(JSON.stringify(definition));
+ const published=await f.service.publishReviewed(workflow.workflow_id,1,{approved_actions:(validated as any).required_action_approvals});
+ const view=(await f.service.get(workflow.workflow_id)).published_run_interface;
+ assert.deepEqual((view?.inputs as Record<string,unknown>)?.media,{...mediaRule,default:['video'],required:false});
+ const plan=JSON.parse(f.db.prepare('SELECT plan FROM workflow_versions WHERE id=?').get(published.published_version_id)!.plan as string);
+ const request={links:['b','a','a'],path:'Downloads/Media'};
+ const encoded=async (parameters:Record<string,unknown>)=>resolvePublicGitHubInputs(plan,plan.steps[0],resolveWorkflowParameters(plan,parameters));
+ assert.equal((await encoded(request)).media,'["video"]');
+ for(const media of [['video'],['audio'],['subtitles'],['video','audio'],['video','subtitles'],['audio','subtitles'],['video','audio','subtitles'],['subtitles','video','video']]){
+  const inputs=await encoded({...request,media});
+  assert.equal(inputs.media,JSON.stringify(media));
+  assert.equal(inputs.urls,'["b","a","a"]');
+  assert.equal(inputs.tool,'aria2');
+ }
+ for(const media of [[],['other'],'video',[0],null])
+  await assert.rejects(()=>f.service.start(workflow.workflow_id,{...request,media}),
+   e=>e instanceof WorkflowInputError&&e.field==='media');
+ await assert.rejects(()=>f.service.start(workflow.workflow_id,{...request,links:['x'.repeat(4096)]}),
+  e=>e instanceof WorkflowInputError&&e.field==='links');
+ assert.equal(f.created(),0);
+ const narrowed={...definition,parameters:{...definition.parameters,media:{...definition.parameters.media,
+  items:{type:'string',enum:['audio','video','other']},minItems:0}}};
+ const resolved=await resolvePublicActionDefinition(JSON.stringify(narrowed),env);
+ const narrowPlan=(await compilePublicPlan(resolved.definition,resolved.manifests)).plan;
+ assert.deepEqual(narrowPlan.parameters?.media.items,{type:'string',enum:['video','audio']});
+ assert.equal(narrowPlan.parameters?.media.minItems,1);
+ assert.throws(()=>resolveWorkflowParameters(narrowPlan,{...request,media:['subtitles']}),/invalid_input_invalid_choice/);
+ assert.throws(()=>resolveWorkflowParameters(narrowPlan,{...request,media:[]}),/invalid_input_constraint/);
 });
 
 function setup(t:test.TestContext){
