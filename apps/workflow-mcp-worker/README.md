@@ -513,8 +513,9 @@ example, `Default` or `Profile 1`); omit the value to keep Chrome's native
 selection. It neither changes a running browser nor selects another Session
 or storage scope. With `session_mode: temporary`, an explicit named selection
 opts into an independent read-only Ubuntu reader with its own hostname and
-physical slot. Ordinary temporary runs without an explicit selection keep
-their existing admission behavior. This binding is not valid on other Actions.
+physical slot. A temporary Plan that binds the selection rejects a missing
+value before Run admission. Ordinary temporary Plans without that binding
+keep their existing behavior. This binding is not valid on other Actions.
 An independent parameter may narrow compatible Action constraints and be
 used by multiple references. Fixed values and internal identities are never
 implicitly exposed. The public Provider binding supports audited content

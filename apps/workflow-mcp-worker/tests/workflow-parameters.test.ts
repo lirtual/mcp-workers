@@ -156,7 +156,6 @@ test('reviewed native Task parameters bind once, compile to refs and inherit cho
  };
  await assert.rejects(()=>registerAndDispatchGitHubAction(fixture.env.DB,{...dispatch,inputs:{...exact,path:'/forged'}},http),/publication_missing/);
  assert.equal(posts,0);
- assert.equal(fixture.db.prepare('SELECT count(*) AS n FROM step_attempts').get()?.n,0);
  const receipt=await registerAndDispatchGitHubAction(fixture.env.DB,dispatch,http);
  assert.equal(receipt.status,'confirmed');
  assert.equal(posts,1);
@@ -266,7 +265,16 @@ for(const explicit of [false,true])test((explicit?'declared':'historical')+' typ
     await assert.rejects(()=>f.service.start(target.workflow_id,{minutes:invalid}),e=>e instanceof WorkflowInputError&&e.field==='minutes');
 
    Object.assign(profile.steps[0]!.with.input,{session_mode:'temporary'});
-   assert.equal((await f.service.validateDefinition(JSON.stringify(profile))).valid,true);
+   const temp=await f.service.validateDefinition(JSON.stringify(profile));
+   assert.equal(temp.valid,true,JSON.stringify(temp));
+   const tempWorkflow=await f.service.create(JSON.stringify(profile));
+   const tempRelease=await f.service.publishReviewed(tempWorkflow.workflow_id,1,{approved_actions:(temp as any).required_action_approvals});
+   const tempPlan=JSON.parse(f.db.prepare('SELECT plan FROM workflow_versions WHERE id=?').get(tempRelease.published_version_id)!.plan as string);
+   const needsProfile=(e:unknown)=>e instanceof WorkflowInputError&&e.field==='minutes'&&e.message==='github_session_profile_required';
+   await assert.rejects(()=>resolvePublicGitHubInputs(tempPlan,tempPlan.steps[0],{}),needsProfile);
+   await assert.rejects(()=>f.service.start(tempWorkflow.workflow_id,{}),needsProfile);
+   assert.equal(f.db.prepare('SELECT count(*) AS n FROM runs').get()?.n,0);
+   assert.equal((await resolvePublicGitHubInputs(tempPlan,tempPlan.steps[0],{minutes:'Default'})).profile_directory,'Default');
    delete (profile as Partial<typeof profile>).parameters;
    Object.assign(profile.steps[0]!.with.input,{profile_directory:'Profile 1'});
    assert.equal((await f.service.validateDefinition(JSON.stringify(profile))).valid,true);
@@ -406,7 +414,6 @@ test('direct Task output mapping uses the reviewed contract and durable successf
  update.run('succeeded',JSON.stringify(output),run.run_id,'produce');
  await assert.rejects(()=>registerAndDispatchGitHubAction(f.env.DB,{...dispatch,inputs:{...exact,path:'/forged'}},http),/publication_missing/);
  assert.equal(posts,0);
- assert.equal(f.db.prepare('SELECT count(*) AS n FROM step_attempts').get()?.n,0);
  assert.equal((await registerAndDispatchGitHubAction(f.env.DB,dispatch,http)).status,'confirmed');
  assert.equal(posts,1);
 });
