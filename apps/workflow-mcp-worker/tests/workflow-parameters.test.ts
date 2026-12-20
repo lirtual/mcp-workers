@@ -156,6 +156,7 @@ test('reviewed native Task parameters bind once, compile to refs and inherit cho
  };
  await assert.rejects(()=>registerAndDispatchGitHubAction(fixture.env.DB,{...dispatch,inputs:{...exact,path:'/forged'}},http),/publication_missing/);
  assert.equal(posts,0);
+ assert.equal(fixture.db.prepare('SELECT count(*) AS n FROM step_attempts').get()?.n,0);
  const receipt=await registerAndDispatchGitHubAction(fixture.env.DB,dispatch,http);
  assert.equal(receipt.status,'confirmed');
  assert.equal(posts,1);
@@ -414,6 +415,7 @@ test('direct Task output mapping uses the reviewed contract and durable successf
  update.run('succeeded',JSON.stringify(output),run.run_id,'produce');
  await assert.rejects(()=>registerAndDispatchGitHubAction(f.env.DB,{...dispatch,inputs:{...exact,path:'/forged'}},http),/publication_missing/);
  assert.equal(posts,0);
+ assert.equal(f.db.prepare('SELECT count(*) AS n FROM step_attempts').get()?.n,0);
  assert.equal((await registerAndDispatchGitHubAction(f.env.DB,dispatch,http)).status,'confirmed');
  assert.equal(posts,1);
 });
