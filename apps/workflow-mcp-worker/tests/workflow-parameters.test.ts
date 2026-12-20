@@ -201,7 +201,7 @@ function setup(t:test.TestContext){
  return {db,env:config,service:new WorkflowService(config),created:()=>creates};
 }
 
-for(const explicit of [false,true])test((explicit?'declared':'historical')+' typed Session bindings preserve fixed Ubuntu Profile scope and validate duration',async t=>{
+for(const explicit of [false,true])test((explicit?'declared':'historical')+' typed Session bindings preserve Ubuntu Profile scope and validate duration',async t=>{
  const previous=globalThis.fetch;t.after(()=>{globalThis.fetch=previous;});
  const names=['ubuntu','windows','chrome','code-server','openlist'];
  const profileRule={pattern:'^(?:Default|Profile [1-9][0-9]{0,8})(?![\\s\\S])',maxLength:17};
@@ -266,9 +266,11 @@ for(const explicit of [false,true])test((explicit?'declared':'historical')+' typ
     await assert.rejects(()=>f.service.start(target.workflow_id,{minutes:invalid}),e=>e instanceof WorkflowInputError&&e.field==='minutes');
 
    Object.assign(profile.steps[0]!.with.input,{session_mode:'temporary'});
-   await assert.rejects(()=>resolvePublicActionDefinition(JSON.stringify(profile),env),/unsupported_parameter_binding/);
+   assert.equal((await f.service.validateDefinition(JSON.stringify(profile))).valid,true);
    delete (profile as Partial<typeof profile>).parameters;
    Object.assign(profile.steps[0]!.with.input,{profile_directory:'Profile 1'});
+   assert.equal((await f.service.validateDefinition(JSON.stringify(profile))).valid,true);
+   Object.assign(profile.steps[0]!.with.input,{session_mode:undefined});
    const rejected=await f.service.validateDefinition(JSON.stringify(profile));
    assert.equal(rejected.valid,false,JSON.stringify(rejected));
    assert.match(JSON.stringify(rejected),/invalid_session_profile_binding/);

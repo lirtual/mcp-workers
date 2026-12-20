@@ -1623,7 +1623,7 @@ fn session_chrome_launcher(root: &Path, profile: &Path, executable: &Path) -> Re
 }
 
 #[cfg(target_os = "linux")]
-fn selected_session_profile(identity: &Path, profile: &Path) -> Result<Option<String>> {
+pub(crate) fn session_profile_selector(identity: &Path) -> Result<Option<String>> {
     let control = identity.join("browser-profile-directory");
     match fs::symlink_metadata(&control) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -1644,10 +1644,18 @@ fn selected_session_profile(identity: &Path, profile: &Path) -> Result<Option<St
             "invalid Session Profile directory",
         ));
     }
-    private_path(&profile.join(name), true).map_err(|_| {
+    Ok(Some(name.to_owned()))
+}
+
+#[cfg(target_os = "linux")]
+fn selected_session_profile(identity: &Path, profile: &Path) -> Result<Option<String>> {
+    let Some(name) = session_profile_selector(identity)? else {
+        return Ok(None);
+    };
+    private_path(&profile.join(&name), true).map_err(|_| {
         InstallError::ManagedBrowser("requested Session Profile directory is unavailable")
     })?;
-    Ok(Some(name.to_owned()))
+    Ok(Some(name))
 }
 
 fn browser_launch_args(

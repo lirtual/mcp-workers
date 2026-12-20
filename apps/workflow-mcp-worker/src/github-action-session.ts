@@ -1,3 +1,4 @@
+import {publicInputReference} from './workflow-parameters.ts';
 import {hasPublicGitHubInputs,resolvePublicGitHubInputs} from './github-action-public-inputs.ts';
 import type {WorkflowStep} from 'cloudflare:workers';
 import type {Env} from './store.ts';
@@ -24,10 +25,17 @@ const STEP=/^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 // One in-flight physical Session per supported action type. The existing
 // partial UNIQUE index and atomic slot INSERT enforce physical admission.
 // Keep this separate from the Runner's Tailnet hostname choice.
+const UBUNTU_PATH='.github/workflows/ubuntu.yml';
+function isAdditionalUbuntuReader(path:string,inputs:Record<string,unknown>,allowBinding=false):boolean{
+ if(path!==UBUNTU_PATH||inputs.session_mode!=='temporary')return false;
+ const profile=inputs.profile_directory;
+ return (typeof profile==='string'&&/^(?:Default|Profile [1-9][0-9]{0,8})(?![\s\S])/.test(profile))||
+  (allowBinding&&publicInputReference(profile)!==null);
+}
 const SINGLETON_PATHS=new Set([...WEB_PATHS,
   '.github/workflows/ubuntu.yml','.github/workflows/windows.yml']);
 function hasSingletonSessionKey(path:string,inputs:Record<string,unknown>):boolean{
- return inputs.session_mode==='fixed'||SINGLETON_PATHS.has(path);
+ return !isAdditionalUbuntuReader(path,inputs,true)&&(inputs.session_mode==='fixed'||SINGLETON_PATHS.has(path));
 }
 /** Only a Published Plan containing a single physically singleton Session can
  * use a resource switch. Multiple Sessions remain independently operable. */
@@ -46,6 +54,7 @@ export function isSingletonSessionPlan(plan:Plan):boolean{
 // until its physical terminal state is verified. Never allocate a shared key.
 function sessionKeys(repositoryId:number|string,path:string,inputs:Record<string,string>):
  [string|null,string|null,string|null,string|null]{
+ if(isAdditionalUbuntuReader(path,inputs))return [null,null,null,null];
  const prefix=String(repositoryId)+':';
  const ubuntu=prefix+'.github/workflows/ubuntu.yml';
  if(path===CHROME_ACTION_PATH)return [prefix+path,null,null,ubuntu];

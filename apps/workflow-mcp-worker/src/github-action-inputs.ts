@@ -11,7 +11,8 @@ export function isSessionDurationInputRef(value: unknown): value is {ref:'inputs
 }
 
 export function allowsSessionProfileBinding(path:unknown,inputs:Record<string,unknown>,name:string):boolean{
- return path==='.github/workflows/ubuntu.yml'&&inputs.session_mode==='fixed'&&name==='profile_directory';
+ return path==='.github/workflows/ubuntu.yml'&&
+   (inputs.session_mode==='fixed'||inputs.session_mode==='temporary')&&name==='profile_directory';
 }
 
 export const CHROME_ACTION_PATH = ".github/workflows/chrome.yml";

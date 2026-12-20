@@ -135,6 +135,27 @@ test('five approved Session types are individually singleton under the existing 
  }
 });
 
+test('additional named Ubuntu Profile readers coexist with the fixed writer-free consumer, subject to four slots',async()=>{
+ const f=fixture();
+ try{
+  const freeze=(index:number,inputs:Record<string,unknown>)=>freezePlan(f,index,{...plan,steps:[{
+   ...plan.steps[0],with:{...plan.steps[0]!.with,action:{...plan.steps[0]!.with.action,inputs}},
+  }]});
+  freeze(1,{session_mode:'fixed',duration_minutes:5});
+  freeze(2,{session_mode:'temporary',duration_minutes:5,profile_directory:'Default'});
+  freeze(3,{session_mode:'temporary',duration_minutes:5,profile_directory:'Profile 1'});
+  freeze(4,{session_mode:'temporary',duration_minutes:5,profile_directory:'Profile 2'});
+  freeze(5,{session_mode:'temporary',duration_minutes:5,profile_directory:'Default'});
+  freeze(6,{session_mode:'temporary',duration_minutes:5});
+  assert.equal(await reservePublishedSessionSlot(f.adapter,run(1),'launch'),'reserved');
+  assert.equal(await reservePublishedSessionSlot(f.adapter,run(6),'launch'),'fixed_conflict');
+  for(const index of [2,3,4])assert.equal(await reservePublishedSessionSlot(f.adapter,run(index),'launch'),'reserved');
+  assert.equal(await reservePublishedSessionSlot(f.adapter,run(5),'launch'),'full');
+  assert.deepEqual(f.db.prepare('SELECT fixed_key AS k FROM session_executions ORDER BY slot').all().map(x=>x.k),
+   ['123:.github/workflows/ubuntu.yml',null,null,null]);
+ }finally{f.db.close();}
+});
+
 test('different singleton types coexist up to the unchanged global four-slot quota',async()=>{
  const f=fixture();
  try{
