@@ -90,10 +90,6 @@ const MAX_LIFETIME: Duration = Duration::from_secs(60 * 60);
 const SESSION_SERVICE_LIFETIME: Duration = Duration::from_secs(300 * 60);
 const POLL: Duration = Duration::from_millis(50);
 const STOP_GRACE: Duration = Duration::from_millis(500);
-// Fixed Ubuntu manual ingress uses cloudflared with a two-second request
-// drain. Allow normal reaping after that drain; never confirm a killed helper.
-#[cfg(target_os = "linux")]
-const SESSION_SERVICE_STOP_GRACE: Duration = Duration::from_secs(5);
 const DEADLINE_GRACE: Duration = Duration::from_secs(5);
 const INPUT_WRITE_LIMIT: Duration = Duration::from_secs(1);
 
@@ -437,23 +433,6 @@ impl UnixManagedSessions {
             true,
         )?;
         Ok((snapshot, protocol.expect("exclusive browser protocol")))
-    }
-
-    /// Fixed hosted Ubuntu GUI ingress shares the existing owned process
-    /// registry but is bounded by the physical Session rather than Shell TTL.
-    #[cfg(target_os = "linux")]
-    pub(crate) fn start_session_service(
-        &self,
-        command: &str,
-    ) -> Result<SessionSnapshot, LaunchError> {
-        self.start_inner(
-            command,
-            None,
-            SESSION_SERVICE_LIFETIME,
-            SESSION_SERVICE_STOP_GRACE,
-            false,
-        )
-        .map(|(snapshot, _)| snapshot)
     }
 
     fn start_inner(
@@ -921,46 +900,5 @@ mod session_service_tests {
             std::io::ErrorKind::BrokenPipe
         );
         wait(&live.session_id);
-    }
-
-    #[test]
-    #[ignore = "requires disposable Linux Runner and native C helper"]
-    fn manual_ingress_stop_waits_for_normal_drain() {
-        let helper = std::env::var("RCA_NATIVE_SUPERVISOR_BIN")
-            .expect("independently built native supervisor required");
-        let sessions = UnixManagedSessions::new(
-            Path::new(&helper),
-            Path::new("/bin/sh"),
-            Duration::from_secs(30),
-        )
-        .unwrap();
-        // Simulate an ingress with an accepted request that settles after TERM.
-        // Signal handler is installed before the readiness line is observable.
-        let command = r#"exec /usr/bin/python3 -u -c 'import signal,sys,time; signal.signal(signal.SIGTERM,lambda *_:(time.sleep(1.5),sys.exit(0))); print("ready",flush=True); time.sleep(60)'"#;
-        let service = sessions.start_session_service(command).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            let output = sessions
-                .read_output(&service.session_id, 0, 256)
-                .unwrap()
-                .unwrap();
-            if output.page.output.contains("ready") {
-                break;
-            }
-            assert!(Instant::now() < deadline, "service never became ready");
-            thread::sleep(Duration::from_millis(20));
-        }
-        assert!(sessions.request_stop(&service.session_id));
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let ended = loop {
-            let state = sessions.get(&service.session_id).unwrap();
-            if state.state != SessionState::Running {
-                break state;
-            }
-            assert!(Instant::now() < deadline, "service stop did not settle");
-            thread::sleep(Duration::from_millis(20));
-        };
-        assert_eq!(ended.cleanup, Some(CleanupState::Confirmed));
-        assert_eq!(ended.state, SessionState::Completed);
     }
 }

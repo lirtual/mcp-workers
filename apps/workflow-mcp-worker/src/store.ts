@@ -532,7 +532,7 @@ export class WorkflowService {
         }else if(!path.includes('/template/')&&(plan.parameters!==undefined||
           Object.values(given).some(value=>taskStepOutputReference(value)!==null))){
           await assertReviewedGitHubActionIdentity(expected,candidate,this.env.WORKFLOW_GITHUB_ACTION_IDENTITY);
-          validatePublicGitHubInputTemplate(candidate.contract,given,plan.parameters??{},step.needs);
+          validatePublicGitHubInputTemplate(candidate.contract,given,plan.parameters??{},step.needs,expected.workflowPath);
         }else{
           const validated=expected.type==='session'?{
             ...given,

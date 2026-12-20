@@ -506,6 +506,12 @@ For a reviewed Action field, use e.g.
 field from the Action's literal `with.input`. The compiler inherits the
 native type, choices, default and constraints. The Session keeps literal
 `duration_mode: explicit`; its identity/mode/implementation remain fixed.
+A reviewed fixed Ubuntu Action that declares `profile_directory` can bind
+that optional field the same way, with literal `session_mode: fixed`. The
+value selects the native Chrome directory in the startup snapshot (for
+example, `Default` or `Profile 1`); omit the value to keep Chrome's native
+selection. It neither changes a running browser nor selects another Session
+or storage scope. This binding is not valid on other Actions.
 An independent parameter may narrow compatible Action constraints and be
 used by multiple references. Fixed values and internal identities are never
 implicitly exposed. The public Provider binding supports audited content

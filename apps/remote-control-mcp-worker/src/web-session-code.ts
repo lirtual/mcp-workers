@@ -3,11 +3,11 @@
 export function validBrowserSessionOrigin(value:unknown,domain?:string,service?:string):value is string {
  if(typeof value!=="string")return false;
  if(!domain||! /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(domain))return false;
- const names=["code-server","chrome","ubuntu"];
+ const names=["code-server","chrome"];
  return names.some(name=>(service===undefined||service===name)&&value==="https://"+name+"."+domain);
 }
 export function browserSessionOrigins(domain?:string):string[]{
- return ["code-server","chrome","ubuntu"].map(name=>"https://"+name+"."+domain).filter(origin=>validBrowserSessionOrigin(origin,domain));
+ return ["code-server","chrome"].map(name=>"https://"+name+"."+domain).filter(origin=>validBrowserSessionOrigin(origin,domain));
 }
 const ATTEMPT=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const RANDOM=/^[A-Za-z0-9_-]{43}$/;
@@ -18,9 +18,9 @@ type Store=Pick<DurableObjectStorage,"get"|"put"|"delete"|"transaction">;
 export type Target={attempt_id:string;session_url:string};
 export type Start=Target & {state:string;challenge:string};
 type Redeem=Target & {state:string;code:string;verifier:string};
-type Admission=Target & {allowed:true;github_run_id:number;github_run_attempt:number;expires_at:number;workflow_name:"code-server"|"chrome"|"ubuntu";gui_generation?:string};
+type Admission=Target & {allowed:true;github_run_id:number;github_run_attempt:number;expires_at:number;workflow_name:"code-server"|"chrome"};
 export type AuthorizeWebSession=(target:Target)=>Promise<unknown>;
-type RecordEntry=Start & {github_run_id:number;github_run_attempt:number;deadline:number;expires_at:number;gui_generation?:string};
+type RecordEntry=Start & {github_run_id:number;github_run_attempt:number;deadline:number;expires_at:number};
 type Records=Record<string,RecordEntry>;
 const denied=()=>({status:403,body:{error:"authorization_denied"}});
 const unavailable=()=>({status:503,body:{error:"authorization_unavailable"}});
@@ -42,10 +42,10 @@ export function parseWebSessionRedeem(x:unknown,domain?:string):Redeem|null{
  return {attempt_id:x.attempt_id,session_url:x.session_url,state:x.state,code:x.code,verifier:x.verifier};
 }
 function admission(x:unknown,t:Target,domain?:string):Admission|null{
- if(!object(x)||x.allowed!==true||x.attempt_id!==t.attempt_id||x.session_url!==t.session_url||(x.workflow_name!=="code-server"&&x.workflow_name!=="chrome"&&x.workflow_name!=="ubuntu")||
-    (x.workflow_name==="ubuntu"?(typeof x.gui_generation!=="string"||!/^[a-f0-9]{32}$/.test(x.gui_generation)):x.gui_generation!==undefined)||
+ if(!object(x)||x.allowed!==true||x.attempt_id!==t.attempt_id||x.session_url!==t.session_url||(x.workflow_name!=="code-server"&&x.workflow_name!=="chrome")||
+    x.gui_generation!==undefined||
     !validBrowserSessionOrigin(t.session_url,domain,x.workflow_name)||!positive(x.github_run_id)||!positive(x.github_run_attempt)||!positive(x.expires_at)||x.expires_at<=Date.now())return null;
- return {allowed:true,attempt_id:t.attempt_id,session_url:t.session_url,workflow_name:x.workflow_name,github_run_id:x.github_run_id,github_run_attempt:x.github_run_attempt,expires_at:x.expires_at,...(x.workflow_name==="ubuntu"?{gui_generation:x.gui_generation as string}:{})};
+ return {allowed:true,attempt_id:t.attempt_id,session_url:t.session_url,workflow_name:x.workflow_name,github_run_id:x.github_run_id,github_run_attempt:x.github_run_attempt,expires_at:x.expires_at};
 }
 function prune(records:Records,now:number):Records{
  return Object.fromEntries(Object.entries(records).filter(([,r])=>r.expires_at>now));
@@ -54,7 +54,7 @@ function matches(r:RecordEntry|undefined,input:Redeem,ch:string,now:number):r is
  return !!r&&r.expires_at>now&&r.deadline>now&&r.attempt_id===input.attempt_id&&r.session_url===input.session_url&&r.state===input.state&&r.challenge===ch;
 }
 function sameAuthority(r:RecordEntry,a:Admission){
- return r.github_run_id===a.github_run_id&&r.github_run_attempt===a.github_run_attempt&&r.deadline===a.expires_at&&r.gui_generation===a.gui_generation;
+ return r.github_run_id===a.github_run_id&&r.github_run_attempt===a.github_run_attempt&&r.deadline===a.expires_at;
 }
 export async function issueWebSessionCode(store:Store,authorize:AuthorizeWebSession,input:unknown,domain?:string){
  const start=parseWebSessionStart(input,domain);if(!start)return denied();
@@ -66,7 +66,7 @@ export async function issueWebSessionCode(store:Store,authorize:AuthorizeWebSess
    const now=Date.now(),records=prune(await tx.get<Records>(RECORD_KEY)??{},now);
    if(a.expires_at<=now)return denied();
    if(Object.keys(records).length>=MAX_PENDING||Object.hasOwn(records,digest))return {status:429,body:{error:"authorization_busy"}};
-   records[digest]={...start,github_run_id:a.github_run_id,github_run_attempt:a.github_run_attempt,deadline:a.expires_at,...(a.gui_generation?{gui_generation:a.gui_generation}:{}),expires_at:Math.min(now+CODE_TTL,a.expires_at)};
+   records[digest]={...start,github_run_id:a.github_run_id,github_run_attempt:a.github_run_attempt,deadline:a.expires_at,expires_at:Math.min(now+CODE_TTL,a.expires_at)};
    await tx.put(RECORD_KEY,records);
    return {status:200,body:{code,state:start.state,session_url:start.session_url}};
   });

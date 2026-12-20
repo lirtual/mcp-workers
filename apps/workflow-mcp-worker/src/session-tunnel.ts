@@ -3,9 +3,8 @@ import {verifyPinnedGitHubActionIdentity,type GithubActionKeys,type PinnedAction
 import {inspectPersistedGitHubActionAttempt} from './github-action-attempt-inspection.ts';
 import {isCurrentWorkflowGitHubAction,readWorkflowGitHubExecutor} from './workflow-github-executor.ts';
 import {publishedGitHubActionStep,type Plan} from './plan.ts';
-import {hasPublicGitHubInputs,resolvePublicGitHubInputs,resolvePublishedSessionTiming} from './github-action-public-inputs.ts';
-import {resolveSessionActionInputs} from './github-action-inputs.ts';
-import {sessionEntryOrigin,sessionService,UBUNTU_SESSION_PATH} from './session-entry.ts';
+import {resolvePublishedSessionTiming} from './github-action-public-inputs.ts';
+import {sessionEntryOrigin,sessionService} from './session-entry.ts';
 
 import {inspectSessionJobStart,resolveSessionDeadline} from './session-device-admission.ts';
 
@@ -70,7 +69,7 @@ async function cloudflareToken(service:string,config:Config,http:Http,deadline:n
 }
 
 type Holder={state:string;outcome:string;inputs:string;plan:string;rca_duration_minutes:number|null};
-async function readHolder(db:D1Database,attemptId:string,row:PinnedActionRow,fixedKey:string,ubuntu:boolean):Promise<Holder|null>{
+async function readHolder(db:D1Database,attemptId:string,row:PinnedActionRow,fixedKey:string):Promise<Holder|null>{
  const current=await db.prepare(`SELECT s.state,r.outcome,r.inputs,v.plan,s.rca_duration_minutes
    FROM session_executions s JOIN step_attempts a ON a.run_id=s.run_id AND a.step_id=s.step_id
    JOIN runs r ON r.id=s.run_id JOIN workflow_versions v ON v.id=r.version_id
@@ -78,11 +77,10 @@ async function readHolder(db:D1Database,attemptId:string,row:PinnedActionRow,fix
     AND a.state='claimed' AND a.owner_run_id=a.candidate_run_id
     AND a.owner_run_attempt=a.candidate_run_attempt AND a.owner_run_id=? AND a.owner_run_attempt=?
     AND a.workflow_ref=? AND a.resolved_sha IS ? AND s.fixed_key=? AND s.slot BETWEEN 1 AND 4
-    AND ((s.state IN ('queued','starting') AND r.outcome IN ('queued','running'))
-      OR (?=1 AND s.state='ready' AND r.outcome IN ('queued','running','succeeded')))
+    AND s.state IN ('queued','starting') AND r.outcome IN ('queued','running')
     AND NOT EXISTS(SELECT 1 FROM github_action_cancellations c WHERE c.attempt_id=a.attempt_id)`)
    .bind(attemptId,row.run_id,row.step_id,row.owner_run_id,row.owner_run_attempt,
-    row.workflow_ref,row.resolved_sha??null,fixedKey,ubuntu?1:0).first<Holder>();
+    row.workflow_ref,row.resolved_sha??null,fixedKey).first<Holder>();
  return current?.plan===row.plan?current:null;
 }
 
@@ -102,21 +100,14 @@ export async function readSessionTunnelCredentials(env:Env,attemptId:string,jwt:
  const service=sessionService(action.workflowPath);
  if(!service||row.state!=='claimed'||!row.owner_run_id||!row.owner_run_attempt||
    row.owner_run_id!==row.candidate_run_id||row.owner_run_attempt!==row.candidate_run_attempt)return denied;
- const ubuntu=action.workflowPath===UBUNTU_SESSION_PATH;
  const fixedKey=String(action.repositoryId)+':'+action.workflowPath;
- const holder=await readHolder(env.DB,attemptId,row,fixedKey,ubuntu);
+ const holder=await readHolder(env.DB,attemptId,row,fixedKey);
  if(!holder)return denied;
  const plan=JSON.parse(row.plan) as Plan;
  const step=publishedGitHubActionStep(plan,row.step_id);
  if(!step)return denied;
  const supplied=JSON.parse(holder.inputs);
  if(!supplied||typeof supplied!=='object'||Array.isArray(supplied))return denied;
- if(ubuntu){
-  const raw=step.with.action as {inputs:Record<string,unknown>};
-  const inputs=hasPublicGitHubInputs(plan,step)?await resolvePublicGitHubInputs(plan,step,supplied):
-   resolveSessionActionInputs(raw.inputs,plan.inputs,supplied);
-  if(inputs.session_mode!=='fixed')return denied;
- }
  const origin=sessionEntryOrigin(action.workflowPath,env.SESSION_DOMAIN);
  const account=env.CLOUDFLARE_ACCOUNT_ID,apiToken=env.TUNNEL_API_TOKEN;
  if(!origin||!account||!/^[a-f0-9]{32}$/.test(account)||!apiToken||/\s/.test(apiToken)||
@@ -137,7 +128,7 @@ export async function readSessionTunnelCredentials(env:Env,attemptId:string,jwt:
   const deadline=resolveSessionDeadline(timing,started,frozen??durationMinutes);
   if(deadline===null||deadline<=Date.now())return denied;
   const token=await cloudflareToken(service,{account,apiToken},http,deadline);
-  const current=await readHolder(env.DB,attemptId,row,fixedKey,ubuntu);
+  const current=await readHolder(env.DB,attemptId,row,fixedKey);
   if(!current||current.inputs!==holder.inputs||current.rca_duration_minutes!==holder.rca_duration_minutes||deadline<=Date.now())return denied;
   return {status:200,origin,token};
  }catch(error){

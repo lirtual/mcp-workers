@@ -59,7 +59,8 @@ test('configured fixed browser origin is emitted and accepted; foreign domain is
  const page=await h(new Request(origin+'/web-session'));
  const script=/<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(await page.text())?.[1];
  assert.ok(script);assert.doesNotThrow(()=>new vm.Script(script));
- assert.ok(script.includes('https://ubuntu.'+domain));
+ assert.ok(script.includes('https://chrome.'+domain));
+ assert.ok(!script.includes('https://ubuntu.'+domain));
  const payload={attempt_id:start.attempt_id,state,code,verifier:'v'.repeat(43)};
  const req=(session_url:string)=>new Request(origin+'/web-session/redeem',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({...payload,session_url})});
  assert.equal((await h(req('https://chrome.'+domain))).status,200);

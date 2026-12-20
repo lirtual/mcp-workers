@@ -135,10 +135,6 @@ use serde_json::{json, Value};
 use zeroize::Zeroize;
 
 pub(crate) enum NativeFileCommand {
-    #[cfg(target_os = "linux")]
-    WebSessionGui {
-        request_id: String,
-    },
     Read(ReadCommand),
     Search(SearchFrame),
     Mutation {
@@ -283,12 +279,6 @@ pub(crate) fn parse_native_managed_frame(
     let tool = object.get("tool").and_then(Value::as_str).ok_or(())?;
     let arguments = object.get("arguments").ok_or(())?;
     if kind == "read" && object.len() == 4 {
-        #[cfg(target_os = "linux")]
-        if tool == "web_session_gui_status" && arguments.as_object().is_some_and(|a| a.is_empty()) {
-            return Ok(NativeFileCommand::WebSessionGui {
-                request_id: request_id.into(),
-            });
-        }
         if native_mcp::valid_result_read(tool, arguments, wire_bytes) {
             return Ok(NativeFileCommand::McpRead {
                 request_id: request_id.into(),
@@ -411,10 +401,6 @@ fn execute_native_file(
         ),
         _ => None,
     };
-    #[cfg(target_os = "linux")]
-    if let (Some(mcp), Some(control)) = (mcp.as_mut(), local_control.as_ref()) {
-        mcp.bind_session_connection(Arc::clone(&control.connected));
-    }
     #[cfg(any(unix, windows))]
     let mut upgrade_frozen = false;
     #[cfg(target_os = "linux")]
@@ -649,45 +635,6 @@ fn execute_native_file(
                             }
                         }
                         #[cfg(target_os = "linux")]
-                        UpgradeCommand::BrowserOpen
-                        | UpgradeCommand::BrowserClose
-                        | UpgradeCommand::BrowserStatus => {
-                            if control.idle_attempt.is_none()
-                                || !healthy
-                                || (request.command == UpgradeCommand::BrowserOpen
-                                    && (upgrade_frozen || pending.is_some()))
-                            {
-                                "unavailable\n".into()
-                            } else {
-                                let (answer, opened) = mcp
-                                    .as_mut()
-                                    .map(|m| m.browser_access(request.command))
-                                    .unwrap_or_else(|| ("unavailable\n".into(), false));
-                                if opened {
-                                    if let Some(activity) =
-                                        writes.receipt_store_mut().session_activity.as_mut()
-                                    {
-                                        activity.touch();
-                                    }
-                                }
-                                answer
-                            }
-                        }
-                        #[cfg(target_os = "linux")]
-                        UpgradeCommand::BrowserFreeze => {
-                            if control.idle_attempt.is_some()
-                                && healthy
-                                && session_idle
-                                && pending.is_none()
-                                && !upgrade_frozen
-                            {
-                                upgrade_frozen = true;
-                                "ready\n".into()
-                            } else {
-                                "busy\n".into()
-                            }
-                        }
-                        #[cfg(target_os = "linux")]
                         UpgradeCommand::SnapshotFreeze => {
                             if control.idle_attempt.is_none()
                                 || mcp.is_none()
@@ -811,17 +758,6 @@ fn execute_native_file(
                 continue;
             }
             let response = match command {
-                #[cfg(target_os = "linux")]
-                NativeFileCommand::WebSessionGui { request_id } => {
-                    let result = mcp
-                        .as_ref()
-                        .filter(|_| writes.available())
-                        .and_then(NativeMcp::web_session_gui);
-                    match result {
-                        Some(value) => json!({"kind":"read_result","request_id":request_id,"status":"completed","text":value.to_string()}).to_string(),
-                        None => json!({"kind":"read_result","request_id":request_id,"status":"failed"}).to_string(),
-                    }
-                }
                 NativeFileCommand::Read(read) => native_read::execute_read_frame_guarded(
                     &read,
                     Some(writes.boundary()),
@@ -1322,15 +1258,6 @@ fn run_native_managed_session_inner(
     stop: &Arc<AtomicBool>,
     options: ManagedRunOptions<'_>,
 ) -> Result<(), NativeFileError> {
-    #[cfg(target_os = "linux")]
-    let manual_browser_root = if options.idle_attempt.is_some() && options.builtin_mcp.is_some() {
-        options
-            .upgrade_key
-            .and_then(Path::parent)
-            .map(Path::to_owned)
-    } else {
-        None
-    };
     let writes =
         NativeWriteExecutor::open_runtime(receipt_directory, options.on_diagnostic.clone())?;
     // The SQLite owner has been acquired; a second transport cannot rotate
@@ -1447,8 +1374,6 @@ fn run_native_managed_session_inner(
             timing: options.timing,
             managed: Arc::clone(&managed),
             secure_input: secure_sender,
-            #[cfg(target_os = "linux")]
-            manual_browser_root,
             on_connected,
             on_disconnected,
             on_diagnostic: options.on_diagnostic,
