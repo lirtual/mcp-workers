@@ -365,7 +365,6 @@ export async function acceptAuthenticatedSocket(
     "x-rca-builtin-mcp": "curated-unattended",
     "x-rca-managed-browser": "1",
     "x-rca-wire": "bounded",
-    "x-rca-web-session-gui": "1",
   } });
 }
 

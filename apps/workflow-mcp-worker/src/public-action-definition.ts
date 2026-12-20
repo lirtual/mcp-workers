@@ -1,3 +1,4 @@
+import {allowsSessionProfileBinding} from './github-action-inputs.ts';
 import {cloudflareBusinessInput} from './cloudflare-public-inputs.ts';
 import YAML from 'yaml';
 import type {Env} from './store.ts';
@@ -119,7 +120,8 @@ export async function resolvePublicActionDefinition(definition:string,env:Pick<E
      github??=await listAvailableGitHubActions(env);
      const action=github.actions.find(a=>'github.'+a.workflowPath.split('/').at(-1)!.replace(/\.ya?ml$/,'')===actionId);
      if(!action)throw new PlanError('action_not_discovered','/steps');
-     applyRules(withData,action.input_schema,nested,key=>action.type==='task'||key==='duration_minutes');
+     applyRules(withData,action.input_schema,nested,key=>action.type==='task'||key==='duration_minutes'||
+       allowsSessionProfileBinding(action.workflowPath,withData.input as Record<string,unknown>,key));
      step.with={executor:'github',capability:'github.action',action:{
        repository:action.repository,repositoryId:action.repositoryId,
        workflowId:action.workflowId,workflowPath:action.workflowPath,

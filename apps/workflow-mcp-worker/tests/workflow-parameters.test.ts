@@ -201,9 +201,10 @@ function setup(t:test.TestContext){
  return {db,env:config,service:new WorkflowService(config),created:()=>creates};
 }
 
-for(const explicit of [false,true])test((explicit?'declared':'historical')+' typed Session binding exposes only duration and validates it before admission',async t=>{
+for(const explicit of [false,true])test((explicit?'declared':'historical')+' typed Session bindings preserve Ubuntu Profile scope and validate duration',async t=>{
  const previous=globalThis.fetch;t.after(()=>{globalThis.fetch=previous;});
  const names=['ubuntu','windows','chrome','code-server','openlist'];
+ const profileRule={pattern:'^(?:Default|Profile [1-9][0-9]{0,8})(?![\\s\\S])',maxLength:17};
  const sessionYaml=(name:string)=>[
   'name: '+name,'on:','  workflow_dispatch:','    inputs:',
   '      attempt_id: {type: string, required: true}',
@@ -212,8 +213,12 @@ for(const explicit of [false,true])test((explicit?'declared':'historical')+' typ
   '      duration_minutes: {type: number, default: 300}',
   '      duration_mode: {type: choice, options: [explicit, repository], default: explicit}',
   '      session_mode: {type: choice, options: [fixed, temporary], default: fixed}',
+  ...(name==='ubuntu'?['      profile_directory: {type: string, required: false}']:[]),
   'env:','  WORKFLOW_ACTION_TYPE: session','  WORKFLOW_ACTION_PUBLIC: "true"',
-  ...(explicit?["  WORKFLOW_ACTION_INPUT_RULES: '{\"duration_minutes\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":300}}'"]:[]),
+  ...(explicit||name==='ubuntu'?["  WORKFLOW_ACTION_INPUT_RULES: '"+JSON.stringify({
+   ...(explicit?{duration_minutes:{type:'integer',minimum:1,maximum:300}}:{}),
+   ...(name==='ubuntu'?{profile_directory:profileRule}:{}),
+  })+"'"]:[]),
   'jobs:','  session:','    runs-on: ubuntu-latest','    timeout-minutes: 360',
   '    steps: [{run: echo synthetic}]',
  ].join('\n');
@@ -244,6 +249,41 @@ for(const explicit of [false,true])test((explicit?'declared':'historical')+' typ
   assert.equal((await resolvePublicGitHubInputs(plan,plan.steps[0],{})).duration_minutes,'300');
   const bad=structuredClone(definition);bad.parameters.minutes.bind.input='session_mode';
   await assert.rejects(()=>resolvePublicActionDefinition(JSON.stringify(bad),env),/unsupported_parameter_binding/);
+  const profile=structuredClone(definition);
+  profile.parameters.minutes.bind.input='profile_directory';
+  if(name!=='ubuntu'){
+   await assert.rejects(()=>resolvePublicActionDefinition(JSON.stringify(profile),env),/unsupported_parameter_binding/);
+  }else{
+   Object.assign(profile.steps[0]!.with.input,{session_mode:'fixed'});
+   const selected=await f.service.validateDefinition(JSON.stringify(profile));
+   assert.equal(selected.valid,true,JSON.stringify(selected));
+   const target=await f.service.create(JSON.stringify(profile));
+   const release=await f.service.publishReviewed(target.workflow_id,1,{approved_actions:(selected as any).required_action_approvals});
+   const frozen=JSON.parse(f.db.prepare('SELECT plan FROM workflow_versions WHERE id=?').get(release.published_version_id)!.plan as string);
+   assert.equal((await resolvePublicGitHubInputs(frozen,frozen.steps[0],{minutes:'Profile 1'})).profile_directory,'Profile 1');
+   assert.equal((await resolvePublicGitHubInputs(frozen,frozen.steps[0],{})).profile_directory,undefined);
+   for(const invalid of ['Profile 0','Profile 012','Profile 1234567890','../Default','Default\n'])
+    await assert.rejects(()=>f.service.start(target.workflow_id,{minutes:invalid}),e=>e instanceof WorkflowInputError&&e.field==='minutes');
+
+   Object.assign(profile.steps[0]!.with.input,{session_mode:'temporary'});
+   const temp=await f.service.validateDefinition(JSON.stringify(profile));
+   assert.equal(temp.valid,true,JSON.stringify(temp));
+   const tempWorkflow=await f.service.create(JSON.stringify(profile));
+   const tempRelease=await f.service.publishReviewed(tempWorkflow.workflow_id,1,{approved_actions:(temp as any).required_action_approvals});
+   const tempPlan=JSON.parse(f.db.prepare('SELECT plan FROM workflow_versions WHERE id=?').get(tempRelease.published_version_id)!.plan as string);
+   const needsProfile=(e:unknown)=>e instanceof WorkflowInputError&&e.field==='minutes'&&e.message==='github_session_profile_required';
+   await assert.rejects(()=>resolvePublicGitHubInputs(tempPlan,tempPlan.steps[0],{}),needsProfile);
+   await assert.rejects(()=>f.service.start(tempWorkflow.workflow_id,{}),needsProfile);
+   assert.equal(f.db.prepare('SELECT count(*) AS n FROM runs').get()?.n,0);
+   assert.equal((await resolvePublicGitHubInputs(tempPlan,tempPlan.steps[0],{minutes:'Default'})).profile_directory,'Default');
+   delete (profile as Partial<typeof profile>).parameters;
+   Object.assign(profile.steps[0]!.with.input,{profile_directory:'Profile 1'});
+   assert.equal((await f.service.validateDefinition(JSON.stringify(profile))).valid,true);
+   Object.assign(profile.steps[0]!.with.input,{session_mode:undefined});
+   const rejected=await f.service.validateDefinition(JSON.stringify(profile));
+   assert.equal(rejected.valid,false,JSON.stringify(rejected));
+   assert.match(JSON.stringify(rejected),/invalid_session_profile_binding/);
+  }
  }
  assert.equal(f.created(),0);
  assert.equal(f.db.prepare('SELECT count(*) AS n FROM runs').get()?.n,0);

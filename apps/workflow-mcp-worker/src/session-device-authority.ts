@@ -112,7 +112,7 @@ function reviewedAction(row:Row, approval:AdmissionServices['approval'],currentE
  */
 async function decidePhysicalSession(
  env:Env,input:{attempt_id:unknown;oidc_jwt?:unknown},
- paths:readonly string[],overrides:Partial<AdmissionServices>,origin?:string,requireFixed=false,
+ paths:readonly string[],overrides:Partial<AdmissionServices>,origin?:string,
 ):Promise<{row:Row;deadline:number;workflowPath:string}|null>{
  const deps={...services,...overrides};
  if(!env.DB||!env.GITHUB_DISPATCH_TOKEN||
@@ -127,7 +127,7 @@ async function decidePhysicalSession(
      row.owner_run_attempt!==row.candidate_run_attempt||
      !row.candidate_run_id||!row.candidate_run_attempt)return null;
   const approved=reviewedAction(row,deps.approval,env.WORKFLOW_GITHUB_ACTION_IDENTITY,paths);
-  if(!approved || (requireFixed && (!row.fixed_key || row.rca_duration_minutes===null)) || (origin!==undefined && (row.rca_duration_minutes===null ||
+  if(!approved || (origin!==undefined && (row.rca_duration_minutes===null ||
     (row.session_url!==origin && row.session_url!==origin+'/'))))return null;
   if(input.oidc_jwt!==undefined&&
      !await deps.oidc(env,attemptId,input.oidc_jwt))return null;
@@ -150,7 +150,6 @@ async function decidePhysicalSession(
      current.plan!==row.plan||current.run_inputs!==row.run_inputs||
      current.resolved_sha!==row.resolved_sha||
      current.rca_duration_minutes!==row.rca_duration_minutes||
-     (requireFixed&&current.fixed_key!==row.fixed_key)||
      (origin!==undefined&&current.session_url!==row.session_url)||
      deadline<=Date.now())return null;
   return {row,deadline,workflowPath:approved.action.workflowPath};
@@ -183,19 +182,4 @@ export async function decideWebSessionAdmission(
    github_run_id:row.candidate_run_id!,github_run_attempt:row.candidate_run_attempt!,
    expires_at:deadline,session_url:input.session_url,
    workflow_name:result.workflowPath.endsWith('/chrome.yml')?'chrome':'code-server'};
-}
-
-/** Physical parent of an RCA-owned on-demand GUI. This is NOT a locator
- * authorization: RCA must independently prove the current GUI generation and
- * exact origin on the authenticated Agent connection. Never admits a temporary
- * Ubuntu Session, Windows, or a different web Session.
- */
-export async function decideUbuntuBrowserParent(
- env:Env,input:{attempt_id:unknown},overrides:Partial<AdmissionServices>={},
-):Promise<SessionAdmission>{
- const result=await decidePhysicalSession(env,input,['.github/workflows/ubuntu.yml'],overrides,undefined,true);
- if(!result)return DENY;
- const {row,deadline}=result;
- return {allowed:true,attempt_id:row.attempt_id,github_run_id:row.candidate_run_id!,
-   github_run_attempt:row.candidate_run_attempt!,expires_at:deadline,workflow_name:'ubuntu'};
 }

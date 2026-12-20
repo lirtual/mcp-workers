@@ -1588,125 +1588,6 @@ fn managed_browser_command(
     command(node, args, home, work, ChildHome::BrowserPrivate)
 }
 #[cfg(target_os = "linux")]
-pub(crate) fn session_close_access(
-    identity_parent: &Path,
-    sessions: &ManagedSessions,
-    recover: bool,
-) -> Result<()> {
-    let tools = identity_parent.join("browser-gui-tools");
-    private_path(&tools, true)?;
-    let script = tools.join("ubuntu_browser_gui.py");
-    private_path(&script, false)?;
-    let temp = identity_parent.parent().ok_or(InstallError::State)?;
-    let cmd = format!(
-        "exec /usr/bin/env -i PATH=/usr/bin:/bin RUNNER_TEMP={} /usr/bin/python3 {} {}",
-        quote(text(temp)?),
-        quote(text(&script)?),
-        if recover { "recover" } else { "close" }
-    );
-    let result = run_with_limit(
-        sessions,
-        &cmd,
-        &|| true,
-        InstallError::RuntimeStage("Ubuntu manual browser normal close"),
-        Duration::from_secs(35),
-    )?;
-    if serde_json::from_str::<Value>(result.trim()).ok() != Some(json!({"state":"absent"})) {
-        return Err(InstallError::State);
-    }
-    Ok(())
-}
-
-/// Unique private working directory per ingress. No previous URL can be
-/// returned by a new access attempt, including after a failed launch.
-#[cfg(target_os = "linux")]
-pub(crate) fn session_access_command(identity_parent: &Path) -> Result<(PathBuf, String)> {
-    let tools = identity_parent.join("browser-gui-tools");
-    private_path(&tools, true)?;
-    let script = tools.join("ubuntu_browser_gui.py");
-    for path in [
-        &script,
-        &tools.join("start-tunnel.sh"),
-        &tools.join("tunnel-diagnostics.py"),
-    ] {
-        private_path(path, false)?;
-    }
-    if tools.join("session-identity.json").exists() {
-        private_path(&tools.join("session-identity.json"), false)?;
-        private_path(&tools.join("web_session_gate.py"), false)?;
-    } else {
-        // Existing staged Runner helpers keep their original OTP contract.
-        // New helpers never fall back to it.
-        private_path(&tools.join("owner-email"), false)?;
-    }
-    let temp = identity_parent.parent().ok_or(InstallError::State)?;
-    let access = identity_parent.join(random_name("browser-access-")?);
-    private_directory(&access)?;
-    let command = format!(
-        "exec /usr/bin/env -i PATH=/usr/bin:/bin RUNNER_TEMP={} /usr/bin/python3 {} access {}",
-        quote(text(temp)?),
-        quote(text(&script)?),
-        quote(text(&access)?)
-    );
-    Ok((access, command))
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) fn session_access_url(directory: &Path) -> Option<String> {
-    let path = directory.join("session-tunnel-url");
-    private_path(&path, false).ok()?;
-    if fs::metadata(&path).ok()?.len() > 256 {
-        return None;
-    }
-    let raw = fs::read_to_string(&path).ok()?;
-    let value = raw.strip_suffix('\n')?;
-    let parsed = url::Url::parse(value).ok()?;
-    let host = parsed.host_str()?;
-    if parsed.scheme() != "https"
-        || parsed.port().is_some()
-        || !parsed.username().is_empty()
-        || parsed.password().is_some()
-        || parsed.path() != "/"
-        || parsed.query().is_some()
-        || parsed.fragment().is_some()
-        || value != format!("https://{host}")
-    {
-        return None;
-    }
-    let identity_parent = directory.parent()?;
-    let helper = identity_parent.join("browser-gui-tools/session_tunnel.py");
-    // Only the current fixed-Session helper and its private origin are valid.
-    private_path(&helper, false).ok()?;
-    let credentials = identity_parent.parent()?.join("session-tunnel-credentials");
-    private_path(&credentials, true).ok()?;
-    let expected = credentials.join("origin");
-    private_path(&expected, false).ok()?;
-    if fs::metadata(&expected).ok()?.len() > 181
-        || fs::read_to_string(expected).ok()?.strip_suffix('\n')? != value
-        || !host.starts_with("ubuntu.")
-        || host.ends_with(".trycloudflare.com")
-    {
-        return None;
-    }
-    Some(value.to_owned())
-}
-
-/// Only the new local Clerk gate can supply this private readiness marker.
-#[cfg(target_os = "linux")]
-pub(crate) fn session_access_clerk_url(directory: &Path) -> Option<String> {
-    let url = session_access_url(directory)?;
-    let root = directory.join("web-session-gate");
-    private_path(&root, true).ok()?;
-    private_path(&root.join("ready"), false).ok()?;
-    let origin = root.join("origin");
-    private_path(&origin, false).ok()?;
-    if fs::metadata(&origin).ok()?.len() > 256 || fs::read_to_string(origin).ok()?.trim() != url {
-        return None;
-    }
-    Some(url)
-}
-
-#[cfg(target_os = "linux")]
 fn session_chrome_launcher(root: &Path, profile: &Path, executable: &Path) -> Result<PathBuf> {
     use std::os::unix::fs::OpenOptionsExt;
     private_path(root, true)?;
@@ -1739,6 +1620,42 @@ fn session_chrome_launcher(root: &Path, profile: &Path, executable: &Path) -> Re
         return Err(InstallError::State);
     }
     Ok(launcher)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn session_profile_selector(identity: &Path) -> Result<Option<String>> {
+    let control = identity.join("browser-profile-directory");
+    match fs::symlink_metadata(&control) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Ok(meta) if meta.is_file() && meta.len() <= 32 => private_path(&control, false)?,
+        _ => return Err(InstallError::State),
+    };
+    let value = fs::read_to_string(control).map_err(|_| InstallError::State)?;
+    let name = value.strip_suffix('\n').unwrap_or(&value);
+    if name != "Default"
+        && !name.strip_prefix("Profile ").is_some_and(|n| {
+            !n.starts_with('0')
+                && !n.is_empty()
+                && n.len() <= 9
+                && n.bytes().all(|b| b.is_ascii_digit())
+        })
+    {
+        return Err(InstallError::ManagedBrowser(
+            "invalid Session Profile directory",
+        ));
+    }
+    Ok(Some(name.to_owned()))
+}
+
+#[cfg(target_os = "linux")]
+fn selected_session_profile(identity: &Path, profile: &Path) -> Result<Option<String>> {
+    let Some(name) = session_profile_selector(identity)? else {
+        return Ok(None);
+    };
+    private_path(&profile.join(&name), true).map_err(|_| {
+        InstallError::ManagedBrowser("requested Session Profile directory is unavailable")
+    })?;
+    Ok(Some(name))
 }
 
 fn browser_launch_args(
@@ -1776,7 +1693,6 @@ fn browser_launch_args(
         if config.session_browser_root.is_some() {
             let identity = dir.parent().ok_or(InstallError::State)?;
             crate::session_browser::validate_host_profile(
-                identity,
                 &profile,
                 config.browser.map(|browser| browser.executable.as_path()),
             )?;
@@ -1788,6 +1704,9 @@ fn browser_launch_args(
             args.push(text(&executable)?.to_owned());
             args.push("--chromeArg=--remote-debugging-port=0".into());
             args.push("--chromeArg=--remote-debugging-address=127.0.0.1".into());
+            if let Some(name) = selected_session_profile(identity, &profile)? {
+                args.push(format!("--chromeArg=--profile-directory={name}"));
+            }
         }
         args.push("--userDataDir".into());
         args.push(text(&profile)?.to_owned());
@@ -2346,51 +2265,6 @@ pub(crate) fn prepare_selected(
 mod tests {
     use super::*;
     const DEVICE: &str = "123e4567-e89b-42d3-a456-426614174001";
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn fixed_gui_locator_must_match_private_parent_origin() {
-        use std::os::unix::fs::PermissionsExt;
-        let temp = tempfile::tempdir().unwrap();
-        let root = fs::canonicalize(temp.path()).unwrap();
-        let parent = root.join("session-rca");
-        private_directory(&parent).unwrap();
-        let tools = parent.join("browser-gui-tools");
-        private_directory(&tools).unwrap();
-        let access = parent.join("browser-access-fixture");
-        private_directory(&access).unwrap();
-        let write = |path: &Path, value: &str| {
-            fs::write(path, value).unwrap();
-            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
-        };
-        let locator = access.join("session-tunnel-url");
-        write(&locator, "https://legacy.trycloudflare.com\n");
-        assert_eq!(session_access_url(&access), None);
-        write(&tools.join("session_tunnel.py"), "# named helper");
-        assert_eq!(session_access_url(&access), None);
-        let credentials = root.join("session-tunnel-credentials");
-        private_directory(&credentials).unwrap();
-        write(
-            &credentials.join("origin"),
-            "https://ubuntu.sessions.example.invalid\n",
-        );
-        for wrong in [
-            "https://legacy.trycloudflare.com\n",
-            "https://ubuntu.other.example.invalid\n",
-            "https://chrome.sessions.example.invalid\n",
-            "https://ubuntu.sessions.example.invalid/evil\n",
-        ] {
-            write(&locator, wrong);
-            assert_eq!(session_access_url(&access), None);
-        }
-        write(&locator, "https://ubuntu.sessions.example.invalid\n");
-        assert_eq!(
-            session_access_url(&access).as_deref(),
-            Some("https://ubuntu.sessions.example.invalid")
-        );
-        fs::remove_file(credentials.join("origin")).unwrap();
-        assert_eq!(session_access_url(&access), None);
-    }
-
     #[test]
     fn protocol_only_slot_requires_browser_probe_before_managed_reuse() {
         let temp = tempfile::tempdir().unwrap();
@@ -2628,6 +2502,37 @@ mod tests {
         assert_eq!(fs::read_to_string(&sentinel).unwrap(), "preserve");
         fs::remove_file(executable).unwrap();
         assert!(browser_launch_args(&root, config, false, probe_home, &mut vec![]).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn fixed_session_profile_selection_is_optional_existing_and_local() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let identity = fs::canonicalize(temp.path()).unwrap();
+        let profile = identity.join("browser-profile");
+        private_directory(&profile).unwrap();
+        private_directory(&profile.join("Profile 1")).unwrap();
+        let control = identity.join("browser-profile-directory");
+        assert_eq!(selected_session_profile(&identity, &profile).unwrap(), None);
+        fs::write(&control, "Profile 1\n").unwrap();
+        fs::set_permissions(&control, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            selected_session_profile(&identity, &profile)
+                .unwrap()
+                .as_deref(),
+            Some("Profile 1")
+        );
+        for invalid in [
+            "Profile 2",
+            "Profile 0",
+            "Profile 1234567890",
+            "../Profile 1",
+            "Default\nProfile 1",
+        ] {
+            fs::write(&control, invalid).unwrap();
+            assert!(selected_session_profile(&identity, &profile).is_err());
+        }
     }
 
     #[cfg(target_os = "linux")]

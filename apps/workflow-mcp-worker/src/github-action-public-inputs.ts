@@ -52,6 +52,13 @@ export function mapPublicGitHubInputs(plan:Plan,step:Step,supplied:Record<string
      catch{throw new WorkflowInputError('github_action_input_source_unavailable');}
    }
  }
+ // Opting into the independent temporary reader requires a resolved
+ // selection. Never silently fall back to an ordinary temporary Session.
+ if(raw.type==='session'&&raw.workflowPath==='.github/workflows/ubuntu.yml'&&
+    raw.inputs.session_mode==='temporary'&&Object.hasOwn(raw.inputs,'profile_directory')&&
+    !Object.hasOwn(values,'profile_directory'))
+   throw new WorkflowInputError('github_session_profile_required',
+     publicInputReference(raw.inputs.profile_directory)??undefined);
  try{return validateGitHubActionInputs(contract,values,deferOutputs?value=>taskStepOutputReference(value)!==null:undefined);}
  catch(error){
    if(error instanceof GitHubActionInputError){

@@ -9,7 +9,7 @@ import {parseUtcCron, type CronTrigger} from './cron.ts';
 import { publicMcpEndpoint } from './mcp-public-fetch.ts';
 import {isWorkflowPortalToolAllowed} from './portal-tool-policy.ts';
 import {reviewedWriteArguments,reviewedDispatchCallback} from './mcp-write-contract.ts';
-import {isForeachTaskInputRef,isSessionDurationInputRef,taskStepOutputReference} from './github-action-inputs.ts';
+import {allowsSessionProfileBinding,isForeachTaskInputRef,isSessionDurationInputRef,taskStepOutputReference} from './github-action-inputs.ts';
 import {githubActionInputSchema,type DiscoveredAction} from './github-action-contract.ts';
 import {isDynamicMainAction} from './github-action-main.ts';
 import {isWellFormedWorkflowGitHubRepository} from './workflow-github-executor.ts';
@@ -291,10 +291,15 @@ function checkGitHubActionWith(withData:Record<string,unknown>,path:string,param
   const inputs=object(action.inputs,'invalid_github_action_inputs');
   for(const [name,value] of Object.entries(inputs)){
     if(action.type==='session'&&name==='profile_mode')throw new PlanError('session_profile_mode_retired',path+'/action/inputs/'+name);
+    if(action.type==='session'&&name==='profile_directory'&&
+       !allowsSessionProfileBinding(action.workflowPath,inputs,name))
+      throw new PlanError('invalid_session_profile_binding',path+'/action/inputs/'+name);
     if(typeof value==='string'||typeof value==='boolean'||
        (typeof value==='number'&&Number.isFinite(value)))continue;
     if(action.type==='session'&&name==='duration_minutes'&&
        (parameters===undefined?isSessionDurationInputRef(value):publicInputReference(value)!==null))continue;
+    if(action.type==='session'&&parameters!==undefined&&
+       allowsSessionProfileBinding(action.workflowPath,inputs,name)&&publicInputReference(value)!==null)continue;
     // Foreach Task templates have their own exact item-ref validator,
     // preserving its detailed fail-closed rejection errors.
     if(action.type==='task')continue;
@@ -931,7 +936,7 @@ if(withData.executor!==manifest.executor||withData.provider!==manifest.provider|
       const action=withData.action as Record<string,unknown>;
       const actionInputs=action.inputs as Record<string,unknown>;
       if(action.type==='session'&&(parameters===undefined?isSessionDurationInputRef(actionInputs.duration_minutes):publicInputReference(actionInputs.duration_minutes)!==null)){
-        // Runtime variation is limited to this one reviewed numeric field.
+        // Duration variation requires explicit mode.
         // Every such Plan has the same default and an explicit expiry mode.
         if((parameters===undefined&&(o.inputs as Record<string,unknown>|undefined)?.duration_minutes!==300)||
            actionInputs.duration_mode!=='explicit')

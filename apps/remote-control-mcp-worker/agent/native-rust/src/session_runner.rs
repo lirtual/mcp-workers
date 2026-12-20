@@ -285,7 +285,7 @@ pub fn run_verified_linux_session_child(
         (
             &file,
             identity.attempt.clone(),
-            source.get("SESSION_TAILSCALE_HOSTNAME").map(String::as_str) == Some("session-ubuntu"),
+            crate::session_transport_env::session_browser_hostname(source).is_some(),
         ),
     );
     stop.store(true, Ordering::Release);
@@ -307,7 +307,7 @@ pub fn run_verified_linux_session_child(
     }
 }
 
-/// Only the fixed Ubuntu transport enters an existing ordinary-user Scope.
+/// Only a reviewed Ubuntu managed-browser transport enters an existing ordinary-user Scope.
 /// The private scoped entry is verified against actual cgroup membership,
 /// never an environment assertion. No additional grant or credential is used.
 pub fn enter_fixed_session_scope(
@@ -316,9 +316,7 @@ pub fn enter_fixed_session_scope(
     grant: &RegisteredSessionDevice,
     scoped: bool,
 ) -> Result<(), SessionRunnerError> {
-    let fixed =
-        source.get("SESSION_TAILSCALE_HOSTNAME").map(String::as_str) == Some("session-ubuntu");
-    if !fixed {
+    if crate::session_transport_env::session_browser_hostname(source).is_none() {
         return if scoped {
             Err(SessionRunnerError::InvalidRunner)
         } else {

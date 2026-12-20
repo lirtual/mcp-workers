@@ -127,42 +127,12 @@ test("Chrome uses the existing one-time PKCE exchange without admitting other wo
 });
 
 
-test("Ubuntu code is bound to the RCA-authorized GUI generation even when the URL is reused",async()=>{
- const url="https://ubuntu."+domain,input={...start,session_url:url};
+test("retired Ubuntu GUI origin is rejected even with a matching legacy authority",async()=>{
+ const url="https://ubuntu."+domain;
  const f=fixture();
- const generation="3".repeat(32);
- Object.assign(f.current,{workflow_name:"ubuntu",session_url:url,gui_generation:generation});
- const issued=await f.issue(input);
- assert.equal(issued.status,200);
- const request={...target,session_url:url,state:start.state,code:(issued.body as {code:string}).code,verifier};
- Object.assign(f.current,{gui_generation:"4".repeat(32)});
- assert.equal((await f.redeem(request)).status,403);
- Object.assign(f.current,{gui_generation:generation,allowed:false});
- assert.equal((await f.redeem(request)).status,403);
- Object.assign(f.current,{allowed:true});
- assert.equal((await f.redeem(request)).status,200);
- const g=fixture(),chromeUrl="https://chrome."+domain;
- Object.assign(g.current,{workflow_name:"ubuntu",session_url:url,gui_generation:"invalid"});
- assert.equal((await g.issue(input)).status,403);
- Object.assign(g.current,{workflow_name:"chrome",session_url:chromeUrl,gui_generation:generation});
- assert.equal((await g.issue({...start,session_url:chromeUrl})).status,403);
-});
-
-test('fixed URL is not authority: exact service, Attempt, Run and GUI generation remain bound',async()=>{
- const domain='sessions.example.invalid',url='https://ubuntu.'+domain;
- const f=fixture(),input={...start,session_url:url};
- Object.assign(f.current,{session_url:url,workflow_name:'ubuntu',gui_generation:'3'.repeat(32)});
- const issue=(p:unknown=input)=>issueWebSessionCode(f.store,f.authorize,p,domain);
- const r=await issue();assert.equal(r.status,200);
- const req={...target,session_url:url,state:start.state,code:(r.body as {code:string}).code,verifier};
- for(const invalid of [url+'/','https://ubuntu.'+domain+'.evil.test','https://openlist.'+domain])
-  assert.equal((await issue({...input,session_url:invalid})).status,403);
- Object.assign(f.current,{gui_generation:'4'.repeat(32)});
- assert.equal((await redeemWebSessionCode(f.store,f.authorize,req,domain)).status,403);
- Object.assign(f.current,{gui_generation:'3'.repeat(32),github_run_id:124});
- assert.equal((await redeemWebSessionCode(f.store,f.authorize,req,domain)).status,403);
- Object.assign(f.current,{github_run_id:123});
- assert.equal((await redeemWebSessionCode(f.store,f.authorize,req,domain)).status,200);
- Object.assign(f.current,{workflow_name:'chrome',gui_generation:undefined});
- assert.equal((await issue()).status,403);
+ Object.assign(f.current,{workflow_name:"ubuntu",session_url:url,gui_generation:"3".repeat(32)});
+ assert.equal((await f.issue({...start,session_url:url})).status,403);
+ const chrome=fixture();
+ Object.assign(chrome.current,{gui_generation:"3".repeat(32)});
+ assert.equal((await chrome.issue()).status,403);
 });

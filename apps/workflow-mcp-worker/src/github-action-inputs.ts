@@ -10,6 +10,11 @@ export function isSessionDurationInputRef(value: unknown): value is {ref:'inputs
     (value as {ref?:unknown}).ref === 'inputs.duration_minutes';
 }
 
+export function allowsSessionProfileBinding(path:unknown,inputs:Record<string,unknown>,name:string):boolean{
+ return path==='.github/workflows/ubuntu.yml'&&
+   (inputs.session_mode==='fixed'||inputs.session_mode==='temporary')&&name==='profile_directory';
+}
+
 export const CHROME_ACTION_PATH = ".github/workflows/chrome.yml";
 export function resolveSessionActionInputs(
   pinned: Record<string,unknown>,
@@ -155,14 +160,18 @@ export function taskStepOutputReference(value:unknown):string|null{
 }
 
 /** Only exact public parameters and direct dependency outputs may vary a Task's arguments. */
-export function validatePublicGitHubInputTemplate(action:DiscoveredAction,inputs:Record<string,unknown>,parameters:ParameterContract,needs:readonly string[]=[]):void{
+export function validatePublicGitHubInputTemplate(action:DiscoveredAction,inputs:Record<string,unknown>,parameters:ParameterContract,needs:readonly string[]=[],workflowPath?:string):void{
  if(!inputs||typeof inputs!=='object'||Array.isArray(inputs))
    throw Error('github_action_invalid_publication');
+ if(action.type==='session'&&Object.hasOwn(inputs,'profile_directory')&&
+    !allowsSessionProfileBinding(workflowPath,inputs,'profile_directory'))
+   throw Error('github_session_profile_binding_invalid');
  const schema=githubActionInputSchema(action);
  for(const [key,value] of Object.entries(inputs)){
    const name=publicInputReference(value);
    if(name){
-     if(action.type==='session'&&(key!=='duration_minutes'||inputs.duration_mode!=='explicit'))
+     if(action.type==='session'&&!allowsSessionProfileBinding(workflowPath,inputs,key)&&
+        (key!=='duration_minutes'||inputs.duration_mode!=='explicit'))
        throw Error('github_session_duration_binding_invalid');
      if(!Object.hasOwn(parameters,name))throw Error('github_action_unknown_input');
      const {default:_,...constraint}=reviewedActionParameter(schema,key,name);

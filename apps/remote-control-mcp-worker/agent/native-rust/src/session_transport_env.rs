@@ -42,6 +42,28 @@ const TRANSPORT_KEYS: &[&str] = &[
     "NUMBER_OF_PROCESSORS",
 ];
 
+/// The normal managed browser belongs to the fixed Ubuntu Runner or a verified
+/// additional reader with the exact physical hostname and staged selection.
+#[cfg(target_os = "linux")]
+pub(crate) fn session_browser_hostname(source: &BTreeMap<String, String>) -> Option<&str> {
+    let (attempt, temp) = crate::session_runner::checked_runner_context(source).ok()?;
+    let host = source.get("SESSION_TAILSCALE_HOSTNAME")?;
+    if host == "session-ubuntu" {
+        return Some(host);
+    }
+    if *host
+        == format!(
+            "sa-{}-a{}",
+            attempt.github_run_id, attempt.github_run_attempt
+        )
+        && crate::builtin_install::session_profile_selector(&temp.join("session-rca"))
+            .is_ok_and(|name| name.is_some())
+    {
+        return Some(host);
+    }
+    None
+}
+
 /// Reproduce Node's exact-key-first, case-insensitive alias fallback so a
 /// Windows Runner cannot hide a needed host variable behind uppercase aliases.
 pub fn session_transport_environment(
@@ -66,11 +88,9 @@ pub fn session_transport_environment(
         && source.get("GITHUB_WORKFLOW").map(String::as_str) == Some("ubuntu")
         && source.get("SESSION_ACTION_RCA").map(String::as_str) == Some("1")
     {
-        if source.get("RUNNER_ENVIRONMENT").map(String::as_str) == Some("github-hosted")
-            && source.get("SESSION_TAILSCALE_HOSTNAME").map(String::as_str)
-                == Some("session-ubuntu")
-        {
-            clean.insert("SESSION_TAILSCALE_HOSTNAME".into(), "session-ubuntu".into());
+        #[cfg(target_os = "linux")]
+        if let Some(hostname) = session_browser_hostname(source) {
+            clean.insert("SESSION_TAILSCALE_HOSTNAME".into(), hostname.into());
         }
         if let Some(home) = source.get("HOME").filter(|home| home.starts_with('/')) {
             let expected = format!("{home}/.config/session-actions/rca-env.bash");
@@ -97,12 +117,20 @@ pub fn apply_transport_environment(command: &mut Command, source: &BTreeMap<Stri
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
     #[test]
-    fn fixed_ubuntu_browser_scope_never_transports_cache_key_or_temporary_session() {
+    fn ubuntu_browser_scope_uses_exact_temporary_reader_and_no_credentials() {
         let mut source = BTreeMap::from([
             ("GITHUB_ACTIONS".into(), "true".into()),
             ("RUNNER_ENVIRONMENT".into(), "github-hosted".into()),
             ("GITHUB_WORKFLOW".into(), "ubuntu".into()),
+            ("GITHUB_RUN_ID".into(), "123".into()),
+            ("GITHUB_RUN_ATTEMPT".into(), "1".into()),
+            (
+                "ATTEMPT_ID".into(),
+                "123e4567-e89b-42d3-a456-426614174001".into(),
+            ),
+            ("RUNNER_TRACKING_ID".into(), "fixture".into()),
             (
                 "GITHUB_REPOSITORY".into(),
                 "example/renamed-session-repo".into(),
@@ -116,6 +144,13 @@ mod tests {
             ("SESSION_TAILSCALE_HOSTNAME".into(), "session-ubuntu".into()),
             ("SESSION_BROWSER_CACHE_KEY".into(), "fixture".into()),
         ]);
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(temp.path()).unwrap();
+        let identity = root.join("session-rca");
+        std::fs::create_dir(&identity).unwrap();
+        std::fs::set_permissions(&identity, std::fs::Permissions::from_mode(0o700)).unwrap();
+        source.insert("RUNNER_TEMP".into(), root.display().to_string());
         let clean = session_transport_environment(&source);
         assert_eq!(
             clean.get("SESSION_TAILSCALE_HOSTNAME").map(String::as_str),
@@ -131,6 +166,20 @@ mod tests {
         );
         assert!(!clean.contains_key("SESSION_BROWSER_CACHE_KEY"));
         source.insert("SESSION_TAILSCALE_HOSTNAME".into(), "sa-123-a1".into());
+        assert!(!session_transport_environment(&source).contains_key("SESSION_TAILSCALE_HOSTNAME"));
+        let marker = identity.join("browser-profile-directory");
+        std::fs::write(&marker, "Default").unwrap();
+        std::fs::set_permissions(&marker, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            session_transport_environment(&source)
+                .get("SESSION_TAILSCALE_HOSTNAME")
+                .map(String::as_str),
+            Some("sa-123-a1")
+        );
+        source.insert("SESSION_TAILSCALE_HOSTNAME".into(), "sa-123-a2".into());
+        assert!(!session_transport_environment(&source).contains_key("SESSION_TAILSCALE_HOSTNAME"));
+        source.insert("SESSION_TAILSCALE_HOSTNAME".into(), "sa-123-a1".into());
+        std::fs::write(&marker, "../Default").unwrap();
         assert!(!session_transport_environment(&source).contains_key("SESSION_TAILSCALE_HOSTNAME"));
         source.insert("SESSION_TAILSCALE_HOSTNAME".into(), "session-ubuntu".into());
         source.insert(

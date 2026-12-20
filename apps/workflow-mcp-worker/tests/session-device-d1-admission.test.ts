@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
-import {decideSessionAdmission,decideWebSessionAdmission,decideUbuntuBrowserParent} from '../src/session-device-authority.ts';
+import {decideSessionAdmission,decideWebSessionAdmission} from '../src/session-device-authority.ts';
 import type {Env} from '../src/store.ts';
 
 const attemptId='11111111-1111-4111-8111-111111111111';
@@ -251,33 +251,6 @@ test('Chrome uses exact reviewed physical web admission and is never a device gr
 });
 
 
-test('Ubuntu GUI parent requires a fixed physical Session, frozen deadline and unchanged ownership',async()=>{
- const f=fixture();
- const admit=(overrides={})=>decideUbuntuBrowserParent(f.env,{attempt_id:attemptId},{...f.services,...overrides});
- try{
-  assert.deepEqual(await admit(),{allowed:false});
-  f.db.prepare("UPDATE session_executions SET fixed_key='fixed-ubuntu',rca_duration_minutes=20 WHERE run_id=?").run(runId);
-  const result=await admit();
-  assert.equal(result.allowed,true);
-  if(result.allowed){
-   assert.equal(result.workflow_name,'ubuntu');
-   assert.equal(result.github_run_id,123);
-   assert.equal(result.github_run_attempt,2);
-   assert.equal(Object.hasOwn(result,'session_url'),false);
-  }
-  assert.deepEqual(await decideWebSessionAdmission(f.env,{attempt_id:attemptId,session_url:origin},f.services),{allowed:false});
-  assert.deepEqual(await admit({jobStart:async()=>{
-   f.db.prepare("UPDATE session_executions SET fixed_key=NULL WHERE run_id=?").run(runId);
-   return Date.now()-60_000;
-  }}),{allowed:false});
-  f.db.prepare("UPDATE session_executions SET fixed_key='fixed-ubuntu',rca_duration_minutes=NULL WHERE run_id=?").run(runId);
-  assert.deepEqual(await admit(),{allowed:false});
-  f.db.prepare("UPDATE session_executions SET rca_duration_minutes=20 WHERE run_id=?").run(runId);
-  f.cancel();
-  assert.deepEqual(await admit(),{allowed:false});
- }finally{f.db.close();}
-});
-
 import {reviewedGitHubAction} from '../src/github-action-review.ts';
 import type {DiscoveredAction} from '../src/github-action-contract.ts';
 
@@ -311,11 +284,6 @@ test('typed Session bindings retain physical authorization across all four conne
     const allowed=await invoke();
     assert.equal(allowed.allowed,true,name+'/'+key);
     if(allowed.allowed)assert.equal(allowed.expires_at,started+60*60_000);
-    if(name==='ubuntu'){
-     const browser=await decideUbuntuBrowserParent(f.env,{attempt_id:attemptId},services);
-     assert.equal(browser.allowed,true,key);
-     if(browser.allowed)assert.equal(browser.expires_at,started+60*60_000);
-    }
     f.db.prepare("UPDATE session_executions SET rca_duration_minutes=61").run();
     assert.deepEqual(await invoke(),{allowed:false},'signed Ready duration mismatch');
     f.db.prepare("UPDATE session_executions SET rca_duration_minutes=60").run();
@@ -363,7 +331,7 @@ async function tunnelFixture(service='chrome',options:{mode?:string;state?:strin
 }
 
 test('reviewed Web Sessions get only their own native connector credential',async()=>{
- for(const service of ['chrome','code-server','openlist','ubuntu']){
+ for(const service of ['chrome','code-server','openlist']){
   const f=await tunnelFixture(service);
   try{
    const result=await f.get();
@@ -384,9 +352,9 @@ test('reviewed Web Sessions get only their own native connector credential',asyn
  }
 });
 
-test('fixed Ubuntu can obtain GUI credential after its parent succeeds and SSH is Ready',async()=>{
+test('fixed Ubuntu cannot obtain a retired GUI tunnel credential after SSH is Ready',async()=>{
  const f=await tunnelFixture('ubuntu',{state:'ready',outcome:'succeeded'});
- try{assert.equal((await f.get()).status,200);}finally{f.db.close();}
+ try{assert.equal((await f.get()).status,403);assert.equal(f.calls.length,0);}finally{f.db.close();}
 });
 
 test('Task, Windows, temporary Ubuntu, stopped or settled non-Ubuntu sessions never contact Tunnel API',async()=>{
@@ -506,7 +474,7 @@ test('expired physical Session never reads a connector credential, even during c
 
 test('Tunnel credential cannot cross the existing physical Session deadline',async t=>{
  let now=Date.now();t.mock.method(Date,'now',()=>now);
- const f=await tunnelFixture('ubuntu',{state:'ready',outcome:'succeeded',started:now-20*60_000+1000});
+ const f=await tunnelFixture('chrome',{started:now-20*60_000+1000});
  try{
   assert.equal((await f.get()).status,200);
   f.calls.length=0;
@@ -519,7 +487,7 @@ test('Tunnel credential cannot cross the existing physical Session deadline',asy
  }finally{f.db.close();}
 });
 
-test('repository duration before Ready requires the signed reviewed Runner duration, after Ready uses frozen duration',async()=>{
+test('repository duration before Ready requires the signed reviewed Runner duration',async()=>{
  for(const service of ['chrome','code-server','openlist']){
   const f=await tunnelFixture(service,{durationMode:'repository'});
   try{
@@ -528,22 +496,12 @@ test('repository duration before Ready requires the signed reviewed Runner durat
    assert.equal((await f.get(undefined,{},'running',20)).status,200);
   }finally{f.db.close();}
  }
- const f=await tunnelFixture('ubuntu',{durationMode:'repository',state:'ready',outcome:'succeeded'});
- try{
-  assert.equal((await f.get()).status,200);
-  f.calls.length=0;
-  assert.equal((await f.get(undefined,{},'running',21)).status,403);
-  assert.equal(f.calls.length,0);
- }finally{f.db.close();}
 });
 
-test('unknown physical job start and inconsistent frozen duration never query Cloudflare',async()=>{
- const f=await tunnelFixture('ubuntu',{state:'ready',outcome:'succeeded'});
+test('unknown physical job start never queries Cloudflare',async()=>{
+ const f=await tunnelFixture('chrome');
  try{
   assert.equal((await f.get(undefined,{},'running',undefined,async()=>null)).status,503);
-  assert.equal(f.calls.length,0);
-  f.db.prepare('UPDATE session_executions SET rca_duration_minutes=21').run();
-  assert.equal((await f.get()).status,403);
   assert.equal(f.calls.length,0);
  }finally{f.db.close();}
 });

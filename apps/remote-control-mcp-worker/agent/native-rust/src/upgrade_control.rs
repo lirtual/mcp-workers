@@ -21,14 +21,6 @@ pub enum UpgradeCommand {
     IdleFreeze,
     #[cfg(target_os = "linux")]
     SnapshotFreeze,
-    #[cfg(target_os = "linux")]
-    BrowserOpen,
-    #[cfg(target_os = "linux")]
-    BrowserClose,
-    #[cfg(target_os = "linux")]
-    BrowserStatus,
-    #[cfg(target_os = "linux")]
-    BrowserFreeze,
 }
 
 pub struct UpgradeRequest {
@@ -158,14 +150,6 @@ fn handle_connection(mut stream: UnixStream, sender: &SyncSender<UpgradeRequest>
                 b"idle-freeze\n" => UpgradeCommand::IdleFreeze,
                 #[cfg(target_os = "linux")]
                 b"snapshot-freeze\n" => UpgradeCommand::SnapshotFreeze,
-                #[cfg(target_os = "linux")]
-                b"browser-open\n" => UpgradeCommand::BrowserOpen,
-                #[cfg(target_os = "linux")]
-                b"browser-close\n" => UpgradeCommand::BrowserClose,
-                #[cfg(target_os = "linux")]
-                b"browser-status\n" => UpgradeCommand::BrowserStatus,
-                #[cfg(target_os = "linux")]
-                b"browser-freeze\n" => UpgradeCommand::BrowserFreeze,
                 _ => return,
             };
         }

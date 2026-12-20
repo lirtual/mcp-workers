@@ -275,85 +275,6 @@ impl McpInstance {
     }
 
     #[cfg(target_os = "linux")]
-    fn identity_parent(&self) -> Option<&std::path::Path> {
-        match &self.launch {
-            BuiltinMcpLaunch::Installed {
-                identity_parent, ..
-            } if self.session_browser => Some(identity_parent),
-            _ => None,
-        }
-    }
-
-    fn access_blocks_browser(&self) -> bool {
-        #[cfg(target_os = "linux")]
-        {
-            self.browser.blocks_host(self.identity_parent())
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            false
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    fn open_access(&mut self) -> String {
-        if self.access_blocks_browser() {
-            return self.access_status();
-        }
-        if self.identity_parent().is_none() {
-            return "unavailable\n".into();
-        }
-        if self.browser.disconnected() {
-            return "unavailable\n".into();
-        }
-        let lease = self
-            .active
-            .as_ref()
-            .map(|a| a.lease.clone())
-            .or_else(|| self.pending.as_ref().map(|p| p.lease.clone()))
-            .or_else(|| self.preparing.as_ref().map(|p| p.lease.clone()));
-        // Explicit Chrome Open on this already-authenticated ephemeral Session
-        // also admits its local browser policy. Permanent devices retain their
-        // own opt-in, and an explicit disable or legacy ambiguous policy still denies.
-        let Some(consent) = self.current_consent().or_else(|| {
-            if !self.browser.connected() || lease.is_some() {
-                return None;
-            }
-            let BuiltinMcpLaunch::Installed {
-                identity_parent,
-                device_id,
-                ..
-            } = &self.launch
-            else {
-                return None;
-            };
-            builtin_install::admit_generation(identity_parent, device_id, self.builtin).ok()
-        }) else {
-            return "unavailable\n".into();
-        };
-        if lease.is_some() && self.consent_generation.as_ref() != Some(&consent) {
-            return "busy\n".into();
-        }
-        if lease.as_ref().is_some_and(|l| !l.is_active()) {
-            return "busy\n".into();
-        }
-        self.browser.begin_access(consent, lease)
-    }
-
-    #[cfg(target_os = "linux")]
-    fn close_access(&mut self) -> String {
-        let identity = self.identity_parent().map(std::path::Path::to_owned);
-        self.browser
-            .close_access(&self.sessions, identity.as_deref())
-    }
-
-    #[cfg(target_os = "linux")]
-    fn access_status(&self) -> String {
-        self.browser
-            .access_status(&self.sessions, self.identity_parent())
-    }
-
-    #[cfg(target_os = "linux")]
     fn host_activity<'a>(
         preparing: bool,
         pending: bool,
@@ -372,33 +293,6 @@ impl McpInstance {
             HostActivity::Settling
         } else {
             HostActivity::Absent
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    fn reconcile_access(&mut self, enabled: bool) {
-        use crate::session_browser::AccessProgress;
-        if !self.browser.has_access() {
-            return;
-        }
-        let identity = self.identity_parent().map(std::path::Path::to_owned);
-        let consent = self.current_consent();
-        let host = Self::host_activity(
-            self.preparing.is_some(),
-            self.pending.is_some(),
-            self.active.as_ref(),
-            self.owned_instance.is_some(),
-        );
-        match self.browser.reconcile_access(
-            &self.sessions,
-            identity.as_deref(),
-            consent,
-            enabled,
-            host,
-        ) {
-            AccessProgress::DrainHost => self.stop_idle_instance(),
-            AccessProgress::Closed => self.idle_since = Instant::now(),
-            AccessProgress::Unchanged => {}
         }
     }
 
@@ -429,7 +323,6 @@ impl McpInstance {
         }
         self.browser.drainable(
             &self.sessions,
-            self.identity_parent(),
             Self::host_activity(
                 self.preparing.is_some(),
                 self.pending.is_some(),
@@ -450,12 +343,9 @@ impl McpInstance {
             && self.pending.is_none()
             && self.preparing.is_none()
             && self.owned_instance.is_none()
-            && !self.access_blocks_browser()
     }
 
     pub(crate) fn cancel(&mut self) {
-        #[cfg(target_os = "linux")]
-        self.browser.cancel_access(&self.sessions);
         if let Some(preparing) = &self.preparing {
             preparing.cancel.store(true, Ordering::Release);
         }
@@ -478,8 +368,6 @@ impl McpInstance {
         let enabled = (self.active.is_none() && self.pending.is_none() && self.preparing.is_none())
             || (self.consent_generation.is_some()
                 && self.consent_generation == self.current_consent());
-        #[cfg(target_os = "linux")]
-        self.reconcile_access(enabled);
         if !enabled {
             self.cancel();
         }
@@ -491,10 +379,7 @@ impl McpInstance {
             if let Some(active) = self.active.take() {
                 self.stop_instance(&active.instance);
             }
-        } else if self.active.is_some()
-            && !self.access_blocks_browser()
-            && self.idle_since.elapsed() >= IDLE_LIMIT
-        {
+        } else if self.active.is_some() && self.idle_since.elapsed() >= IDLE_LIMIT {
             self.stop_idle_instance();
         }
         #[cfg(target_os = "linux")]
@@ -1044,9 +929,6 @@ impl McpInstance {
             return Ok(operation_result(id, "unavailable", None));
         }
         let old = receipts.get(id)?;
-        if old.is_none() && self.access_blocks_browser() {
-            return Ok(operation_result(id, "unavailable", None));
-        }
         let same_pending = self.pending.as_ref().is_some_and(|p| p.id == id)
             || self.preparing.as_ref().is_some_and(|p| p.id == id);
         if tool == START {
@@ -1307,16 +1189,9 @@ impl NativeMcp {
     pub(crate) fn is_quiescent(&self) -> bool {
         self.instances.iter().all(McpInstance::is_quiescent)
     }
-    #[cfg(target_os = "linux")]
-    pub(crate) fn bind_session_connection(&mut self, connection: Arc<AtomicBool>) {
-        for instance in &mut self.instances {
-            instance.browser.bind_connection(Arc::clone(&connection));
-        }
-    }
-
     /// Only established, otherwise idle browser processes may be excluded
     /// from the Session activity check. Preparation, closure and unknown
-    /// ownership are never idle; Hold separately observes the GUI connection.
+    /// ownership are never idle.
     #[cfg(target_os = "linux")]
     pub(crate) fn idle_browser_processes(&self) -> Option<Vec<&str>> {
         let mut live = self.instances.iter().filter(|i| !i.is_quiescent());
@@ -1326,7 +1201,7 @@ impl NativeMcp {
         }
         browser
             .browser
-            .idle_process(
+            .drainable(
                 &browser.sessions,
                 McpInstance::host_activity(
                     browser.preparing.is_some(),
@@ -1354,34 +1229,6 @@ impl NativeMcp {
                 }
             }
         }
-    }
-
-    /// Internal read on the authenticated Session connection. The executor
-    /// owns the GUI state; never infer a live GUI from a leftover URL file.
-    #[cfg(target_os = "linux")]
-    pub(crate) fn web_session_gui(&self) -> Option<serde_json::Value> {
-        let browser = self.instances.iter().find(|i| i.session_browser)?;
-        browser.browser.gui(&browser.sessions)
-    }
-
-    #[cfg(target_os = "linux")]
-    pub(crate) fn browser_access(
-        &mut self,
-        command: crate::upgrade_control::UpgradeCommand,
-    ) -> (String, bool) {
-        use crate::upgrade_control::UpgradeCommand;
-        let Some(browser) = self.instances.iter_mut().find(|i| i.session_browser) else {
-            return ("unavailable\n".into(), false);
-        };
-        let before = browser.access_blocks_browser();
-        let answer = match command {
-            UpgradeCommand::BrowserOpen => browser.open_access(),
-            UpgradeCommand::BrowserClose => browser.close_access(),
-            UpgradeCommand::BrowserStatus => browser.access_status(),
-            _ => "unavailable\n".into(),
-        };
-        let opened = !before && browser.access_blocks_browser();
-        (answer, opened)
     }
 
     pub(crate) fn cancel(&mut self) {
@@ -1487,520 +1334,6 @@ mod tests {
     use crate::builtin_mcp::CHROME_DEVTOOLS;
     use crate::native_process::NativeProcessEngine;
     use std::path::Path;
-
-    #[test]
-    fn fixed_ubuntu_open_admits_only_connected_ephemeral_browser() {
-        use crate::upgrade_control::UpgradeCommand::*;
-        let sessions = Arc::new(
-            ManagedSessions::new(
-                Path::new("/bin/sh"),
-                Path::new("/bin/sh"),
-                Duration::from_secs(120),
-            )
-            .unwrap(),
-        );
-        use std::os::unix::fs::PermissionsExt;
-        let device = "123e4567-e89b-42d3-a456-426614174000";
-        let private_root = |path: &Path| {
-            let path = std::fs::canonicalize(path).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-            path
-        };
-        let root_temp = tempfile::tempdir().unwrap();
-        let root = private_root(root_temp.path());
-        let make = |path: &Path, session_browser: bool| {
-            NativeMcp::new(
-                Arc::clone(&sessions),
-                vec![BuiltinMcpLaunch::Installed {
-                    builtin: CHROME_DEVTOOLS,
-                    identity_parent: path.to_owned(),
-                    device_id: device.into(),
-                }],
-                session_browser,
-            )
-            .unwrap()
-        };
-        let mut mcp = make(&root, true);
-        let connected = Arc::new(AtomicBool::new(false));
-        mcp.bind_session_connection(Arc::clone(&connected));
-        assert_eq!(mcp.browser_access(BrowserStatus).0, "closed\n");
-        assert_eq!(mcp.browser_access(BrowserOpen).0, "unavailable\n");
-        assert!(builtin_install::consent_generation(&root, device, CHROME_DEVTOOLS).is_none());
-        connected.store(true, Ordering::Release);
-        assert_eq!(mcp.browser_access(BrowserOpen).0, "starting\n");
-        assert!(builtin_install::consent_generation(&root, device, CHROME_DEVTOOLS).is_some());
-
-        let disabled_temp = tempfile::tempdir().unwrap();
-        let disabled = private_root(disabled_temp.path());
-        builtin_install::disable(&disabled, device, CHROME_DEVTOOLS.id).unwrap();
-        let mut denied = make(&disabled, true);
-        assert_eq!(denied.browser_access(BrowserOpen).0, "unavailable\n");
-        assert!(builtin_install::consent_generation(&disabled, device, CHROME_DEVTOOLS).is_none());
-
-        let permanent_temp = tempfile::tempdir().unwrap();
-        let permanent = private_root(permanent_temp.path());
-        let mut ordinary = make(&permanent, false);
-        assert_eq!(ordinary.browser_access(BrowserOpen).0, "unavailable\n");
-        assert!(!permanent.join("builtin-mcp").exists());
-    }
-
-    // The local fixture verifies ownership, handoff and recovery without a
-    // public connector. Fixed HTTPS and Clerk authentication are verified
-    // by actual Session acceptance (actions#234), not a legacy OTP smoke.
-    #[test]
-    #[ignore = "requires disposable Linux Runner, Docker and official MCP"]
-    fn local_browser_access_gate() {
-        use crate::upgrade_control::UpgradeCommand::*;
-        use std::os::unix::fs::PermissionsExt;
-        let tmp = tempfile::tempdir().unwrap();
-        let runtime = std::fs::canonicalize(tmp.path()).unwrap();
-        let root = runtime.join("session-rca");
-        std::fs::create_dir(&root).unwrap();
-        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let tools = root.join("browser-gui-tools");
-        std::fs::create_dir(&tools).unwrap();
-        std::fs::set_permissions(&tools, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let source = std::path::PathBuf::from(std::env::var("RCA_GUI_HELPER_DIR").unwrap());
-        for name in [
-            "ubuntu_browser_gui.py",
-            "start-chrome.sh",
-            "start-tunnel.sh",
-            "tunnel-diagnostics.py",
-        ] {
-            let file = tools.join(name);
-            std::fs::copy(source.join(name), &file).unwrap();
-            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600)).unwrap();
-        }
-        let named_helper = source.join("session_tunnel.py").is_file();
-        assert!(named_helper, "fixed Named Tunnel helper is required");
-        if named_helper {
-            let file = tools.join("session_tunnel.py");
-            std::fs::copy(source.join("session_tunnel.py"), &file).unwrap();
-            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-            let credentials = runtime.join("session-tunnel-credentials");
-            std::fs::create_dir(&credentials).unwrap();
-            std::fs::set_permissions(&credentials, std::fs::Permissions::from_mode(0o700)).unwrap();
-            for (name, value) in [
-                ("origin", "https://ubuntu.sessions.example.invalid\n"),
-                ("token", "fixture-connector-token\n"),
-            ] {
-                let path = credentials.join(name);
-                std::fs::write(&path, value).unwrap();
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-            }
-        }
-        let current_helper = source.join("web_session_gate.py").is_file();
-        assert!(current_helper, "fixed Ubuntu GUI gate helper is required");
-        if current_helper {
-            let gate = tools.join("web_session_gate.py");
-            std::fs::copy(source.join("web_session_gate.py"), &gate).unwrap();
-            std::fs::set_permissions(&gate, std::fs::Permissions::from_mode(0o600)).unwrap();
-        }
-        // Same owned process/ready-file lifecycle without provider traffic.
-        // The disposable owner-email file is only a fixture failure switch.
-        std::fs::write(
-            tools.join("start-tunnel.sh"),
-            r#"#!/bin/bash
-set -eu
-[[ -s "$(dirname "$RUNNER_TEMP")/browser-gui-tools/owner-email" ]] || exit 1
-umask 077
-printf 'https://ubuntu.sessions.example.invalid\n' > "$RUNNER_TEMP/session-tunnel-url"
-exec sleep 600
-"#,
-        )
-        .unwrap();
-        let owner = tools.join("owner-email");
-        std::fs::write(&owner, "ci@example.com").unwrap();
-        std::fs::set_permissions(&owner, std::fs::Permissions::from_mode(0o600)).unwrap();
-        if current_helper {
-            // The execution helper checks the physical attempt and parent deadline.
-            // A disposable identity is sufficient; never copy the live Session.
-            let identity_file = tools.join("session-identity.json");
-            let deadline = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_secs()
-                + 1200;
-            std::fs::write(
-                &identity_file,
-                json!({
-                    "attempt_id": "123e4567-e89b-42d3-a456-426614174000",
-                    "run_id": 1,
-                    "run_attempt": 1,
-                    "deadline": deadline
-                })
-                .to_string(),
-            )
-            .unwrap();
-            std::fs::set_permissions(identity_file, std::fs::Permissions::from_mode(0o600))
-                .unwrap();
-        }
-
-        struct Cleanup(std::path::PathBuf, std::path::PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let status = std::process::Command::new("/usr/bin/python3")
-                    .arg(&self.0)
-                    .arg("stop")
-                    .env_clear()
-                    .env("PATH", "/usr/bin:/bin")
-                    .env("RUNNER_TEMP", &self.1)
-                    .status();
-                assert!(status.is_ok_and(|s| s.success()));
-            }
-        }
-        let _cleanup = Cleanup(tools.join("ubuntu_browser_gui.py"), runtime);
-        let helper = std::env::var("RCA_NATIVE_SUPERVISOR_BIN").unwrap();
-        let sessions = Arc::new(
-            ManagedSessions::new(
-                Path::new(&helper),
-                Path::new("/bin/sh"),
-                Duration::from_secs(180),
-            )
-            .unwrap(),
-        );
-        let device = "123e4567-e89b-42d3-a456-426614174000";
-        builtin_install::enable(&root, device, CHROME_DEVTOOLS.id).unwrap();
-        let mut mcp = NativeMcp::new(
-            Arc::clone(&sessions),
-            vec![BuiltinMcpLaunch::Installed {
-                builtin: CHROME_DEVTOOLS,
-                identity_parent: root.clone(),
-                device_id: device.into(),
-            }],
-            true,
-        )
-        .unwrap();
-        let mut receipts = ReceiptStore::open(&root.join("receipts")).unwrap();
-        let stop = Arc::new(AtomicBool::new(false));
-        let lease = ExecutionLease::test_live(&stop);
-        let deadline = || Instant::now() + Duration::from_secs(10);
-        let wait = |mcp: &mut NativeMcp, receipts: &mut ReceiptStore, id: &str| {
-            let end = Instant::now() + Duration::from_secs(120);
-            loop {
-                mcp.reconcile(receipts).unwrap();
-                let r = receipts.get(id).unwrap().unwrap();
-                if !matches!(r.state.as_str(), "running" | "admitted") {
-                    assert_eq!(r.state, "completed", "{r:?}");
-                    break;
-                }
-                assert!(Instant::now() < end, "{id}");
-                std::thread::sleep(Duration::from_millis(25));
-            }
-        };
-        let start = json!({"mcp_id":CHROME_DEVTOOLS.id});
-        assert_eq!(
-            mcp.execute(&mut receipts, "start", START, &start, &lease, deadline())
-                .unwrap()["status"],
-            "running"
-        );
-        // The installation is already admitted. Opening manual access
-        // must not publish a persistent writer fence against that request.
-        assert_eq!(mcp.browser_access(BrowserOpen), ("starting\n".into(), true));
-        assert!(mcp.instances[0].preparing.is_some());
-        assert!(
-            !crate::session_browser::manual_access_pending(&root),
-            "manual resource preparation must wait for the admitted launch"
-        );
-        assert_eq!(
-            mcp.execute(
-                &mut receipts,
-                "blocked-start",
-                START,
-                &start,
-                &lease,
-                deadline()
-            )
-            .unwrap()["status"],
-            "unavailable"
-        );
-        // Owner can withdraw the request before any manual resource exists.
-        assert_eq!(mcp.browser_access(BrowserClose).0, "closing\n");
-        wait(&mut mcp, &mut receipts, "start");
-        mcp.reconcile(&mut receipts).unwrap();
-        assert_eq!(mcp.browser_access(BrowserStatus).0, "closed\n");
-        let id = mcp.instances[0].active.as_ref().unwrap().instance.clone();
-        let call = |name: &str, arguments: Value| json!({"mcp_id":CHROME_DEVTOOLS.id,"instance_id":id,"name":name,"arguments":arguments});
-        let page = call(
-            "new_page",
-            json!({"url":"data:text/html,<title>RCA1119-access-gate</title>"}),
-        );
-        mcp.execute(&mut receipts, "page", CALL, &page, &lease, deadline())
-            .unwrap();
-        assert_eq!(mcp.browser_access(BrowserOpen), ("starting\n".into(), true));
-        wait(&mut mcp, &mut receipts, "page");
-        assert!(!mcp.browser_access(BrowserOpen).1);
-        let list = call("list_pages", json!({}));
-        assert_eq!(
-            mcp.execute(&mut receipts, "blocked", CALL, &list, &lease, deadline())
-                .unwrap()["status"],
-            "unavailable"
-        );
-        assert!(receipts.get("blocked").unwrap().is_none());
-        assert_eq!(
-            mcp.result(&receipts, &json!({"operation_id":"page","offset":0}))
-                .unwrap()["status"],
-            "available"
-        );
-        mcp.instances[0].idle_since = Instant::now() - IDLE_LIMIT;
-        let end = Instant::now() + Duration::from_secs(180);
-        let url = loop {
-            mcp.reconcile(&mut receipts).unwrap();
-            let status = mcp.browser_access(BrowserStatus).0;
-            if let Some(url) = status.strip_prefix("ready ") {
-                break url.trim().to_owned();
-            }
-            if status != "starting\n" {
-                for session in sessions.list() {
-                    if let Ok(Some(output)) = sessions.read_output(&session.session_id, 0, 8192) {
-                        // The production script emits only sanitized diagnostics.
-                        eprintln!("service diagnostic: {}", output.page.output);
-                    }
-                }
-                panic!("ingress readiness: {status}");
-            }
-            assert!(Instant::now() < end, "ingress timeout");
-            std::thread::sleep(Duration::from_millis(100));
-        };
-        assert!(mcp.instances[0].active.is_none());
-        let idle = mcp
-            .idle_browser_processes()
-            .expect("waiting ingress is not busy");
-        assert_eq!(idle.len(), 1);
-        assert!(NativeProcessEngine::new(Arc::clone(&sessions)).is_quiescent_excluding(&idle));
-        assert_eq!(mcp.browser_access(BrowserClose).0, "closing\n");
-        let end = Instant::now() + Duration::from_secs(60);
-        while mcp.browser_access(BrowserStatus).0 != "closed\n" {
-            mcp.reconcile(&mut receipts).unwrap();
-            assert!(
-                Instant::now() < end,
-                "access cleanup: {:?}",
-                mcp.browser_access(BrowserStatus)
-            );
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        assert!(mcp.instances[0].active.is_none());
-        assert!(!mcp.instances[0].access_blocks_browser());
-        assert!(root
-            .join("browser-data/browser-profile.clean-close")
-            .exists());
-        mcp.execute(&mut receipts, "resume", START, &start, &lease, deadline())
-            .unwrap();
-        wait(&mut mcp, &mut receipts, "resume");
-        let resumed_id = mcp.instances[0].active.as_ref().unwrap().instance.clone();
-        assert_ne!(id, resumed_id);
-        let resumed_page = json!({"mcp_id":CHROME_DEVTOOLS.id,"instance_id":resumed_id,
-            "name":"new_page","arguments":{"url":"data:text/html,<title>RCA1119-resumed</title>"}});
-        mcp.execute(
-            &mut receipts,
-            "resumed-page",
-            CALL,
-            &resumed_page,
-            &lease,
-            deadline(),
-        )
-        .unwrap();
-        wait(&mut mcp, &mut receipts, "resumed-page");
-        println!(
-            "Local ingress lifecycle, old receipts, controlled idle and fresh MCP resume: PASS"
-        );
-        std::fs::write(&owner, "").unwrap();
-        assert_eq!(mcp.browser_access(BrowserOpen).0, "starting\n");
-        let end = Instant::now() + Duration::from_secs(180);
-        while mcp.browser_access(BrowserStatus).0 != "failed\n" {
-            mcp.reconcile(&mut receipts).unwrap();
-            assert!(Instant::now() < end, "failed ingress cleanup");
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        assert!(!mcp.instances[0].access_blocks_browser());
-        mcp.instances[0].idle_since = Instant::now() - IDLE_LIMIT;
-        let end = deadline();
-        while !mcp.is_quiescent() {
-            mcp.reconcile(&mut receipts).unwrap();
-            assert!(Instant::now() < end);
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        assert!(NativeProcessEngine::new(Arc::clone(&sessions)).is_quiescent_for_upgrade());
-        println!("Local ingress failure cleanup and restored normal idle close: PASS");
-        std::fs::write(&owner, "ci@example.com").unwrap();
-        mcp.execute(&mut receipts, "restart", START, &start, &lease, deadline())
-            .unwrap();
-        assert_eq!(mcp.browser_access(BrowserOpen).0, "starting\n");
-        wait(&mut mcp, &mut receipts, "restart");
-        let next_id = mcp.instances[0].active.as_ref().unwrap().instance.clone();
-        assert_ne!(id, next_id);
-        println!("Previously admitted START completed before manual handoff: PASS");
-        let end = Instant::now() + Duration::from_secs(180);
-        let next_url = loop {
-            mcp.reconcile(&mut receipts).unwrap();
-            let status = mcp.browser_access(BrowserStatus).0;
-            if let Some(value) = status.strip_prefix("ready ") {
-                break value.trim().to_owned();
-            }
-            assert!(Instant::now() < end, "second ingress readiness");
-            std::thread::sleep(Duration::from_millis(25));
-        };
-        if named_helper {
-            assert_eq!(url, next_url);
-        } else {
-            assert_ne!(url, next_url);
-        }
-        let (old_dir, old_service) = mcp.instances[0].browser.inject_unknown_access();
-        assert_eq!(mcp.browser_access(BrowserStatus).0, "unknown\n");
-        assert_eq!(
-            mcp.execute(
-                &mut receipts,
-                "unknown-blocked",
-                START,
-                &start,
-                &lease,
-                deadline()
-            )
-            .unwrap()["status"],
-            "unavailable"
-        );
-        builtin_install::disable(&root, device, CHROME_DEVTOOLS.id).unwrap();
-        let end = Instant::now() + Duration::from_secs(60);
-        while !mcp.is_quiescent() {
-            mcp.reconcile(&mut receipts).unwrap();
-            assert!(Instant::now() < end, "revoke cleanup");
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        assert!(!old_dir.exists());
-        assert!(sessions
-            .get(&old_service)
-            .is_some_and(|s| s.cleanup == Some(crate::linux_supervisor::CleanupState::Confirmed)));
-        assert_eq!(mcp.browser_access(BrowserStatus).0, "closed\n");
-        println!(
-            "New locator, Unknown admission fence, consent revoke and confirmed cleanup: PASS"
-        );
-        // Kill only an isolated RCA admission-owner child process, not
-        // the running Session Agent. The real supervisor must observe
-        // control-pipe HUP; Docker remains a separate owned resource.
-        builtin_install::enable(&root, device, CHROME_DEVTOOLS.id).unwrap();
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "native_mcp::tests::abrupt_manual_access_child",
-                "--ignored",
-                "--nocapture",
-            ])
-            .env("RCA_MANUAL_CRASH_ROOT", &root)
-            .stdin(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        let end = Instant::now() + Duration::from_secs(180);
-        let ready = loop {
-            if root.join("manual-crash-ready").exists() {
-                break true;
-            }
-            if child.try_wait().unwrap().is_some() || Instant::now() >= end {
-                break false;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        };
-        let _ = child.kill();
-        assert!(!child.wait().unwrap().success());
-        assert!(ready, "isolated manual owner never became ready");
-        drop(mcp);
-        let restarted = Arc::new(
-            ManagedSessions::new(
-                Path::new(&helper),
-                Path::new("/bin/sh"),
-                Duration::from_secs(180),
-            )
-            .unwrap(),
-        );
-        let mut recovered = NativeMcp::new(
-            Arc::clone(&restarted),
-            vec![BuiltinMcpLaunch::Installed {
-                builtin: CHROME_DEVTOOLS,
-                identity_parent: root.clone(),
-                device_id: device.into(),
-            }],
-            true,
-        )
-        .unwrap();
-        assert_eq!(recovered.browser_access(BrowserStatus).0, "unknown\n");
-        assert_eq!(
-            recovered
-                .execute(
-                    &mut receipts,
-                    "recovery-blocked",
-                    START,
-                    &start,
-                    &lease,
-                    deadline()
-                )
-                .unwrap()["status"],
-            "unavailable"
-        );
-        assert_eq!(recovered.browser_access(BrowserClose).0, "closing\n");
-        let end = Instant::now() + Duration::from_secs(60);
-        while recovered.browser_access(BrowserStatus).0 != "closed\n" {
-            recovered.reconcile(&mut receipts).unwrap();
-            if recovered.browser_access(BrowserStatus).0 == "unknown\n" {
-                // Retry observation only after the earlier process was
-                // reaped; the recovery helper still fences live ingress.
-                std::thread::sleep(Duration::from_millis(250));
-                recovered.browser_access(BrowserClose);
-            }
-            assert!(
-                Instant::now() < end,
-                "recovery: {:?}",
-                recovered.browser_access(BrowserStatus)
-            );
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        assert!(!recovered.instances[0].access_blocks_browser());
-        assert!(root
-            .join("browser-data/browser-profile.clean-close")
-            .exists());
-        println!("Abrupt isolated RCA owner process death, real supervisor HUP, persisted manual fence and verified recovery: PASS");
-    }
-
-    #[test]
-    #[ignore = "child harness for local_browser_access_gate only"]
-    fn abrupt_manual_access_child() {
-        use crate::upgrade_control::UpgradeCommand::*;
-        let Some(root) = std::env::var_os("RCA_MANUAL_CRASH_ROOT") else {
-            return;
-        };
-        let root = std::path::PathBuf::from(root);
-        let helper = std::env::var("RCA_NATIVE_SUPERVISOR_BIN").unwrap();
-        let sessions = Arc::new(
-            ManagedSessions::new(
-                Path::new(&helper),
-                Path::new("/bin/sh"),
-                Duration::from_secs(180),
-            )
-            .unwrap(),
-        );
-        let mut mcp = NativeMcp::new(
-            sessions,
-            vec![BuiltinMcpLaunch::Installed {
-                builtin: CHROME_DEVTOOLS,
-                identity_parent: root.clone(),
-                device_id: "123e4567-e89b-42d3-a456-426614174000".into(),
-            }],
-            true,
-        )
-        .unwrap();
-        let mut receipts = ReceiptStore::open(&root.join("manual-crash-receipts")).unwrap();
-        assert_eq!(mcp.browser_access(BrowserOpen).0, "starting\n");
-        let end = Instant::now() + Duration::from_secs(150);
-        loop {
-            mcp.reconcile(&mut receipts).unwrap();
-            if mcp.browser_access(BrowserStatus).0.starts_with("ready ") {
-                std::fs::write(root.join("manual-crash-ready"), b"ready").unwrap();
-                loop {
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-            }
-            assert!(Instant::now() < end);
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    }
 
     #[test]
     #[ignore = "requires disposable Linux runner, official MCP, Chrome and supervisor"]
