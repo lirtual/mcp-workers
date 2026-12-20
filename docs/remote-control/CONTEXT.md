@@ -16,7 +16,7 @@ Remote Control is a single-owner MCP Worker backed by a signed per-device WebSoc
 - Pairing requires an explicit Owner grant tied to a device identity. A temporary grant is bounded and nonrenewable; permanent grants retain independent revocation and online/idle rules. Neither installation nor a valid MCP token alone grants a device.
 - GitHub-hosted temporary Session devices require independent Workflow physical Attempt authorization; an approved personal device is not a substitute for a Session grant.
 - Local Session Runner setup and transport do not use `GITHUB_REPOSITORY` as an authorization check. Workflow authorization still verifies the exact signed OIDC repository and physical Attempt; RCA device enrollment remains an independent grant.
-- Web Session authentication (#1172) is separate from pairing and device grants. The canonical Clerk Owner page issues a bounded, hashed, single-use authorization code only for fixed HTTPS origins derived from the reviewed code-server or Chrome workflow and SESSION_DOMAIN, after private Workflow admission of the exact signed Ready origin. Quick Tunnel origins are not accepted by production Session or Clerk authorization paths. Server-side PKCE redemption rechecks physical Attempt and deadline before atomic consumption. No Clerk credential or new long-lived signing key is distributed to the Runner. Fixed Ubuntu on-demand GUI uses the original parent Attempt deadline plus a fresh, private read of the current fixed RCA-owned GUI origin and generation on its authenticated socket. Old agents are not queried for unsupported GUI status. No new grant ledger is needed. Deployment and executor synchronization require separate authorization; existing staged OTP sessions remain unchanged.
+- Web Session authentication (#1172) is separate from pairing and device grants. The canonical Clerk Owner page issues a bounded, hashed, single-use authorization code only for fixed HTTPS origins derived from the reviewed code-server or Chrome workflow and SESSION_DOMAIN, after private Workflow admission of the exact signed Ready origin. Quick Tunnel origins are not accepted by production Session or Clerk authorization paths. Server-side PKCE redemption rechecks physical Attempt and deadline before atomic consumption. No Clerk credential or new long-lived signing key is distributed to the Runner. The dedicated Chrome Session retains this authentication path. Ubuntu manual GUI authorization is retired by #1460. No new grant ledger is needed. Deployment and executor synchronization require separate authorization; existing staged OTP sessions remain unchanged.
 - The Agent's OS account and host permission model remain authoritative. Native process ownership, session stops, device revocation and receipts must fail closed when identity cannot be verified.
 
 **Effects and recovery**
@@ -59,28 +59,28 @@ Remote Control is a single-owner MCP Worker backed by a signed per-device WebSoc
 
 The executable implementation, tests, [Agent skill](../../apps/remote-control-mcp-worker/skills/remote-control/SKILL.md), existing release gates and reviewed GitHub Issues are authoritative for current details. High-impact rationale still relevant to implementation is retained in selected ADRs; completed migration and version acceptance logs remain in Git/Issues.
 
-- Fixed Ubuntu Browser Profile (#1119): the fixed Ubuntu Session is the sole
-  persistent Profile owner. The RCA SessionBrowser owns host Profile admission,
-  verified close, and manual access lifecycle decisions. The MCP executor retains
-  operation admission and receipts; the managed registry retains process cleanup;
-  Session retains activity, freeze, and stop decisions. Its official MCP starts
-  headed host Chrome on demand under an owned local Xvfb display (#1291). Installation probes and
-  other Linux/macOS devices remain headless. Human access normally closes that writer before starting a temporary
-  Chrome container with the same Profile and Chrome version, using the existing
-  protected ingress in the same Runner. Browser admission remains blocked until
-  ingress and container cleanup and a clean Profile close are confirmed. Rediscover
-  MCP after handoff; the old browser instance and page IDs are not retained. Normal Session stop coordinates RCA, GUI and SSH, closes
-  Chrome via verified local CDP, then stops the display before encrypted Cache
-  save. When a tool exchange fails, the fixed Ubuntu browser's stdio becomes
-  unusable without requesting immediate process termination. Its owned pipes
-  remain open until the same verified host close is attempted and the supervisor
-  settles cleanup; explicit revocation and the physical deadline still stop it.
-  After confirmed managed cleanup with no manual service, host Chrome may recover its own same-host singleton lock whose PID
-  is absent; RCA never deletes it or treats it as clean-close evidence. Manual
-  handoff and snapshot requirements are unchanged. Independent Chrome Session
-  is disposable and may coexist; there is no
-  shared slot or cross-Runner Profile handoff. See the
-  [Workflow contract](../../apps/workflow-mcp-worker/README.md) and Agent skill.
+- Hosted browser Profile (#1460, superseding the Profile ownership and handoff
+  design in [#1119](https://github.com/lirtual/mcp-workers/issues/1119)):
+  after coordinated deployment, the independent Chrome Session restores and
+  saves the existing encrypted GitHub Actions Cache. Only its confirmed
+  normal close can publish a generation. Fixed Ubuntu and explicitly selected
+  temporary readers restore a startup snapshot and use private, locally
+  writable copies without persisting changes. The RCA SessionBrowser owns
+  local browser admission, verified close and cleanup; it does not switch the
+  cache generation during the same Session. Its official MCP starts headed
+  host Chrome on demand under an owned local Xvfb display (#1291).
+  Installation probes and permanent devices are unaffected. Use Chrome
+  Session for normal human login; confirm its save before starting another
+  Ubuntu reader. An occupied Ubuntu reader need not be stopped.
+- When a managed browser tool exchange fails, its stdio becomes unusable
+  without immediately requesting termination. Owned pipes remain open until
+  the verified local close has been attempted and supervisor cleanup settles;
+  explicit revocation and the physical deadline still apply. After confirmed
+  cleanup, host Chrome may recover its own same-host singleton lock whose PID
+  is absent; RCA does not delete the lock or treat it as clean-close evidence.
+  Ubuntu's normal Stop retains RCA and SSH admission/cleanup and does not save
+  a Profile. See the [Workflow contract](../../apps/workflow-mcp-worker/README.md)
+  and the Agent skill. Source delivery is not deployment or real-login proof.
 
 - Fixed Ubuntu owner recovery (#1119, github-actions#155): the credential-free
   signed transport enters a unique ordinary-user transient systemd Scope when
@@ -91,8 +91,8 @@ The executable implementation, tests, [Agent skill](../../apps/remote-control-mc
   A replacement may disregard historical operation uncertainty for local
   activity only after the previous recorded Scope is conclusively empty, the
   same receipt file is healthy and owned, and the new Scope is verified.
-  Historical receipts and replay guards are unchanged; current uncertainty and
-  the independent manual-container/Profile fences still block unsafe shutdown.
+  Historical receipts and replay guards are unchanged. Current uncertainty,
+  managed browser activity or SSH activity still blocks an unsafe normal stop.
   This does not provide automatic restart, cross-Attempt recovery, in-place
   mixing with unscoped older executables, or proof of external effects or
   deliberately unmanaged processes. A legacy unscoped history cannot acquire

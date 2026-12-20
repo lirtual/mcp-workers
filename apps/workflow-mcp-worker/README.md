@@ -647,14 +647,15 @@ The current Action ID is `bark.send`. Migrating a Published Plan requires a fres
 
 Run-bound Bark notifications use the common JSON Action reservation, flat Provider RPC, and receipt handling. Existing immutable notification input envelopes are normalized without changing Plan digests. Trusted Session sources retain their source evidence and atomic reservation predicates; retired Download-source notifications remain historical evidence only; Failure Notification retains its independent lifecycle. The compatible Actions Provider must be live before deploying this Consumer; revert the Consumer first before reverting to an envelope-only Provider.
 
-Spec #1119: fixed Ubuntu alone owns the persistent browser Profile. Headless
-host Chrome runs on demand; manual access temporarily hands the Profile to a
-same-version Chrome container in the same Runner after verified normal close. Independent Chrome always uses a
-disposable Profile and can coexist with Ubuntu. All Sessions retain their
-ordinary singleton identities and share four physical slots. The old
-shared Profile allocation and runtime mode are retired. An old physical
-holder remains fenced until verified termination; historical Run records
-remain readable. Parent Ready/success is not physical release.
+After the coordinated #1460 cutover, standalone Chrome Session is the only
+persistent Profile writer. It saves to the existing encrypted GitHub Actions
+Cache after verified normal close. Ubuntu uses a local startup copy and
+never writes back; Chrome still starts on demand. Choose the Profile using
+native Chrome or the reviewed Ubuntu startup parameter, not a Portal manager.
+Chrome and Ubuntu may coexist; explicitly selected temporary Ubuntu readers
+use separate slots, with the existing overall cap of four. Historical #1119
+manual handoff evidence remains readable; old physical holders must
+terminate before the writer cutover. Parent Ready/success is not physical release.
 Slot numbers are read-only diagnostics, assigned by the Worker. `active_sessions` lists held slots, not live devices.
 Use `recorded_state` for the Session lifecycle (including verified termination);
 Ready is not a live connectivity check. Inspect the authorized device through
@@ -736,7 +737,7 @@ Session details are joined by the exact Run, Step and signed Attempt evidence.
 Connection information is available through the existing Workflow MCP interface; the management page does not display Open links or SSH commands. A held
 fixed Ubuntu Session is reused instead of admitting another Run, and its
 Session step cannot be cancelled through the generic Run control. Ubuntu keeps
-its normal Stop path, including activity checks, drain and Profile save. Chrome
+its normal Stop path, including activity checks and drain, but does not save a Profile. Chrome
 open/status/close controls are not part of the page; the independent Chrome
 workflow is discovered and managed through the same Run and Session views as
 other workflows. The page does not create Session state, grant general

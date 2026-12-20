@@ -53,8 +53,12 @@ export class WorkflowOwnerControl extends WorkerEntrypoint<WorkerEnv> {
        !/^[-A-Za-z0-9_]{1,128}$/.test(input.operation_id))return {status:'bad_request'};
     const device_id=await this.target(input);
     if(!device_id)return {status:'offline_or_unverified'};
-    const suffix=input.action==='request-stop'||input.action==='stop-status'?' '+input.request_id:'';
-    const command='python3 "$RUNNER_TEMP/session-rca/browser-gui-tools/session_idle.py" '+input.action+suffix;
+    // Resolve the helper before invoking it once. Existing physical Ubuntu
+    // jobs can still have the old installed location during the #1460 rollout.
+    // Remove the fallback when no effective executor/rollback ref or live job uses it.
+    const command='helper="$RUNNER_TEMP/session-rca/normal-stop/session_idle.py"; '+
+      'if [ ! -f "$helper" ]; then helper="$RUNNER_TEMP/session-rca/browser-gui-tools/session_idle.py"; fi; '+
+      'exec python3 "$helper" '+input.action+' '+input.request_id;
     const owner=this.coordinator();
     if(!owner)return {status:'unavailable'};
     const response=await owner.fetch('https://device.internal/operation',{method:'POST',
