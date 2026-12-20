@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {describeRunForm,initialValues,collectRunInputs,fieldChoices,fieldPlaceholder,selectedArrayValues} from '../frontend/run-form.ts';
+import {arrayChoices,describeRunForm,initialValues,collectRunInputs,fieldChoices,fieldPlaceholder,selectedArrayValues} from '../frontend/run-form.ts';
 const form=describeRunForm({inputs:{
  urls:{type:'array',items:{type:'string'},required:true,minItems:1},
  media:{type:'array',items:{type:'string',enum:['video','audio','subtitles']},minItems:1,default:['video']},
@@ -49,4 +49,18 @@ test('enum arrays preserve default, explicit empty, and received machine values'
  assert.deepEqual(collectRunInputs(form,recovered).urls,['b','a','a']);
  const unusual=describeRunForm({inputs:{pick:{type:'array',items:{type:'string',enum:['','with\nnewline']},default:['']}}});
  assert.deepEqual(collectRunInputs(unusual,initialValues(unusual)),{pick:['']});
+});
+
+test('enum arrays that need repeated selections retain the multiline control',()=>{
+ const f=describeRunForm({inputs:{
+  picks:{type:'array',items:{type:'string',enum:['item']},minItems:2,required:true},
+  preset:{type:'array',items:{type:'string',enum:['a','b']},default:['a','a']},
+ }});
+ assert.equal(f.unavailableReason,'');
+ assert.deepEqual(f.fields.map(({shape})=>arrayChoices(shape)),[undefined,undefined]);
+ const values=initialValues(f);
+ values.picks={text:'item\nitem',supplied:true};
+ assert.deepEqual(collectRunInputs(f,values),{picks:['item','item'],preset:['a','a']});
+ const unrepresentable=describeRunForm({inputs:{picks:{type:'array',items:{type:'string',enum:['']},minItems:2}}});
+ assert.match(unrepresentable.unavailableReason,/Workflow MCP/);
 });

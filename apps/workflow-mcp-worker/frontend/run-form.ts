@@ -26,6 +26,8 @@ export function describeRunForm(iface?:PublishedInterface|null):RunForm{
     if(shape.type==='array'&&(shape.items?.type!=='string'||
       (Array.isArray(shape.default)&&shape.default.some(v=>typeof v!=='string'||
         (!arrayChoices(shape)&&(v.includes('\n')||v.includes('\r')))))))continue;
+    if(shape.type==='array'&&!arrayChoices(shape)&&
+      shape.items?.enum?.some(v=>v===''||v.includes('\n')||v.includes('\r')))continue;
     fields.push({key,shape});
   }
   const unavailableReason=iface?.top_level_file?
@@ -35,7 +37,13 @@ export function describeRunForm(iface?:PublishedInterface|null):RunForm{
   return {fields,unavailableReason};
 }
 export function arrayChoices(shape:InputShape):string[]|undefined{
-  return shape.type==='array'?shape.items?.enum:undefined;
+  const choices=shape.type==='array'?shape.items?.enum:undefined;
+  if(!choices)return undefined;
+  // Checkboxes cannot add repeated items. Keep the multiline control for
+  // contracts or defaults that already depend on duplicates.
+  if((shape.minItems??0)>choices.length||
+    (Array.isArray(shape.default)&&new Set(shape.default).size!==shape.default.length))return undefined;
+  return choices;
 }
 export function writeField(shape:InputShape,value:unknown,present:boolean):FieldValue{
   if(!present){

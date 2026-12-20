@@ -532,6 +532,8 @@ initial defaults, numeric bounds or declared string examples as empty-field
 placeholders, and one item per line for free-text string arrays. String arrays
 with `items.enum` use a checkbox group and submit the original machine values;
 clearing the group sends an empty array rather than restoring its default.
+If the minimum or default requires repeated items, the form uses the multiline
+control where it can represent the choices; otherwise use Workflow MCP.
 Choice/boolean controls with
 defaults omit the redundant unsupplied option; required choices without defaults
 show a selection prompt. Display capitalization preserves the submitted values. Constraints remain enforced; no duplicate
