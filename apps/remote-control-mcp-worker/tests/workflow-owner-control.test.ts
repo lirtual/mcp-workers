@@ -1,4 +1,8 @@
 import test from 'node:test';
+import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {spawnSync} from 'node:child_process';
 import assert from 'node:assert/strict';
 import { WorkflowOwnerControl } from '../src/worker.ts';
 
@@ -31,7 +35,54 @@ test('Owner normal Stop preserves the native start_process arguments contract',a
   assert.equal(calls.length,1);
   assert.equal(calls[0]?.tool,'start_process');
   assert.equal(calls[0]?.operation_id,'op-1');
-  assert.deepEqual(calls[0]?.arguments,{command:'python3 "$RUNNER_TEMP/session-rca/browser-gui-tools/session_idle.py" request-stop req-1',timeout_ms:1000});
+  const args=calls[0]?.arguments as {command:string;timeout_ms:number};
+  assert.equal(args.timeout_ms,1000);
+  assert.match(args.command,/request-stop req-1$/);
+});
+
+test('Owner Stop chooses the current helper before dispatch; legacy path is only a rollout fallback', {
+  skip:process.platform==='win32',
+},async(t)=>{
+  const root=mkdtempSync(join(tmpdir(),'normal stop '));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const bin=join(root,'bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin,'python3'),[
+    '#!/bin/sh',
+    'test -f "$1" || exit 2',
+    'printf "%s|%s|%s\\n" "$1" "$2" "$3"',
+    'exit "${FAKE_HELPER_EXIT:-0}"',
+  ].join('\n')+'\n',{mode:0o700});
+  const active=join(root,'session-rca','normal-stop');
+  const legacy=join(root,'session-rca','browser-gui-tools');
+  const stage=(path:string)=>{mkdirSync(path,{recursive:true});writeFileSync(join(path,'session_idle.py'),'fixture');};
+  const actual=async(action:'request-stop'|'stop-status',code:string)=>{
+    const {control,calls}=makeControl();
+    await control.startSessionCommand({...target,action,request_id:'req-paired',operation_id:'op-once'});
+    assert.equal(calls.length,1);
+    assert.equal(calls[0]?.operation_id,'op-once');
+    const {command}=calls[0]?.arguments as {command:string};
+    return spawnSync('/bin/sh',['-c',command],{encoding:'utf8',env:{
+      RUNNER_TEMP:root,PATH:bin,FAKE_HELPER_EXIT:code,
+      MCP_ACCESS_TOKEN:'',REMOTE_CONTROL_DEVICE_TOKEN:'',
+    }});
+  };
+  stage(legacy);
+  let result=await actual('request-stop','0');
+  assert.equal(result.status,0);
+  assert.equal(result.stdout,join(legacy,'session_idle.py')+'|request-stop|req-paired\n');
+  stage(active);
+  result=await actual('stop-status','0');
+  assert.equal(result.status,0);
+  assert.equal(result.stdout,join(active,'session_idle.py')+'|stop-status|req-paired\n');
+  rmSync(legacy,{recursive:true});
+  result=await actual('request-stop','0');
+  assert.equal(result.status,0);
+  assert.equal(result.stdout,join(active,'session_idle.py')+'|request-stop|req-paired\n');
+  stage(legacy);
+  result=await actual('request-stop','73');
+  assert.equal(result.status,73);
+  assert.equal(result.stdout,join(active,'session_idle.py')+'|request-stop|req-paired\n');
 });
 
 test('Workflow Owner adapter no longer dispatches Chrome-specific operations',async()=>{
