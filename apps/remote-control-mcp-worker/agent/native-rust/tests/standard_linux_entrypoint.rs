@@ -30,6 +30,18 @@ mod linux {
             .unwrap()
     }
 
+    fn isolated_executable() -> (tempfile::TempDir, std::path::PathBuf) {
+        let built = Path::new(env!("CARGO_BIN_EXE_rca-standard-linux-candidate"));
+        // The sibling supervisor must be resolved under the fixture, not the
+        // original build directory. Use a link on the same filesystem instead
+        // of a writable copy that parallel test spawns can hold across exec
+        // (ETXTBSY before the fixture reaches the Agent entry point).
+        let root = tempfile::tempdir_in(built.parent().unwrap()).unwrap();
+        let bin = root.path().join(built.file_name().unwrap());
+        fs::hard_link(built, &bin).unwrap();
+        (root, bin)
+    }
+
     fn identity(root: &Path) -> std::path::PathBuf {
         fs::set_permissions(root, fs::Permissions::from_mode(0o700)).unwrap();
         let key = root.join("v2-identity.pem");
@@ -136,11 +148,9 @@ mod linux {
 
     #[test]
     fn missing_bundled_supervisor_fails_before_receipts_or_network() {
+        let (_bundle, bin) = isolated_executable();
         let root = tempfile::tempdir().unwrap();
         let key = identity(root.path());
-        // Execute a copy outside the build tree so the sibling helper cannot exist.
-        let bin = root.path().join("rca-standard-linux-candidate");
-        fs::copy(env!("CARGO_BIN_EXE_rca-standard-linux-candidate"), &bin).unwrap();
         let output = Command::new(&bin)
             .env_clear()
             .env("HOME", root.path())
@@ -153,13 +163,12 @@ mod linux {
 
     #[test]
     fn fresh_standard_home_uses_node_receipt_directory_and_stops_on_sigterm() {
+        let (_bundle, bin) = isolated_executable();
         let root = tempfile::tempdir().unwrap();
         let key = identity(root.path());
-        let bin = root.path().join("rca-standard-linux-candidate");
-        fs::copy(env!("CARGO_BIN_EXE_rca-standard-linux-candidate"), &bin).unwrap();
         // Only executable trust is under test; there are no incoming process
         // operations, so the disposable sibling is never invoked.
-        let helper = root.path().join("session-supervisor");
+        let helper = bin.with_file_name("session-supervisor");
         fs::copy(&bin, &helper).unwrap();
         fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
         let mut child = Command::new(&bin)
@@ -201,11 +210,10 @@ mod linux {
 
     #[test]
     fn active_node_upgrade_listener_is_not_replaced_by_rust_candidate() {
+        let (_bundle, bin) = isolated_executable();
         let root = tempfile::tempdir().unwrap();
         let key = identity(root.path());
-        let bin = root.path().join("rca-standard-linux-candidate");
-        fs::copy(env!("CARGO_BIN_EXE_rca-standard-linux-candidate"), &bin).unwrap();
-        let helper = root.path().join("session-supervisor");
+        let helper = bin.with_file_name("session-supervisor");
         fs::copy(&bin, &helper).unwrap();
         fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
         let socket = root.path().join("upgrade.sock");
@@ -230,11 +238,10 @@ mod linux {
 
     #[test]
     fn unsafe_identity_directory_rejects_upgrade_listener() {
+        let (_bundle, bin) = isolated_executable();
         let root = tempfile::tempdir().unwrap();
         let key = identity(root.path());
-        let bin = root.path().join("rca-standard-linux-candidate");
-        fs::copy(env!("CARGO_BIN_EXE_rca-standard-linux-candidate"), &bin).unwrap();
-        let helper = root.path().join("session-supervisor");
+        let helper = bin.with_file_name("session-supervisor");
         fs::copy(&bin, &helper).unwrap();
         fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
         fs::set_permissions(root.path(), fs::Permissions::from_mode(0o755)).unwrap();
@@ -251,12 +258,11 @@ mod linux {
 
     #[test]
     fn redirected_receipt_ancestor_fails_before_opening_database_or_transport() {
+        let (_bundle, bin) = isolated_executable();
         let root = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
         let key = identity(root.path());
-        let bin = root.path().join("rca-standard-linux-candidate");
-        fs::copy(env!("CARGO_BIN_EXE_rca-standard-linux-candidate"), &bin).unwrap();
-        let helper = root.path().join("session-supervisor");
+        let helper = bin.with_file_name("session-supervisor");
         fs::copy(&bin, &helper).unwrap();
         fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
         symlink(outside.path(), root.path().join(".local")).unwrap();
