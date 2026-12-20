@@ -703,11 +703,24 @@ test('#1046 current effect and wait receipts do not block after independently kn
     waits:[{run_id:'r',step_id:'wait',last_sent_at:100}]};
   assert.deepEqual(verifyWorkflowTerminalEvidence(run,native,e),native);
   const changeStep=(id,status,error_code)=>({...e,steps:steps.map(s=>s.step_id===id?{...s,status,error_code}:s)});
+  const historical=changeStep('notify','indeterminate','cloudflare_outcome_unknown');
+  assert.deepEqual(verifyWorkflowTerminalEvidence(run,native,historical),native);
+  assert.equal(historical.steps.find(s=>s.step_id==='notify').status,'indeterminate');
+  assert.throws(()=>verifyWorkflowTerminalEvidence(run,{...native,status:'running'},historical),/terminal evidence/);
+  assert.throws(()=>verifyWorkflowTerminalEvidence(run,{...native,status:'errored'},historical),/terminal evidence/);
+  const current={...historical,plan:{id:'v',plan:{...plan,
+    steps:plan.steps.map(s=>s.id==='notify'?{...s,with:{...s.with,action:'bark.send'}}:s),
+    cloudflare_action_approvals:plan.cloudflare_action_approvals.map(g=>({...g,action:'bark.send'}))}}};
+  assert.throws(()=>verifyWorkflowTerminalEvidence(run,native,current),/terminal evidence/);
+  const litterbox={...historical,plan:{id:'v',plan:{...plan,
+    steps:plan.steps.map(s=>s.id==='notify'?{...s,with:{...s.with,provider:'litterbox',action:'litterbox.upload_file'}}:s),
+    cloudflare_action_approvals:plan.cloudflare_action_approvals.map(g=>({...g,provider:'litterbox',action:'litterbox.upload_file'}))}}};
+  assert.deepEqual(verifyWorkflowTerminalEvidence(run,native,litterbox),native);
+
   for(const bad of [
     {...e,plan:undefined},{...e,plan:{...e.plan,id:'wrong'}},
     {...e,invocations:[{...invocation,contract_digest:'different'}]},
     {...e,invocations:[{...invocation,source_attempt_id:'other'}]},
-    changeStep('notify','indeterminate','cloudflare_outcome_unknown'),
     changeStep('mcp','indeterminate','external_outcome_unknown'),
     changeStep('http','indeterminate','http_outcome_unknown'),
     {...e,mcpFences:[{...e.mcpFences[0],generation:1},e.mcpFences[1]]},
@@ -791,6 +804,10 @@ test('#1046 source-bound Bark closure requires exact persisted lineage and compl
   children:[],invocations:[inv],mcpFences:[],githubCancellations:[],cloudflareCancellations:[],
   childCancellations:[],gates:[],approvals:[],waits:[]};
  assert.deepEqual(verifyWorkflowTerminalEvidence(run,native,e),native);
+ const historical={...e,steps:[steps[0],{...steps[1],status:'indeterminate'}]};
+ assert.deepEqual(verifyWorkflowTerminalEvidence(run,native,historical),native);
+ assert.throws(()=>verifyWorkflowTerminalEvidence(run,native,{...historical,sessions:[{...e.sessions[0],state:'ready'}]}),/terminal evidence/);
+ assert.throws(()=>verifyWorkflowTerminalEvidence(run,native,{...historical,invocations:[{...inv,source_attempt_id:'n'}]}),/terminal evidence/);
  for(const bad of [
   {...e,invocations:[{...inv,source_attempt_id:'n'}]},
   {...e,invocations:[{...inv,source_attempt_id:'other'}]},
@@ -798,7 +815,6 @@ test('#1046 source-bound Bark closure requires exact persisted lineage and compl
   {...e,attempts:[{...attempt,owner_run_id:null,owner_run_attempt:null}]},
   {...e,sessions:[]},
   {...e,plan:{id:'v',plan:{...e.plan.plan,cloudflare_action_approvals:[]}}},
-  {...e,steps:[steps[0],{...steps[1],status:'indeterminate'}]},
  ])assert.throws(()=>verifyWorkflowTerminalEvidence(run,native,bad),/terminal evidence/);
  const download={...action,workflowPath:'.github/workflows/download.yml',type:'task'};
  const downloadStep={id:'source',uses:'flow.foreach',with:{max_items:1,template:{id:'task',uses:'github.run',with:{action:download}}}};
@@ -1161,4 +1177,88 @@ test('native Workflow verifies required bindings, reviewed identity, types and e
  }
  assert.throws(()=>verify([...bindings,{name:'CONFIGURATION',type:'service',service:'configuration-worker',entrypoint:'ConfigurationEntrypoint',environment:'production'}]),/source resource or Variable/);
  assert.throws(()=>verify(bindings.map(b=>b.name==='SESSION_DOMAIN'?{...b,text:'invalid domain'}:b)),/Session domain/);
+});
+
+test('a Bark contract transition cannot use the ordinary upload or activation proof',async t=>{
+ const {workflowPublicationProof}=await import('./manual-worker-release.mjs');
+ const dir=new URL('../apps/workflow-mcp-worker/migrations/',import.meta.url);
+ const sourceFiles=readdirSync(dir).filter(f=>/^\d{4}_.+\.sql$/.test(f)).sort();
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+ db.exec('CREATE TABLE d1_migrations(name TEXT NOT NULL UNIQUE)');
+ for(const name of sourceFiles){
+  db.exec(readFileSync(new URL(name,dir),'utf8'));db.prepare('INSERT INTO d1_migrations VALUES(?)').run(name);
+ }
+ const {BARK_CLOUDFLARE_ACTION:{action:currentBark}}=await import('../apps/workflow-mcp-worker/src/cloudflare-action-contract.ts');
+ const oldBark=['bark.send_notification','bark.send'].find(name=>name!==currentBark);
+ assert.ok(oldBark);
+ const plan={steps:[{id:'notify',uses:'action.run',with:{executor:'cloudflare',provider:'bark',action:oldBark}}]};
+ const versions=db.prepare("INSERT INTO workflow_versions(id,workflow_id,digest,plan,created_at) VALUES(?,?,?,?,1)");
+ const work=db.prepare("INSERT INTO workflows(id,name,draft,created_at,updated_at) VALUES(?,?,'{}',1,1)");
+ work.run('w','current');versions.run('old','w','a',JSON.stringify(plan));
+ versions.run('new','w','b',JSON.stringify({steps:[{id:'notify',uses:'action.run',with:{executor:'cloudflare',provider:'bark',action:currentBark}}]}));
+ const use=db.prepare("UPDATE workflows SET active_version_id=?,state=? WHERE id='w'");
+ const gate=db.prepare("UPDATE cloudflare_action_gate SET state=? WHERE id=1");
+ const phases=[];
+ const io={sourceFiles,query:async(sql,args=[])=>db.prepare(sql).all(...args),
+  observe:async()=>{throw Error('unexpected native request');},nativeDrain:async ids=>{assert.deepEqual(ids,[]);phases.push('ordinary');},
+  maintenance:async phase=>{assert.equal(phase,'frozen');phases.push(phase);
+   assert.equal(db.prepare("SELECT count(*) AS n FROM workflows WHERE state='active'").get().n,0);
+   assert.equal(db.prepare("SELECT state FROM cloudflare_action_gate").get().state,'frozen');
+  }};
+ const stop={ACTIONS_INGRESS_QUIESCED:'true'};
+ gate.run('open');use.run('old','active');
+ await assert.rejects(()=>workflowPublicationProof(io,{}),/published Bark contract requires a frozen cutover/);
+ assert.deepEqual(phases,[]);
+ use.run('old','paused');
+ await assert.rejects(()=>workflowPublicationProof(io,{}),/published Bark contract requires a frozen cutover/);
+ await assert.rejects(()=>workflowPublicationProof(io,stop),/requested cutover is not frozen/i);
+ gate.run('frozen');
+ await assert.rejects(()=>workflowPublicationProof(io,{}),/independently verified ingress quiescence/);
+ assert.deepEqual(phases,[]);
+ await workflowPublicationProof(io,stop);assert.deepEqual(phases.splice(0),['frozen','frozen']);
+ db.prepare("UPDATE workflow_versions SET plan=? WHERE id='old'").run(JSON.stringify({steps:[],failure_notification:true,cloudflare_action_approvals:[{action:oldBark}]}));
+ gate.run('open');
+ await assert.rejects(()=>workflowPublicationProof(io,{}),/published Bark contract requires a frozen cutover/);
+ use.run('new','active');await workflowPublicationProof(io,{});assert.deepEqual(phases.splice(0),['ordinary']);
+ // A historical retired identity does not block an ordinary unaffected publish.
+ assert.equal(db.prepare("SELECT json_extract(plan,'$.cloudflare_action_approvals[0].action') AS action FROM workflow_versions WHERE id='old'").get().action,oldBark);
+ // Gate drift during a check must not leave a proof reusable.
+ await assert.rejects(()=>workflowPublicationProof({...io,nativeDrain:async()=>gate.run('frozen')},{}),/gate changed during/);
+});
+
+test('the protected non-compatible drain rejects scheduled notification work outside native Workflow',async t=>{
+ const {workflowReleaseProof}=await import('./manual-worker-release.mjs');
+ const dir=new URL('../apps/workflow-mcp-worker/migrations/',import.meta.url);
+ const sourceFiles=readdirSync(dir).filter(f=>/^\d{4}_.+\.sql$/.test(f)).sort();
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+ db.exec('CREATE TABLE d1_migrations(name TEXT NOT NULL UNIQUE)');
+ for(const name of sourceFiles){
+  db.exec(readFileSync(new URL(name,dir),'utf8'));db.prepare('INSERT INTO d1_migrations VALUES(?)').run(name);
+ }
+ db.exec("INSERT INTO workflows(id,name,draft,created_at,updated_at) VALUES('w','fixture','{}',1,1); INSERT INTO workflow_versions(id,workflow_id,digest,plan,created_at) VALUES('v','w','d','{}',1)");
+ const insert=db.prepare("INSERT INTO workflow_failure_notifications(id,workflow_id,version_id,outcome,occurred_at,status,invocation_id,receipt_code,updated_at) VALUES(?,'w','v','not_started',1,?,?,?,1)");
+ const io={sourceFiles,query:async(sql,args=[])=>db.prepare(sql).all(...args),maintenance:async()=>{},nativeDrain:async()=>{}};
+ const env={ACTIONS_INGRESS_QUIESCED:'true'};
+ const maintenance=readFileSync(new URL('../.github/workflows/workflow-maintenance.yml',import.meta.url),'utf8');
+ const transition=Object.fromEntries([...maintenance.matchAll(/--command "(UPDATE cloudflare_action_gate SET state='(open|frozen)'[^"]+)"/g)].map(([,sql,phase])=>[phase,sql]));
+ db.exec("UPDATE cloudflare_action_gate SET state='open' WHERE id=1");
+ insert.run('pending','pending',null,null);
+ assert.equal(db.prepare(transition.frozen).run().changes,0);
+ assert.equal(db.prepare("SELECT state FROM cloudflare_action_gate WHERE id=1").get().state,'open');
+ await assert.rejects(()=>workflowReleaseProof('workflow-freeze-check',io,env),/failure notification dispatch is not drained/);
+ await workflowReleaseProof('workflow-check',io,{});
+ await workflowReleaseProof('workflow-maintenance-check',io,env);
+ assert.equal(db.prepare("SELECT status FROM workflow_failure_notifications WHERE id='pending'").get().status,'pending');
+ insert.run('reserved','unknown','synthetic-invocation','bark_outcome_unconfirmed');
+ assert.equal(db.prepare(transition.frozen).run().changes,0);
+ db.exec("UPDATE cloudflare_action_gate SET state='frozen' WHERE id=1");
+ await assert.rejects(()=>workflowReleaseProof('workflow-maintenance-check',io,env),/failure notification dispatch is not drained/);
+ assert.equal(db.prepare(transition.open).run().changes,0);
+ db.exec("UPDATE workflow_failure_notifications SET status='accepted',receipt_code='bark_accepted' WHERE id='reserved'");
+ await workflowReleaseProof('workflow-maintenance-check',io,env);
+ const future=Date.now()+60_000;
+ db.prepare("UPDATE cloudflare_action_gate SET changed_at=? WHERE id=1").run(future);
+ assert.equal(db.prepare(transition.open).run().changes,1);
+ assert.equal(db.prepare("SELECT changed_at FROM cloudflare_action_gate WHERE id=1").get().changed_at,future+1);
+ assert.equal(db.prepare("SELECT status FROM workflow_failure_notifications WHERE id='pending'").get().status,'pending');
 });

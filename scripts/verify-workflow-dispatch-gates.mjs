@@ -106,8 +106,9 @@ for (const clause of [
 assert.ok(RELEASE_WORKERS.every(worker => APPLICATIONS.includes(worker)), 'Releasable Worker missing from CI applications');
 const dispatchInputs = release.slice(release.indexOf('    inputs:'),release.indexOf('\npermissions:'));
 assert.deepEqual([...dispatchInputs.matchAll(/^      ([a-z][a-z0-9_]*):$/gm)].map(match=>match[1]).sort(),
-  ['deploy_to_production','expected_release_sha','worker'],
-  'Release retains only selected Worker, production approval and exact main SHA');
+  ['deploy_to_production','expected_release_sha','worker','workflow_ingress_quiesced'],
+  'Release retains Worker, production approval, exact main SHA and frozen-cutover attestation');
+assert.match(dispatchInputs,/workflow_ingress_quiesced:\n[^\n]+\n        required: false\n        type: boolean\n        default: false/);
 assert.doesNotMatch(release, /browser_access_readonly|browser-access-readonly|browser-mcp-worker|register-browser-portal/, 'Retired Browser release entry remains');
 
 // Completed destructive migrations must not regain a special publisher.
@@ -121,7 +122,7 @@ assert.ok(prepare.gate.includes("inputs.operation == 'freeze'")&&
   prepare.gate.includes("github.actor == 'lirtual'"),'Gate-freeze authorization missing');
 assert.doesNotMatch(maintenance,/wrangler (?:versions )?deploy|wrangler d1 migrations apply/);
 assert.ok(prepare.content.includes('manual-worker-release.mjs workflow-freeze-check'));
-assert.doesNotMatch(release,/workflow_code_only|actions_gate_(?:freeze|reopen)|actions_ingress_quiesced|UPDATE cloudflare_action_gate/);
+assert.doesNotMatch(release,/workflow_code_only|actions_gate_(?:freeze|reopen)|inputs\.actions_ingress_quiesced|UPDATE cloudflare_action_gate/);
 assert.ok(deploy.gate.includes("github.actor == 'lirtual'") &&
   deploy.gate.includes("github.triggering_actor == 'lirtual'"),
   'Production release Owner dispatch and rerun gate missing');
@@ -134,7 +135,8 @@ assert.ok(deploy.content.includes('group: worker-release-' + dollar + '{{ inputs
 for (const marker of [
   'baseline-recheck',
   'node scripts/manual-worker-release.mjs preflight',
-  'workflow-check workflow-mcp-worker',
+  'candidate-upload workflow-mcp-worker',
+  'candidate-activate workflow-mcp-worker',
   'Publish exactly selected Worker',
   'Verify exact active version and required production bindings',
   'Check unauthenticated MCP surface without credentials',

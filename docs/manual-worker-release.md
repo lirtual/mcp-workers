@@ -16,7 +16,7 @@ Workflow 使用独立原生 Version 路径：Wrangler dry-run 构建模块，以
 
 核对正式活跃版本、原生配置、源码资源、持久化 DO namespace、观测设置及真实使用路径。健康接口和未认证拒绝仅证明相应边界；还需通过正式 Portal 认证、tools/list 和授权的实际只读操作。真实外部效果必须另外授权。
 
-Workflow Acceptance 的 portal-readonly 仅验证 Portal 认证、发现和 workflow_list；production-* 可能创建真实 Run/Job；portal-register 和 transcript-portal-register 会修改正式 Portal，须明确 confirm_portal_write。Runner 输入有独立工程用途，不是 Worker 的运行配置权威。Workflow Maintenance 继续使用独立授权的 freeze/reopen、精确 Provider/Consumer 版本及严格执行围栏；普通 Release 不改变 gate。
+Workflow Acceptance 的 portal-readonly 仅验证 Portal 认证、发现和 workflow_list；production-* 可能创建真实 Run/Job；portal-register 和 transcript-portal-register 会修改正式 Portal，须明确 confirm_portal_write。Runner 输入有独立工程用途，不是 Worker 的运行配置权威。Workflow Maintenance 继续使用独立授权的 freeze/reopen、精确 Provider/Consumer 版本及严格执行围栏；普通 Release 不改变 gate。 改变仍在使用的 Bark 契约须使用既有维护停窗，单独确认入口停止（Release Worker 的 workflow_ingress_quiesced）；原生上传、激活各自复核严格排空及精确 Provider pin。普通发布只检查当前有效 Published Plan，历史版本不授予执行权限。已退役的旧 Bark/Litterbox 一次性调用如有匹配原 Plan、Invocation、来源以及原生完成事实，其业务 Unknown 保留原状，不要求补证或重放。未结束的执行、可续跑路径及待发送的独立失败通知仍须核实；冻结期间不把尚未发送的通知标记为已结算。
 
 未知上传或激活结果先回读，不自动重复写入。配置更新与代码恢复分开：只还原需要回退的代码，保留现行配置、资源和发布契约，审核后以新提交合入 `main`。CI 通过并获发布授权后，将当前已审核的 `main` HEAD 完整 SHA 填入 `expected_release_sha`，按正常流程发布。回读活跃版本，并验证实际消费者仍使用当前凭据。不要直接派发历史 SHA，也不要恢复已撤销的 Secret。
 

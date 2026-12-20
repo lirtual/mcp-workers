@@ -4,12 +4,14 @@ import {validSessionDomain} from '../apps/workflow-mcp-worker/src/session-entry.
 import {inspectPublicGitHubActionRun} from '../apps/workflow-mcp-worker/src/github-action-run-inspection.ts';
 import {resolvePersistedGitHubAction,observeGitHubTaskTerminalFact} from '../apps/workflow-mcp-worker/src/github-action-attempt-inspection.ts';
 import {selectWorkflowSchemaRelease} from './workflow-release-schema-selection.mjs';
+import {hasRetiredBarkAction} from '../apps/workflow-mcp-worker/src/cloudflare-action-contract.ts';
 // Narrow, credential-free-to-import Cloudflare release checks for #19.
 // Never log API bodies: Workers settings can include runtime plain-text values.
 import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { readFileSync, readdirSync } from "node:fs";
 import {checkNativeWorkflowRelease,requireIngressQuiescence} from "./actions-consumer-cutover-gate.mjs";
 import {readOnlyPrepare} from "./actions-cutover-prepare.mjs";
+import {inspectProvider,verifyStagedPin} from "./reviewed-actions-provider-pin.mjs";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { verifyPublicWorkflowGitHubExecutor,parseVerifiedExecutorIdentity } from "./workflow-github-executor.mjs";
@@ -329,8 +331,14 @@ export function verifyWorkflowTerminalEvidence(run,native,evidence) {
     const step=plannedStep(invocation.step_id),plan=evidence.plan.plan;
     const result=receipt(invocation.step_id);
     const rejection={bark:'bark_rejected',dub:'dub_rejected',envshare:'envshare_rejected',litterbox:'litterbox_rejected'}[step.with?.provider];
-    // Persisted success, or a failed Step written after a matched rejected
-    // response, proves that the synchronous call ended. Lost responses do not.
+    // A retired one-shot Action with a completed native instance and a
+    // matching immutable reservation can no longer be resumed or replayed.
+    // Its business result remains indeterminate; no Provider receipt is inferred.
+    const retiredUnknown=native.status==='complete'&&result?.status==='indeterminate'&&
+      evidence.invocations.filter(i=>i.step_id===invocation.step_id).length===1&&
+      ((step.with?.provider==='bark'&&step.with.action==='bark.send_notification')||
+       (step.with?.provider==='litterbox'&&step.with.action==='litterbox.upload_file'));
+    // Known replies still prove completion for current Action identities.
     const rejected=result?.status==='failed'&&
       [rejection,'cloudflare_provider_rejected','selected_file_provider_rejected',
         ].filter(Boolean).includes(result.error_code);
@@ -341,7 +349,7 @@ export function verifyWorkflowTerminalEvidence(run,native,evidence) {
       typeof invocation.deployment_id==='string'&&invocation.deployment_id.length>0&&
       invocation.binding_generation===0&&/^[a-f0-9]{64}$/.test(invocation.contract_digest)&&
       invocation.contract_digest===step.with.contract_digest&&
-      (result?.status==='succeeded'||rejected)&&sourceMatches(invocation,step),
+      (result?.status==='succeeded'||rejected||retiredUnknown)&&sourceMatches(invocation,step),
       'invocation '+invocation.step_id+' requires related terminal evidence');
   }
   for(const cancellation of evidence.cloudflareCancellations){
@@ -1234,13 +1242,51 @@ export async function workflowReleaseProof(mode,io,env=process.env){
  const selected=selectWorkflowSchemaRelease([{success:true,results:schemaRows}],io.sourceFiles);
  invariant(selected.source===29&&selected.applied===29,
    'Workflow release requires exact v29 schema and complete migration inventory');
+ if(strict)await verifyFailureNotificationDrain(io.query,freezing);
  const result=await verifyWorkflowReleaseInventory(io.query,{mode:strict?'strict':'compatible',
    sourceFiles:io.sourceFiles,observe:io.observe,observeRelated:io.observeRelated});
  invariant(result.schema===29,'Workflow schema changed during proof');
- if(strict)await io.maintenance(freezing?'maintenance':'frozen');
- else await io.nativeDrain(result.ready_instances);
+ if(strict){
+   await io.maintenance(freezing?'maintenance':'frozen');
+   await verifyFailureNotificationDrain(io.query,freezing);
+ }else await io.nativeDrain(result.ready_instances);
  return result;
 }
+async function verifyFailureNotificationDrain(query,freezing){
+ // Let untouched intents drain normally before freezing. A pending intent
+ // cannot reserve while frozen and is not an in-flight RPC; waiting for it at
+ // reopen would prevent its normal processing under the original grant.
+ const rows=await query("SELECT COUNT(*) AS unsettled FROM workflow_failure_notifications WHERE (status='unknown' AND receipt_code='bark_outcome_unconfirmed')"+(freezing?" OR status='pending'":""),[]);
+ invariant(rows?.length===1&&rows[0]?.unsettled===0,'Workflow failure notification dispatch is not drained');
+}
+
+// Version upload and activation may rely on the ordinary proof only when the
+// candidate still admits current published Plans. Historical versions do not
+// gain execution permission by appearing in this inventory.
+export async function workflowPublicationProof(io,env=process.env){
+ const readGate=async()=>{
+   const rows=await io.query('SELECT state FROM cloudflare_action_gate WHERE id=1',[]);
+   invariant(rows?.length===1&&['open','frozen'].includes(rows[0]?.state),'Workflow publication gate unavailable');
+   return rows[0].state;
+ };
+ const gate=await readGate();
+ const cutover=gate==='frozen'||env.ACTIONS_INGRESS_QUIESCED==='true';
+ if(cutover){
+   invariant(gate==='frozen','Requested cutover is not frozen');
+   await workflowReleaseProof('workflow-maintenance-check',io,env);
+ }else{
+   const published=await io.query("SELECT v.plan FROM workflows w LEFT JOIN workflow_versions v ON v.id=w.active_version_id AND v.workflow_id=w.id WHERE w.state IN ('active','paused') AND w.deleted_at IS NULL",[]);
+   invariant(Array.isArray(published),'Workflow published contract inventory unavailable');
+   for(const row of published){
+     let plan;try{plan=JSON.parse(row.plan);}catch{}
+     invariant(plan&&Array.isArray(plan.steps),'Workflow published Plan unavailable for release');
+     invariant(!hasRetiredBarkAction(plan),'Current published Bark contract requires a frozen cutover');
+   }
+   await workflowReleaseProof('workflow-check',io,env);
+ }
+ invariant(await readGate()===gate,'Workflow publication gate changed during verification');
+}
+
 async function workflowProofCLI(mode,env){
  const io=workflowReleaseIO(env);
  const result=await workflowReleaseProof(mode,io,env);
@@ -1298,6 +1344,15 @@ async function main() {
     await verifyActiveBaseline(account,worker,token,previous);
     const id=await workflowWorkerId(account,token);
     invariant(id===previous.workflowNativeWorkerId,'Workflow native Worker changed');
+    const publicationProof=async()=>{
+      await workflowPublicationProof(workflowReleaseIO());
+      // A strict proof may take time. Compare the same reviewed provider and
+      // unchanged Consumer baseline again inside each protected operation.
+      invariant(process.env.RUNNER_TEMP,'Workflow staged Provider pin unavailable');
+      const staged=await readFile(join(process.env.RUNNER_TEMP,'actions-provider-version.txt'),'utf8');
+      verifyStagedPin(staged,await inspectProvider(account,token));
+      await verifyActiveBaseline(account,worker,token,previous);
+    };
     if(mode==='candidate-upload'){
       const version=await readNativeVersion(account,token,id,previous.version_id);
       invariant(configurationDigest(version)===previous.workflowConfigDigest,
@@ -1315,6 +1370,7 @@ async function main() {
       const {body,desiredWorkflowConfigDigest}=nativeWorkflowVersionCandidate(version,modules,sourceSha,sourceConfig);
       const desiredWorkflowModuleDigest=workflowModulesDigest(modules);
       // No live config or source activation until an exact candidate readback.
+      await publicationProof();
       const created=await workflowVersionAPI(account,token,'workers/'+id+'/versions?deploy=false',body);
       invariant(/^[a-f0-9-]{36}$/i.test(created?.id??'')&&created.id!==previous.version_id,
         'Workflow candidate upload outcome Unknown');
@@ -1330,8 +1386,8 @@ async function main() {
       'Invalid Workflow candidate version or operation');
     const version=await readNewWorkflowVersion(account,token,id,candidate,true);
     verifyWorkflowCandidate(previous,version,candidate,previous.candidateSource);
-    await verifyActiveBaseline(account,worker,token,previous);
     // Deploy the exact candidate without Wrangler's script-settings patch.
+    await publicationProof();
     await workflowVersionAPI(account,token,'scripts/'+worker+'/deployments',
       {strategy:'percentage',versions:[{version_id:candidate,percentage:100}]});
     console.log('Workflow candidate activation requested; independent readback required');
