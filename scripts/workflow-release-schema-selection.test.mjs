@@ -44,7 +44,14 @@ test("protected release verifies existing schema without a retired migration pat
  const yaml=readFileSync(new URL("../.github/workflows/release.yml",import.meta.url),"utf8");
  const publish=yaml.indexOf("      - name: Publish exactly selected Worker");
  assert.ok(publish>0);
- assert.match(yaml.slice(publish),/workflow-check workflow-mcp-worker[\s\S]*pnpm exec wrangler deploy/);
+ const deploy=yaml.slice(publish);
+ assert.match(deploy,/candidate-upload workflow-mcp-worker[\s\S]*candidate-activate workflow-mcp-worker/);
+ const release=readFileSync(new URL("./manual-worker-release.mjs",import.meta.url),"utf8");
+ const candidate=release.slice(release.indexOf("if(['candidate-upload','candidate-activate'].includes(mode)){"));
+ assert.match(candidate,/await workflowPublicationProof\(workflowReleaseIO\(\)\);/);
+ assert.match(candidate,/await publicationProof\(\);\n\s+const created=await workflowVersionAPI\(/);
+ assert.match(candidate,/await publicationProof\(\);\n\s+await workflowVersionAPI\(account,token,'scripts\/'\+worker\+'\/deployments'/);
+ assert.match(release,/const selected=selectWorkflowSchemaRelease\([\s\S]*selected\.source===29&&selected\.applied===29/);
  assert.doesNotMatch(yaml,/workflow-prepare|workflow-backfill|workflow-cutover-recheck|wrangler d1 migrations apply workflow-mcp-db/);
  assert.doesNotMatch(yaml,/WORKFLOW_(?:[A-Z_]+_)?TERMINAL_RUN_ID|TERMINAL_PROOF_KIND|steps\.terminal/);
  const ci=readFileSync(new URL("../.github/workflows/ci.yml",import.meta.url),"utf8");

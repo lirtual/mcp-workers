@@ -20,6 +20,11 @@ on:
         description: Exact Owner-reviewed main commit SHA
         required: true
         type: string
+      workflow_ingress_quiesced:
+        description: Frozen Workflow contract cutover only; Owner separately verified admissions stopped
+        required: false
+        type: boolean
+        default: false
       deploy_to_production:
         description: Explicit approval to publish exactly the selected Worker
         required: true
@@ -188,6 +193,7 @@ jobs:
         id: publish
         shell: bash
         env:
+          ACTIONS_INGRESS_QUIESCED: ${{ inputs.workflow_ingress_quiesced }}
           EXPECTED_RELEASE_SHA: ${{ inputs.expected_release_sha }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
@@ -212,7 +218,6 @@ jobs:
             exit 1
           }
           if [[ "$SELECTED_WORKER" == "workflow-mcp-worker" ]]; then
-            node scripts/manual-worker-release.mjs workflow-check workflow-mcp-worker
             bundle="$(mktemp -d)"
             trap 'rm -rf "$bundle"; cleanup' EXIT
             if ! (cd "apps/$SELECTED_WORKER" && pnpm exec wrangler versions upload --dry-run --outdir "$bundle") >"$log" 2>&1; then
@@ -220,8 +225,6 @@ jobs:
               exit 1
             fi
             deployed_version="$(WORKFLOW_BUNDLE_DIR="$bundle" node scripts/manual-worker-release.mjs candidate-upload workflow-mcp-worker)"
-            node scripts/manual-worker-release.mjs workflow-check workflow-mcp-worker
-            node scripts/reviewed-actions-provider-pin.mjs recheck
             [[ "$GITHUB_SHA" == "$(git ls-remote origin refs/heads/main | cut -f1)" ]]
             EXPECTED_VERSION_ID="$deployed_version" node scripts/manual-worker-release.mjs candidate-activate workflow-mcp-worker
           else
