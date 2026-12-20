@@ -39,13 +39,15 @@ function fieldRules(raw:Record<string,unknown>,name:string,item=false):Parameter
  if(raw.pattern!==undefined){if(typeof raw.pattern!=='string')fail(name);
   try{new RegExp(raw.pattern);}catch{fail(name);}}
  if(raw.format!==undefined&&raw.format!=='date')fail(name);
+ let items:Record<string,unknown>|undefined;
  if(type==='array'){
   if(!record(raw.items))fail(name);
-  fieldRules(raw.items,name,true);
+  const {required:_,...normalizedItems}=fieldRules(raw.items,name,true);
+  items=normalizedItems;
  }
  if(raw.examples!==undefined&&(!Array.isArray(raw.examples)||!raw.examples.length||
   raw.examples.some(v=>typeof v!=='string'||!v.trim())))fail(name);
- const normalized={...raw,required:raw.required===true&&!Object.hasOwn(raw,'default')} as ParameterRule;
+ const normalized={...raw,...(items?{items}:{}),required:raw.required===true&&!Object.hasOwn(raw,'default')} as ParameterRule;
  // An inherited example may cease to fit a narrowed parameter. It is a hint,
  // not a runtime constraint or a value to supply on behalf of the caller.
  if(Array.isArray(raw.examples)){

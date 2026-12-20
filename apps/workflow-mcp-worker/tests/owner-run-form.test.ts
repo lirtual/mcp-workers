@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {describeRunForm,initialValues,collectRunInputs,fieldChoices,fieldPlaceholder} from '../frontend/run-form.ts';
+import {describeRunForm,initialValues,collectRunInputs,fieldChoices,fieldPlaceholder,selectedArrayValues} from '../frontend/run-form.ts';
 const form=describeRunForm({inputs:{
  urls:{type:'array',items:{type:'string'},required:true,minItems:1},
+ media:{type:'array',items:{type:'string',enum:['video','audio','subtitles']},minItems:1,default:['video']},
  path:{type:'string',required:true,minLength:1,examples:['/Storage/Folder']},
  tool:{type:'string',enum:['aria2','PikPak','115 Open'],default:'aria2'},
  choice:{type:'string',enum:['','TCP']},
@@ -20,7 +21,7 @@ test('Published form preserves original enum values and presence, not label or p
  assert.deepEqual(fieldChoices(form.fields.find(f=>f.key==='choice')!.shape).map(c=>c.label),['Not supplied','Empty string','TCP']);
  Object.assign(values,{urls:{text:'a\nb',supplied:true},path:{text:'/download',supplied:true},
  tool:{text:'2',supplied:true},choice:{text:'1',supplied:true},date:{text:'2028-02-29',supplied:true},note:{text:'',supplied:true}});
- assert.deepEqual(collectRunInputs(form,values),{urls:['a','b'],path:'/download',tool:'PikPak',choice:'',minutes:60,ratio:0,enabled:false,date:'2028-02-29',note:'',consent:true});
+ assert.deepEqual(collectRunInputs(form,values),{urls:['a','b'],media:['video'],path:'/download',tool:'PikPak',choice:'',minutes:60,ratio:0,enabled:false,date:'2028-02-29',note:'',consent:true});
 });
 test('restore original inputs without injecting unrelated optional values',()=>{
  const values=initialValues(form,{urls:['a'],path:'/download',tool:'aria2',note:'',enabled:false});
@@ -33,4 +34,19 @@ test('unsupported or file-capable contracts cannot fall through to an empty admi
  }
  const f=describeRunForm({inputs:{array:{type:'array',items:{type:'string'},default:['a\nb']}}});
  assert.ok(f.unavailableReason);
+});
+
+test('enum arrays preserve default, explicit empty, and received machine values',()=>{
+ const defaults=initialValues(form);
+ assert.deepEqual(collectRunInputs(form,defaults).media,['video']);
+ defaults.media={text:'[]',supplied:true};
+ assert.deepEqual(collectRunInputs(form,defaults).media,[]);
+ const omitted=initialValues(form,{});
+ assert.deepEqual(selectedArrayValues(omitted.media),['video']);
+ assert.equal(Object.hasOwn(collectRunInputs(form,omitted),'media'),false);
+ const recovered=initialValues(form,{media:['subtitles','audio','audio'],urls:['b','a','a']});
+ assert.deepEqual(collectRunInputs(form,recovered).media,['subtitles','audio','audio']);
+ assert.deepEqual(collectRunInputs(form,recovered).urls,['b','a','a']);
+ const unusual=describeRunForm({inputs:{pick:{type:'array',items:{type:'string',enum:['','with\nnewline']},default:['']}}});
+ assert.deepEqual(collectRunInputs(unusual,initialValues(unusual)),{pick:['']});
 });

@@ -529,7 +529,10 @@ remains separate. Direct GitHub dispatch rechecks the frozen Run values;
 Provider JSON values retain native types. Portal uses typed controls,
 with the declared description as the label (parameter name if absent),
 initial defaults, numeric bounds or declared string examples as empty-field
-placeholders, and one string-array item per line. Choice/boolean controls with
+placeholders, and one item per line for free-text string arrays. String arrays
+with `items.enum` use a checkbox group and submit the original machine values;
+clearing the group sends an empty array rather than restoring its default.
+Choice/boolean controls with
 defaults omit the redundant unsupplied option; required choices without defaults
 show a selection prompt. Display capitalization preserves the submitted values. Constraints remain enforced; no duplicate
 persistent field hints are displayed. Complex, file or unproven inputs use MCP
@@ -547,6 +550,7 @@ only semantics GitHub cannot express. For example, a native numeric input
 `count` can declare `{"count":{"type":"integer","minimum":1,"maximum":300}}`;
 a native string input `urls` can declare
 `{"urls":{"type":"array","items":{"type":"string","minLength":1},"minItems":1}}`.
+A string array can restrict each item to literal choices using `items.enum`.
 String constraints support length, pattern and date format. Plain string inputs
 may also declare JSON Schema `examples` (an array of non-empty example strings),
 for example `{"path":{"minLength":2,"pattern":"^/","examples":["/Storage/Folder"]}}`.

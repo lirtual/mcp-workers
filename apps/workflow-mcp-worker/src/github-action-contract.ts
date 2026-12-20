@@ -83,7 +83,7 @@ function taskOutputSchema(value:unknown):Record<string,unknown>{
  catch{fail('invalid_output_declaration');}
 }
 
-function inputRules(value:unknown,field:ActionInput):Record<string,unknown>{
+function inputRules(value:unknown,field:ActionInput,item=false):Record<string,unknown>{
  if(!record(value)||!Object.keys(value).length)fail('invalid_input_rules');
  const type=value.type??field.type;
  const array=type==='array';
@@ -91,7 +91,8 @@ function inputRules(value:unknown,field:ActionInput):Record<string,unknown>{
    (array&&field.type==='string')))fail('invalid_input_rules');
  if(field.type==='choice'||field.type==='boolean')fail('invalid_input_rules');
  const allowed=type==='integer'||type==='number'?['type','minimum','maximum']:
-   array?['type','items','minItems','maxItems']:['minLength','maxLength','pattern','format','examples'];
+   array?['type','items','minItems','maxItems']:
+   ['minLength','maxLength','pattern','format',...(item?['enum']:['examples'])];
  if(Object.keys(value).some(key=>!allowed.includes(key)))fail('invalid_input_rules');
  const bounds=(min:string,max:string,count:boolean)=>{
    for(const key of [min,max]){
@@ -109,8 +110,7 @@ function inputRules(value:unknown,field:ActionInput):Record<string,unknown>{
    bounds('minItems','maxItems',true);
    if(!record(value.items)||value.items.type!=='string')fail('invalid_input_rules');
    const {type:_,...itemRules}=value.items;
-   if(Object.hasOwn(itemRules,'examples'))fail('invalid_input_rules');
-   if(Object.keys(itemRules).length)inputRules(itemRules,{type:'string',required:false});
+   if(Object.keys(itemRules).length)inputRules(itemRules,{type:'string',required:false},true);
  }else if(type==='string'){
    bounds('minLength','maxLength',true);
    if(value.format!==undefined&&value.format!=='date')fail('invalid_input_rules');
@@ -121,6 +121,9 @@ function inputRules(value:unknown,field:ActionInput):Record<string,unknown>{
      if(!literal(value.pattern))fail('invalid_input_rules');
      try{new RegExp(value.pattern);}catch{fail('invalid_input_rules');}
    }
+   if(value.enum!==undefined&&(!Array.isArray(value.enum)||!value.enum.length||
+     new Set(value.enum).size!==value.enum.length||value.enum.some(choice=>
+       !literal(choice)||validateActionFieldValue({type:'string',...value},choice))))fail('invalid_input_rules');
  }
  return value;
 }
