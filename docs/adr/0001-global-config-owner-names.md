@@ -10,6 +10,8 @@ Status: Accepted and implemented under Spec #733 (closed/completed, 2026-11-06).
 
 `ACCESS_TEAM_DOMAIN` and `OWNER_EMAIL` are canonical GitHub Repository Variables for Browser and Database only, with no same-named Environment overrides. Service-specific keys use `DATABASE_`, `SSH_`, and `WORKFLOW_` prefixes. `MCP_ACCESS_TOKEN`, `ACTIONS_GITHUB_DISPATCH_TOKENS` and existing GitHub dispatch tokens stay unchanged. Database's subsequent Spec #760 supersedes its former D1/encryption configuration. Browser derives issuer/owner from the shared variables and activation origin from the reviewed Wrangler Custom Domain. Spec #733 did not rename Cloudflare D1, DO, Service Binding or Portal resource identities; Database's subsequent architectural change is governed by Spec #760.
 
+**2026-12-22 / Spec #1431 clarification:** the sentence above records the original #733 migration state, not current Repository settings. The Repository copies `ACTIONS_GITHUB_DISPATCH_TOKENS` and `WORKFLOW_GITHUB_DISPATCH_TOKEN` were removed after a complete current-source consumer search found no active workflow or code consumer. The separate Worker-native `GITHUB_DISPATCH_TOKENS` and `GITHUB_DISPATCH_TOKEN` bindings remain owned by their Cloudflare Workers. Do not restore the obsolete GitHub Repository copies.
+
 ## Scoped subsequent decision: Spec #804 (production deployed; GitHub sources retired)
 
 Browser release code now obtains the Zero Trust Organization `auth_domain` and
