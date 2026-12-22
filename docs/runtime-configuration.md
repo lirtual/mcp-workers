@@ -9,6 +9,21 @@
 - GitHub Repository 配置用于工程发布、独立验收及 Runner 自身需要的输入；Release 只使用 Cloudflare 发布身份、账户与经审核的执行器仓库等工程信息，不从 GitHub 上传 Worker 运行凭据。GitHub Environments 不恢复。
 - 外部数据及共享资产由实际负责的系统管理，例如 Runner 的 RCLONE_CONFIG、SESSION_CACHE_KEY，EdgeSSH 原始加密数据和 Notion 备份。
 
+## GitHub Repository 当前配置
+
+2026-12-22 通过 GitHub Repository Actions API 读取了实际配置名称（不读取 Secret 值），并对当前 main 的全部源码、脚本及工作流检索消费者。当前没有配置 GitHub Environments。Repository 只保留以下工程、发布及独立验收输入：
+
+| 类型 | 名称 | 当前用途 |
+| --- | --- | --- |
+| Variable | `CLOUDFLARE_ACCOUNT_ID` | Worker Release、维护和验收的目标账户 |
+| Variable | `WORKFLOW_GITHUB_ACTION_REPOSITORY` | Workflow GitHub 执行器仓库身份 |
+| Variable | `WORKFLOW_MCP_PORTAL_CLIENT_ID` | 独立 Portal 验收身份 |
+| Secret | `CLOUDFLARE_API_TOKEN` | Worker 发布、维护及验收的 Cloudflare API 身份 |
+| Secret | `MCP_ACCESS_TOKEN` | Workflow MCP 生产验收及 Portal 注册 |
+| Secret | `WORKFLOW_MCP_PORTAL_CLIENT_SECRET` | Portal 只读验收及 Transcript 端到端验收 |
+
+同日清理了 8 个无当前消费者的 Repository Variables 和 10 个无当前消费者的 Repository Secrets。清理范围仅限 GitHub Repository 副本；同名或相关的 Cloudflare Worker 原生运行绑定、外部服务凭据及 Runner 资产未被更改。Secret 值从未读取、导出或轮换。不要因历史文档或名称相似重新创建这些 Repository 副本。
+
 ## 目标运行绑定
 
 下表列出业务配置及平台身份的主要名称，不是新增业务配置的白名单。基础 Secret 及源码资源以各 Worker 的 wrangler.jsonc 为准。
