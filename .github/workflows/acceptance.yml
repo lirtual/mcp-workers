@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       test_type:
-        description: Acceptance type (portal-register can write)
+        description: Acceptance type (portal-readonly validates configuration; portal-register can write)
         required: true
         type: choice
         options:
@@ -114,7 +114,7 @@ jobs:
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile --ignore-scripts
-      - name: Workflow-only Portal MCP authentication, tools/list, and workflow_list
+      - name: Workflow-only Portal MCP authentication and inline configuration Validate
         run: node --experimental-strip-types apps/workflow-mcp-worker/tests/mcp-portal-acceptance.mjs
 
   workflow-github-action-result-cloud:
