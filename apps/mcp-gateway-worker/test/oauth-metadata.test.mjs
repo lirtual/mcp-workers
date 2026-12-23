@@ -93,3 +93,15 @@ test("authorization-server metadata route does not accept POST", async () => {
   });
   assert.equal(response.status, 405);
 });
+
+
+test("authorization-server metadata rejects invalid UTF-8", async () => {
+  const response = await gatewayFetch(request(), env, {
+    fetchAuthorizationServerMetadata: async () => new Response(new Uint8Array([0xff, 0xfe]), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    }),
+  });
+  assert.equal(response.status, 502);
+  assert.deepEqual(await response.json(), { error: "authorization_server_metadata_invalid" });
+});
