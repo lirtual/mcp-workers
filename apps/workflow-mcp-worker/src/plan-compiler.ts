@@ -336,7 +336,8 @@ function httpExpression(value:unknown,step:Step,path:string,extended=false):void
     return Object.fromEntries(Object.entries(o).map(([k,x])=>[k,walk(x,depth+1,inOperator||operator)]));
   };
   const walked=walk(value);
-  if([...variables].some(name=>secrets.has(name)))throw new PlanError('configuration_name_conflict',path);
+  const conflict=[...variables].find(name=>secrets.has(name));
+  if(conflict)throw new PlanError('configuration_name_conflict',path,{configuration_name:conflict});
   validateExpression(walked,step,0,true,false,path,true,false,extended);
   if(!dynamic){
     try{prepareHttp(value as Record<string,unknown>);}

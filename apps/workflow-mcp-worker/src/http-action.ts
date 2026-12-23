@@ -88,6 +88,15 @@ function walkHttpFields(source:Record<string,unknown>,staticBody:boolean,extende
  }
  return walk(source,false,true) as Record<string,unknown>;
 }
+/** Return only literal business binding names; expression results stay opaque. */
+export function httpRuntimeConfigSelection(source:Record<string,unknown>,staticBody=false,extended=false){
+ const variables=new Set<string>(),secrets=new Set<string>();
+ walkHttpFields(source,staticBody,extended,{
+  variable:name=>variables.add(name),secret:name=>secrets.add(name),
+  expression:()=>undefined,concat:()=>undefined,
+ });
+ return {variables:[...variables],secrets:[...secrets]};
+}
 export function resolveHttpFields(source:Record<string,unknown>,env:Env,evaluate:(v:unknown)=>unknown,staticBody=false,extended=false){
  const variables=new Set<string>(),secretNames=new Set<string>();
  walkHttpFields(source,staticBody,extended,{
