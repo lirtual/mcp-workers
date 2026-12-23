@@ -131,6 +131,28 @@ export function cleanError(e:unknown):string {
   return 'internal_error';
 }
 export function limitResult<T>(value:T,maxBytes=MAX_RESULT):T {if(new TextEncoder().encode(JSON.stringify(value)).byteLength>maxBytes)throw new StateError('result_too_large');return value;}
+/** Preserve a completed Publish receipt while bounding its optional diagnostics.
+ * Only configuration_issues may be abbreviated; the returned total and marker
+ * make an incomplete diagnostic list explicit to the caller. */
+export function limitPublishResult<T extends {configuration_issues:unknown[]}>(value:T):
+ T|Omit<T,'configuration_issues'>&{configuration_issues:unknown[];configuration_issues_truncated:true;configuration_issues_total:number}{
+ if(new TextEncoder().encode(JSON.stringify(value)).byteLength<=MAX_RESULT)return value;
+ const {configuration_issues,...receipt}=value,total=configuration_issues.length;
+ type Truncated=Omit<T,'configuration_issues'>&{
+  configuration_issues:unknown[];configuration_issues_truncated:true;configuration_issues_total:number;
+ };
+ const base={...receipt,configuration_issues_truncated:true as const,configuration_issues_total:total};
+ let low=0,high=total;
+ let best:Truncated={...base,configuration_issues:[]};
+ while(low<=high){
+  const count=Math.floor((low+high)/2);
+  const candidate:Truncated={...base,configuration_issues:configuration_issues.slice(0,count)};
+  if(new TextEncoder().encode(JSON.stringify(candidate)).byteLength<=MAX_RESULT){
+   best=candidate;low=count+1;
+  }else high=count-1;
+ }
+ return best;
+}
 // Run admission enforces the serialized payload limits.
 export function serializeRunPayload(inputs:Record<string,unknown>,triggerContext?:TriggerContext){
   const inputJson=json(inputs);
@@ -859,8 +881,8 @@ if(required.length){
       const oldPlan=previous?JSON.parse(previous.plan) as Plan:null;
       if(current?.digest===plan_digest && oldPlan &&
         canonicalJsonString(oldPlan)===canonicalJsonString(publishedPlan))
-        return {workflow_id,published_version_id:row.active_version_id,digest:plan_digest,state:row.state,
-          configuration_issues:configuration.configuration_issues};
+        return limitPublishResult({workflow_id,published_version_id:row.active_version_id,digest:plan_digest,state:row.state,
+          configuration_issues:configuration.configuration_issues});
     }
     const version=crypto.randomUUID(),t=now();
     const batch=await this.db.batch([
@@ -877,13 +899,13 @@ if(required.length){
         const priorPlan=prior?JSON.parse(prior.plan) as Plan:null;
         if(current?.digest===plan_digest && priorPlan &&
             canonicalJsonString(priorPlan)===canonicalJsonString(publishedPlan))
-          return {workflow_id,published_version_id:latest.active_version_id,digest:plan_digest,state:latest.state,
-            configuration_issues:configuration.configuration_issues};
+          return limitPublishResult({workflow_id,published_version_id:latest.active_version_id,digest:plan_digest,state:latest.state,
+            configuration_issues:configuration.configuration_issues});
       }
       throw new StateError('revision_conflict');
     }
-    return {workflow_id,published_version_id:version,digest:plan_digest,state:row.state==='paused'?'paused':'active',
-      configuration_issues:configuration.configuration_issues};
+    return limitPublishResult({workflow_id,published_version_id:version,digest:plan_digest,state:row.state==='paused'?'paused':'active',
+      configuration_issues:configuration.configuration_issues});
   }
   /** The caller must explicitly record one decision; Publish cannot create it.
    * This is an authenticated owner API assertion, not independent human proof.

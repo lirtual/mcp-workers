@@ -378,7 +378,9 @@ or fallback to old storage is provided.
 GitHub Task configuration. Each diagnostic identifies the Step, logical name,
 configuration type, expected binding name and existing runtime error code.
 Unreadable bindings are reported as `configuration_unverified`; that state does
-not mean ready or missing. Conditions do not hide a declared dependency, and
+not mean ready or missing. A same-Step declaration that uses one logical name as
+both a Variable and a Secret remains an invalid definition and appears in
+`issues`; environment binding conflicts are readiness diagnostics. Conditions do not hide a declared dependency, and
 references inside expressions or caller data are not treated as configuration
 declarations. These diagnostics do not change `workflow_validate.valid` or its
 definition `issues`, and missing configuration does not block an otherwise
@@ -388,7 +390,10 @@ including when reusing an existing Published Version. Binding state does not
 change the Plan or digest. The check does not verify a third-party credential or
 business effect. Published Plans continue to resolve configuration only when
 the dependent Step runs, and an unrelated path is not blocked by missing
-configuration elsewhere.
+configuration elsewhere. Publish preserves its publication receipt within the
+existing response budget. If the diagnostic list is too large, the returned
+prefix is marked with `configuration_issues_truncated: true` and the complete
+count is reported in `configuration_issues_total`.
 General text expressions work in conditions and ordinary expression values,
 including HTTP requests and result projections. A single-key object named
 `matches`, `extract` or `concat` is an expression, not a literal JSON object:
