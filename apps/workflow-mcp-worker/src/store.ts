@@ -136,6 +136,7 @@ export function limitResult<T>(value:T,maxBytes=MAX_RESULT):T {if(new TextEncode
  * make an incomplete diagnostic list explicit to the caller. */
 export function limitConfigurationIssuesResult<T extends {configuration_issues:unknown[]}>(value:T):
  T|Omit<T,'configuration_issues'>&{configuration_issues:unknown[];configuration_issues_truncated:true;configuration_issues_total:number}{
+ if(value.configuration_issues.length===0)return value;
  if(new TextEncoder().encode(JSON.stringify(value)).byteLength<=MAX_RESULT)return value;
  const {configuration_issues,...receipt}=value,total=configuration_issues.length;
  type Truncated=Omit<T,'configuration_issues'>&{
