@@ -10,6 +10,12 @@ const validDefinition=JSON.stringify({
   version:1,name:'Inline preview',
   steps:[{id:'emit',uses:'result.emit',with:{data:{message:'ok'}}}],
 });
+const largeConfigurationDefinition=JSON.stringify({version:1,name:'Large configuration diagnostics',
+ steps:Array.from({length:4},(_,stepIndex)=>({id:`send${stepIndex}`,uses:'http.request',with:{
+  url:'https://example.com',method:'POST',body:Object.fromEntries(Array.from({length:100},(_,index)=>[
+   `value${index}`,{variable:`S${stepIndex}_CONFIG_${index}`},
+  ])),
+ }}))});
 
 test('inline validation uses published compiler but never touches D1',async()=>{
   const db={prepare(){throw Error('D1 read/write must not occur');},
@@ -72,6 +78,25 @@ test('inline validation reports configuration readiness separately from definiti
  assert.equal(conflict.valid,false);
  assert.deepEqual(conflict.issues,[{code:'configuration_name_conflict',path:'/steps/0/with',
   message:'Workflow definition rejected: configuration_name_conflict'}]);
+});
+
+test('Inline and Draft Validate preserve definition results when configuration diagnostics exceed the response budget',async()=>{
+ const workflowId='33333333-3333-4333-8333-333333333333';
+ const db={prepare(){return {bind(){return this;},async first(){
+  return {draft:largeConfigurationDefinition,draft_revision:7};
+ } };}};
+ const service=new WorkflowService({DB:db} as unknown as Env);
+ for(const result of [await service.validateDefinition(largeConfigurationDefinition),
+  await service.validate(workflowId,7)]){
+  assert.equal(result.valid,true);
+  assert.deepEqual(result.issues,[]);
+  assert.equal('configuration_issues_truncated' in result?result.configuration_issues_truncated:undefined,true);
+  assert.equal('configuration_issues_total' in result?result.configuration_issues_total:undefined,400);
+  assert.ok('configuration_issues' in result&&Array.isArray(result.configuration_issues)&&result.configuration_issues.length<400);
+  const response=success(result);
+  assert.notEqual('isError' in response&&response.isError,true);
+  assert.ok(new TextEncoder().encode(response.content[0]!.text).byteLength<64*1024);
+ }
 });
 
 test('reviewed Task declarations share the binding check and preserve required_configuration shape',()=>{
@@ -148,14 +173,8 @@ test('Publish returns current configuration diagnostics without changing publica
  }]);
 
  const largeId='22222222-2222-4222-8222-222222222222';
- const largeSteps=Array.from({length:4},(_,stepIndex)=>({id:`send${stepIndex}`,uses:'http.request',with:{
-  url:'https://example.com',method:'POST',body:Object.fromEntries(Array.from({length:100},(_,index)=>[
-   `value${index}`,{variable:`S${stepIndex}_CONFIG_${index}`},
-  ])),
- }}));
- const largeDefinition=JSON.stringify({version:1,name:'Large configuration diagnostics',steps:largeSteps});
  sqlite.prepare('INSERT INTO workflows VALUES(?,?,?,?,?,?,?,?)')
-  .run(largeId,'Large configuration diagnostics',largeDefinition,1,null,'draft',null,1);
+  .run(largeId,'Large configuration diagnostics',largeConfigurationDefinition,1,null,'draft',null,1);
  const largePublish=await service.publishReviewed(largeId,1);
  const toolReply=success(largePublish);
  assert.notEqual('isError' in toolReply&&toolReply.isError,true);

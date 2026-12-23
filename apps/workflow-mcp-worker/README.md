@@ -390,10 +390,11 @@ including when reusing an existing Published Version. Binding state does not
 change the Plan or digest. The check does not verify a third-party credential or
 business effect. Published Plans continue to resolve configuration only when
 the dependent Step runs, and an unrelated path is not blocked by missing
-configuration elsewhere. Publish preserves its publication receipt within the
-existing response budget. If the diagnostic list is too large, the returned
-prefix is marked with `configuration_issues_truncated: true` and the complete
-count is reported in `configuration_issues_total`.
+configuration elsewhere. Validate and Publish preserve their definition
+results, approvals and publication receipt within the existing response
+budget. If the diagnostic list is too large, the returned prefix is marked
+with `configuration_issues_truncated: true` and the complete count is reported
+in `configuration_issues_total`.
 General text expressions work in conditions and ordinary expression values,
 including HTTP requests and result projections. A single-key object named
 `matches`, `extract` or `concat` is an expression, not a literal JSON object:

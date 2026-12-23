@@ -131,10 +131,10 @@ export function cleanError(e:unknown):string {
   return 'internal_error';
 }
 export function limitResult<T>(value:T,maxBytes=MAX_RESULT):T {if(new TextEncoder().encode(JSON.stringify(value)).byteLength>maxBytes)throw new StateError('result_too_large');return value;}
-/** Preserve a completed Publish receipt while bounding its optional diagnostics.
+/** Bound optional configuration diagnostics while preserving the full result.
  * Only configuration_issues may be abbreviated; the returned total and marker
  * make an incomplete diagnostic list explicit to the caller. */
-export function limitPublishResult<T extends {configuration_issues:unknown[]}>(value:T):
+export function limitConfigurationIssuesResult<T extends {configuration_issues:unknown[]}>(value:T):
  T|Omit<T,'configuration_issues'>&{configuration_issues:unknown[];configuration_issues_truncated:true;configuration_issues_total:number}{
  if(new TextEncoder().encode(JSON.stringify(value)).byteLength<=MAX_RESULT)return value;
  const {configuration_issues,...receipt}=value,total=configuration_issues.length;
@@ -696,7 +696,7 @@ export class WorkflowService {
         return [JSON.stringify(grant),grant] as const;
       })).values()];
       const hasHttp=plan.steps.some(s=>s.uses==='http.request');
-      return {valid:true,digest,steps:plan.steps.length,issues:[],
+      return limitConfigurationIssuesResult({valid:true,digest,steps:plan.steps.length,issues:[],
         configuration_issues:configuration.configuration_issues,...workflowOutputInterface(plan),
         ...(sample===undefined?{}:{sample:await evaluateStepSample(plan,sample,limitResult)}),
         ...(plan.failure_notification===true?{failure_notification:{provider:'bark',effect:'send_to_configured_owner_only'}}:{}),
@@ -710,7 +710,7 @@ export class WorkflowService {
         ...(required_action_approvals.length?{required_action_approvals}:{}),
         ...(required_approvals.length?{required_approvals,
           ...(required_approvals.some(x=>x.scope==='write')?{requires_mcp_write_execution_approval:true}:{})}:{}),
-        ...(plan.saga?{saga:{on:plan.saga.on,compensations:plan.steps.filter(s=>s.compensate).map(s=>({step_id:s.id,kind:s.compensate!.kind,source:'approved_github_session'})),acid_rollback:false},requires_saga_compensation_approval:true}:{})};
+        ...(plan.saga?{saga:{on:plan.saga.on,compensations:plan.steps.filter(s=>s.compensate).map(s=>({step_id:s.id,kind:s.compensate!.kind,source:'approved_github_session'})),acid_rollback:false},requires_saga_compensation_approval:true}:{})});
     }catch(error){
       if(!(error instanceof PlanError))throw error;
       // Never reflect raw YAML, user keys, credentials or upstream errors.
@@ -881,7 +881,7 @@ if(required.length){
       const oldPlan=previous?JSON.parse(previous.plan) as Plan:null;
       if(current?.digest===plan_digest && oldPlan &&
         canonicalJsonString(oldPlan)===canonicalJsonString(publishedPlan))
-        return limitPublishResult({workflow_id,published_version_id:row.active_version_id,digest:plan_digest,state:row.state,
+        return limitConfigurationIssuesResult({workflow_id,published_version_id:row.active_version_id,digest:plan_digest,state:row.state,
           configuration_issues:configuration.configuration_issues});
     }
     const version=crypto.randomUUID(),t=now();
@@ -899,12 +899,12 @@ if(required.length){
         const priorPlan=prior?JSON.parse(prior.plan) as Plan:null;
         if(current?.digest===plan_digest && priorPlan &&
             canonicalJsonString(priorPlan)===canonicalJsonString(publishedPlan))
-          return limitPublishResult({workflow_id,published_version_id:latest.active_version_id,digest:plan_digest,state:latest.state,
+          return limitConfigurationIssuesResult({workflow_id,published_version_id:latest.active_version_id,digest:plan_digest,state:latest.state,
             configuration_issues:configuration.configuration_issues});
       }
       throw new StateError('revision_conflict');
     }
-    return limitPublishResult({workflow_id,published_version_id:version,digest:plan_digest,state:row.state==='paused'?'paused':'active',
+    return limitConfigurationIssuesResult({workflow_id,published_version_id:version,digest:plan_digest,state:row.state==='paused'?'paused':'active',
       configuration_issues:configuration.configuration_issues});
   }
   /** The caller must explicitly record one decision; Publish cannot create it.
