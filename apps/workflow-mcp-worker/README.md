@@ -373,18 +373,22 @@ Old scoped definitions must be updated and republished before new execution.
 Existing instances follow Cloudflare's native binding lifecycle; no live refresh
 or fallback to old storage is provided.
 
-`workflow_validate` checks every statically declared HTTP binding and every
-configuration name in a reviewed GitHub Task contract against the current
-Worker's `VAR_` and `SECRET_` bindings. It reports missing bindings, empty
-Secrets and name conflicts by Step without returning values. Conditions do not
-hide a declared dependency, and references inside expressions or caller data
-are not treated as configuration declarations. `workflow_publish` repeats the
-check against the current bindings and the exact Draft revision, so a prior
-Validate result is not a configuration guarantee. Drafts remain editable while
-bindings are incomplete. This checks names and the Worker-visible string/nonempty
-contract only; it does not verify a third-party credential or business effect.
-Published Plans continue to resolve configuration only when the dependent Step
-runs, and an unrelated path is not blocked by missing configuration elsewhere.
+`workflow_validate` and every successful `workflow_publish` return an independent
+`configuration_issues` list for statically declared HTTP bindings and reviewed
+GitHub Task configuration. Each diagnostic identifies the Step, logical name,
+configuration type, expected binding name and existing runtime error code.
+Unreadable bindings are reported as `configuration_unverified`; that state does
+not mean ready or missing. Conditions do not hide a declared dependency, and
+references inside expressions or caller data are not treated as configuration
+declarations. These diagnostics do not change `workflow_validate.valid` or its
+definition `issues`, and missing configuration does not block an otherwise
+authorized Publish. `required_configuration` retains its reviewed GitHub Task
+contract shape. Publish rechecks the current bindings and exact Draft revision,
+including when reusing an existing Published Version. Binding state does not
+change the Plan or digest. The check does not verify a third-party credential or
+business effect. Published Plans continue to resolve configuration only when
+the dependent Step runs, and an unrelated path is not blocked by missing
+configuration elsewhere.
 General text expressions work in conditions and ordinary expression values,
 including HTTP requests and result projections. A single-key object named
 `matches`, `extract` or `concat` is an expression, not a literal JSON object:

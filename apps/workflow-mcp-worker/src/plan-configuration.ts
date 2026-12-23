@@ -2,62 +2,91 @@ import type {Plan,Step} from './plan.ts';
 import {httpRuntimeConfigSelection} from './http-action.ts';
 import {runtimeConfigProblems,type RuntimeConfigSelection} from './runtime-config.ts';
 
-type ConfigIssue={code:'configuration_key_missing'|'configuration_name_conflict';path:string;message:string};
+export type ConfigurationIssue={
+ step_id:string;
+ path:string;
+ configuration_name:string;
+ configuration_type:'variable'|'secret'|'variable_and_secret';
+ expected_binding_name?:string;
+ expected_binding_names?:string[];
+ code:'configuration_key_missing'|'configuration_name_conflict'|'configuration_unverified';
+ status?:'unverified';
+};
 type StepConfiguration={stepId:string;path:string;selection:RuntimeConfigSelection};
-const records=(step:Step)=>step.uses==='flow.foreach'?
- (Array.isArray(step.with.templates)?step.with.templates:[step.with.template]):[];
 
-/** Static dependencies only: never evaluate conditions, inputs, or expressions. */
+function taskConfigurationPath(plan:Plan,stepId:string):string|undefined{
+ const index=plan.steps.findIndex(step=>step.id===stepId);
+ if(index<0)return undefined;
+ const step=plan.steps[index]!;
+ if(step.uses!=='flow.foreach')return `/steps/${index}/with/action`;
+ const templates=Array.isArray(step.with.templates)?step.with.templates:[step.with.template];
+ const templateIndex=templates.findIndex(template=>
+  template!==null&&typeof template==='object'&&(template as {uses?:unknown}).uses==='github.run');
+ return templateIndex<0?undefined:`/steps/${index}/template/steps/${templateIndex}/with/action`;
+}
+
+/** Collect only direct, static configuration declarations from the compiled Plan. */
 function stepConfigurations(plan:Plan):StepConfiguration[]{
  const items:StepConfiguration[]=[];
  plan.steps.forEach((step,index)=>{
   if(step.uses==='http.request')items.push({stepId:step.id,path:`/steps/${index}/with`,
    selection:httpRuntimeConfigSelection(step.with,false,plan.expressions==='extended')});
-  if(step.uses==='flow.foreach'){
-   for(const [templateIndex,template] of records(step).entries()){
-    if(template?.uses==='http.request'&&template.with&&typeof template.with==='object')
-     items.push({stepId:step.id,path:`/steps/${index}/template/steps/${templateIndex}/with`,
-      selection:httpRuntimeConfigSelection(template.with as Record<string,unknown>,false,plan.expressions==='extended')});
-   }
-  }
  });
  for(const [stepId,action] of Object.entries(plan.github_dynamic_input_contracts??{})){
-  if(action.type==='task'&&action.configuration)
-   items.push({stepId,path:`/steps/${Math.max(0,plan.steps.findIndex(step=>step.id===stepId))}/with/action`,
-    selection:action.configuration});
+  if(action.type!=='task'||!action.configuration)continue;
+  const path=taskConfigurationPath(plan,stepId);
+  if(path)items.push({stepId,path,selection:action.configuration});
+  else items.push({stepId,path:'/steps',selection:action.configuration});
  }
  return items;
 }
 
-function issuesFor(stepId:string,path:string,selection:RuntimeConfigSelection,env:object):ConfigIssue[]{
- const issue=(code:ConfigIssue['code'],name:string,type:'Variable'|'Secret')=>({code,path,
-  message:code==='configuration_name_conflict'?
-   `Step "${stepId}" uses conflicting bindings VAR_${name} and SECRET_${name}.`:
-   `Step "${stepId}" requires the Worker ${type} binding ${type==='Variable'?'VAR_':'SECRET_'}${name}.`});
- const result:ConfigIssue[]=[];
- for(const problem of runtimeConfigProblems(env,selection)){
-  if(problem.code==='configuration_invalid')throw new Error(problem.code);
-  if(problem.code==='configuration_name_conflict'){
-   result.push(issue(problem.code,problem.name??'UNKNOWN','Variable'));
-   continue;
-  }
-  result.push(issue(problem.code,problem.name??'UNKNOWN',problem.kind==='variable'?'Variable':'Secret'));
+function declaredNames(selection:RuntimeConfigSelection){
+ return [
+  ...selection.variables.map(name=>({name,type:'variable' as const,binding:'VAR_'+name})),
+  ...selection.secrets.map(name=>({name,type:'secret' as const,binding:'SECRET_'+name})),
+ ];
+}
+function unverified(stepId:string,path:string,selection:RuntimeConfigSelection):ConfigurationIssue[]{
+ return declaredNames(selection).map(item=>({step_id:stepId,path,configuration_name:item.name,
+  configuration_type:item.type,expected_binding_name:item.binding,
+  code:'configuration_unverified',status:'unverified'}));
+}
+function inspectStep(item:StepConfiguration,env:object):ConfigurationIssue[]{
+ let problems;
+ try{problems=runtimeConfigProblems(env,item.selection);}
+ catch{
+  // An unreadable binding is unknown, not ready and not proof of absence.
+  return unverified(item.stepId,item.path,item.selection);
  }
- return result;
+ return problems.flatMap(problem=>{
+  if(problem.code==='configuration_invalid')return unverified(item.stepId,item.path,item.selection);
+  if(problem.code==='configuration_name_conflict'&&problem.name){
+   return [{step_id:item.stepId,path:item.path,configuration_name:problem.name,
+    configuration_type:'variable_and_secret',expected_binding_names:['VAR_'+problem.name,'SECRET_'+problem.name],
+    code:problem.code}];
+  }
+  if(problem.code==='configuration_key_missing'&&problem.name&&problem.kind){
+   const configurationType=problem.kind;
+   return [{step_id:item.stepId,path:item.path,configuration_name:problem.name,
+    configuration_type:configurationType,
+    expected_binding_name:(configurationType==='variable'?'VAR_':'SECRET_')+problem.name,
+    code:problem.code}];
+  }
+  return unverified(item.stepId,item.path,item.selection);
+ });
 }
 
 export function inspectPlanConfiguration(plan:Plan,env:object):{
- required_configuration?:Record<string,RuntimeConfigSelection>;issues:ConfigIssue[];
+ required_configuration?:Record<string,RuntimeConfigSelection>;configuration_issues:ConfigurationIssue[];
 }{
- const required:Record<string,RuntimeConfigSelection>={};
- const issues:ConfigIssue[]=[];
- for(const item of stepConfigurations(plan)){
-  if(item.selection.variables.length||item.selection.secrets.length)
-   required[item.stepId]={variables:item.selection.variables,secrets:item.selection.secrets};
-  issues.push(...issuesFor(item.stepId,item.path,item.selection,env));
- }
+ const taskConfiguration:Record<string,RuntimeConfigSelection>={};
+ for(const [stepId,action] of Object.entries(plan.github_dynamic_input_contracts??{}))
+  if(action.type==='task'&&action.configuration)taskConfiguration[stepId]=action.configuration;
+ const issues=stepConfigurations(plan).flatMap(item=>inspectStep(item,env));
  const unique=[...new Map(issues.map(issue=>[
-  `${issue.code}:${issue.path}:${issue.message}`,issue,
+  `${issue.step_id}:${issue.configuration_name}:${issue.configuration_type}:${issue.code}:${issue.path}`,issue,
  ])).values()];
- return { ...(Object.keys(required).length?{required_configuration:required}:{}),issues:unique};
+ return {...(Object.keys(taskConfiguration).length?{required_configuration:taskConfiguration}:{}),
+  configuration_issues:unique};
 }

@@ -674,8 +674,8 @@ export class WorkflowService {
         return [JSON.stringify(grant),grant] as const;
       })).values()];
       const hasHttp=plan.steps.some(s=>s.uses==='http.request');
-      return {valid:configuration.issues.length===0,digest,steps:plan.steps.length,
-        issues:configuration.issues,...workflowOutputInterface(plan),
+      return {valid:true,digest,steps:plan.steps.length,issues:[],
+        configuration_issues:configuration.configuration_issues,...workflowOutputInterface(plan),
         ...(sample===undefined?{}:{sample:await evaluateStepSample(plan,sample,limitResult)}),
         ...(plan.failure_notification===true?{failure_notification:{provider:'bark',effect:'send_to_configured_owner_only'}}:{}),
         ...(required_children.length?{required_children}:{}),
@@ -735,9 +735,7 @@ export class WorkflowService {
         'Select a repository already authorized by the Workflow server.':
         undefined;
       return {valid:false,issues:[{code,path,
-        message:code==='configuration_name_conflict'&&error.details?.configuration_name?
-          `Workflow definition rejected: ${error.details.configuration_name} is declared as both a Variable and a Secret; use either VAR_${error.details.configuration_name} or SECRET_${error.details.configuration_name}.`:
-          'Workflow definition rejected: '+code,
+        message:'Workflow definition rejected: '+code,
         ...(suggestion?{suggestion}:{})}]};
     }
   }
@@ -780,7 +778,6 @@ export class WorkflowService {
     if(hasRetiredGitHubFileAction(plan))throw new StateError('github_file_action_retired');
     const reviewedActions=await this.checkedGitHubActions(plan);
     const configuration=inspectPlanConfiguration(plan,this.env);
-    if(configuration.issues.length)throw new StateError(configuration.issues[0]!.code);
     resolveWorkflowOutput(plan);
     const children=await this.checkedChildWorkflows(plan,workflow_id);
     if(selfApproved){
@@ -862,7 +859,8 @@ if(required.length){
       const oldPlan=previous?JSON.parse(previous.plan) as Plan:null;
       if(current?.digest===plan_digest && oldPlan &&
         canonicalJsonString(oldPlan)===canonicalJsonString(publishedPlan))
-        return {workflow_id,published_version_id:row.active_version_id,digest:plan_digest,state:row.state};
+        return {workflow_id,published_version_id:row.active_version_id,digest:plan_digest,state:row.state,
+          configuration_issues:configuration.configuration_issues};
     }
     const version=crypto.randomUUID(),t=now();
     const batch=await this.db.batch([
@@ -879,11 +877,13 @@ if(required.length){
         const priorPlan=prior?JSON.parse(prior.plan) as Plan:null;
         if(current?.digest===plan_digest && priorPlan &&
             canonicalJsonString(priorPlan)===canonicalJsonString(publishedPlan))
-          return {workflow_id,published_version_id:latest.active_version_id,digest:plan_digest,state:latest.state};
+          return {workflow_id,published_version_id:latest.active_version_id,digest:plan_digest,state:latest.state,
+            configuration_issues:configuration.configuration_issues};
       }
       throw new StateError('revision_conflict');
     }
-    return {workflow_id,published_version_id:version,digest:plan_digest,state:row.state==='paused'?'paused':'active'};
+    return {workflow_id,published_version_id:version,digest:plan_digest,state:row.state==='paused'?'paused':'active',
+      configuration_issues:configuration.configuration_issues};
   }
   /** The caller must explicitly record one decision; Publish cannot create it.
    * This is an authenticated owner API assertion, not independent human proof.
