@@ -28,6 +28,7 @@ import { currentExecutorRepository } from './github-action-catalog.ts';
 import {hasHistoricalTaggedGitHubAction,isDynamicMainAction} from './github-action-main.ts';
 import {hasRetiredPollTrigger, PlanError, canonicalJsonString} from './plan.ts';
 import {compilePublicPlan, assertPublicActionSyntax, validateStaticOutputReferences} from './plan-compiler.ts';
+import {inspectPlanConfiguration} from './plan-configuration.ts';
 import {settleVerifiedAuxiliaryBusiness} from './auxiliary-bark-recovery.ts';
 import {observeInstance, recordNativeTerminalObservation, type InstanceObservation, shouldExpireUnconfirmedOutcome, unresolvedNativeTerminalError, OUTCOME_SETTLE_WINDOW_MS} from './instance-observation.ts';
 import YAML from 'yaml';
@@ -651,6 +652,7 @@ export class WorkflowService {
       const resolved=await resolvePublicActionDefinition(definition,this.env);
       const {digest,plan}=await compilePublicPlan(resolved.definition,resolved.manifests);
       const reviewedGitHubActions=await this.checkedGitHubActions(plan);
+      const configuration=inspectPlanConfiguration(plan,this.env);
       resolveWorkflowOutput(plan);
       const reviewedCloudflare=await this.reviewCloudflareEffects(plan,false,resolved.cloudflareContracts);
       const githubApprovals:GitHubActionApproval[]=reviewedGitHubActions.map(action=>({
@@ -672,7 +674,8 @@ export class WorkflowService {
         return [JSON.stringify(grant),grant] as const;
       })).values()];
       const hasHttp=plan.steps.some(s=>s.uses==='http.request');
-      return {valid:true,digest,steps:plan.steps.length,issues:[],...workflowOutputInterface(plan),
+      return {valid:configuration.issues.length===0,digest,steps:plan.steps.length,
+        issues:configuration.issues,...workflowOutputInterface(plan),
         ...(sample===undefined?{}:{sample:await evaluateStepSample(plan,sample,limitResult)}),
         ...(plan.failure_notification===true?{failure_notification:{provider:'bark',effect:'send_to_configured_owner_only'}}:{}),
         ...(required_children.length?{required_children}:{}),
@@ -681,7 +684,7 @@ export class WorkflowService {
           'cloudflare_contract_pinned_provider_unverified':required_approvals.length?
           'mcp_schema_pinned_live_call_unverified':'compiler_and_github_revision_verified',
         ...(reviewed_actions.length?{reviewed_actions}:{}),
-        ...(Object.values(plan.github_dynamic_input_contracts??{}).some(x=>x.configuration)?{required_configuration:Object.fromEntries(Object.entries(plan.github_dynamic_input_contracts??{}).filter(([,x])=>x.configuration).map(([id,x])=>[id,x.configuration]))}:{}),
+        ...(configuration.required_configuration?{required_configuration:configuration.required_configuration}:{}),
         ...(required_action_approvals.length?{required_action_approvals}:{}),
         ...(required_approvals.length?{required_approvals,
           ...(required_approvals.some(x=>x.scope==='write')?{requires_mcp_write_execution_approval:true}:{})}:{}),
@@ -732,7 +735,9 @@ export class WorkflowService {
         'Select a repository already authorized by the Workflow server.':
         undefined;
       return {valid:false,issues:[{code,path,
-        message:'Workflow definition rejected: '+code,
+        message:code==='configuration_name_conflict'&&error.details?.configuration_name?
+          `Workflow definition rejected: ${error.details.configuration_name} is declared as both a Variable and a Secret; use either VAR_${error.details.configuration_name} or SECRET_${error.details.configuration_name}.`:
+          'Workflow definition rejected: '+code,
         ...(suggestion?{suggestion}:{})}]};
     }
   }
@@ -774,6 +779,8 @@ export class WorkflowService {
     const {plan,digest:plan_digest}=await compilePublicPlan(resolved.definition,resolved.manifests);
     if(hasRetiredGitHubFileAction(plan))throw new StateError('github_file_action_retired');
     const reviewedActions=await this.checkedGitHubActions(plan);
+    const configuration=inspectPlanConfiguration(plan,this.env);
+    if(configuration.issues.length)throw new StateError(configuration.issues[0]!.code);
     resolveWorkflowOutput(plan);
     const children=await this.checkedChildWorkflows(plan,workflow_id);
     if(selfApproved){

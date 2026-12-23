@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
 import {WorkflowService,type Env} from '../src/store.ts';
 import {validateWorkflowTarget} from '../src/tools.ts';
 import {cloudflareActionManifest} from '../src/cloudflare-action-contract.ts';
+import {inspectPlanConfiguration} from '../src/plan-configuration.ts';
 
 const validDefinition=JSON.stringify({
   version:1,name:'Inline preview',
@@ -18,6 +20,84 @@ test('inline validation uses published compiler but never touches D1',async()=>{
   assert.equal('steps' in result ? result.steps : undefined,1);
   assert.match(String('digest' in result ? result.digest : ''),/^[0-9a-f]{64}$/);
   assert.deepEqual(result.issues,[]);
+});
+
+test('inline validation reports static missing configuration without resolving expressions or caller data',async()=>{
+ const service=new WorkflowService({DB:{prepare(){throw Error('inline validation must not touch D1');}}} as unknown as Env);
+ const definition=JSON.stringify({version:1,name:'Business configuration',inputs:{enabled:true,dynamic:'x'},steps:[
+  {id:'send',uses:'http.request',if:{eq:[{ref:'inputs.enabled'},true]},with:{
+   url:'https://example.com',method:'POST',
+   headers:{authorization:{secret:'WEBHOOK'}},
+   body:{region:{variable:'REGION'},again:{secret:'WEBHOOK'},caller:{ref:'inputs.dynamic'},expr:{ref:'inputs.dynamic'}},
+  }},
+ ]});
+ const result=await service.validateDefinition(definition);
+ assert.equal(result.valid,false);
+ assert.deepEqual(result.issues,[{
+  code:'configuration_key_missing',path:'/steps/0/with',
+  message:'Step "send" requires the Worker Variable binding VAR_REGION.',
+ },{
+  code:'configuration_key_missing',path:'/steps/0/with',
+  message:'Step "send" requires the Worker Secret binding SECRET_WEBHOOK.',
+ }]);
+ assert.deepEqual('required_configuration' in result?result.required_configuration:undefined,
+  {send:{variables:['REGION'],secrets:['WEBHOOK']}});
+ assert.equal(JSON.stringify(result).includes('fixture-secret-value'),false);
+ const ready=new WorkflowService({DB:{prepare(){throw Error('inline validation must not touch D1');}},
+  VAR_REGION:'',SECRET_WEBHOOK:'synthetic-secret-value'} as unknown as Env);
+ const readyResult=await ready.validateDefinition(definition);
+ assert.equal(readyResult.valid,true);
+ assert.deepEqual(readyResult.issues,[]);
+ assert.equal(JSON.stringify(readyResult).includes('synthetic-secret-value'),false);
+ const conflict=await service.validateDefinition(JSON.stringify({version:1,name:'Binding conflict',steps:[{
+  id:'send',uses:'http.request',with:{url:'https://example.com',method:'POST',
+   body:{variable:{variable:'TOKEN'},secret:{secret:'TOKEN'}}},
+ }]}));
+ assert.equal(conflict.valid,false);
+ assert.equal(conflict.issues[0]?.code,'configuration_name_conflict');
+ assert.match(conflict.issues[0]?.message??'',/TOKEN.*VAR_TOKEN.*SECRET_TOKEN/);
+});
+
+test('reviewed Task declarations share the binding check and preserve required_configuration shape',()=>{
+ const plan={version:1,name:'Task config',steps:[{id:'backup',uses:'github.run',needs:[],with:{}}],
+  github_dynamic_input_contracts:{backup:{name:'backup',type:'task',inputs:{},configuration:{variables:['REGION'],secrets:['TOKEN']}}}};
+ const inspected=inspectPlanConfiguration(plan as any,{VAR_REGION:'',SECRET_TOKEN:''});
+ assert.deepEqual(inspected.required_configuration,{backup:{variables:['REGION'],secrets:['TOKEN']}});
+ assert.deepEqual(inspected.issues,[{code:'configuration_key_missing',path:'/steps/0/with/action',
+  message:'Step "backup" requires the Worker Secret binding SECRET_TOKEN.'}]);
+ const conflict=inspectPlanConfiguration(plan as any,{VAR_REGION:'',SECRET_TOKEN:'set',VAR_TOKEN:'',});
+ assert.deepEqual(conflict.issues,[{code:'configuration_name_conflict',path:'/steps/0/with/action',
+  message:'Step "backup" uses conflicting bindings VAR_TOKEN and SECRET_TOKEN.'}]);
+});
+
+test('Publish checks the current binding before writing a Published Version',async t=>{
+ const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());
+ sqlite.exec(`CREATE TABLE workflows(id TEXT PRIMARY KEY,name TEXT,draft TEXT,draft_revision INTEGER,
+  active_version_id TEXT,state TEXT,deleted_at INTEGER,updated_at INTEGER);
+  CREATE TABLE workflow_versions(id TEXT PRIMARY KEY,workflow_id TEXT,digest TEXT,plan TEXT,created_at INTEGER);`);
+ const id='11111111-1111-4111-8111-111111111111';
+ const definition=JSON.stringify({version:1,name:'Publish configuration',steps:[{id:'send',uses:'http.request',
+  with:{url:'https://example.com',headers:{authorization:{secret:'WEBHOOK'}}}}]});
+ sqlite.prepare('INSERT INTO workflows VALUES(?,?,?,?,?,?,?,?)')
+  .run(id,'Publish configuration',definition,1,null,'draft',null,1);
+ const db={prepare(sql:string){let args:unknown[]=[];return {
+  bind(...values:unknown[]){args=values;return this;},
+  async first<T>(){return (sqlite.prepare(sql).get(...args as any[])??null) as T|null;},
+  async run(){return {meta:{changes:Number(sqlite.prepare(sql).run(...args as any[]).changes)}};},
+ };},async batch(statements:Array<{run:()=>Promise<{meta:{changes:number}}>}>){
+  sqlite.exec('BEGIN');try{const results=[];for(const statement of statements)results.push(await statement.run());sqlite.exec('COMMIT');return results;}
+  catch(error){sqlite.exec('ROLLBACK');throw error;}
+ }} as unknown as Env['DB'];
+ const env={DB:db} as unknown as Env;
+ const service=new WorkflowService(env);
+ await assert.rejects(service.publishReviewed(id,1),/configuration_key_missing/);
+ assert.equal(sqlite.prepare('SELECT active_version_id FROM workflows WHERE id=?').get(id)?.active_version_id,null);
+ assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM workflow_versions').get()?.count,0);
+ (env as unknown as Record<string,unknown>).SECRET_WEBHOOK='synthetic-value';
+ const published=await service.publishReviewed(id,1);
+ assert.equal(published.state,'active');
+ assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM workflow_versions').get()?.count,1);
+ assert.equal(JSON.stringify(sqlite.prepare('SELECT plan FROM workflow_versions').get()).includes('synthetic-value'),false);
 });
 
 test('unknown capability returns stable structured issue without D1',async()=>{
@@ -274,8 +354,7 @@ test('single Step sample verifies representative email logic without execution o
 });
 
 test('HTTP sample prepares real request syntax but cannot resolve runtime credentials',async()=>{
- const env={DB:{prepare(){throw Error('unexpected D1');}}} as unknown as Env;
- Object.defineProperty(env,'SECRET_SAMPLE',{get(){throw Error('Secret read');}});
+ const env={DB:{prepare(){throw Error('unexpected D1');}},SECRET_SAMPLE:'synthetic-secret-value'} as unknown as Env;
  const service=new WorkflowService(env);
  const definition=(headers:unknown)=>JSON.stringify({version:1,name:'HTTP sample',steps:[
   {id:'request',uses:'http.request',with:{url:'https://example.com/orders',method:'POST',headers,body:{message:{ref:'inputs.message'}}}}
@@ -289,6 +368,7 @@ test('HTTP sample prepares real request syntax but cannot resolve runtime creden
  const unknown=await service.validateDefinition(definition({'x-token':{secret:'SAMPLE'}}),sample);
  assert.equal(unknown.valid,true);
  assert.deepEqual('sample' in unknown?unknown.sample:null,{step_id:'request',mode:'sample',status:'unverified',reason:'runtime_secret_not_resolved'});
+ assert.equal(JSON.stringify('sample' in unknown?unknown.sample:null).includes('synthetic-secret-value'),false);
 });
 
 test('ordinary Bark sample normalizes content and rejects a wrong field type without dispatch',async()=>{
