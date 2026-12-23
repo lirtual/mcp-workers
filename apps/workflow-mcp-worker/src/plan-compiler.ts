@@ -311,7 +311,6 @@ function checkGitHubActionWith(withData:Record<string,unknown>,path:string,param
 // references and string concatenation for URL/header composition.
 function httpExpression(value:unknown,step:Step,path:string,extended=false):void{
   let dynamic=false;
-  const variables=new Set<string>(),secrets=new Set<string>();
   const walk=(v:unknown,depth=0,inOperator=false):unknown=>{
     if(depth>15)throw new PlanError('expression_too_deep',path);
     if(Array.isArray(v))return v.map(x=>walk(x,depth+1,inOperator));
@@ -320,11 +319,11 @@ function httpExpression(value:unknown,step:Step,path:string,extended=false):void
     const names=Object.keys(o);
     if(names.length===1&&names[0]==='secret'){
       if(inOperator||!isHttpSecretRef(o))throw new PlanError('invalid_http_secret_reference',path);
-      secrets.add(o.secret);dynamic=true;return null;
+      dynamic=true;return null;
     }
     if(names.length===1&&names[0]==='variable'){
       if(inOperator||!isHttpVariableRef(o))throw new PlanError('invalid_http_variable_reference',path);
-      variables.add(o.variable);dynamic=true;return null;
+      dynamic=true;return null;
     }
     if(names.length===1&&names[0]==='concat'){
       if(!Array.isArray(o.concat)||!o.concat.length||o.concat.length>100)throw new PlanError('invalid_http_concat',path);
@@ -336,8 +335,6 @@ function httpExpression(value:unknown,step:Step,path:string,extended=false):void
     return Object.fromEntries(Object.entries(o).map(([k,x])=>[k,walk(x,depth+1,inOperator||operator)]));
   };
   const walked=walk(value);
-  const conflict=[...variables].find(name=>secrets.has(name));
-  if(conflict)throw new PlanError('configuration_name_conflict',path,{configuration_name:conflict});
   validateExpression(walked,step,0,true,false,path,true,false,extended);
   if(!dynamic){
     try{prepareHttp(value as Record<string,unknown>);}

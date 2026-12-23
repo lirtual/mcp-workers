@@ -22,7 +22,7 @@ test('inline validation uses published compiler but never touches D1',async()=>{
   assert.deepEqual(result.issues,[]);
 });
 
-test('inline validation reports static missing configuration without resolving expressions or caller data',async()=>{
+test('inline validation reports configuration readiness separately from definition validity',async()=>{
  const service=new WorkflowService({DB:{prepare(){throw Error('inline validation must not touch D1');}}} as unknown as Env);
  const definition=JSON.stringify({version:1,name:'Business configuration',inputs:{enabled:true,dynamic:'x'},steps:[
   {id:'send',uses:'http.request',if:{eq:[{ref:'inputs.enabled'},true]},with:{
@@ -32,30 +32,49 @@ test('inline validation reports static missing configuration without resolving e
   }},
  ]});
  const result=await service.validateDefinition(definition);
- assert.equal(result.valid,false);
- assert.deepEqual(result.issues,[{
-  code:'configuration_key_missing',path:'/steps/0/with',
-  message:'Step "send" requires the Worker Variable binding VAR_REGION.',
- },{
-  code:'configuration_key_missing',path:'/steps/0/with',
-  message:'Step "send" requires the Worker Secret binding SECRET_WEBHOOK.',
- }]);
- assert.deepEqual('required_configuration' in result?result.required_configuration:undefined,
-  {send:{variables:['REGION'],secrets:['WEBHOOK']}});
- assert.equal(JSON.stringify(result).includes('fixture-secret-value'),false);
+ assert.equal(result.valid,true);
+ assert.deepEqual(result.issues,[]);
+ assert.deepEqual('configuration_issues' in result?result.configuration_issues:undefined,[
+  {step_id:'send',path:'/steps/0/with',configuration_name:'REGION',configuration_type:'variable',
+   expected_binding_name:'VAR_REGION',code:'configuration_key_missing'},
+  {step_id:'send',path:'/steps/0/with',configuration_name:'WEBHOOK',configuration_type:'secret',
+   expected_binding_name:'SECRET_WEBHOOK',code:'configuration_key_missing'},
+ ]);
+ assert.equal('required_configuration' in result,false,'HTTP names do not alter the Task contract');
  const ready=new WorkflowService({DB:{prepare(){throw Error('inline validation must not touch D1');}},
   VAR_REGION:'',SECRET_WEBHOOK:'synthetic-secret-value'} as unknown as Env);
  const readyResult=await ready.validateDefinition(definition);
  assert.equal(readyResult.valid,true);
  assert.deepEqual(readyResult.issues,[]);
+ assert.deepEqual('configuration_issues' in readyResult?readyResult.configuration_issues:undefined,[]);
  assert.equal(JSON.stringify(readyResult).includes('synthetic-secret-value'),false);
+ const draftService=new WorkflowService({DB:{prepare(){return {bind(){return this;},
+  async first(){return {draft:definition,draft_revision:1};}};}}} as unknown as Env);
+ const draftResult=await draftService.validate('11111111-1111-4111-8111-111111111111',1);
+ assert.equal(draftResult.valid,true);
+ assert.deepEqual(draftResult.issues,[]);
+ assert.deepEqual('configuration_issues' in draftResult?draftResult.configuration_issues:undefined,
+  'configuration_issues' in result?result.configuration_issues:undefined);
+ const unreadable=new WorkflowService({DB:{prepare(){throw Error('inline validation must not touch D1');}},
+  VAR_REGION:'',get SECRET_WEBHOOK(){throw Error('private binding failure');}} as unknown as Env);
+ const unreadableResult=await unreadable.validateDefinition(definition);
+ assert.equal(unreadableResult.valid,true);
+ assert.deepEqual(unreadableResult.issues,[]);
+ assert.deepEqual('configuration_issues' in unreadableResult?unreadableResult.configuration_issues:undefined,[{
+  step_id:'send',path:'/steps/0/with',configuration_name:'REGION',configuration_type:'variable',
+  expected_binding_name:'VAR_REGION',code:'configuration_unverified',status:'unverified'},
+  {step_id:'send',path:'/steps/0/with',configuration_name:'WEBHOOK',configuration_type:'secret',
+   expected_binding_name:'SECRET_WEBHOOK',code:'configuration_unverified',status:'unverified'}]);
  const conflict=await service.validateDefinition(JSON.stringify({version:1,name:'Binding conflict',steps:[{
   id:'send',uses:'http.request',with:{url:'https://example.com',method:'POST',
    body:{variable:{variable:'TOKEN'},secret:{secret:'TOKEN'}}},
  }]}));
- assert.equal(conflict.valid,false);
- assert.equal(conflict.issues[0]?.code,'configuration_name_conflict');
- assert.match(conflict.issues[0]?.message??'',/TOKEN.*VAR_TOKEN.*SECRET_TOKEN/);
+ assert.equal(conflict.valid,true);
+ assert.deepEqual(conflict.issues,[]);
+ assert.deepEqual('configuration_issues' in conflict?conflict.configuration_issues:undefined,[{
+  step_id:'send',path:'/steps/0/with',configuration_name:'TOKEN',configuration_type:'variable_and_secret',
+  expected_binding_names:['VAR_TOKEN','SECRET_TOKEN'],code:'configuration_name_conflict',
+ }]);
 });
 
 test('reviewed Task declarations share the binding check and preserve required_configuration shape',()=>{
@@ -63,14 +82,30 @@ test('reviewed Task declarations share the binding check and preserve required_c
   github_dynamic_input_contracts:{backup:{name:'backup',type:'task',inputs:{},configuration:{variables:['REGION'],secrets:['TOKEN']}}}};
  const inspected=inspectPlanConfiguration(plan as any,{VAR_REGION:'',SECRET_TOKEN:''});
  assert.deepEqual(inspected.required_configuration,{backup:{variables:['REGION'],secrets:['TOKEN']}});
- assert.deepEqual(inspected.issues,[{code:'configuration_key_missing',path:'/steps/0/with/action',
-  message:'Step "backup" requires the Worker Secret binding SECRET_TOKEN.'}]);
+ assert.deepEqual(inspected.configuration_issues,[{step_id:'backup',path:'/steps/0/with/action',
+  configuration_name:'TOKEN',configuration_type:'secret',expected_binding_name:'SECRET_TOKEN',code:'configuration_key_missing'}]);
+ const invalidVariable=inspectPlanConfiguration(plan as any,{VAR_REGION:42,SECRET_TOKEN:'synthetic-secret'});
+ assert.deepEqual(invalidVariable.configuration_issues,[{step_id:'backup',path:'/steps/0/with/action',
+  configuration_name:'REGION',configuration_type:'variable',expected_binding_name:'VAR_REGION',code:'configuration_key_missing'}]);
  const conflict=inspectPlanConfiguration(plan as any,{VAR_REGION:'',SECRET_TOKEN:'set',VAR_TOKEN:'',});
- assert.deepEqual(conflict.issues,[{code:'configuration_name_conflict',path:'/steps/0/with/action',
-  message:'Step "backup" uses conflicting bindings VAR_TOKEN and SECRET_TOKEN.'}]);
+ assert.deepEqual(conflict.configuration_issues,[{step_id:'backup',path:'/steps/0/with/action',
+  configuration_name:'TOKEN',configuration_type:'variable_and_secret',
+  expected_binding_names:['VAR_TOKEN','SECRET_TOKEN'],code:'configuration_name_conflict'}]);
+ const foreach=inspectPlanConfiguration({...plan,steps:[{id:'batch',uses:'flow.foreach',needs:[],with:{
+  template:{id:'task',uses:'github.run',with:{capability:'github.action'}},
+ }}],github_dynamic_input_contracts:{batch:plan.github_dynamic_input_contracts.backup}} as any,
+ {VAR_REGION:'',SECRET_TOKEN:''});
+ assert.equal(foreach.configuration_issues[0]?.path,'/steps/0/template/steps/0/with/action');
+ const unreadable={get SECRET_TOKEN(){throw Error('do not reveal raw runtime failure');},VAR_REGION:''};
+ const unknown=inspectPlanConfiguration(plan as any,unreadable);
+ assert.deepEqual(unknown.configuration_issues,[{step_id:'backup',path:'/steps/0/with/action',
+  configuration_name:'REGION',configuration_type:'variable',expected_binding_name:'VAR_REGION',
+  code:'configuration_unverified',status:'unverified'},
+  {step_id:'backup',path:'/steps/0/with/action',configuration_name:'TOKEN',configuration_type:'secret',
+   expected_binding_name:'SECRET_TOKEN',code:'configuration_unverified',status:'unverified'}]);
 });
 
-test('Publish checks the current binding before writing a Published Version',async t=>{
+test('Publish returns current configuration diagnostics without changing publication semantics',async t=>{
  const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());
  sqlite.exec(`CREATE TABLE workflows(id TEXT PRIMARY KEY,name TEXT,draft TEXT,draft_revision INTEGER,
   active_version_id TEXT,state TEXT,deleted_at INTEGER,updated_at INTEGER);
@@ -90,14 +125,30 @@ test('Publish checks the current binding before writing a Published Version',asy
  }} as unknown as Env['DB'];
  const env={DB:db} as unknown as Env;
  const service=new WorkflowService(env);
- await assert.rejects(service.publishReviewed(id,1),/configuration_key_missing/);
- assert.equal(sqlite.prepare('SELECT active_version_id FROM workflows WHERE id=?').get(id)?.active_version_id,null);
- assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM workflow_versions').get()?.count,0);
+ const first=await service.publishReviewed(id,1);
+ assert.equal(first.state,'active');
+ assert.deepEqual('configuration_issues' in first?first.configuration_issues:undefined,[{
+  step_id:'send',path:'/steps/0/with',configuration_name:'WEBHOOK',configuration_type:'secret',
+  expected_binding_name:'SECRET_WEBHOOK',code:'configuration_key_missing',
+ }]);
+ assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM workflow_versions').get()?.count,1);
+ const reused=await service.publishReviewed(id,1);
+ assert.equal(reused.published_version_id,first.published_version_id);
+ assert.deepEqual('configuration_issues' in reused?reused.configuration_issues:undefined,first.configuration_issues);
  (env as unknown as Record<string,unknown>).SECRET_WEBHOOK='synthetic-value';
  const published=await service.publishReviewed(id,1);
- assert.equal(published.state,'active');
+ assert.equal(published.published_version_id,first.published_version_id);
+ assert.equal(published.digest,first.digest);
+ assert.deepEqual('configuration_issues' in published?published.configuration_issues:undefined,[]);
  assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM workflow_versions').get()?.count,1);
  assert.equal(JSON.stringify(sqlite.prepare('SELECT plan FROM workflow_versions').get()).includes('synthetic-value'),false);
+ Object.defineProperty(env,'SECRET_WEBHOOK',{configurable:true,get(){throw Error('private binding read failure');}});
+ const unverified=await service.publishReviewed(id,1);
+ assert.equal(unverified.published_version_id,first.published_version_id);
+ assert.deepEqual('configuration_issues' in unverified?unverified.configuration_issues:undefined,[{
+  step_id:'send',path:'/steps/0/with',configuration_name:'WEBHOOK',configuration_type:'secret',
+  expected_binding_name:'SECRET_WEBHOOK',code:'configuration_unverified',status:'unverified',
+ }]);
 });
 
 test('unknown capability returns stable structured issue without D1',async()=>{
