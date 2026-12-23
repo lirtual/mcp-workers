@@ -269,7 +269,10 @@ export async function gatewayFetch(
         return error(502, "authorization_server_metadata_unavailable");
       }
       if (upstream.status !== 200) return error(502, "authorization_server_metadata_unavailable");
-      const raw = await readLimited(upstream, MAX_DISCOVERY_BYTES);
+      let raw: string | null;
+      try { raw = await readLimited(upstream, MAX_DISCOVERY_BYTES); } catch {
+        return error(502, "authorization_server_metadata_invalid");
+      }
       if (raw === null) return error(502, "authorization_server_metadata_invalid");
       let metadata: unknown;
       try { metadata = JSON.parse(raw); } catch { return error(502, "authorization_server_metadata_invalid"); }
