@@ -19,6 +19,7 @@ export interface Env {
 interface Dependencies {
   verifyOAuth?: (request: Request, resource: string, env: Env) => Promise<boolean>;
   sendPortal?: typeof fetch;
+  fetchAuthorizationServerMetadata?: typeof fetch;
 }
 
 const MAX_REQUEST_BYTES = 1_048_576;
@@ -245,6 +246,55 @@ export async function gatewayFetch(
   if (url.origin !== env.GATEWAY_ORIGIN || url.search || url.hash) return error(404, "not_found");
   if (url.pathname === "/health" && request.method === "GET") {
     return Response.json({ status: "healthy", service: "mcp-gateway-worker" }, { headers: { "cache-control": "no-store" } });
+  }
+  if (url.pathname === "/.well-known/oauth-authorization-server") {
+    const cors = {
+      "access-control-allow-origin": "*",
+      "access-control-allow-methods": "GET, HEAD, OPTIONS",
+      "access-control-allow-headers": "*",
+      "access-control-max-age": "86400",
+      "cache-control": "no-store",
+    };
+    if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+    if (request.method === "GET" || request.method === "HEAD") {
+      const endpoint = new URL("/.well-known/oauth-authorization-server", env.CLERK_ISSUER).toString();
+      let upstream: Response;
+      try {
+        upstream = await (dependencies.fetchAuthorizationServerMetadata ?? fetch)(endpoint, {
+          method: "GET",
+          redirect: "manual",
+          headers: { accept: "application/json" },
+        });
+      } catch {
+        return error(502, "authorization_server_metadata_unavailable");
+      }
+      if (upstream.status !== 200) return error(502, "authorization_server_metadata_unavailable");
+      const raw = await readLimited(upstream, MAX_DISCOVERY_BYTES);
+      if (raw === null) return error(502, "authorization_server_metadata_invalid");
+      let metadata: unknown;
+      try { metadata = JSON.parse(raw); } catch { return error(502, "authorization_server_metadata_invalid"); }
+      if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) {
+        return error(502, "authorization_server_metadata_invalid");
+      }
+      const document = metadata as Record<string, unknown>;
+      const secureEndpoint = (value: unknown): boolean => {
+        if (typeof value !== "string") return false;
+        try {
+          const parsed = new URL(value);
+          return parsed.protocol === "https:" && !parsed.username && !parsed.password;
+        } catch { return false; }
+      };
+      if (document.issuer !== env.CLERK_ISSUER ||
+          !secureEndpoint(document.authorization_endpoint) ||
+          !secureEndpoint(document.token_endpoint)) {
+        return error(502, "authorization_server_metadata_invalid");
+      }
+      return new Response(request.method === "HEAD" ? null : JSON.stringify(document), {
+        status: 200,
+        headers: { ...cors, "content-type": "application/json; charset=utf-8" },
+      });
+    }
+    return error(405, "method_not_allowed");
   }
   const metadataPath = resourceFromMetadataPath(url.pathname);
   if (metadataPath !== null && request.method === "GET") {
