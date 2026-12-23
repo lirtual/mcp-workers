@@ -41,7 +41,7 @@ test('HTTP reads selected native business bindings without scope or legacy fallb
  assert.equal(resolveHttpFields({url:'https://example.com'},{} as Env,()=>({})).url.href,'https://example.com/');
 });
 
-test('flat HTTP compiler rejects scopes and references inside operators but leaves binding readiness to diagnostics',async()=>{
+test('flat HTTP compiler preserves definition constraints and leaves binding readiness to diagnostics',async()=>{
  const {compilePlan}=await import('../src/plan-compiler.ts');
  const definition=(withData:unknown)=>({version:1,name:'Configuration HTTP',steps:[{id:'send',uses:'http.request',with:withData}]});
  const request={url:'https://example.com',method:'POST',body:{region:{variable:'REGION'},key:{secret:'WEBHOOK'}}};
@@ -50,8 +50,8 @@ test('flat HTTP compiler rejects scopes and references inside operators but leav
  await assert.rejects(()=>compilePlan(definition({...request,configuration:{project:'old',environment:'Production'}})));
  await assert.rejects(()=>compilePlan(definition({...request,body:{eq:[{variable:'REGION'},'prod']}})),/invalid_http_variable_reference/);
  await assert.rejects(()=>compilePlan(definition({...request,body:{eq:[{secret:'WEBHOOK'},'prod']}})),/invalid_http_secret_reference/);
- const conflict=await compilePlan(definition({...request,body:{one:{variable:'SAME'},two:{secret:'SAME'}}}));
- assert.equal(conflict.plan.steps[0]?.uses,'http.request');
+ await assert.rejects(()=>compilePlan(definition({...request,body:{one:{variable:'SAME'},two:{secret:'SAME'}}})),
+  /configuration_name_conflict/);
  await assert.rejects(()=>compilePlan(definition({...request,body:{variable:'lowercase'}})),/invalid_http_variable_reference/);
 });
 

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {WorkflowService,type Env} from '../src/store.ts';
-import {validateWorkflowTarget} from '../src/tools.ts';
+import {success,validateWorkflowTarget} from '../src/tools.ts';
 import {cloudflareActionManifest} from '../src/cloudflare-action-contract.ts';
 import {inspectPlanConfiguration} from '../src/plan-configuration.ts';
 
@@ -69,12 +69,9 @@ test('inline validation reports configuration readiness separately from definiti
   id:'send',uses:'http.request',with:{url:'https://example.com',method:'POST',
    body:{variable:{variable:'TOKEN'},secret:{secret:'TOKEN'}}},
  }]}));
- assert.equal(conflict.valid,true);
- assert.deepEqual(conflict.issues,[]);
- assert.deepEqual('configuration_issues' in conflict?conflict.configuration_issues:undefined,[{
-  step_id:'send',path:'/steps/0/with',configuration_name:'TOKEN',configuration_type:'variable_and_secret',
-  expected_binding_names:['VAR_TOKEN','SECRET_TOKEN'],code:'configuration_name_conflict',
- }]);
+ assert.equal(conflict.valid,false);
+ assert.deepEqual(conflict.issues,[{code:'configuration_name_conflict',path:'/steps/0/with',
+  message:'Workflow definition rejected: configuration_name_conflict'}]);
 });
 
 test('reviewed Task declarations share the binding check and preserve required_configuration shape',()=>{
@@ -149,6 +146,27 @@ test('Publish returns current configuration diagnostics without changing publica
   step_id:'send',path:'/steps/0/with',configuration_name:'WEBHOOK',configuration_type:'secret',
   expected_binding_name:'SECRET_WEBHOOK',code:'configuration_unverified',status:'unverified',
  }]);
+
+ const largeId='22222222-2222-4222-8222-222222222222';
+ const largeSteps=Array.from({length:4},(_,stepIndex)=>({id:`send${stepIndex}`,uses:'http.request',with:{
+  url:'https://example.com',method:'POST',body:Object.fromEntries(Array.from({length:100},(_,index)=>[
+   `value${index}`,{variable:`S${stepIndex}_CONFIG_${index}`},
+  ])),
+ }}));
+ const largeDefinition=JSON.stringify({version:1,name:'Large configuration diagnostics',steps:largeSteps});
+ sqlite.prepare('INSERT INTO workflows VALUES(?,?,?,?,?,?,?,?)')
+  .run(largeId,'Large configuration diagnostics',largeDefinition,1,null,'draft',null,1);
+ const largePublish=await service.publishReviewed(largeId,1);
+ const toolReply=success(largePublish);
+ assert.notEqual('isError' in toolReply&&toolReply.isError,true);
+ const publishReply=JSON.parse(toolReply.content[0]!.text);
+ assert.equal(publishReply.state,'active');
+ assert.ok(publishReply.published_version_id);
+ assert.equal(publishReply.configuration_issues_truncated,true);
+ assert.equal(publishReply.configuration_issues_total,400);
+ assert.ok(publishReply.configuration_issues.length<400);
+ assert.ok(new TextEncoder().encode(JSON.stringify(publishReply)).byteLength<64*1024);
+ assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM workflow_versions WHERE workflow_id=?').get(largeId)?.count,1);
 });
 
 test('unknown capability returns stable structured issue without D1',async()=>{
