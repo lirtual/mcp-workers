@@ -24,7 +24,7 @@ interface Dependencies {
   fetchAuthorizationServerMetadata?: typeof fetch;
 }
 
-type OAuthVerification = "authorized" | "invalid" | "forbidden" | "unavailable";
+type OAuthVerification = "authorized" | "invalid" | "forbidden" | "insufficient_scope" | "unavailable";
 
 const MAX_REQUEST_BYTES = 1_048_576;
 const MAX_DISCOVERY_BYTES = 2_097_152;
@@ -95,7 +95,9 @@ async function verifyOAuth(request: Request, resource: string, env: Env, apiUrl?
     return "unavailable";
   }
   if (!state.isAuthenticated || state.tokenType !== "oauth_token") return "invalid";
-  return state.toAuth()?.userId === env.CLERK_OWNER_USER_ID ? "authorized" : "forbidden";
+  const auth = state.toAuth();
+  if (auth?.userId !== env.CLERK_OWNER_USER_ID) return "forbidden";
+  return RESOURCE_SCOPES.every((scope) => auth.scopes.includes(scope)) ? "authorized" : "insufficient_scope";
 }
 
 async function readLimited(response: Response, maxBytes: number): Promise<string | null> {
@@ -341,6 +343,7 @@ export async function gatewayFetch(
       : await verifyOAuth(request, resource, env, dependencies.clerkApiUrl);
     if (verified === "unavailable") return error(503, "clerk_verification_unavailable");
     if (verified === "forbidden") return error(403, "forbidden");
+    if (verified === "insufficient_scope") return error(403, "insufficient_scope", challenge + ', error="insufficient_scope"');
     if (verified === "invalid") return error(401, "unauthorized", challenge);
   } catch {
     return error(503, "clerk_verification_unavailable");

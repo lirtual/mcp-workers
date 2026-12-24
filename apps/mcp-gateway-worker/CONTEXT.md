@@ -10,7 +10,7 @@ Ingress: `/mcp/{server_id}` and corresponding OAuth protected resource metadata.
 
 Runtime Secrets / Vars (configured for production): `CLERK_SECRET_KEY`, `CLERK_PUBLISHABLE_KEY`, `CLERK_OWNER_USER_ID`, `CLERK_ISSUER`, `GATEWAY_ORIGIN`, `PORTAL_MCP_URL`, `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET`. The last two values are the one Gateway Service Token pair, never separate upstream tokens.
 
-OAuth verification uses Clerk's SDK for opaque tokens and exact Resource audiences. The pinned SDK's OAuth JWT path does not enforce its configured Issuer; the Gateway fails closed on compact JWT access tokens with `503` until a supported SDK path and issuer regression evidence are available. Do not enable JWT access tokens without that evidence. See [Spec #1476](https://github.com/lirtual/mcp-workers/issues/1476).
+OAuth verification uses Clerk's SDK for opaque tokens and exact Resource audiences. The verified Owner must grant the same required scopes declared in resource discovery and the Bearer challenge; insufficient scope returns 403 with an `insufficient_scope` challenge before Portal access. The pinned SDK's OAuth JWT path does not enforce its configured Issuer; the Gateway fails closed on compact JWT access tokens with `503` until a supported SDK path and issuer regression evidence are available. Do not enable JWT access tokens without that evidence. See [Spec #1476](https://github.com/lirtual/mcp-workers/issues/1476).
 
 High-risk MCPs and their business action gates remain outside the first pilot. No deployment, Portal/Access, Clerk, Secrets or plugin authorization is granted by a green PR CI. See [Spec #878](https://github.com/lirtual/mcp-workers/issues/878).
 
