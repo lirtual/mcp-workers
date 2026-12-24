@@ -181,80 +181,6 @@ function upstreamHeaders(request: Request, env: Env, method: string, toolName: s
   return headers;
 }
 
-/** Resolve each execution against Portal's current tool catalog, not a copied allowlist. */
-type PortalToolState =
-  | "enabled"
-  | "disabled"
-  | "access_denied"
-  | "service_unavailable"
-  | "transport_failure"
-  | "invalid_response"
-  | "pagination_failure";
-
-async function toolEnabledNow(
-  send: typeof fetch,
-  portalUrl: string,
-  headers: Headers,
-  serverId: string,
-  toolName: string,
-  modern: boolean,
-): Promise<PortalToolState> {
-  let cursor: string | undefined;
-  const seen = new Set<string>();
-  for (let page = 0; page < 16; page++) {
-    const request = JSON.stringify({
-      jsonrpc: "2.0", id: 1, method: "tools/list",
-      ...(modern ? { params: {
-        ...(cursor ? { cursor } : {}),
-        _meta: {
-          "io.modelcontextprotocol/protocolVersion": MODERN_MCP_VERSION,
-          "io.modelcontextprotocol/clientCapabilities": {},
-        },
-      } } : (cursor ? { params: { cursor } } : {})),
-    });
-    const discoveryHeaders = new Headers(headers);
-    if (modern) {
-      discoveryHeaders.set("Mcp-Method", "tools/list");
-      discoveryHeaders.delete("Mcp-Name");
-    }
-    let response: Response;
-    try {
-      response = await send(portalUrl, { method: "POST", redirect: "manual", headers: discoveryHeaders, body: request });
-    } catch { return "transport_failure"; }
-    if (response.status === 401 || response.status === 403) return "access_denied";
-    if (response.status >= 500) return "service_unavailable";
-    if (!response.ok) return "invalid_response";
-    let raw: string | null;
-    try {
-      raw = await readLimited(response, MAX_DISCOVERY_BYTES);
-    } catch {
-      return "transport_failure";
-    }
-    if (raw === null) return "invalid_response";
-    const filtered = filterDiscovery(raw, response.headers.get("content-type") ?? "", serverId, modern);
-    if (!filtered) return "invalid_response";
-    let results: unknown[];
-    try {
-      results = filtered.contentType === JSON_MCP
-        ? [JSON.parse(filtered.body)]
-        : filtered.body.split("\n\n").filter(Boolean).map((event) =>
-            JSON.parse(event.split("\n").find((line) => line.startsWith("data: "))!.slice(6)));
-    } catch { return "invalid_response"; }
-    let nextCursor: string | undefined;
-    for (const data of results) {
-      const item = data as { result?: { tools?: { name?: string }[]; nextCursor?: string } };
-      if (!Array.isArray(item.result?.tools)) return "invalid_response";
-      if (item.result.tools.some((tool) => tool.name === toolName)) return "enabled";
-      if (typeof item.result.nextCursor === "string") nextCursor = item.result.nextCursor;
-    }
-    if (!nextCursor) return "disabled";
-    if (seen.has(nextCursor)) return "pagination_failure";
-    seen.add(nextCursor);
-    cursor = nextCursor;
-  }
-  return "pagination_failure";
-}
-
 export async function gatewayFetch(
   request: Request,
   env: Env,
@@ -381,19 +307,6 @@ export async function gatewayFetch(
   const headers = upstreamHeaders(request, env, decision.method,
     decision.method === "tools/call" ? bodyParams?.name ?? null : null, modern);
   if (!headers) return error(400, "invalid_mcp_headers");
-  if (decision.method === "tools/call") {
-    const toolName = (message as { params: { name: string } }).params.name;
-    const state = await toolEnabledNow(dependencies.sendPortal ?? fetch, env.PORTAL_MCP_URL, headers, serverId, toolName, modern);
-    if (state === "disabled") return error(403, "tool_not_available");
-    if (state !== "enabled") {
-      console.warn("mcp_gateway_portal_tool_check_failed", { reason: state });
-      if (state === "access_denied") return error(502, "portal_access_denied");
-      if (state === "service_unavailable") return error(503, "portal_unavailable");
-      if (state === "transport_failure") return error(502, "portal_unavailable");
-      if (state === "pagination_failure") return error(502, "portal_tools_pagination_failed");
-      return error(502, "portal_invalid_tools");
-    }
-  }
   let upstream: Response;
   try {
     upstream = await (dependencies.sendPortal ?? fetch)(env.PORTAL_MCP_URL, {

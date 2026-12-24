@@ -79,14 +79,16 @@ test("direct cross-server and Portal management calls never reach the shared mac
   }
 });
 
-test("wrong Audience/Owner or invalid OAuth is rejected before Portal access", async () => {
-  let forwarded = false;
-  const response = await gatewayFetch(request("sentry"), env, {
-    verifyOAuth: async () => "invalid",
-    sendPortal: async () => { forwarded = true; return toolList(); },
-  });
-  assert.equal(response.status, 401);
-  assert.equal(forwarded, false);
+test("invalid authorization, non-Owner and insufficient scope never forward a tools/call", async () => {
+  for (const [verification, status] of [["invalid",401],["forbidden",403],["insufficient_scope",403]]) {
+    let forwarded = false;
+    const response = await gatewayFetch(request("sentry","POST",message("tools/call",{name:"sentry_issue_list"})), env, {
+      verifyOAuth: async () => verification,
+      sendPortal: async () => { forwarded = true; return toolList(); },
+    });
+    assert.equal(response.status, status);
+    assert.equal(forwarded, false);
+  }
 });
 
 test("authenticated non-Owners receive 403 without a login challenge", async () => {
@@ -237,7 +239,7 @@ test("Portal server failures return 503 without leaking upstream details", async
   assert.deepEqual(await response.json(), { error: "portal_unavailable" });
 });
 
-test("Portal preflight classifies auth, server, transport and malformed response failures", async () => {
+test("Portal tools/list classifies auth, server, transport and malformed response failures", async () => {
   const invalidUtf8 = new Response(new Uint8Array([0xff, 0xfe]), {
     headers: { "content-type": "application/json" },
   });
@@ -249,7 +251,7 @@ test("Portal preflight classifies auth, server, transport and malformed response
   for (const item of cases) {
     let executions = 0;
     const response = await gatewayFetch(
-      request("sentry", "POST", message("tools/call", { name: "sentry_issue_list", arguments: {} })),
+      request("sentry", "POST", message("tools/list")),
       env,
       {
         verifyOAuth: async () => "authorized",
@@ -266,7 +268,7 @@ test("Portal preflight classifies auth, server, transport and malformed response
 
   let executions = 0;
   const transportFailure = await gatewayFetch(
-    request("sentry", "POST", message("tools/call", { name: "sentry_issue_list", arguments: {} })),
+    request("sentry", "POST", message("tools/list")),
     env,
     {
       verifyOAuth: async () => "authorized",
@@ -278,10 +280,10 @@ test("Portal preflight classifies auth, server, transport and malformed response
   assert.equal(executions, 1);
 });
 
-test("Portal preflight classifies an interrupted response body as a transport failure", async () => {
+test("Portal tools/list classifies an interrupted response body as a transport failure", async () => {
   let calls = 0;
   const response = await gatewayFetch(
-    request("sentry", "POST", message("tools/call", { name: "sentry_issue_list", arguments: {} })),
+    request("sentry", "POST", message("tools/list")),
     env,
     {
       verifyOAuth: async () => "authorized",
@@ -333,96 +335,119 @@ test("missing runtime configuration blocks upstream calls", async () => {
   assert.equal(response.status, 503);
 });
 
-test("tools/call checks the live Portal tool list before performing a side effect", async () => {
+test("authorized tools/call forwards exactly one unchanged request", async () => {
   const calls = [];
-  const resp = await gatewayFetch(request("sentry", "POST", message("tools/call", { name: "sentry_issue_list", arguments: {} })), env, {
+  const raw = message("tools/call", { name: "sentry_issue_list", arguments: {} });
+  const expected = { jsonrpc: "2.0", id: 1, result: { content: [] } };
+  const response = await gatewayFetch(request("sentry", "POST", raw), env, {
     verifyOAuth: async () => "authorized",
-    sendPortal: async (_url, init) => {
-      const req = JSON.parse(init.body);
-      calls.push(req.method);
+    sendPortal: async (url, init) => {
+      calls.push(JSON.parse(init.body).method);
+      assert.equal(url, portal);
       assert.equal(init.redirect, "manual");
-      if (req.method === "tools/list") return toolList();
-      return jsonResponse({ jsonrpc: "2.0", id: 1, result: { content: [] } });
+      assert.equal(init.body, raw);
+      assert.equal(init.headers.get("CF-Access-Client-Id"), "gateway-machine-id");
+      assert.equal(init.headers.has("authorization"), false);
+      return jsonResponse(expected);
     },
   });
-  assert.equal(resp.status, 200);
-  assert.deepEqual(calls, ["tools/list", "tools/call"]);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), expected);
+  assert.deepEqual(calls, ["tools/call"]);
 });
 
-test("tools/call rejects a Portal-disabled or inaccessible tool before execution", async () => {
-  let forwardedExecution = false;
-  const resp = await gatewayFetch(request("sentry", "POST", message("tools/call", { name: "sentry_issue_update", arguments: {} })), env, {
-    verifyOAuth: async () => "authorized",
-    sendPortal: async (_url, init) => {
-      if (JSON.parse(init.body).method === "tools/call") forwardedExecution = true;
-      return toolList();
-    },
-  });
-  assert.equal(resp.status, 403);
-  assert.equal(forwardedExecution, false);
-});
-
-test("tools/call fails closed when live Portal tool discovery is unavailable", async () => {
-  let executed = false;
-  const resp = await gatewayFetch(request("sentry", "POST", message("tools/call", { name: "sentry_issue_list" })), env, {
-    verifyOAuth: async () => "authorized",
-    sendPortal: async (_url, init) => {
-      if (JSON.parse(init.body).method === "tools/call") executed = true;
-      return new Response(null, { status: 302, headers: { location: "https://evil.example.test" } });
-    },
-  });
-  assert.equal(resp.status, 502);
-  assert.equal(executed, false);
-});
-
-test("tools/call follows live Portal tool pagination without a second tool catalog", async () => {
+test("Portal owns disabled-tool refusal and recovery; sibling remains callable", async () => {
+  const target = "sentry_issue_list";
+  const sibling = "sentry_issue_get";
+  const success = { jsonrpc: "2.0", id: 1, result: { content: [] } };
+  const refusals = [
+    { jsonrpc: "2.0", id: 1, error: { code: -32602, message: "Unknown tool" } },
+    { jsonrpc: "2.0", id: 1, result: { isError: true, content: [{type: "text", text: "Tool disabled"}] } },
+  ];
+  let refusal = null;
   const calls = [];
+  const sendPortal = async (_url, init) => {
+    const req = JSON.parse(init.body);
+    calls.push(req.method);
+    assert.equal(req.method, "tools/call");
+    return jsonResponse(req.params.name === target && refusal ? refusal : success);
+  };
+  const call = async (name, expected) => {
+    const response = await gatewayFetch(request("sentry", "POST", message("tools/call", { name, arguments: {} })), env, {
+      verifyOAuth: async () => "authorized", sendPortal,
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), expected);
+    assert.equal(response.headers.has("www-authenticate"), false);
+  };
+  await call(target, success);
+  for (const disabled of refusals) {
+    refusal = disabled;
+    await call(target, disabled);
+    await call(sibling, success);
+  }
+  refusal = null;
+  await call(target, success);
+  assert.deepEqual(calls, Array(6).fill("tools/call"));
+});
+
+test("tools/call retains Portal transport and HTTP error classifications without preflight", async () => {
+  const cases = [
+    { response: () => new Response(null, { status: 302, headers: { location: "https://evil.example.test" } }), status: 502, error: "portal_redirect_rejected" },
+    { response: () => new Response("access detail", { status: 403 }), status: 502, error: "portal_access_denied" },
+    { response: () => new Response("service detail", { status: 503 }), status: 503, error: "portal_unavailable" },
+    { response: () => { throw new Error("offline"); }, status: 502, error: "portal_unavailable" },
+  ];
+  for (const item of cases) {
+    const calls = [];
+    const response = await gatewayFetch(request("sentry", "POST", message("tools/call", { name: "sentry_issue_list" })), env, {
+      verifyOAuth: async () => "authorized",
+      sendPortal: async (_url, init) => {
+        calls.push(JSON.parse(init.body).method);
+        assert.equal(init.redirect, "manual");
+        return item.response();
+      },
+    });
+    assert.equal(response.status, item.status);
+    assert.deepEqual(await response.json(), { error: item.error });
+    assert.equal(response.headers.has("www-authenticate"), false);
+    assert.equal(response.headers.has("location"), false);
+    assert.deepEqual(calls, ["tools/call"]);
+  }
+});
+
+test("tools/list still projects Resource tools and passes the Portal pagination cursor", async () => {
+  const calls = [];
+  const sendPortal = async (_url, init) => {
+    const req = JSON.parse(init.body);
+    calls.push(req.method);
+    if (!req.params?.cursor) return jsonResponse({ jsonrpc: "2.0", id: 1, result: { tools: [{ name: "raindrop_collection_list" }], nextCursor: "next" } });
+    assert.equal(req.params.cursor, "next");
+    return toolList();
+  };
+  const first = await gatewayFetch(request("sentry"), env, { verifyOAuth: async () => "authorized", sendPortal });
+  assert.deepEqual((await first.json()).result, { tools: [], nextCursor: "next" });
+  const second = await gatewayFetch(request("sentry","POST",message("tools/list",{cursor:"next"})), env, { verifyOAuth: async () => "authorized", sendPortal });
+  assert.deepEqual((await second.json()).result.tools.map(t=>t.name), ["sentry_issue_list"]);
+  assert.deepEqual(calls, ["tools/list", "tools/list"]);
+});
+
+test("Portal SSE tool call refusal is streamed unchanged, without catalog lookup", async () => {
+  const calls = [];
+  const data = JSON.stringify({ jsonrpc: "2.0", id: 1, result: { isError: true, content: [{type: "text", text: "Tool disabled"}]} });
+  const body = `event: message\ndata: ${data}\n\n`;
   const response = await gatewayFetch(request("sentry", "POST", message("tools/call", { name: "sentry_issue_list" })), env, {
     verifyOAuth: async () => "authorized",
     sendPortal: async (_url, init) => {
-      const req = JSON.parse(init.body);
-      calls.push(req.method);
-      if (req.method === "tools/call") return jsonResponse({ jsonrpc: "2.0", id: 1, result: { content: [] } });
-      if (!req.params?.cursor) return jsonResponse({ jsonrpc: "2.0", id: 1, result: { tools: [{ name: "raindrop_collection_list" }], nextCursor: "next" } });
-      assert.equal(req.params.cursor, "next");
-      return toolList();
+      calls.push(JSON.parse(init.body).method);
+      return new Response(body, { headers: { "content-type": "text/event-stream", "set-cookie": "not-forwarded" } });
     },
   });
   assert.equal(response.status, 200);
-  assert.deepEqual(calls, ["tools/list", "tools/list", "tools/call"]);
-});
-
-test("tools/call checks the live Portal list when Portal uses SSE", async () => {
-  let executed = false;
-  const response = await gatewayFetch(request("sentry", "POST", message("tools/call", { name: "sentry_issue_list" })), env, {
-    verifyOAuth: async () => "authorized",
-    sendPortal: async (_url, init) => {
-      const req = JSON.parse(init.body);
-      if (req.method === "tools/call") {
-        executed = true;
-        return jsonResponse({ jsonrpc: "2.0", id: 1, result: { content: [] } });
-      }
-      const data = JSON.stringify({ jsonrpc: "2.0", id: 1, result: { tools: [{ name: "sentry_issue_list" }] } });
-      return new Response(`event: message\ndata: ${data}\n\n`, { headers: { "content-type": "text/event-stream" } });
-    },
-  });
-  assert.equal(response.status, 200);
-  assert.equal(executed, true);
-});
-
-test("tools/call fails closed on a cyclic Portal pagination cursor", async () => {
-  let calls = 0;
-  const response = await gatewayFetch(request("sentry", "POST", message("tools/call", { name: "sentry_issue_list" })), env, {
-    verifyOAuth: async () => "authorized",
-    sendPortal: async (_url, init) => {
-      calls++;
-      assert.equal(JSON.parse(init.body).method, "tools/list");
-      return jsonResponse({ jsonrpc: "2.0", id: 1, result: { tools: [], nextCursor: "same" } });
-    },
-  });
-  assert.equal(response.status, 502);
-  assert.deepEqual(await response.json(), { error: "portal_tools_pagination_failed" });
-  assert.equal(calls, 2);
+  assert.equal(response.headers.get("content-type"), "text/event-stream");
+  assert.equal(response.headers.has("set-cookie"), false);
+  assert.equal(await response.text(), body);
+  assert.deepEqual(calls, ["tools/call"]);
 });
 
 const modernMeta = {
@@ -474,7 +499,7 @@ test('modern tools/list sends matching headers and retains required list result 
   assert.equal(parsed.result.ttlMs,0);
   assert.equal(parsed.result.cacheScope,'private');
 });
-test('modern tool call validates live catalog with correct per-request headers and metadata',async()=>{
+test('modern tool call forwards once with correct per-request headers and metadata',async()=>{
   const calls=[];
   const name='raindrop_collection_list';
   const response=await gatewayFetch(modernRequest('raindrop','tools/call',{name,arguments:{}},name),env,{
@@ -484,16 +509,14 @@ test('modern tool call validates live catalog with correct per-request headers a
       calls.push(msg.method);
       assert.equal(init.headers.get('Mcp-Protocol-Version'),'2026-07-28');
       assert.equal(init.headers.get('Mcp-Method'),msg.method);
-      assert.equal(init.headers.get('Mcp-Name'),msg.method==='tools/call'?name:null);
+      assert.equal(init.headers.get('Mcp-Name'),name);
       assert.equal(msg.params._meta['io.modelcontextprotocol/protocolVersion'],'2026-07-28');
       assert.deepEqual(msg.params._meta['io.modelcontextprotocol/clientCapabilities'],{});
-      return msg.method==='tools/list'
-        ? jsonResponse({jsonrpc:'2.0',id:1,result:{resultType:'complete',tools:[{name}]}})
-        : jsonResponse({jsonrpc:'2.0',id:1,result:{resultType:'complete',content:[]}});
+      return jsonResponse({jsonrpc:'2.0',id:1,result:{resultType:'complete',content:[]}});
     }
   });
   assert.equal(response.status,200);
-  assert.deepEqual(calls,['tools/list','tools/call']);
+  assert.deepEqual(calls,['tools/call']);
 });
 test('modern header/body mismatches fail closed before Portal requests',async()=>{
   let forwarded=false;
