@@ -49,6 +49,31 @@ test("request_secure_input forwards explicit production classification and rejec
   assert.deepEqual((forwarded[1] as { request: { presentation: unknown } }).request.presentation, presentation);
 });
 
+test("request_secure_input schema scopes presentation metadata to task_process targets", async () => {
+  const env = {
+    MCP_ACCESS_TOKEN: "portal-owner-token",
+    CLERK_PUBLISHABLE_KEY: "pk_live_" + Buffer.from("clerk.lirtual.dpdns.org$").toString("base64"),
+    CLERK_OWNER_USER_ID: "user_testowner1",
+    DEVICE_COORDINATOR: { idFromName: () => "owner", get: () => ({}) },
+  } as never;
+  const response = await worker.fetch(new Request("https://rca.test/mcp", {
+    method: "POST",
+    headers: { authorization: "Bearer portal-owner-token", "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+  }), env);
+  const payload = await response.json() as { result?: { tools?: Array<{ name: string; inputSchema?: Record<string, unknown> }> } };
+  const tool = payload.result?.tools?.find(candidate => candidate.name === "request_secure_input");
+  assert.ok(tool?.inputSchema);
+  assert.deepEqual(tool.inputSchema.allOf, [{
+    if: {
+      required: ["target"],
+      properties: { target: { required: ["kind"], properties: { kind: { const: "task_process" } } } },
+    },
+    then: {},
+    else: { not: { required: ["presentation"] } },
+  }]);
+});
+
 // Execute the served page script with synthetic DOM/Clerk/HTTP boundaries.
 // No browser account, live endpoint or secret is involved in this regression.
 async function secureInputPageFixture(

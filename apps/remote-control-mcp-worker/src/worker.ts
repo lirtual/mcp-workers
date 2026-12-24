@@ -386,6 +386,17 @@ const REQUEST_SECURE_INPUT_TOOL = {
     },
     required: ["purpose", "execution", "target"],
     additionalProperties: false,
+    // The server parser intentionally accepts presentation metadata only for
+    // task_process targets. Keep the published MCP schema aligned so provider
+    // requests cannot be formed with an argument the server will reject.
+    allOf: [{
+      if: {
+        required: ["target"],
+        properties: { target: { required: ["kind"], properties: { kind: { const: "task_process" } } } },
+      },
+      then: {},
+      else: { not: { required: ["presentation"] } },
+    }],
   },
   annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
 } as const;
