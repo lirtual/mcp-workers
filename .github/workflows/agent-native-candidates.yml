@@ -642,6 +642,8 @@ jobs:
         run: |
           & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File apps/remote-control-mcp-worker/agent/scripts/build-windows-background.ps1 -Output (Join-Path $env:RUNNER_TEMP 'rca-background.exe')
           if ($LASTEXITCODE -ne 0) { throw 'Windowless background launcher compile failed' }
+          & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File apps/remote-control-mcp-worker/agent/tests/windows-background-recovery.integration.ps1 -Launcher (Join-Path $env:RUNNER_TEMP 'rca-background.exe')
+          if ($LASTEXITCODE -ne 0) { throw 'Windows background launcher recovery acceptance failed' }
       - name: Build native Windows Rust archive (never publish)
         shell: pwsh
         run: |

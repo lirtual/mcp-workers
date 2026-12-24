@@ -33,6 +33,7 @@ fn known(event: &str) -> bool {
             | "heartbeat_timeout"
             | "connection_superseded"
             | "execution_queue_unavailable"
+            | "execution_queue_congested"
             | "connection_unavailable"
             | "execution_unavailable"
             | "upgrade_control_unavailable"
