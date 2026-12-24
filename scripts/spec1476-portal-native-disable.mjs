@@ -109,10 +109,11 @@ async function run() {
       // In the propagation experiment, wait for the actual data-plane listing
       // transition first. Then send the fixed raw call even when not listed.
       try {
-        const listed=await bounded(()=>client.listTools(),deadline);
+        const listed=await bounded(()=>client.request({method:'tools/list'}),deadline);
         const targets=listed.tools.filter(t=>t.name===SEARCH);
         const siblings=listed.tools.filter(t=>t.name===GET);
-        observed=targets.length===0?false:targets.length===1?true:null;
+        // A cursor means absence from this page is not the directory transition.
+        observed=listed.nextCursor?null:targets.length===0?false:targets.length===1?true:null;
         targetReadOnly=targets.length===1&&targets[0].annotations?.readOnlyHint===true;
         siblingListed=siblings.length===1&&siblings[0].annotations?.readOnlyHint===true;
       } catch { if(baseline&&!waitForListing) throw new Error('baseline_listing_unconfirmed'); }
