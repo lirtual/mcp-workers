@@ -82,6 +82,9 @@ async function verifyOAuth(request: Request, resource: string, env: Env): Promis
     audience: resource,
     issuer: env.CLERK_ISSUER,
   });
+  if (state.reason === "unexpected-error" || state.reason === "secret-key-invalid") {
+    return "unavailable";
+  }
   return state.isAuthenticated &&
     state.tokenType === "oauth_token" &&
     state.toAuth()?.userId === env.CLERK_OWNER_USER_ID;
