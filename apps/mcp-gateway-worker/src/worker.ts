@@ -109,13 +109,11 @@ async function readLimited(response: Response, maxBytes: number): Promise<string
       if (done) break;
       bytes += value.byteLength;
       if (bytes > maxBytes) {
-        await reader.cancel();
+        await reader.cancel().catch(() => undefined);
         return null;
       }
       chunks.push(value);
     }
-  } catch {
-    return null;
   } finally {
     reader.releaseLock();
   }
@@ -224,7 +222,12 @@ async function toolEnabledNow(
     if (response.status === 401 || response.status === 403) return "access_denied";
     if (response.status >= 500) return "service_unavailable";
     if (!response.ok) return "invalid_response";
-    const raw = await readLimited(response, MAX_DISCOVERY_BYTES);
+    let raw: string | null;
+    try {
+      raw = await readLimited(response, MAX_DISCOVERY_BYTES);
+    } catch {
+      return "transport_failure";
+    }
     if (raw === null) return "invalid_response";
     const filtered = filterDiscovery(raw, response.headers.get("content-type") ?? "", serverId, modern);
     if (!filtered) return "invalid_response";
@@ -285,7 +288,7 @@ export async function gatewayFetch(
       if (upstream.status !== 200) return error(502, "authorization_server_metadata_unavailable");
       let raw: string | null;
       try { raw = await readLimited(upstream, MAX_DISCOVERY_BYTES); } catch {
-        return error(502, "authorization_server_metadata_invalid");
+        return error(502, "authorization_server_metadata_unavailable");
       }
       if (raw === null) return error(502, "authorization_server_metadata_invalid");
       let metadata: unknown;
@@ -418,7 +421,7 @@ export async function gatewayFetch(
   }
   if (!upstream.ok) return error(502, "portal_tools_unavailable");
   let text: string | null;
-  try { text = await readLimited(upstream, MAX_DISCOVERY_BYTES); } catch { return error(502, "portal_invalid_tools"); }
+  try { text = await readLimited(upstream, MAX_DISCOVERY_BYTES); } catch { return error(502, "portal_unavailable"); }
   if (text === null) return error(502, "portal_invalid_tools");
   const safe = filterDiscovery(text, upstream.headers.get("content-type") ?? "", serverId, modern);
   if (!safe) return error(502, "portal_invalid_tools");
