@@ -49,7 +49,7 @@ test("unauthenticated MCP GET exposes a resource-specific 401 challenge for Cler
 test("authenticated tool discovery projects the current server and strips caller credentials", async () => {
   let forwarded = 0;
   const response = await gatewayFetch(request("sentry"), env, {
-    verifyOAuth: async (_, resource) => resource === origin + "/mcp/sentry",
+    verifyOAuth: async (_, resource) => resource === origin + "/mcp/sentry" ? "authorized" : "invalid",
     sendPortal: async (url, init) => {
       forwarded++;
       assert.equal(url, portal);
@@ -71,7 +71,7 @@ test("direct cross-server and Portal management calls never reach the shared mac
   for (const name of ["raindrop_collection_list", "portal_toggle_single_server", "portal_codemode_execute"]) {
     let forwarded = false;
     const response = await gatewayFetch(request("sentry", "POST", message("tools/call", { name })), env, {
-      verifyOAuth: async () => true,
+      verifyOAuth: async () => "authorized",
       sendPortal: async () => { forwarded = true; return jsonResponse({}); },
     });
     assert.equal(response.status, 403, name);
@@ -82,11 +82,44 @@ test("direct cross-server and Portal management calls never reach the shared mac
 test("wrong Audience/Owner or invalid OAuth is rejected before Portal access", async () => {
   let forwarded = false;
   const response = await gatewayFetch(request("sentry"), env, {
-    verifyOAuth: async () => false,
+    verifyOAuth: async () => "invalid",
     sendPortal: async () => { forwarded = true; return toolList(); },
   });
   assert.equal(response.status, 401);
   assert.equal(forwarded, false);
+});
+
+test("authenticated non-Owners receive 403 without a login challenge", async () => {
+  let forwarded = false;
+  const response = await gatewayFetch(request("sentry"), env, {
+    verifyOAuth: async () => "forbidden",
+    sendPortal: async () => { forwarded = true; return toolList(); },
+  });
+  assert.equal(response.status, 403);
+  assert.equal(response.headers.has("www-authenticate"), false);
+  assert.equal(forwarded, false);
+});
+
+test("Clerk JWTs fail closed until the SDK verifies their issuer", async () => {
+  const req = request("sentry", "POST", message("tools/list"), {
+    authorization: "Bearer eyJhbGciOiJSUzI1NiIsInR5cCI6ImF0K2p3dCJ9.eyJpc3MiOiJodHRwczovL2F0dGFja2VyLmV4YW1wbGUudGVzdCIsImF1ZCI6WyJodHRwczovL2dhdGV3YXkuZXhhbXBsZS50ZXN0L21jcC9zZW50cnkiXSwic3ViIjoidXNlcl9UZXN0MTIzIn0.signature",
+  });
+  let fetched = false;
+  let forwarded = false;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => { fetched = true; throw new Error("unexpected fetch"); };
+  try {
+    const response = await gatewayFetch(req, env, {
+      sendPortal: async () => { forwarded = true; return toolList(); },
+    });
+    assert.equal(response.status, 503);
+    assert.equal((await response.json()).error, "clerk_verification_unavailable");
+    assert.equal(response.headers.has("www-authenticate"), false);
+    assert.equal(fetched, false);
+    assert.equal(forwarded, false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test("Clerk verification outages are reported as dependency failures", async () => {
@@ -105,7 +138,7 @@ test("Clerk verification outages are reported as dependency failures", async () 
 test("Portal machine authentication failures are not returned as caller 401/403", async () => {
   for (const status of [401, 403]) {
     const response = await gatewayFetch(request("sentry"), env, {
-      verifyOAuth: async () => true,
+      verifyOAuth: async () => "authorized",
       sendPortal: async () => new Response("upstream auth detail", { status }),
     });
     assert.equal(response.status, 502);
@@ -114,9 +147,18 @@ test("Portal machine authentication failures are not returned as caller 401/403"
   }
 });
 
+test("Portal server failures return 503 without leaking upstream details", async () => {
+  const response = await gatewayFetch(request("sentry"), env, {
+    verifyOAuth: async () => "authorized",
+    sendPortal: async () => new Response("private upstream detail", { status: 503 }),
+  });
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { error: "portal_unavailable" });
+});
+
 test("Portal 3xx is rejected without following a machine credential redirect", async () => {
   const response = await gatewayFetch(request("sentry"), env, {
-    verifyOAuth: async () => true,
+    verifyOAuth: async () => "authorized",
     sendPortal: async (_url, init) => {
       assert.equal(init.redirect, "manual");
       return new Response(null, { status: 302, headers: { location: "https://evil.example.test" } });
@@ -129,7 +171,7 @@ test("Portal 3xx is rejected without following a machine credential redirect", a
 test("invalid or unknown MCP methods fail closed before upstream requests", async () => {
   let forwarded = false;
   const response = await gatewayFetch(request("sentry", "POST", message("resources/read", { uri: "file://sentry" })), env, {
-    verifyOAuth: async () => true,
+    verifyOAuth: async () => "authorized",
     sendPortal: async () => { forwarded = true; return toolList(); },
   });
   assert.equal(response.status, 403);
@@ -144,7 +186,7 @@ test("missing runtime configuration blocks upstream calls", async () => {
 test("tools/call checks the live Portal tool list before performing a side effect", async () => {
   const calls = [];
   const resp = await gatewayFetch(request("sentry", "POST", message("tools/call", { name: "sentry_issue_list", arguments: {} })), env, {
-    verifyOAuth: async () => true,
+    verifyOAuth: async () => "authorized",
     sendPortal: async (_url, init) => {
       const req = JSON.parse(init.body);
       calls.push(req.method);
@@ -160,7 +202,7 @@ test("tools/call checks the live Portal tool list before performing a side effec
 test("tools/call rejects a Portal-disabled or inaccessible tool before execution", async () => {
   let forwardedExecution = false;
   const resp = await gatewayFetch(request("sentry", "POST", message("tools/call", { name: "sentry_issue_update", arguments: {} })), env, {
-    verifyOAuth: async () => true,
+    verifyOAuth: async () => "authorized",
     sendPortal: async (_url, init) => {
       if (JSON.parse(init.body).method === "tools/call") forwardedExecution = true;
       return toolList();
@@ -173,7 +215,7 @@ test("tools/call rejects a Portal-disabled or inaccessible tool before execution
 test("tools/call fails closed when live Portal tool discovery is unavailable", async () => {
   let executed = false;
   const resp = await gatewayFetch(request("sentry", "POST", message("tools/call", { name: "sentry_issue_list" })), env, {
-    verifyOAuth: async () => true,
+    verifyOAuth: async () => "authorized",
     sendPortal: async (_url, init) => {
       if (JSON.parse(init.body).method === "tools/call") executed = true;
       return new Response(null, { status: 302, headers: { location: "https://evil.example.test" } });
@@ -186,7 +228,7 @@ test("tools/call fails closed when live Portal tool discovery is unavailable", a
 test("tools/call follows live Portal tool pagination without a second tool catalog", async () => {
   const calls = [];
   const response = await gatewayFetch(request("sentry", "POST", message("tools/call", { name: "sentry_issue_list" })), env, {
-    verifyOAuth: async () => true,
+    verifyOAuth: async () => "authorized",
     sendPortal: async (_url, init) => {
       const req = JSON.parse(init.body);
       calls.push(req.method);
@@ -203,7 +245,7 @@ test("tools/call follows live Portal tool pagination without a second tool catal
 test("tools/call checks the live Portal list when Portal uses SSE", async () => {
   let executed = false;
   const response = await gatewayFetch(request("sentry", "POST", message("tools/call", { name: "sentry_issue_list" })), env, {
-    verifyOAuth: async () => true,
+    verifyOAuth: async () => "authorized",
     sendPortal: async (_url, init) => {
       const req = JSON.parse(init.body);
       if (req.method === "tools/call") {
@@ -221,7 +263,7 @@ test("tools/call checks the live Portal list when Portal uses SSE", async () => 
 test("tools/call fails closed on a cyclic Portal pagination cursor", async () => {
   let calls = 0;
   const response = await gatewayFetch(request("sentry", "POST", message("tools/call", { name: "sentry_issue_list" })), env, {
-    verifyOAuth: async () => true,
+    verifyOAuth: async () => "authorized",
     sendPortal: async (_url, init) => {
       calls++;
       assert.equal(JSON.parse(init.body).method, "tools/list");
@@ -245,7 +287,7 @@ const modernRequest = (server, method, params = {}, name) =>
 test('modern server/discover returns tools-only capabilities without Portal forwarding',async()=>{
   let sent=false;
   const response=await gatewayFetch(modernRequest('raindrop','server/discover'),env,{
-    verifyOAuth:async()=>true,sendPortal:async()=>{sent=true;return toolList()}
+    verifyOAuth:async()=>"authorized",sendPortal:async()=>{sent=true;return toolList()}
   });
   assert.equal(response.status,200);
   assert.equal(sent,false);
@@ -259,7 +301,7 @@ test('modern server/discover returns tools-only capabilities without Portal forw
 test('modern tools/list sends matching headers and retains required list result fields',async()=>{
   let forwarded=false;
   const response=await gatewayFetch(modernRequest('raindrop','tools/list'),env,{
-    verifyOAuth:async()=>true,
+    verifyOAuth:async()=>"authorized",
     sendPortal:async(_,init)=>{
       forwarded=true;
       assert.equal(init.headers.get('Mcp-Protocol-Version'),'2026-07-28');
@@ -285,7 +327,7 @@ test('modern tool call validates live catalog with correct per-request headers a
   const calls=[];
   const name='raindrop_collection_list';
   const response=await gatewayFetch(modernRequest('raindrop','tools/call',{name,arguments:{}},name),env,{
-    verifyOAuth:async()=>true,
+    verifyOAuth:async()=>"authorized",
     sendPortal:async(_,init)=>{
       const msg=JSON.parse(init.body);
       calls.push(msg.method);
@@ -306,14 +348,14 @@ test('modern header/body mismatches fail closed before Portal requests',async()=
   let forwarded=false;
   const req=modernRequest('raindrop','tools/list');
   req.headers.delete('Mcp-Method');
-  const response=await gatewayFetch(req,env,{verifyOAuth:async()=>true,sendPortal:async()=>{forwarded=true;return toolList()}});
+  const response=await gatewayFetch(req,env,{verifyOAuth:async()=>"authorized",sendPortal:async()=>{forwarded=true;return toolList()}});
   assert.equal(response.status,400);
   assert.equal(forwarded,false);
 });
 
 test('modern SSE tool-list response remains usable and scoped', async () => {
   const response = await gatewayFetch(modernRequest('raindrop','tools/list'),env,{
-    verifyOAuth: async () => true,
+    verifyOAuth: async () => "authorized",
     sendPortal: async () => {
       const result = JSON.stringify({jsonrpc:'2.0',id:1,result:{resultType:'complete',tools:[
         {name:'raindrop_collection_list'},{name:'sentry_issue_list'}],ttlMs:120000,cacheScope:'public'}});
@@ -332,7 +374,7 @@ test('modern SSE tool-list response remains usable and scoped', async () => {
 test('modern discovery rejects invalid OAuth before revealing capabilities',async()=>{
   let forwarded=false;
   const response=await gatewayFetch(modernRequest('raindrop','server/discover'),env,{
-    verifyOAuth:async()=>false,sendPortal:async()=>{forwarded=true;return toolList();}
+    verifyOAuth:async()=>"invalid",sendPortal:async()=>{forwarded=true;return toolList();}
   });
   assert.equal(response.status,401);
   assert.equal(forwarded,false);

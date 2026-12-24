@@ -17,10 +17,12 @@ export interface Env {
 }
 
 interface Dependencies {
-  verifyOAuth?: (request: Request, resource: string, env: Env) => Promise<boolean | "unavailable">;
+  verifyOAuth?: (request: Request, resource: string, env: Env) => Promise<OAuthVerification>;
   sendPortal?: typeof fetch;
   fetchAuthorizationServerMetadata?: typeof fetch;
 }
+
+type OAuthVerification = "authorized" | "invalid" | "forbidden" | "unavailable";
 
 const MAX_REQUEST_BYTES = 1_048_576;
 const MAX_DISCOVERY_BYTES = 2_097_152;
@@ -72,7 +74,12 @@ function resourceFromMetadataPath(pathname: string): string | null {
   return pathname.slice(prefix.length);
 }
 
-async function verifyOAuth(request: Request, resource: string, env: Env): Promise<boolean | "unavailable"> {
+async function verifyOAuth(request: Request, resource: string, env: Env): Promise<OAuthVerification> {
+  const token = request.headers.get("authorization")?.slice("Bearer ".length) ?? "";
+  // The pinned Clerk SDK verifies OAuth JWT signatures and audiences but drops
+  // its issuer option on that path. Keep supporting opaque OAuth tokens through
+  // the SDK and fail closed on JWTs until Clerk exposes equivalent issuer checks.
+  if (/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token)) return "unavailable";
   const client = createClerkClient({
     secretKey: env.CLERK_SECRET_KEY,
     publishableKey: env.CLERK_PUBLISHABLE_KEY,
@@ -80,14 +87,12 @@ async function verifyOAuth(request: Request, resource: string, env: Env): Promis
   const state = await client.authenticateRequest(request, {
     acceptsToken: "oauth_token",
     audience: resource,
-    issuer: env.CLERK_ISSUER,
   });
   if (state.reason === "unexpected-error" || state.reason === "secret-key-invalid") {
     return "unavailable";
   }
-  return state.isAuthenticated &&
-    state.tokenType === "oauth_token" &&
-    state.toAuth()?.userId === env.CLERK_OWNER_USER_ID;
+  if (!state.isAuthenticated || state.tokenType !== "oauth_token") return "invalid";
+  return state.toAuth()?.userId === env.CLERK_OWNER_USER_ID ? "authorized" : "forbidden";
 }
 
 async function readLimited(response: Response, maxBytes: number): Promise<string | null> {
@@ -312,9 +317,8 @@ export async function gatewayFetch(
   try {
     const verified = await (dependencies.verifyOAuth ?? verifyOAuth)(request, resource, env);
     if (verified === "unavailable") return error(503, "clerk_verification_unavailable");
-    if (!verified) {
-      return error(401, "unauthorized", challenge);
-    }
+    if (verified === "forbidden") return error(403, "forbidden");
+    if (verified === "invalid") return error(401, "unauthorized", challenge);
   } catch {
     return error(503, "clerk_verification_unavailable");
   }
