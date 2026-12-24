@@ -11,7 +11,7 @@ const ACCOUNT: &str = "0123456789abcdef0123456789abcdef";
 const MARKER: &str = "synthetic-provider-input-7fb2";
 const GH: &str = r#"#!/bin/sh
 set -eu
-if [ -f "$HOME/slow" ]; then /bin/sleep 1.4; fi
+if [ -f "$HOME/slow" ]; then /bin/sleep 4.2; fi
 case "$*" in
   'api user') printf '%s' '{"login":"fixture-owner"}' ;;
   'api repos/acme/fixture') printf '%s' '{"full_name":"acme/fixture","permissions":{"admin":true}}' ;;
@@ -27,6 +27,12 @@ esac
 "#;
 const CF: &str = r#"#!/bin/sh
 set -eu
+if [ -f "$HOME/cloudflare-slow" ]; then
+  case "$*" in
+    *'whoami --account'*) /bin/sleep 4.2 ;;
+    *'deployments list'*) /bin/sleep 2.2 ;;
+  esac
+fi
 [ "${CLOUDFLARE_ACCOUNT_ID:-}" = 0123456789abcdef0123456789abcdef ]
 [ "$1" = --config ]
 [ "$2" = "$PWD/wrangler.json" ]
@@ -61,6 +67,9 @@ fn run_fixture(mode: &str) {
     }
     if mode == "slow" {
         fs::write(dir.path().join("slow"), b"").unwrap();
+    }
+    if mode == "cloudflare-slow" {
+        fs::write(dir.path().join("cloudflare-slow"), b"").unwrap();
     }
     let result = Command::new(std::env::current_exe().unwrap())
         .args(["--ignored", "--exact", "provider_fixture", "--nocapture"])
@@ -104,6 +113,11 @@ fn cloudflare_account_token_has_account_principal() {
 }
 
 #[test]
+fn cloudflare_provider_preflight_allows_realistic_cold_cli_latency() {
+    run_fixture("cloudflare-slow");
+}
+
+#[test]
 fn provider_preflight_has_one_total_deadline() {
     run_fixture("slow");
 }
@@ -121,7 +135,7 @@ fn provider_fixture() {
         let target = parse_target(&json!({"kind":"github_environment_secret","repository":"acme/fixture","environment":"integration","name":"FIXTURE"})).unwrap();
         let start = std::time::Instant::now();
         assert_eq!(prepare(&target, || false), Err("timed_out"));
-        assert!(start.elapsed() < std::time::Duration::from_secs(4));
+        assert!(start.elapsed() < std::time::Duration::from_secs(14));
         let start = std::time::Instant::now();
         assert_eq!(
             prepare(&target, || start.elapsed()
@@ -142,6 +156,9 @@ fn provider_fixture() {
             json!({"kind":"cloudflare_worker_secret","account_id":ACCOUNT,"worker_name":"fixture","environment":"default","mode":"deploy","name":"FIXTURE"}),
             json!({"kind":"cloudflare_worker_secret","account_id":ACCOUNT,"worker_name":"fixture","environment":"integration","mode":"version","name":"FIXTURE"}),
         ],
+        "cloudflare-slow" => vec![
+            json!({"kind":"cloudflare_worker_secret","account_id":ACCOUNT,"worker_name":"fixture","environment":"default","mode":"deploy","name":"FIXTURE"}),
+        ],
         _ => panic!("invalid fixture mode"),
     };
     for raw in targets {
@@ -149,7 +166,7 @@ fn provider_fixture() {
         let principal = prepare(&target, || false).expect("exact target preflight must succeed");
         if mode == "cloudflare-account" {
             assert_eq!(principal["identity"], format!("account:{ACCOUNT}"));
-        } else if mode == "cloudflare" {
+        } else if mode == "cloudflare" || mode == "cloudflare-slow" {
             assert_eq!(principal["identity"], "fixture@example.test");
         }
         let lossy_suffixes: &[&str] = if mode.starts_with("cloudflare") {

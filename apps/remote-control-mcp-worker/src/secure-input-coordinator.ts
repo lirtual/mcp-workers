@@ -13,8 +13,8 @@ type PrepareResult = { status: "ready" | "failed"; provider_principal?: SecureIn
 type PendingPrepare = { socket: WebSocket; resolve: (result: PrepareResult) => void };
 const MAX_BODY = 65_536;
 const MAX_FRAME = MAX_SECURE_INPUT_FRAME_BYTES;
-// Keep read-only provider identity preflight within the Durable Object request budget.
-const PROVIDER_PREFLIGHT_TIMEOUT_MS = 4_000;
+// Allow the Agent one bounded Wrangler cold-start and target-check window.
+const PROVIDER_PREFLIGHT_TIMEOUT_MS = 13_000;
 const ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const OWNER = /^[A-Za-z0-9_-]{1,128}$/;
 const ERROR_CODES = new Set(["provider_auth_unavailable", "target_not_accessible", "provider_cli_unavailable",
