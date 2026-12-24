@@ -575,8 +575,9 @@ fn parse_json_object(output: &str) -> Option<Value> {
     Some(value)
 }
 
-// Leave response/transport headroom within the coordinator's four-second wait.
-const PREFLIGHT_BUDGET: Duration = Duration::from_millis(3_500);
+// Wrangler startup plus account and deployment checks can exceed four seconds
+// on a cold CLI process. Keep one bounded deadline across both read-only calls.
+const PREFLIGHT_BUDGET: Duration = Duration::from_millis(12_000);
 
 fn provider_principal(
     target: &SecureInputTarget,
