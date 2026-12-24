@@ -18,6 +18,8 @@ export interface Env {
 
 interface Dependencies {
   verifyOAuth?: (request: Request, resource: string, env: Env) => Promise<OAuthVerification>;
+  /** Override Clerk's API endpoint for isolated SDK contract tests. */
+  clerkApiUrl?: string;
   sendPortal?: typeof fetch;
   fetchAuthorizationServerMetadata?: typeof fetch;
 }
@@ -74,7 +76,7 @@ function resourceFromMetadataPath(pathname: string): string | null {
   return pathname.slice(prefix.length);
 }
 
-async function verifyOAuth(request: Request, resource: string, env: Env): Promise<OAuthVerification> {
+async function verifyOAuth(request: Request, resource: string, env: Env, apiUrl?: string): Promise<OAuthVerification> {
   const token = request.headers.get("authorization")?.slice("Bearer ".length) ?? "";
   // The pinned Clerk SDK verifies OAuth JWT signatures and audiences but drops
   // its issuer option on that path. Keep supporting opaque OAuth tokens through
@@ -83,6 +85,7 @@ async function verifyOAuth(request: Request, resource: string, env: Env): Promis
   const client = createClerkClient({
     secretKey: env.CLERK_SECRET_KEY,
     publishableKey: env.CLERK_PUBLISHABLE_KEY,
+    ...(apiUrl ? { apiUrl } : {}),
   });
   const state = await client.authenticateRequest(request, {
     acceptsToken: "oauth_token",
@@ -122,7 +125,11 @@ async function readLimited(response: Response, maxBytes: number): Promise<string
     body.set(chunk, offset);
     offset += chunk.length;
   }
-  return new TextDecoder("utf-8", { fatal: true }).decode(body);
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(body);
+  } catch {
+    return null;
+  }
 }
 
 function filterDiscovery(body: string, mediaType: string, serverId: string, modern = false): { body: string; contentType: string } | null {
@@ -175,6 +182,15 @@ function upstreamHeaders(request: Request, env: Env, method: string, toolName: s
 }
 
 /** Resolve each execution against Portal's current tool catalog, not a copied allowlist. */
+type PortalToolState =
+  | "enabled"
+  | "disabled"
+  | "access_denied"
+  | "service_unavailable"
+  | "transport_failure"
+  | "invalid_response"
+  | "pagination_failure";
+
 async function toolEnabledNow(
   send: typeof fetch,
   portalUrl: string,
@@ -182,7 +198,7 @@ async function toolEnabledNow(
   serverId: string,
   toolName: string,
   modern: boolean,
-): Promise<"enabled" | "disabled" | "unavailable"> {
+): Promise<PortalToolState> {
   let cursor: string | undefined;
   const seen = new Set<string>();
   for (let page = 0; page < 16; page++) {
@@ -204,32 +220,34 @@ async function toolEnabledNow(
     let response: Response;
     try {
       response = await send(portalUrl, { method: "POST", redirect: "manual", headers: discoveryHeaders, body: request });
-    } catch { return "unavailable"; }
-    if (!response.ok) return "unavailable";
+    } catch { return "transport_failure"; }
+    if (response.status === 401 || response.status === 403) return "access_denied";
+    if (response.status >= 500) return "service_unavailable";
+    if (!response.ok) return "invalid_response";
     const raw = await readLimited(response, MAX_DISCOVERY_BYTES);
-    if (raw === null) return "unavailable";
+    if (raw === null) return "invalid_response";
     const filtered = filterDiscovery(raw, response.headers.get("content-type") ?? "", serverId, modern);
-    if (!filtered) return "unavailable";
+    if (!filtered) return "invalid_response";
     let results: unknown[];
     try {
       results = filtered.contentType === JSON_MCP
         ? [JSON.parse(filtered.body)]
         : filtered.body.split("\n\n").filter(Boolean).map((event) =>
             JSON.parse(event.split("\n").find((line) => line.startsWith("data: "))!.slice(6)));
-    } catch { return "unavailable"; }
+    } catch { return "invalid_response"; }
     let nextCursor: string | undefined;
     for (const data of results) {
       const item = data as { result?: { tools?: { name?: string }[]; nextCursor?: string } };
-      if (!Array.isArray(item.result?.tools)) return "unavailable";
+      if (!Array.isArray(item.result?.tools)) return "invalid_response";
       if (item.result.tools.some((tool) => tool.name === toolName)) return "enabled";
       if (typeof item.result.nextCursor === "string") nextCursor = item.result.nextCursor;
     }
     if (!nextCursor) return "disabled";
-    if (seen.has(nextCursor)) return "unavailable";
+    if (seen.has(nextCursor)) return "pagination_failure";
     seen.add(nextCursor);
     cursor = nextCursor;
   }
-  return "unavailable";
+  return "pagination_failure";
 }
 
 export async function gatewayFetch(
@@ -315,7 +333,9 @@ export async function gatewayFetch(
   if (!bearer || !/^Bearer [^\s]+$/.test(bearer)) return error(401, "unauthorized", challenge);
   const resource = env.GATEWAY_ORIGIN + "/mcp/" + serverId;
   try {
-    const verified = await (dependencies.verifyOAuth ?? verifyOAuth)(request, resource, env);
+    const verified = dependencies.verifyOAuth
+      ? await dependencies.verifyOAuth(request, resource, env)
+      : await verifyOAuth(request, resource, env, dependencies.clerkApiUrl);
     if (verified === "unavailable") return error(503, "clerk_verification_unavailable");
     if (verified === "forbidden") return error(403, "forbidden");
     if (verified === "invalid") return error(401, "unauthorized", challenge);
@@ -359,7 +379,14 @@ export async function gatewayFetch(
     const toolName = (message as { params: { name: string } }).params.name;
     const state = await toolEnabledNow(dependencies.sendPortal ?? fetch, env.PORTAL_MCP_URL, headers, serverId, toolName, modern);
     if (state === "disabled") return error(403, "tool_not_available");
-    if (state !== "enabled") return error(502, "portal_tools_unavailable");
+    if (state !== "enabled") {
+      console.warn("mcp_gateway_portal_tool_check_failed", { reason: state });
+      if (state === "access_denied") return error(502, "portal_access_denied");
+      if (state === "service_unavailable") return error(503, "portal_unavailable");
+      if (state === "transport_failure") return error(502, "portal_unavailable");
+      if (state === "pagination_failure") return error(502, "portal_tools_pagination_failed");
+      return error(502, "portal_invalid_tools");
+    }
   }
   let upstream: Response;
   try {

@@ -24,7 +24,7 @@ test("Clerk SDK accepts only an OAuth token verified for the requested Resource"
       return Response.json({
         object: "clerk_idp_oauth_access_token",
         aud: audienceFromBackend,
-        sub: "user_Synthetic",
+        subject: "user_Synthetic",
       }, { status: backendStatus });
     };
 
@@ -39,6 +39,7 @@ test("Clerk SDK accepts only an OAuth token verified for the requested Resource"
       { audience: resource },
     );
     assert.equal(accepted.aud, resource);
+    assert.equal(accepted.subject, "user_Synthetic");
 
     await assert.rejects(
       client.idPOAuthAccessToken.verify("oat_synthetic_test_only", {

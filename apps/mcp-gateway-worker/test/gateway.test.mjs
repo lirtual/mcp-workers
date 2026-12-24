@@ -100,6 +100,76 @@ test("authenticated non-Owners receive 403 without a login challenge", async () 
   assert.equal(forwarded, false);
 });
 
+test("Gateway uses the pinned Clerk SDK for opaque token identity and Resource checks", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalNodeEnv = process.env.NODE_ENV;
+  const api = "https://clerk-test.invalid";
+  const sdkEnv = {
+    ...env,
+    CLERK_SECRET_KEY: "sk_test_Synthetic",
+    CLERK_PUBLISHABLE_KEY: "pk_test_Y2xlcmsuZXhhbXBsZS5jb20k",
+  };
+  let audience = origin + "/mcp/sentry";
+  let subject = env.CLERK_OWNER_USER_ID;
+  let backendStatus = 200;
+  let clerkRequests = 0;
+  let portalRequests = 0;
+  process.env.NODE_ENV = "test";
+  globalThis.fetch = async (url, init) => {
+    assert.equal(String(url), api + "/oauth_applications/access_tokens/verify");
+    assert.equal(init.method, "POST");
+    assert.equal(JSON.parse(init.body).access_token, "oat_synthetic_test_only");
+    clerkRequests++;
+    return Response.json({ object: "clerk_idp_oauth_access_token", aud: audience, subject }, { status: backendStatus });
+  };
+  const call = () => gatewayFetch(
+    request("sentry", "POST", message("tools/list"), { authorization: "Bearer oat_synthetic_test_only" }),
+    sdkEnv,
+    {
+      clerkApiUrl: api,
+      sendPortal: async () => {
+        portalRequests++;
+        return toolList();
+      },
+    },
+  );
+  try {
+    const owner = await call();
+    assert.equal(owner.status, 200);
+    assert.equal(portalRequests, 1);
+
+    audience = origin + "/mcp/raindrop";
+    const wrongAudience = await call();
+    assert.equal(wrongAudience.status, 401);
+    assert.equal(wrongAudience.headers.has("www-authenticate"), true);
+    assert.equal(portalRequests, 1);
+
+    audience = origin + "/mcp/sentry";
+    subject = "user_Other";
+    const nonOwner = await call();
+    assert.equal(nonOwner.status, 403);
+    assert.equal(nonOwner.headers.has("www-authenticate"), false);
+    assert.equal(portalRequests, 1);
+
+    backendStatus = 503;
+    const clerkUnavailable = await call();
+    assert.equal(clerkUnavailable.status, 503);
+    assert.equal(clerkUnavailable.headers.has("www-authenticate"), false);
+    assert.equal(portalRequests, 1);
+
+    backendStatus = 401;
+    const clerkCredentialsRejected = await call();
+    assert.equal(clerkCredentialsRejected.status, 503);
+    assert.equal(clerkCredentialsRejected.headers.has("www-authenticate"), false);
+    assert.equal(portalRequests, 1);
+    assert.equal(clerkRequests, 5);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = originalNodeEnv;
+  }
+});
+
 test("Clerk JWTs fail closed until the SDK verifies their issuer", async () => {
   const req = request("sentry", "POST", message("tools/list"), {
     authorization: "Bearer eyJhbGciOiJSUzI1NiIsInR5cCI6ImF0K2p3dCJ9.eyJpc3MiOiJodHRwczovL2F0dGFja2VyLmV4YW1wbGUudGVzdCIsImF1ZCI6WyJodHRwczovL2dhdGV3YXkuZXhhbXBsZS50ZXN0L21jcC9zZW50cnkiXSwic3ViIjoidXNlcl9UZXN0MTIzIn0.signature",
@@ -154,6 +224,47 @@ test("Portal server failures return 503 without leaking upstream details", async
   });
   assert.equal(response.status, 503);
   assert.deepEqual(await response.json(), { error: "portal_unavailable" });
+});
+
+test("Portal preflight classifies auth, server, transport and malformed response failures", async () => {
+  const invalidUtf8 = new Response(new Uint8Array([0xff, 0xfe]), {
+    headers: { "content-type": "application/json" },
+  });
+  const cases = [
+    { name: "Access denied", response: new Response(null, { status: 403 }), status: 502, error: "portal_access_denied" },
+    { name: "Portal server error", response: new Response(null, { status: 503 }), status: 503, error: "portal_unavailable" },
+    { name: "invalid UTF-8", response: invalidUtf8, status: 502, error: "portal_invalid_tools" },
+  ];
+  for (const item of cases) {
+    let executions = 0;
+    const response = await gatewayFetch(
+      request("sentry", "POST", message("tools/call", { name: "sentry_issue_list", arguments: {} })),
+      env,
+      {
+        verifyOAuth: async () => "authorized",
+        sendPortal: async () => {
+          executions++;
+          return item.response.clone();
+        },
+      },
+    );
+    assert.equal(response.status, item.status, item.name);
+    assert.equal((await response.json()).error, item.error, item.name);
+    assert.equal(executions, 1, item.name);
+  }
+
+  let executions = 0;
+  const transportFailure = await gatewayFetch(
+    request("sentry", "POST", message("tools/call", { name: "sentry_issue_list", arguments: {} })),
+    env,
+    {
+      verifyOAuth: async () => "authorized",
+      sendPortal: async () => { executions++; throw new Error("offline"); },
+    },
+  );
+  assert.equal(transportFailure.status, 502);
+  assert.deepEqual(await transportFailure.json(), { error: "portal_unavailable" });
+  assert.equal(executions, 1);
 });
 
 test("Portal 3xx is rejected without following a machine credential redirect", async () => {
@@ -271,6 +382,7 @@ test("tools/call fails closed on a cyclic Portal pagination cursor", async () =>
     },
   });
   assert.equal(response.status, 502);
+  assert.deepEqual(await response.json(), { error: "portal_tools_pagination_failed" });
   assert.equal(calls, 2);
 });
 
