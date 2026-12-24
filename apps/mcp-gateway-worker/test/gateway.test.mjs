@@ -111,6 +111,7 @@ test("Gateway uses the pinned Clerk SDK for opaque token identity and Resource c
   };
   let audience = origin + "/mcp/sentry";
   let subject = env.CLERK_OWNER_USER_ID;
+  let scopes = "openid offline_access";
   let backendStatus = 200;
   let clerkRequests = 0;
   let portalRequests = 0;
@@ -120,7 +121,7 @@ test("Gateway uses the pinned Clerk SDK for opaque token identity and Resource c
     assert.equal(init.method, "POST");
     assert.equal(JSON.parse(init.body).access_token, "oat_synthetic_test_only");
     clerkRequests++;
-    return Response.json({ object: "clerk_idp_oauth_access_token", aud: audience, subject }, { status: backendStatus });
+    return Response.json({ object: "clerk_idp_oauth_access_token", aud: audience, subject, scopes }, { status: backendStatus });
   };
   const call = () => gatewayFetch(
     request("sentry", "POST", message("tools/list"), { authorization: "Bearer oat_synthetic_test_only" }),
@@ -151,6 +152,16 @@ test("Gateway uses the pinned Clerk SDK for opaque token identity and Resource c
     assert.equal(nonOwner.headers.has("www-authenticate"), false);
     assert.equal(portalRequests, 1);
 
+    subject = env.CLERK_OWNER_USER_ID;
+    scopes = "email offline_access";
+    const insufficientScope = await call();
+    assert.equal(insufficientScope.status, 403);
+    assert.deepEqual(await insufficientScope.json(), { error: "insufficient_scope" });
+    assert.match(insufficientScope.headers.get("www-authenticate"), /error="insufficient_scope"/);
+    assert.match(insufficientScope.headers.get("www-authenticate"), /scope="openid"/);
+    assert.match(insufficientScope.headers.get("www-authenticate"), /resource_metadata=/);
+    assert.equal(portalRequests, 1);
+
     backendStatus = 503;
     const clerkUnavailable = await call();
     assert.equal(clerkUnavailable.status, 503);
@@ -162,7 +173,7 @@ test("Gateway uses the pinned Clerk SDK for opaque token identity and Resource c
     assert.equal(clerkCredentialsRejected.status, 503);
     assert.equal(clerkCredentialsRejected.headers.has("www-authenticate"), false);
     assert.equal(portalRequests, 1);
-    assert.equal(clerkRequests, 5);
+    assert.equal(clerkRequests, 6);
   } finally {
     globalThis.fetch = originalFetch;
     if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
