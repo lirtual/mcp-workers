@@ -276,10 +276,14 @@ test("Portal preflight classifies an interrupted response body as a transport fa
       verifyOAuth: async () => "authorized",
       sendPortal: async () => {
         calls++;
+        let chunks = 0;
         const body = new ReadableStream({
-          start(controller) {
-            controller.enqueue(new TextEncoder().encode('{"jsonrpc":"2.0",'));
-            controller.error(new Error("response body interrupted"));
+          pull(controller) {
+            if (chunks++ === 0) {
+              controller.enqueue(new TextEncoder().encode('{"jsonrpc":"2.0",'));
+            } else {
+              controller.error(new Error("response body interrupted"));
+            }
           },
         });
         return new Response(body, { headers: { "content-type": "application/json" } });
