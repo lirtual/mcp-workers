@@ -58,7 +58,8 @@ export function restoredConfig(config) {
 }
 export function explicitToolDenial(message) {
   return typeof message==='string'&&/\btool\b/i.test(message)&&
-    /unknown|not found|disabled|not (?:allowed|authorized|permitted|available|enabled)|unavailable|does not exist|forbidden|access denied/i.test(message);
+    !/upstream|transport|timed?\s*out|timeout|network|dependency|connection|failed to fetch/i.test(message)&&
+    /unknown tool|no such tool|not found|disabled|not (?:allowed|authorized|permitted|enabled)|does not exist|forbidden|access denied/i.test(message);
 }
 function timeout(ms, deadline=Infinity) {
   const remaining=Math.min(ms,deadline-Date.now());
