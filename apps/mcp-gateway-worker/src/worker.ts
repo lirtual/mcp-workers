@@ -17,7 +17,7 @@ export interface Env {
 }
 
 interface Dependencies {
-  verifyOAuth?: (request: Request, resource: string, env: Env) => Promise<boolean>;
+  verifyOAuth?: (request: Request, resource: string, env: Env) => Promise<boolean | "unavailable">;
   sendPortal?: typeof fetch;
   fetchAuthorizationServerMetadata?: typeof fetch;
 }
@@ -72,19 +72,7 @@ function resourceFromMetadataPath(pathname: string): string | null {
   return pathname.slice(prefix.length);
 }
 
-function issuerMatches(token: unknown, issuer: string): boolean {
-  if (typeof token !== "string" || !token.includes(".")) return true;
-  const sections = token.split(".");
-  if (sections.length !== 3 || !sections[1] || sections[1].length > 8192) return false;
-  try {
-    const parsed = JSON.parse(atob(sections[1].replace(/-/g, "+").replace(/_/g, "/")));
-    return parsed?.iss === issuer;
-  } catch {
-    return false;
-  }
-}
-
-async function verifyOAuth(request: Request, resource: string, env: Env): Promise<boolean> {
+async function verifyOAuth(request: Request, resource: string, env: Env): Promise<boolean | "unavailable"> {
   const client = createClerkClient({
     secretKey: env.CLERK_SECRET_KEY,
     publishableKey: env.CLERK_PUBLISHABLE_KEY,
@@ -92,11 +80,11 @@ async function verifyOAuth(request: Request, resource: string, env: Env): Promis
   const state = await client.authenticateRequest(request, {
     acceptsToken: "oauth_token",
     audience: resource,
+    issuer: env.CLERK_ISSUER,
   });
   return state.isAuthenticated &&
     state.tokenType === "oauth_token" &&
-    state.toAuth()?.userId === env.CLERK_OWNER_USER_ID &&
-    issuerMatches(state.token, env.CLERK_ISSUER);
+    state.toAuth()?.userId === env.CLERK_OWNER_USER_ID;
 }
 
 async function readLimited(response: Response, maxBytes: number): Promise<string | null> {
@@ -319,11 +307,13 @@ export async function gatewayFetch(
   if (!bearer || !/^Bearer [^\s]+$/.test(bearer)) return error(401, "unauthorized", challenge);
   const resource = env.GATEWAY_ORIGIN + "/mcp/" + serverId;
   try {
-    if (!(await (dependencies.verifyOAuth ?? verifyOAuth)(request, resource, env))) {
+    const verified = await (dependencies.verifyOAuth ?? verifyOAuth)(request, resource, env);
+    if (verified === "unavailable") return error(503, "clerk_verification_unavailable");
+    if (!verified) {
       return error(401, "unauthorized", challenge);
     }
   } catch {
-    return error(401, "unauthorized", challenge);
+    return error(503, "clerk_verification_unavailable");
   }
   if (request.method !== "POST") return error(405, "method_not_allowed");
   const length = request.headers.get("content-length");
@@ -376,6 +366,12 @@ export async function gatewayFetch(
     return error(502, "portal_unavailable");
   }
   if (upstream.status >= 300 && upstream.status < 400) return error(502, "portal_redirect_rejected");
+  // Portal's service-token failures describe Gateway-to-Portal authorization,
+  // not the caller's Clerk credentials. Never pass them through as client 401/403.
+  if (upstream.status === 401 || upstream.status === 403) {
+    return error(502, "portal_access_denied");
+  }
+  if (upstream.status >= 500) return error(503, "portal_unavailable");
   if (decision.method !== "tools/list") {
     // No Portal authorization headers or cookies are ever returned to the client.
     return new Response(upstream.body, {

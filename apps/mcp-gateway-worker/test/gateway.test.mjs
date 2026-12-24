@@ -89,6 +89,31 @@ test("wrong Audience/Owner or invalid OAuth is rejected before Portal access", a
   assert.equal(forwarded, false);
 });
 
+test("Clerk verification outages are reported as dependency failures", async () => {
+  for (const verifyOAuth of [async () => "unavailable", async () => { throw new Error("Clerk unavailable"); }]) {
+    let forwarded = false;
+    const response = await gatewayFetch(request("sentry"), env, {
+      verifyOAuth,
+      sendPortal: async () => { forwarded = true; return toolList(); },
+    });
+    assert.equal(response.status, 503);
+    assert.equal((await response.json()).error, "clerk_verification_unavailable");
+    assert.equal(forwarded, false);
+  }
+});
+
+test("Portal machine authentication failures are not returned as caller 401/403", async () => {
+  for (const status of [401, 403]) {
+    const response = await gatewayFetch(request("sentry"), env, {
+      verifyOAuth: async () => true,
+      sendPortal: async () => new Response("upstream auth detail", { status }),
+    });
+    assert.equal(response.status, 502);
+    assert.deepEqual(await response.json(), { error: "portal_access_denied" });
+    assert.equal(response.headers.has("www-authenticate"), false);
+  }
+});
+
 test("Portal 3xx is rejected without following a machine credential redirect", async () => {
   const response = await gatewayFetch(request("sentry"), env, {
     verifyOAuth: async () => true,
