@@ -267,6 +267,30 @@ test("Portal preflight classifies auth, server, transport and malformed response
   assert.equal(executions, 1);
 });
 
+test("Portal preflight classifies an interrupted response body as a transport failure", async () => {
+  let calls = 0;
+  const response = await gatewayFetch(
+    request("sentry", "POST", message("tools/call", { name: "sentry_issue_list", arguments: {} })),
+    env,
+    {
+      verifyOAuth: async () => "authorized",
+      sendPortal: async () => {
+        calls++;
+        const body = new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"jsonrpc":"2.0",'));
+            controller.error(new Error("response body interrupted"));
+          },
+        });
+        return new Response(body, { headers: { "content-type": "application/json" } });
+      },
+    },
+  );
+  assert.equal(response.status, 502);
+  assert.deepEqual(await response.json(), { error: "portal_unavailable" });
+  assert.equal(calls, 1);
+});
+
 test("Portal 3xx is rejected without following a machine credential redirect", async () => {
   const response = await gatewayFetch(request("sentry"), env, {
     verifyOAuth: async () => "authorized",
