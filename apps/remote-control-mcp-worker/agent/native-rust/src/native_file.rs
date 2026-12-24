@@ -328,8 +328,6 @@ pub enum NativeFileError {
     Write(#[from] NativeWriteError),
     #[error("unexpected authenticated file frame")]
     Policy,
-    #[error("native file response queue is full")]
-    Queue,
     #[error("native file executor panicked")]
     Panicked,
     #[cfg(any(unix, windows))]
@@ -347,7 +345,6 @@ impl NativeFileError {
             Self::Write(NativeWriteError::Receipt(error)) => error.diagnostic(),
             Self::Write(_) | Self::Panicked => "execution_unavailable",
             Self::Policy => "connection_protocol_unavailable",
-            Self::Queue => "execution_queue_unavailable",
             #[cfg(any(unix, windows))]
             Self::UpgradeUnavailable => "upgrade_control_unavailable",
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -478,11 +475,12 @@ fn execute_native_file(
                                 secret,
                             } => {
                                 let request_id = id.clone();
-                                if replies.try_send(secure_lease.response(json!({"kind":"secure_input_ack","request_id":request_id,"status":"accepted"}).to_string())).is_err()
-                                || replies.try_send(secure_lease.response(json!({"kind":"secure_input_progress","request_id":request_id,"status":"running"}).to_string())).is_err() {
-                                stop.store(true, Ordering::Release);
-                                return Err(NativeFileError::Queue);
-                            }
+                                if !secure_lease.queue_response(replies, json!({"kind":"secure_input_ack","request_id":request_id,"status":"accepted"}).to_string())?
+                                    || !secure_lease.queue_response(replies, json!({"kind":"secure_input_progress","request_id":request_id,"status":"running"}).to_string())?
+                                    || !secure_lease.is_active()
+                                {
+                                    continue;
+                                }
                                 let mut secret = std::mem::take(secret);
                                 let (status, error_code) = match target {
                                     crate::secure_input::SecureInputTarget::TaskProcess {
@@ -538,14 +536,7 @@ fn execute_native_file(
                             }
                         }
                     };
-                    if secure.lease().is_active()
-                        && replies
-                            .try_send(secure_lease.response(response.to_string()))
-                            .is_err()
-                    {
-                        stop.store(true, Ordering::Release);
-                        return Err(NativeFileError::Queue);
-                    }
+                    secure_lease.queue_response(replies, response.to_string())?;
                     continue;
                 }
             }
@@ -748,13 +739,9 @@ fn execute_native_file(
                     json!({"kind":"operation_result","request_id":id,
                     "result":{"operation_id":operation_id,"status":"unavailable"}})
                 };
-                if replies
-                    .try_send(request.response(response.to_string()))
-                    .is_err()
-                {
-                    stop.store(true, Ordering::Release);
-                    return Err(NativeFileError::Queue);
-                }
+                request
+                    .lease()
+                    .queue_response(replies, response.to_string())?;
                 continue;
             }
             let response = match command {
@@ -983,14 +970,7 @@ fn execute_native_file(
             if !request.lease().is_active() {
                 continue;
             }
-            match replies.try_send(request.response(response)) {
-                Ok(()) => {}
-                Err(TrySendError::Full(_)) => {
-                    stop.store(true, Ordering::Release);
-                    return Err(NativeFileError::Queue);
-                }
-                Err(TrySendError::Closed(_)) => break,
-            }
+            request.lease().queue_response(replies, response)?;
         }
         Ok(())
     })();

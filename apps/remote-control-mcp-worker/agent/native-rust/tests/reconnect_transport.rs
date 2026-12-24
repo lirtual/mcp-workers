@@ -105,3 +105,42 @@ fn transient_transport_failure_redials_with_new_challenge_but_policy_stops() {
     );
     server.join().unwrap();
 }
+
+#[test]
+fn full_request_queue_reconnects_without_replaying_queued_work() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}/", listener.local_addr().unwrap());
+    let (requests_tx, requests_rx) = mpsc::sync_channel::<ExecutionRequest>(1);
+    let server = thread::spawn(move || {
+        let mut first = accept_with_nonce(&listener, "ABCDEFGHIJKLMNOPQRSTUVWX");
+        first.send(Message::Text("old".into())).unwrap();
+        first.send(Message::Text("overflow".into())).unwrap();
+        // The first operation stays queued until its connection has ended.
+        let mut second = accept_with_nonce(&listener, "ZYXWVUTSRQPONMLKJIHGFEDC");
+        drop(first);
+        let old = requests_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(old.frame_if_active().is_none());
+        second.send(Message::Text("fresh".into())).unwrap();
+        let fresh = requests_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(fresh.frame_if_active(), Some("fresh"));
+        second
+            .send(Message::Close(Some(tungstenite::protocol::CloseFrame {
+                code: tungstenite::protocol::frame::coding::CloseCode::Policy,
+                reason: "revoked".into(),
+            })))
+            .unwrap();
+    });
+    let (_answers_tx, mut answers_rx) = tokio::sync::mpsc::channel(4);
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let result = maintain_authenticated_transport(
+        &endpoint,
+        &common::test_pem(),
+        DEVICE_ID,
+        &stop,
+        &requests_tx,
+        &mut answers_rx,
+        HeartbeatTiming::default(),
+    );
+    assert!(matches!(result, Err(SessionError::Policy)), "{result:?}");
+    server.join().unwrap();
+}

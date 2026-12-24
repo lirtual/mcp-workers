@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use std::io::{self, Read};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::SyncSender;
+use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
@@ -62,8 +62,10 @@ pub enum SessionError {
     Superseded,
     #[error("RCA authorization nonce entropy unavailable")]
     Entropy,
-    #[error("RCA Agent execution channel unavailable or at capacity")]
+    #[error("RCA Agent execution channel unavailable")]
     Queue,
+    #[error("RCA Agent execution channel at capacity")]
+    Congested,
 }
 
 impl SessionError {
@@ -79,6 +81,7 @@ impl SessionError {
             Self::HeartbeatTimeout => "heartbeat_timeout",
             Self::Superseded => "connection_superseded",
             Self::Queue => "execution_queue_unavailable",
+            Self::Congested => "execution_queue_congested",
             Self::Ws(tungstenite::Error::Http(response))
                 if [401, 403, 404].contains(&response.status().as_u16()) =>
             {
@@ -188,6 +191,26 @@ impl ExecutionLease {
 
     pub(crate) fn same_incarnation(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.live, &other.live)
+    }
+
+    /// A full response queue ends this connection, not the executor. The
+    /// original operation receipt is still authoritative after reconnect.
+    pub(crate) fn queue_response(
+        &self,
+        replies: &tokio::sync::mpsc::Sender<ExecutionResponse>,
+        frame: String,
+    ) -> Result<bool, SessionError> {
+        if !self.is_active() {
+            return Ok(false);
+        }
+        match replies.try_send(self.response(frame)) {
+            Ok(()) => Ok(true),
+            Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                self.revoke();
+                Ok(false)
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => Err(SessionError::Queue),
+        }
     }
 
     pub(crate) fn response(&self, frame: String) -> ExecutionResponse {
@@ -583,6 +606,9 @@ impl AuthenticatedSocket {
         let runtime = Arc::clone(&self.runtime);
         runtime.block_on(async {
             while !stop.load(Ordering::Acquire) {
+                if !lease.live.load(Ordering::Acquire) {
+                    return Err(SessionError::Congested);
+                }
                 self.advance_liveness().await?;
                 let deadline = self.next_deadline();
                 let frame = tokio::select! {
@@ -625,6 +651,9 @@ impl AuthenticatedSocket {
                         .await;
                         return Err(SessionError::Policy);
                     }
+                    if !lease.live.load(Ordering::Acquire) {
+                        return Err(SessionError::Congested);
+                    }
                     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                     if let FramePolicy::NativeManaged { secure_input, .. } = &policy {
                         let kind = serde_json::from_str::<Value>(&frame)
@@ -643,7 +672,7 @@ impl AuthenticatedSocket {
                                 .ok_or(SessionError::Protocol)?;
                             secure_input
                                 .try_send(SecureInputRequest::new(command, lease.clone()))
-                                .map_err(|_| SessionError::Queue)?;
+                                .map_err(queue_error)?;
                             continue;
                         }
                     }
@@ -685,7 +714,7 @@ impl AuthenticatedSocket {
                             reply_deadline: Instant::now() + Duration::from_secs(4),
                             wire_bytes: self.wire_bytes(),
                         })
-                        .map_err(|_| SessionError::Queue)?;
+                        .map_err(queue_error)?;
                 }
             }
             Ok(())
@@ -715,8 +744,15 @@ fn revocation_request_id(frame: &str) -> Result<Option<String>, SessionError> {
     Ok(Some(request_id.to_owned()))
 }
 
-/// Only network/liveness faults are retryable. In particular, 401/403/404,
-/// 1008, invalid signed protocol, stale executor queues and malformed state
+fn queue_error<T>(error: TrySendError<T>) -> SessionError {
+    match error {
+        TrySendError::Full(_) => SessionError::Congested,
+        TrySendError::Disconnected(_) => SessionError::Queue,
+    }
+}
+
+/// Only transient transport/liveness and connection congestion faults retry.
+/// In particular, 401/403/404, 1008, invalid signed protocol, stale executor queues and malformed state
 /// must not silently turn into repeated fresh admission attempts.
 fn retryable(error: &SessionError) -> bool {
     match error {
@@ -724,7 +760,8 @@ fn retryable(error: &SessionError) -> bool {
         | SessionError::Io(_)
         | SessionError::Unavailable(_)
         | SessionError::HeartbeatTimeout
-        | SessionError::AuthorizationTimeout => true,
+        | SessionError::AuthorizationTimeout
+        | SessionError::Congested => true,
         SessionError::Ws(
             tungstenite::Error::Io(_)
             | tungstenite::Error::ConnectionClosed
@@ -1260,6 +1297,144 @@ mod tests {
         }
         assert!(trusted_endpoint("https://mcp.example.org/").is_ok());
         assert!(trusted_endpoint("http://127.0.0.1:3000/").is_ok());
+    }
+
+    #[test]
+    fn response_congestion_revokes_only_the_affected_connection() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let old = ExecutionLease::new(&stop);
+        let new = ExecutionLease::new(&stop);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        assert!(old.queue_response(&tx, "first".into()).unwrap());
+        assert!(!old.queue_response(&tx, "overflow".into()).unwrap());
+        assert!(!stop.load(Ordering::Acquire));
+        assert!(!old.is_active());
+        assert!(new.is_active());
+        let stale = rx.try_recv().unwrap();
+        assert!(!stale.lease.is_active());
+        assert!(!stale.lease.same_incarnation(&new));
+        assert!(!old.queue_response(&tx, "stale".into()).unwrap());
+        assert!(new.queue_response(&tx, "fresh".into()).unwrap());
+        let fresh = rx.try_recv().unwrap();
+        assert!(fresh.lease.same_incarnation(&new));
+        drop(rx);
+        assert!(matches!(
+            new.queue_response(&tx, "closed".into()),
+            Err(SessionError::Queue)
+        ));
+        assert!(!retryable(&SessionError::Queue));
+    }
+
+    #[test]
+    fn response_congestion_ends_the_socket_and_replacement_filters_old_replies() {
+        use tungstenite::protocol::Role;
+        fn sockets() -> (AuthenticatedSocket, tungstenite::WebSocket<TcpStream>) {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (peer, _) = listener.accept().unwrap();
+            peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            stream.set_nonblocking(true).unwrap();
+            let runtime = Arc::new(
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap(),
+            );
+            let socket = runtime.block_on(async {
+                WebSocketStream::from_raw_socket(
+                    MaybeTlsStream::Plain(tokio::net::TcpStream::from_std(stream).unwrap()),
+                    Role::Client,
+                    None,
+                )
+                .await
+            });
+            let now = Instant::now();
+            (
+                AuthenticatedSocket {
+                    device_id: "12345678-1234-1234-1234-123456789abc".into(),
+                    builtin_mcp_protocol: None,
+                    wire_offered: false,
+                    wire_reported: false,
+                    wire_enabled: false,
+                    runtime,
+                    socket,
+                    timing: HeartbeatTiming::default(),
+                    last_ping: now,
+                    awaiting_pong: None,
+                    last_auth_probe_sent: now,
+                    awaiting_auth: None,
+                },
+                tungstenite::WebSocket::from_raw_socket(peer, Role::Server, None),
+            )
+        }
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let old = ExecutionLease::new(&stop);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let (requests_tx, requests_rx) = std::sync::mpsc::sync_channel(1);
+        let (mut first, mut peer) = sockets();
+        let watchdog = std::thread::spawn(move || {
+            // If the pump stops observing revoked leases, bound the failing test.
+            std::thread::sleep(Duration::from_secs(2));
+            let _ = peer.close(Some(CloseFrame {
+                code: CloseCode::Policy,
+                reason: "watchdog".into(),
+            }));
+        });
+        assert!(old.queue_response(&tx, "old".into()).unwrap());
+        assert!(!old.queue_response(&tx, "overflow".into()).unwrap());
+        assert!(matches!(
+            first.pump_scoped(
+                &stop,
+                &requests_tx,
+                &mut rx,
+                &old,
+                || CleanupStatus::Uncertain,
+                FramePolicy::Any
+            ),
+            Err(SessionError::Congested)
+        ));
+        drop(first);
+        watchdog.join().unwrap();
+
+        let (mut second, mut peer) = sockets();
+        let server = std::thread::spawn(move || {
+            peer.send(Message::Text("fresh".into())).unwrap();
+            assert_eq!(peer.read().unwrap(), Message::Text("fresh-reply".into()));
+            peer.close(Some(CloseFrame {
+                code: CloseCode::Policy,
+                reason: "revoked".into(),
+            }))
+            .unwrap();
+        });
+        let executor = std::thread::spawn(move || {
+            let fresh = requests_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert_eq!(fresh.frame_if_active(), Some("fresh"));
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while tx.capacity() == 0 {
+                assert!(Instant::now() < deadline, "old reply was not drained");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(fresh
+                .lease()
+                .queue_response(&tx, "fresh-reply".into())
+                .unwrap());
+        });
+        assert!(matches!(
+            second.pump(&stop, &requests_tx, &mut rx),
+            Err(SessionError::Policy)
+        ));
+        executor.join().unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn request_queue_congestion_retries_but_disconnected_executor_does_not() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        tx.try_send(()).unwrap();
+        assert!(retryable(&queue_error(tx.try_send(()).unwrap_err())));
+        drop(rx);
+        assert!(!retryable(&queue_error(tx.try_send(()).unwrap_err())));
     }
 
     #[test]

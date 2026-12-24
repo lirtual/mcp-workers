@@ -1506,3 +1506,65 @@ for line in sys.stdin:
         "unknown"
     );
 }
+
+#[test]
+#[ignore = "requires disposable Unix runner and platform C helper"]
+fn secure_input_request_congestion_reconnects_without_stopping_transport() {
+    use rca_native_agent::session::{
+        maintain_native_managed_transport, ExecutionRequest, ManagedTransportConfig,
+        SecureInputRequest,
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}/", listener.local_addr().unwrap());
+    let stop = Arc::new(AtomicBool::new(false));
+    let server_stop = Arc::clone(&stop);
+    let (requests_tx, requests_rx) = std::sync::mpsc::sync_channel::<ExecutionRequest>(1);
+    let (secure_tx, secure_rx) = std::sync::mpsc::sync_channel::<SecureInputRequest>(1);
+    let server = thread::spawn(move || {
+        let _stop = StopOnPanic(server_stop);
+        let mut first = signed_socket(listener.try_clone().unwrap());
+        common::receive_device_info(&mut first, true);
+        let prepare = json!({"kind":"secure_input_prepare","preflight_id":"dededede-dede-4ede-8ede-dededededede",
+            "target":{"kind":"task_process","session_id":"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee","name":"FIXTURE"}}).to_string();
+        first.send(Message::Text(prepare.clone().into())).unwrap();
+        first.send(Message::Text(prepare.into())).unwrap();
+        let mut second = signed_socket(listener);
+        common::receive_device_info(&mut second, true);
+        drop(first);
+        assert!(secure_rx.try_recv().is_ok());
+        assert!(secure_rx.try_recv().is_err(), "overflow must not be queued");
+        let frame = json!({"kind":"read","request_id":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+            "tool":"get_file_info","arguments":{"path":"/tmp"}})
+        .to_string();
+        second.send(Message::Text(frame.clone().into())).unwrap();
+        let fresh = requests_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(fresh.frame_if_active(), Some(frame.as_str()));
+        second
+            .close(Some(tungstenite::protocol::CloseFrame {
+                code: tungstenite::protocol::frame::coding::CloseCode::Policy,
+                reason: "revoked".into(),
+            }))
+            .unwrap();
+    });
+    let (_answers_tx, mut answers_rx) = tokio::sync::mpsc::channel(4);
+    let result = maintain_native_managed_transport(
+        &endpoint,
+        &common::test_pem(),
+        DEVICE_ID,
+        &stop,
+        &requests_tx,
+        &mut answers_rx,
+        ManagedTransportConfig {
+            builtin_mcp: false,
+            receipt_health: Arc::new(AtomicBool::new(true)),
+            timing: HeartbeatTiming::default(),
+            managed: managed(),
+            secure_input: secure_tx,
+            on_connected: None,
+            on_disconnected: None,
+            on_diagnostic: None,
+        },
+    );
+    assert!(matches!(result, Err(SessionError::Policy)), "{result:?}");
+    server.join().unwrap();
+}
