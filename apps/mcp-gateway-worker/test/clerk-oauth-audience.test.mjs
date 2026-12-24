@@ -12,6 +12,7 @@ test("Clerk SDK accepts only an OAuth token verified for the requested Resource"
   const originalNodeEnv = process.env.NODE_ENV;
   let audienceFromBackend = resource;
   let verifies = 0;
+  let backendStatus = 200;
 
   try {
     process.env.NODE_ENV = "test";
@@ -23,8 +24,8 @@ test("Clerk SDK accepts only an OAuth token verified for the requested Resource"
       return Response.json({
         object: "clerk_idp_oauth_access_token",
         aud: audienceFromBackend,
-        sub: "user_Synthetic",
-      });
+        subject: "user_Synthetic",
+      }, { status: backendStatus });
     };
 
     const client = createClerkClient({
@@ -38,6 +39,7 @@ test("Clerk SDK accepts only an OAuth token verified for the requested Resource"
       { audience: resource },
     );
     assert.equal(accepted.aud, resource);
+    assert.equal(accepted.subject, "user_Synthetic");
 
     await assert.rejects(
       client.idPOAuthAccessToken.verify("oat_synthetic_test_only", {
@@ -55,6 +57,13 @@ test("Clerk SDK accepts only an OAuth token verified for the requested Resource"
     );
 
     assert.equal(verifies, 3);
+
+    backendStatus = 503;
+    await assert.rejects(
+      client.idPOAuthAccessToken.verify("oat_synthetic_test_only", { audience: resource }),
+      (error) => error.status === 503,
+    );
+    assert.equal(verifies, 4);
   } finally {
     globalThis.fetch = originalFetch;
     if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
