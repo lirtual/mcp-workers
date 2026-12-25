@@ -61,7 +61,8 @@ async function probe(fetcher) {
       return false;
     }
     const message = await responseMessage(initialized);
-    const legacy = message?.id === 1 && message?.result?.protocolVersion === protocol;
+    const legacy = message?.jsonrpc === '2.0' && message?.id === 1 && !('error' in message) &&
+      message?.result?.protocolVersion === protocol;
     console.log('NEGOTIATED_2025_11_25', legacy);
     if (!legacy || !session) return false;
     const notification = {jsonrpc: '2.0', method: 'notifications/initialized'};
