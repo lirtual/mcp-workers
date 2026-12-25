@@ -197,7 +197,7 @@ function Read-AgentUpgradeReply($reader) {
 }
 
 function Invoke-AgentUpgradeFreeze([string]$keyPath,[string]$action,[bool]$allowBusy=$false) {
-  if ($action -cnotin @('freeze','verify-frozen','verify-online','release','drain-capability','drain')) { throw 'Invalid upgrade action' }
+  if ($action -cnotin @('freeze','verify-frozen','verify-online','release','drain-capability','drain','drain-status')) { throw 'Invalid upgrade action' }
   $canonical = $keyPath.Replace('/','\').ToLowerInvariant()
   $sha = [Security.Cryptography.SHA256]::Create()
   try {
@@ -217,8 +217,8 @@ function Invoke-AgentUpgradeFreeze([string]$keyPath,[string]$action,[bool]$allow
     try {
       $answer = Read-AgentUpgradeReply $reader
       $expected = if ($action -ceq 'release') { 'released' } else { 'ready' }
-      if ($allowBusy -and $action -cin @('freeze','drain','verify-frozen') -and $answer -ceq 'busy') { return 'busy' }
-      if ($action -ceq 'drain' -and $answer -ceq 'draining') { return 'draining' }
+      if ($allowBusy -and $action -cin @('freeze','drain','drain-status') -and $answer -ceq 'busy') { return 'busy' }
+      if ($action -cin @('drain','drain-status') -and $answer -ceq 'draining') { return 'draining' }
       if ($answer -cne $expected) { throw 'Agent is busy, absent or not frozen' }
     } finally { $reader.Dispose() }
   } finally { $pipe.Dispose() }
@@ -542,10 +542,15 @@ function Freeze-OwnedAgent($program,$expectedAction,[bool]$recovering=$false,[bo
         if ($answer -ceq 'busy') { return 'busy' }
         $drainAdmitted = $true
         $clock = [Diagnostics.Stopwatch]::StartNew()
-        while ((Invoke-AgentUpgradeFreeze $identityFile 'verify-frozen' $true) -ceq 'busy') {
+        while ($answer -ceq 'draining') {
           if ($clock.Elapsed.TotalSeconds -ge 20) { throw 'Owned MCP cleanup not confirmed' }
           Start-Sleep -Milliseconds 250
+          $answer = Invoke-AgentUpgradeFreeze $identityFile 'drain-status' $true
+          if ($answer -ceq 'busy') { throw 'Manual drain admission no longer confirmed' }
         }
+        # Only after receiving ready (not merely requesting a status) enter
+        # the existing verified-freeze/journal cutover contract.
+        Invoke-AgentUpgradeFreeze $identityFile 'verify-frozen'
       } elseif ((Invoke-AgentUpgradeFreeze $identityFile 'freeze' $allowBusy) -ceq 'busy') { return 'busy' }
     }
     if (-not $drainAdmitted) { Invoke-AgentUpgradeFreeze $identityFile 'verify-frozen' }

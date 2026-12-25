@@ -33,6 +33,7 @@ pub enum UpgradeCommand {
     Freeze,
     DrainCapability,
     Drain,
+    DrainStatus,
     VerifyFrozen,
     VerifyOnline,
     Release,
@@ -136,6 +137,7 @@ fn parse_frame(bytes: &[u8]) -> Option<UpgradeCommand> {
         b"freeze\n" => Some(UpgradeCommand::Freeze),
         b"drain-capability\n" => Some(UpgradeCommand::DrainCapability),
         b"drain\n" => Some(UpgradeCommand::Drain),
+        b"drain-status\n" => Some(UpgradeCommand::DrainStatus),
         b"verify-frozen\n" => Some(UpgradeCommand::VerifyFrozen),
         b"verify-online\n" => Some(UpgradeCommand::VerifyOnline),
         b"release\n" => Some(UpgradeCommand::Release),
@@ -301,6 +303,10 @@ mod tests {
         );
         assert_eq!(parse_frame(b"drain\n"), Some(UpgradeCommand::Drain));
         assert_eq!(
+            parse_frame(b"drain-status\n"),
+            Some(UpgradeCommand::DrainStatus)
+        );
+        assert_eq!(
             parse_frame(b"verify-frozen\n"),
             Some(UpgradeCommand::VerifyFrozen)
         );
@@ -334,6 +340,7 @@ mod tests {
                     (UpgradeCommand::Freeze, "ready\n"),
                     (UpgradeCommand::DrainCapability, "ready\n"),
                     (UpgradeCommand::Drain, "draining\n"),
+                    (UpgradeCommand::DrainStatus, "ready\n"),
                     (UpgradeCommand::VerifyFrozen, "ready\n"),
                     (UpgradeCommand::Release, "released\n"),
                 ] {
@@ -346,6 +353,7 @@ mod tests {
                 ("freeze\n", "ready\n"),
                 ("drain-capability\n", "ready\n"),
                 ("drain\n", "draining\n"),
+                ("drain-status\n", "ready\n"),
                 ("verify-frozen\n", "ready\n"),
                 ("release\n", "released\n"),
             ] {

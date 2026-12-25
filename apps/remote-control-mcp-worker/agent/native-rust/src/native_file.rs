@@ -687,6 +687,19 @@ fn execute_native_file(
                                 "busy\n".into()
                             }
                         }
+                        #[cfg(windows)]
+                        UpgradeCommand::DrainStatus => {
+                            // Progress is read-only. Even a ready response must
+                            // not commit a freeze until the caller sends the
+                            // existing VerifyFrozen cutover confirmation.
+                            if !manual_upgrade_frozen || !healthy {
+                                "busy\n".into()
+                            } else if quiescent {
+                                "ready\n".into()
+                            } else {
+                                "draining\n".into()
+                            }
+                        }
                         UpgradeCommand::VerifyFrozen if upgrade_frozen && healthy && quiescent => {
                             "ready\n".into()
                         }
