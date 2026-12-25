@@ -17,6 +17,7 @@ on:
           - production-webhook
           - production-retired-tools
           - portal-readonly
+          - portal-legacy-session-probe
           - github-action-result-cloud
           - portal-register
           - transcript-portal-register
@@ -116,6 +117,36 @@ jobs:
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Workflow-only Portal MCP authentication and inline configuration Validate
         run: node --experimental-strip-types apps/workflow-mcp-worker/tests/mcp-portal-acceptance.mjs
+
+  # Temporary #1476: retire this dispatch choice and script after one authorized run.
+  portal-legacy-session-probe:
+    name: Legacy Portal Session contract (no tools or config writes)
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' &&
+          github.ref == 'refs/heads/main' &&
+          github.actor == 'lirtual' &&
+          github.triggering_actor == 'lirtual' &&
+          inputs.test_type == 'portal-legacy-session-probe' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Recheck exact trusted main
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" == "$(git rev-parse HEAD)" ]]
+          [[ "$GITHUB_SHA" == "$(git ls-remote origin refs/heads/main | cut -f1)" ]]
+      - name: Verify fixed 2025 handshake with existing Workflow Service Token
+        env:
+          WORKFLOW_MCP_PORTAL_CLIENT_ID: ${{ vars.WORKFLOW_MCP_PORTAL_CLIENT_ID }}
+          WORKFLOW_MCP_PORTAL_CLIENT_SECRET: ${{ secrets.WORKFLOW_MCP_PORTAL_CLIENT_SECRET }}
+        run: node --experimental-strip-types apps/workflow-mcp-worker/tests/portal-legacy-session-probe.mjs
 
   workflow-github-action-result-cloud:
     name: Real GitHub OIDC + isolated D1 Task result (no production)
