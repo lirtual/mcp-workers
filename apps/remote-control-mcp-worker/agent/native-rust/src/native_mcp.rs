@@ -296,6 +296,21 @@ impl McpInstance {
         }
     }
 
+    // Only an established, locally owned, idle instance can be shut down
+    // for a manual upgrade. Preparation, exchanges and unsettled ownership
+    // are not idle even when no shell command is running.
+    #[cfg(any(windows, all(test, target_os = "linux")))]
+    fn idle_owned_process(&self) -> Option<&str> {
+        if self.session_browser || self.preparing.is_some() || self.pending.is_some() {
+            return None;
+        }
+        let active = self.active.as_ref()?;
+        (self.owned_instance.as_deref() == Some(active.instance.as_str())
+            && active.lease.is_active()
+            && self.running(&active.instance))
+        .then_some(active.instance.as_str())
+    }
+
     fn stop_idle_instance(&mut self) {
         let Some(active) = self.active.take() else {
             return;
@@ -1189,6 +1204,26 @@ impl NativeMcp {
     pub(crate) fn is_quiescent(&self) -> bool {
         self.instances.iter().all(McpInstance::is_quiescent)
     }
+    #[cfg(any(windows, all(test, target_os = "linux")))]
+    pub(crate) fn idle_owned_processes(&self) -> Option<Vec<&str>> {
+        self.instances
+            .iter()
+            .filter(|instance| !instance.is_quiescent())
+            .map(McpInstance::idle_owned_process)
+            .collect()
+    }
+
+    #[cfg(any(windows, all(test, target_os = "linux")))]
+    pub(crate) fn drain_idle_owned(&mut self) {
+        if self.idle_owned_processes().is_some() {
+            for instance in &mut self.instances {
+                if instance.idle_owned_process().is_some() {
+                    instance.stop_idle_instance();
+                }
+            }
+        }
+    }
+
     /// Only established, otherwise idle browser processes may be excluded
     /// from the Session activity check. Preparation, closure and unknown
     /// ownership are never idle.
@@ -1578,6 +1613,16 @@ mod tests {
     #[test]
     #[ignore = "requires disposable Linux runner and native supervisor"]
     fn idle_instance_releases_upgrade_gate_and_restarts_without_replay() {
+        idle_instance_upgrade_gate(false);
+    }
+
+    #[test]
+    #[ignore = "requires disposable Linux runner and native supervisor"]
+    fn manual_upgrade_drains_idle_instance_without_waiting_for_ttl() {
+        idle_instance_upgrade_gate(true);
+    }
+
+    fn idle_instance_upgrade_gate(manual: bool) {
         let root = tempfile::tempdir().unwrap();
         let script = root.path().join("peer.py");
         std::fs::write(&script, r#"
@@ -1605,15 +1650,22 @@ for line in sys.stdin:
             .unwrap(),
         );
         let process = NativeProcessEngine::new(Arc::clone(&sessions));
-        let mut mcp = NativeMcp::new(
-            Arc::clone(&sessions),
-            vec![BuiltinMcpLaunch::Fixture {
-                builtin: CHROME_DEVTOOLS,
+        let mut launches = vec![BuiltinMcpLaunch::Fixture {
+            builtin: CHROME_DEVTOOLS,
+            command: format!("exec python3 -u '{}'", script.display()),
+        }];
+        const OTHER: crate::builtin_mcp::BuiltinMcp = crate::builtin_mcp::BuiltinMcp {
+            id: "fixture_second",
+            server_name: CHROME_DEVTOOLS.server_name,
+            npm_package: "fixture-only",
+        };
+        if manual {
+            launches.push(BuiltinMcpLaunch::Fixture {
+                builtin: OTHER,
                 command: format!("exec python3 -u '{}'", script.display()),
-            }],
-            false,
-        )
-        .unwrap();
+            });
+        }
+        let mut mcp = NativeMcp::new(Arc::clone(&sessions), launches, false).unwrap();
         let mut receipts = ReceiptStore::open(&root.path().join("receipts")).unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let lease = ExecutionLease::test_live(&stop);
@@ -1639,6 +1691,24 @@ for line in sys.stdin:
         );
         wait(&mut mcp, &mut receipts, "start");
         let id = mcp.instances[0].active.as_ref().unwrap().instance.clone();
+        let other_id = if manual {
+            assert_eq!(
+                mcp.execute(
+                    &mut receipts,
+                    "second",
+                    START,
+                    &json!({"mcp_id":OTHER.id}),
+                    &lease,
+                    deadline()
+                )
+                .unwrap()["status"],
+                "running"
+            );
+            wait(&mut mcp, &mut receipts, "second");
+            Some(mcp.instances[1].active.as_ref().unwrap().instance.clone())
+        } else {
+            None
+        };
         assert!(!process.is_quiescent_for_upgrade());
         let args =
             json!({"mcp_id":CHROME_DEVTOOLS.id,"instance_id":id,"name":"slow","arguments":{}});
@@ -1651,10 +1721,29 @@ for line in sys.stdin:
         mcp.reconcile(&mut receipts).unwrap();
         assert!(mcp.instances[0].pending.is_some());
         assert!(mcp.instances[0].running(&id));
+        if manual {
+            assert!(mcp.idle_owned_processes().is_none());
+            mcp.drain_idle_owned();
+            assert!(mcp.instances[0].running(&id));
+            assert!(mcp.instances[1].running(other_id.as_deref().unwrap()));
+        }
         wait(&mut mcp, &mut receipts, "call");
         mcp.reconcile(&mut receipts).unwrap();
         assert!(mcp.instances[0].active.is_some());
-        mcp.instances[0].idle_since = Instant::now() - IDLE_LIMIT;
+        if manual {
+            assert!(mcp.instances[0].idle_since.elapsed() < IDLE_LIMIT);
+            let ids = mcp.idle_owned_processes().unwrap();
+            assert_eq!(ids, vec![id.as_str(), other_id.as_deref().unwrap()]);
+            assert!(process.is_quiescent_excluding(&ids));
+            mcp.drain_idle_owned();
+            assert!(
+                !mcp.is_quiescent(),
+                "owned cleanup must settle before readiness"
+            );
+            assert!(mcp.idle_owned_processes().is_none());
+        } else {
+            mcp.instances[0].idle_since = Instant::now() - IDLE_LIMIT;
+        }
         let end = deadline();
         while !mcp.is_quiescent() || !process.is_quiescent_for_upgrade() {
             mcp.reconcile(&mut receipts).unwrap();
