@@ -536,3 +536,63 @@ try {
   assert.equal(result.status,0,result.stderr);
   assert.equal(result.stdout.trim(),"upgrade-diagnostic-pass");
 });
+
+windows("explicit manual upgrade drains only after capability and confirmed admission, preserving old freeze",async()=>{
+  const source=await readFile(fileURLToPath(new URL("../scripts/windows-user-task.ps1",import.meta.url)),"utf8");
+  const fn=source.match(/^function Freeze-OwnedAgent\([\s\S]*?^\}/m)?.[0];
+  assert(fn);
+  const command=fn+String.raw`
+$ErrorActionPreference='Stop'
+$identityFile='fixture-key'
+function Read-OwnedTask { [pscustomobject]@{State='Running';Actions=@('old-action')} }
+function Test-SameAction($a,$b) { $a -ceq $b }
+function Get-OwnedAgentProcess { [pscustomobject]@{ProcessId=42;CreationDate=1} }
+function Start-Sleep {
+  if ($script:scenario -eq 'cancel') { throw 'controller cancelled' }
+}
+function Invoke-AgentUpgradeFreeze([string]$key,[string]$action,[bool]$allowBusy=$false) {
+  $script:calls+=@($action)
+  switch ($action) {
+    'drain-capability' {
+      if ($script:scenario -eq 'legacy') { throw 'fixture old pipe closed' }
+    }
+    'freeze' { return 'busy' }
+    'drain' {
+      if ($script:scenario -eq 'unknown') { throw 'fixture initial drain response unknown' }
+      if ($script:scenario -eq 'busy') { return 'busy' }
+      return 'draining'
+    }
+    'verify-frozen' {
+      $script:verify++
+      if ($script:scenario -eq 'verify-error') { throw 'fixture verify error' }
+      if ($script:verify -eq 1) { return 'busy' }
+    }
+    'release' {}
+    default { throw ('Unexpected '+$action) }
+  }
+}
+function Assert-Sequence([string]$scenario,[string]$expected,[bool]$explicit) {
+  $script:scenario=$scenario; $script:calls=@(); $script:verify=0
+  $result=Freeze-OwnedAgent 'program' 'old-action' $false $true $null $explicit
+  if ($scenario -eq 'success') {
+    if ($result -ceq 'busy') { throw 'Idle owned MCP incorrectly deferred' }
+  } elseif ($result -cne 'busy') { throw 'Unsafe upgrade admitted' }
+  if (($script:calls -join ',') -cne $expected) { throw ($script:calls -join ',') }
+}
+Assert-Sequence 'success' 'drain-capability,drain,verify-frozen,verify-frozen' $true
+Assert-Sequence 'legacy' 'drain-capability,freeze' $true
+Assert-Sequence 'ordinary' 'freeze' $false
+Assert-Sequence 'busy' 'drain-capability,drain' $true
+Assert-Sequence 'verify-error' 'drain-capability,drain,verify-frozen,release' $true
+Assert-Sequence 'cancel' 'drain-capability,drain,verify-frozen,release' $true
+$script:scenario='unknown'; $script:calls=@()
+try { Freeze-OwnedAgent 'program' 'old-action' $false $true $null $true; throw 'Unexpected success' }
+catch { if ($_.Exception.Message -ne 'fixture initial drain response unknown') { throw } }
+if (($script:calls -join ',') -cne 'drain-capability,drain') { throw 'Unknown effect replayed or released without admission' }
+Write-Output 'manual-drain-controller-pass'
+`;
+  const result=spawnSync("powershell.exe",["-NoProfile","-NonInteractive","-Command",command],
+    {windowsHide:true,encoding:"utf8",timeout:10000});
+  assert.equal(result.status,0,result.stderr);
+  assert.equal(result.stdout.trim(),"manual-drain-controller-pass");
+});

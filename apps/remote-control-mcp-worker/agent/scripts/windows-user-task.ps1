@@ -197,7 +197,7 @@ function Read-AgentUpgradeReply($reader) {
 }
 
 function Invoke-AgentUpgradeFreeze([string]$keyPath,[string]$action,[bool]$allowBusy=$false) {
-  if ($action -cnotin @('freeze','verify-frozen','verify-online','release')) { throw 'Invalid upgrade action' }
+  if ($action -cnotin @('freeze','verify-frozen','verify-online','release','drain-capability','drain')) { throw 'Invalid upgrade action' }
   $canonical = $keyPath.Replace('/','\').ToLowerInvariant()
   $sha = [Security.Cryptography.SHA256]::Create()
   try {
@@ -217,7 +217,8 @@ function Invoke-AgentUpgradeFreeze([string]$keyPath,[string]$action,[bool]$allow
     try {
       $answer = Read-AgentUpgradeReply $reader
       $expected = if ($action -ceq 'release') { 'released' } else { 'ready' }
-      if ($allowBusy -and $action -ceq 'freeze' -and $answer -ceq 'busy') { return 'busy' }
+      if ($allowBusy -and $action -cin @('freeze','drain','verify-frozen') -and $answer -ceq 'busy') { return 'busy' }
+      if ($action -ceq 'drain' -and $answer -ceq 'draining') { return 'draining' }
       if ($answer -cne $expected) { throw 'Agent is busy, absent or not frozen' }
     } finally { $reader.Dispose() }
   } finally { $pipe.Dispose() }
@@ -512,24 +513,62 @@ function Assert-AutomaticEligibility($program,$expectedAction,[string]$target=''
     throw 'Automatic update Agent changed'
   }
 }
-function Freeze-OwnedAgent($program,$expectedAction,[bool]$recovering=$false,[bool]$allowBusy=$false,$managementCaller=$null) {
+function Freeze-OwnedAgent($program,$expectedAction,[bool]$recovering=$false,[bool]$allowBusy=$false,$managementCaller=$null,[bool]$drainIdle=$false) {
   $observed = Read-OwnedTask
   if ($observed.State -ne 'Running' -or -not (Test-SameAction $observed.Actions[0] $expectedAction)) {
     throw 'Agent task changed before freeze'
   }
   $process = Get-OwnedAgentProcess $program $managementCaller
-  if ($recovering) {
-    try { Invoke-AgentUpgradeFreeze $identityFile 'verify-frozen' }
-    catch { Invoke-AgentUpgradeFreeze $identityFile 'freeze' }
-  } else {
-    if ((Invoke-AgentUpgradeFreeze $identityFile 'freeze' $allowBusy) -ceq 'busy') { return 'busy' }
-  }
-  Invoke-AgentUpgradeFreeze $identityFile 'verify-frozen'
-  $after = Read-OwnedTask
-  $currentProcess = Get-OwnedAgentProcess $program $managementCaller
-  if ($after.State -ne 'Running' -or -not (Test-SameAction $after.Actions[0] $expectedAction) -or
-      $currentProcess.ProcessId -ne $process.ProcessId -or $currentProcess.CreationDate -ne $process.CreationDate) {
-    throw 'Agent changed during freeze'
+  $drainAdmitted = $false
+  try {
+    if ($recovering) {
+      try { Invoke-AgentUpgradeFreeze $identityFile 'verify-frozen' }
+      catch { Invoke-AgentUpgradeFreeze $identityFile 'freeze' }
+    } else {
+      $supportsDrain = $false
+      if ($drainIdle) {
+        # Old Agents close an unrecognized frame without a reply. Only this
+        # read-only capability probe can fall back to ordinary freeze.
+        try { Invoke-AgentUpgradeFreeze $identityFile 'drain-capability'; $supportsDrain = $true } catch {}
+      }
+      if ($supportsDrain) {
+        $after = Read-OwnedTask
+        $currentProcess = Get-OwnedAgentProcess $program $managementCaller
+        if ($after.State -ne 'Running' -or -not (Test-SameAction $after.Actions[0] $expectedAction) -or
+            $currentProcess.ProcessId -ne $process.ProcessId -or $currentProcess.CreationDate -ne $process.CreationDate) {
+          throw 'Agent changed before manual drain'
+        }
+        $answer = Invoke-AgentUpgradeFreeze $identityFile 'drain' $true
+        if ($answer -ceq 'busy') { return 'busy' }
+        $drainAdmitted = $true
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        while ((Invoke-AgentUpgradeFreeze $identityFile 'verify-frozen' $true) -ceq 'busy') {
+          if ($clock.Elapsed.TotalSeconds -ge 20) { throw 'Owned MCP cleanup not confirmed' }
+          Start-Sleep -Milliseconds 250
+        }
+      } elseif ((Invoke-AgentUpgradeFreeze $identityFile 'freeze' $allowBusy) -ceq 'busy') { return 'busy' }
+    }
+    if (-not $drainAdmitted) { Invoke-AgentUpgradeFreeze $identityFile 'verify-frozen' }
+    $after = Read-OwnedTask
+    $currentProcess = Get-OwnedAgentProcess $program $managementCaller
+    if ($after.State -ne 'Running' -or -not (Test-SameAction $after.Actions[0] $expectedAction) -or
+        $currentProcess.ProcessId -ne $process.ProcessId -or $currentProcess.CreationDate -ne $process.CreationDate) {
+      throw 'Agent changed during freeze'
+    }
+  } catch {
+    # Only a confirmed admission on this exact original process permits
+    # release. Unknown initial drain response retains the existing journal;
+    # the Agent bounds its unverified drain freeze.
+    if ($drainAdmitted) {
+      $after = Read-OwnedTask
+      $currentProcess = Get-OwnedAgentProcess $program $managementCaller
+      if ($after.State -eq 'Running' -and (Test-SameAction $after.Actions[0] $expectedAction) -and
+          $currentProcess.ProcessId -eq $process.ProcessId -and $currentProcess.CreationDate -eq $process.CreationDate) {
+        Invoke-AgentUpgradeFreeze $identityFile 'release'
+        return 'busy'
+      }
+    }
+    throw
   }
 }
 function Restore-NativeOriginal($record,$original,$target,$oldAction,$newAction,$managementCaller=$null) {
@@ -646,7 +685,7 @@ function Invoke-NativeUpgrade([string]$oldVersion,[string]$newVersion,$launch) {
   try {
     $saved = Read-NativeJournal $stream
     if (($saved | ConvertTo-Json -Compress) -cne ($record | ConvertTo-Json -Compress)) { throw 'Journal changed' }
-    if ((Freeze-OwnedAgent $original $oldAction $false $true $managementCaller) -ceq 'busy') {
+    if ((Freeze-OwnedAgent $original $oldAction $false $true $managementCaller (-not $Automatic)) -ceq 'busy') {
       $deferred = $true
       throw 'Agent busy; no switch attempted'
     }

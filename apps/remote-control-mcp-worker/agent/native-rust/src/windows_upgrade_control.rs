@@ -31,6 +31,8 @@ use windows_sys::Win32::System::SystemServices::SECURITY_DESCRIPTOR_REVISION;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum UpgradeCommand {
     Freeze,
+    DrainCapability,
+    Drain,
     VerifyFrozen,
     VerifyOnline,
     Release,
@@ -132,6 +134,8 @@ fn create_owner_pipe(name: &[u16]) -> io::Result<OwnedHandle> {
 fn parse_frame(bytes: &[u8]) -> Option<UpgradeCommand> {
     match bytes {
         b"freeze\n" => Some(UpgradeCommand::Freeze),
+        b"drain-capability\n" => Some(UpgradeCommand::DrainCapability),
+        b"drain\n" => Some(UpgradeCommand::Drain),
         b"verify-frozen\n" => Some(UpgradeCommand::VerifyFrozen),
         b"verify-online\n" => Some(UpgradeCommand::VerifyOnline),
         b"release\n" => Some(UpgradeCommand::Release),
@@ -292,6 +296,11 @@ mod tests {
     fn node_and_powershell_upgrade_frames_are_exact() {
         assert_eq!(parse_frame(b"freeze\n"), Some(UpgradeCommand::Freeze));
         assert_eq!(
+            parse_frame(b"drain-capability\n"),
+            Some(UpgradeCommand::DrainCapability)
+        );
+        assert_eq!(parse_frame(b"drain\n"), Some(UpgradeCommand::Drain));
+        assert_eq!(
             parse_frame(b"verify-frozen\n"),
             Some(UpgradeCommand::VerifyFrozen)
         );
@@ -323,6 +332,8 @@ mod tests {
             let responder = thread::spawn(move || {
                 for (command, answer) in [
                     (UpgradeCommand::Freeze, "ready\n"),
+                    (UpgradeCommand::DrainCapability, "ready\n"),
+                    (UpgradeCommand::Drain, "draining\n"),
                     (UpgradeCommand::VerifyFrozen, "ready\n"),
                     (UpgradeCommand::Release, "released\n"),
                 ] {
@@ -333,6 +344,8 @@ mod tests {
             });
             for (request, answer) in [
                 ("freeze\n", "ready\n"),
+                ("drain-capability\n", "ready\n"),
+                ("drain\n", "draining\n"),
                 ("verify-frozen\n", "ready\n"),
                 ("release\n", "released\n"),
             ] {

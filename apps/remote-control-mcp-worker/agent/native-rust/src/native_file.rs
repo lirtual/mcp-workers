@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError};
 use std::sync::Arc;
 use std::time::Duration;
+#[cfg(windows)]
+use std::time::Instant;
 use thiserror::Error;
 use tokio::sync::mpsc::{error::TrySendError, Sender};
 
@@ -402,6 +404,15 @@ fn execute_native_file(
     let mut upgrade_frozen = false;
     #[cfg(target_os = "linux")]
     let mut drain_requested = false;
+    // Explicit Windows manual-upgrade drain has bounded unverified admission.
+    #[cfg(windows)]
+    let mut manual_upgrade_frozen = false;
+    #[cfg(windows)]
+    let mut manual_drain_deadline: Option<Instant> = None;
+    #[cfg(windows)]
+    let mut manual_drain_requested = false;
+    #[cfg(windows)]
+    let mut pending_secure = None;
     if let Some(control) = local_control.as_ref().filter(|c| c.idle_attempt.is_some()) {
         if let Err(error) = writes
             .receipt_store_mut()
@@ -415,19 +426,42 @@ fn execute_native_file(
     let mut searches = SearchSessions::with_boundary(writes.boundary().clone());
     let result = (|| -> Result<(), NativeFileError> {
         while !stop.load(Ordering::Acquire) {
+            #[cfg(windows)]
+            {
+                if manual_drain_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                    manual_upgrade_frozen = false;
+                    upgrade_frozen = false;
+                    manual_drain_deadline = None;
+                    manual_drain_requested = false;
+                }
+                if manual_drain_requested {
+                    manual_drain_requested = false;
+                    if manual_upgrade_frozen && upgrade_frozen {
+                        if let Some(mcp) = mcp.as_mut() {
+                            mcp.drain_idle_owned();
+                        }
+                    }
+                }
+            }
             // Secure Input has its own bounded queue and bypasses generic operations and receipts.
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             if let Some(queue) = secure_requests {
-                if let Ok(mut secure) = queue.try_recv() {
+                #[cfg(windows)]
+                let secure = pending_secure.take().or_else(|| queue.try_recv().ok());
+                #[cfg(not(windows))]
+                let secure = queue.try_recv().ok();
+                if let Some(mut secure) = secure {
                     if !secure.lease().is_active() {
                         continue;
                     }
                     let secure_lease = secure.lease().clone();
-                    let response = if upgrade_frozen
+                    let session_frozen = upgrade_frozen
                         && local_control
                             .as_ref()
-                            .is_some_and(|c| c.idle_attempt.is_some())
-                    {
+                            .is_some_and(|c| c.idle_attempt.is_some());
+                    #[cfg(windows)]
+                    let session_frozen = session_frozen || manual_upgrade_frozen;
+                    let response = if session_frozen {
                         match secure.command_mut() {
                             crate::secure_input::SecureInputCommand::Prepare { id, .. } => {
                                 json!({"kind":"secure_input_prepare_result","preflight_id":id,"status":"failed","error_code":"process_unavailable"})
@@ -581,6 +615,8 @@ fn execute_native_file(
             } else {
                 None
             };
+            #[cfg(windows)]
+            let mut pending = pending;
             #[cfg(any(unix, windows))]
             if let Some(control) = local_control.as_ref() {
                 while let Ok(request) = control.requests.try_recv() {
@@ -610,6 +646,47 @@ fn execute_native_file(
                             "ready\n".into()
                         }
                         UpgradeCommand::Freeze => "busy\n".into(),
+                        #[cfg(windows)]
+                        UpgradeCommand::DrainCapability => "ready\n".into(),
+                        #[cfg(windows)]
+                        UpgradeCommand::Drain => {
+                            // Inspect already-admitted ordinary/Secure Input
+                            // work without dropping either request.
+                            pending = pending.or_else(|| requests.try_recv().ok());
+                            pending_secure = pending_secure.or_else(|| {
+                                secure_requests.and_then(|queue| queue.try_recv().ok())
+                            });
+                            if upgrade_frozen
+                                || control.idle_attempt.is_some()
+                                || !healthy
+                                || pending.is_some()
+                                || pending_secure.is_some()
+                            {
+                                "busy\n".into()
+                            } else if quiescent
+                                || mcp
+                                    .as_ref()
+                                    .and_then(NativeMcp::idle_owned_processes)
+                                    .is_some_and(|ids| {
+                                        processes.as_ref().is_some_and(|engine| {
+                                            engine.is_quiescent_excluding(&ids)
+                                        })
+                                    })
+                            {
+                                upgrade_frozen = true;
+                                manual_upgrade_frozen = true;
+                                manual_drain_deadline =
+                                    Some(Instant::now() + Duration::from_secs(45));
+                                manual_drain_requested = !quiescent;
+                                if quiescent {
+                                    "ready\n".into()
+                                } else {
+                                    "draining\n".into()
+                                }
+                            } else {
+                                "busy\n".into()
+                            }
+                        }
                         UpgradeCommand::VerifyFrozen if upgrade_frozen && healthy && quiescent => {
                             "ready\n".into()
                         }
@@ -662,6 +739,12 @@ fn execute_native_file(
                             {
                                 drain_requested = false;
                             }
+                            #[cfg(windows)]
+                            {
+                                manual_upgrade_frozen = false;
+                                manual_drain_deadline = None;
+                                manual_drain_requested = false;
+                            }
                             "released\n".into()
                         }
                         #[cfg(unix)]
@@ -691,8 +774,27 @@ fn execute_native_file(
                         }
                     };
                     // A timed-out caller must not leave an unacknowledged new freeze.
-                    if request.reply.send(answer).is_err() && !previously_frozen {
-                        upgrade_frozen = previously_frozen;
+                    #[cfg(windows)]
+                    let verified_drain = manual_upgrade_frozen
+                        && request.command == UpgradeCommand::VerifyFrozen
+                        && answer == "ready\n";
+                    if request.reply.send(answer).is_err() {
+                        if !previously_frozen {
+                            upgrade_frozen = previously_frozen;
+                            #[cfg(windows)]
+                            {
+                                manual_upgrade_frozen = false;
+                                manual_drain_deadline = None;
+                                manual_drain_requested = false;
+                            }
+                        }
+                    } else {
+                        #[cfg(windows)]
+                        if verified_drain {
+                            // Existing verified freeze now owns the cutover;
+                            // the drain-progress deadline no longer applies.
+                            manual_drain_deadline = None;
+                        }
                     }
                 }
             }
