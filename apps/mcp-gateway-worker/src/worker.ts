@@ -176,8 +176,14 @@ function upstreamHeaders(request: Request, env: Env, method: string, toolName: s
     headers.set("Mcp-Method", method);
     if (toolName !== null) headers.set("Mcp-Name", toolName);
   }
-  // Do not accept a client-provided Portal session or forwarding credentials.
-  if (request.headers.has("Mcp-Session-Id") || request.headers.has("cookie")) return null;
+  // A legacy Portal session is transport state, never authorization.
+  // Fresh initialize and stateless requests must not carry an old session.
+  const session = request.headers.get("Mcp-Session-Id");
+  if (request.headers.has("cookie")) return null;
+  if (session !== null) {
+    if (method === "initialize" || !session) return null;
+    headers.set("Mcp-Session-Id", session);
+  }
   return headers;
 }
 
@@ -294,6 +300,7 @@ export async function gatewayFetch(
   if (!decision.ok) return error(decision.reason === "invalid_request" ? 400 : 403, decision.reason);
   const bodyParams = (message as { params?: { _meta?: Record<string, unknown>; name?: string } }).params;
   const modern = bodyParams?._meta?.["io.modelcontextprotocol/protocolVersion"] === MODERN_MCP_VERSION;
+  if (modern && request.headers.has("Mcp-Session-Id")) return error(400, "invalid_mcp_headers");
   if (decision.method === "server/discover") {
     return Response.json({
       jsonrpc: "2.0", id: (message as { id: string | number }).id,
@@ -326,14 +333,23 @@ export async function gatewayFetch(
   }
   if (upstream.status >= 500) return error(503, "portal_unavailable");
   if (decision.method !== "tools/list") {
-    // No Portal authorization headers or cookies are ever returned to the client.
+    // Only legacy initialize exposes the native Portal transport identifier.
+    // Portal authorization headers and cookies never reach the client.
+    const session = !modern && decision.method === "initialize" && upstream.status === 200
+      ? upstream.headers.get("Mcp-Session-Id") : null;
     return new Response(upstream.body, {
       status: upstream.status,
       headers: {
         "content-type": upstream.headers.get("content-type") ?? JSON_MCP,
         "cache-control": "no-store",
+        ...(session ? { "Mcp-Session-Id": session } : {}),
       },
     });
+  }
+  // MCP clients must reinitialize after a session-bound request receives 404.
+  // Do not expose an unprojected list or change non-session Portal errors.
+  if (!modern && headers.has("Mcp-Session-Id") && upstream.status === 404) {
+    return error(404, "portal_session_not_found");
   }
   if (!upstream.ok) return error(502, "portal_tools_unavailable");
   let text: string | null;
