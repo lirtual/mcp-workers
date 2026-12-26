@@ -12,7 +12,7 @@ export type DeviceInfo = {
   upgrade_protocol?: "owner-one-shot-v1";
   wire_protocol?: "bounded";
   web_session_gui?: true;
-  builtin_mcp_protocol?: "curated" | "curated-unattended" | "curated-managed" | "curated-shared";
+  builtin_mcp_protocol?: "curated" | "curated-unattended" | "curated-managed";
 };
 
 /** First stable Agent build with runtime-derived (rather than legacy) capability hints.
@@ -25,7 +25,7 @@ export function supportsRuntimeHints(version: unknown): boolean {
   return major > 0 || minor > 1 || (minor === 1 && patch >= 56);
 }
 
-export function parseDeviceInfo(raw: string): DeviceInfo | null {
+export function parseDeviceInfo(raw: string): (DeviceInfo & { shared_browser_mcp?: true }) | null {
   if (raw.length > 1200) return null;
   let value: unknown;
   try { value = JSON.parse(raw); } catch { return null; }
@@ -74,6 +74,8 @@ export function parseDeviceInfo(raw: string): DeviceInfo | null {
     ...(v.web_session_gui === true ? { web_session_gui: true as const } : {}),
     ...(v.wire_protocol === "bounded" ? { wire_protocol: v.wire_protocol } : {}),
     ...(v.upgrade_protocol === "owner-one-shot-v1" ? { upgrade_protocol: v.upgrade_protocol } : {}),
-    ...((v.builtin_mcp_protocol === "curated" || v.builtin_mcp_protocol === "curated-unattended" || v.builtin_mcp_protocol === "curated-managed" || v.builtin_mcp_protocol === "curated-shared") ? { builtin_mcp_protocol: v.builtin_mcp_protocol } : {}),
+    ...((v.builtin_mcp_protocol === "curated" || v.builtin_mcp_protocol === "curated-unattended" || v.builtin_mcp_protocol === "curated-managed") ? { builtin_mcp_protocol: v.builtin_mcp_protocol } : {}),
+    // The durable base protocol remains readable by a rolled-back Worker.
+    ...(v.builtin_mcp_protocol === "curated-shared" ? { builtin_mcp_protocol: "curated-managed" as const, shared_browser_mcp: true as const } : {}),
   };
 }

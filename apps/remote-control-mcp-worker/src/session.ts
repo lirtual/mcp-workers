@@ -391,6 +391,7 @@ export async function handleDeviceInfoMessage(
       return true;
     }
     const sessionEpoch = attached.epoch as string;
+    const { shared_browser_mcp, ...deviceInfo } = info;
     const stored = await state.storage.transaction(async tx => {
       const [device, epoch] = await Promise.all([
         tx.get<DeviceRecord>("device:" + attached.device_id),
@@ -398,13 +399,13 @@ export async function handleDeviceInfoMessage(
       ]);
       if (!device || !await grantCurrent(device,check) || epoch !== sessionEpoch) return false;
       await tx.put("device:" + attached.device_id, {
-        ...device, device_info: info, last_connected_at: attached.connected_at as number,
+        ...device, device_info: deviceInfo, last_connected_at: attached.connected_at as number,
       } satisfies DeviceRecord);
       return true;
     });
     if (!stored) { socket.close(1008, "revoked"); return true; }
     if (info.wire_protocol === "bounded") socket.send("rc-v2:wire-ok");
-    socket.serializeAttachment({ ...attached, device_info_reported: true, wire_protocol: info.wire_protocol ?? null });
+    socket.serializeAttachment({ ...attached, device_info_reported: true, wire_protocol: info.wire_protocol ?? null, shared_browser_mcp: shared_browser_mcp === true });
   } catch {
     try { socket.close(1011, "metadata unavailable"); } catch { /* already closed */ }
   }
