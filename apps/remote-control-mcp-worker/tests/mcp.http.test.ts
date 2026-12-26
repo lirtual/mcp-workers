@@ -255,3 +255,66 @@ test("curated MCP public adapters use authenticated exact device routes and nati
   }
   assert.equal(f.calls.length,3);
 });
+
+test("shared browser identities are explicit in discovery and preserve exact device, instance and receipt routes", async () => {
+  const chrome = "chrome_devtools_shared_chrome";
+  const edge = "chrome_devtools_shared_edge";
+  const chromeInstance = "22222222-2222-4222-8222-222222222222";
+  const edgeInstance = "33333333-3333-4333-8333-333333333333";
+  const f = fixture(async (url, init) => {
+    assert.ok(url.endsWith("/operation"));
+    const body = JSON.parse(String(init?.body));
+    if (body.operation_id === "old-agent") {
+      return Response.json({error:"unsupported_agent"}, {status:503});
+    }
+    if (body.operation_id === "unavailable-edge") {
+      return Response.json({operation_id:body.operation_id,status:"unavailable",receipt:null,session_id:null});
+    }
+    if (body.tool === "mcp_start") {
+      const session_id = body.arguments.mcp_id === chrome ? chromeInstance : edgeInstance;
+      return Response.json({operation_id:body.operation_id,status:"completed",session_id});
+    }
+    return Response.json({operation_id:body.operation_id,status:"completed"});
+  });
+  const tools = (await rpc(f.env, "tools/list", {})).body.result?.tools ?? [];
+  const discover = tools.find(t => t.name === "builtin_mcp_discover");
+  assert.ok(discover);
+  assert.match(discover.description ?? "", /chrome_devtools_shared_chrome/);
+  assert.match(discover.description ?? "", /chrome_devtools_shared_edge/);
+  assert.match(discover.description ?? "", /multiple Profiles/);
+  assert.match(discover.description ?? "", /native approval/);
+  const invoke = (name:string, operation_id:string, args:Record<string,unknown>) =>
+    rpc(f.env,"tools/call",{name,arguments:{device_id:deviceId,operation_id,...args}});
+  for (const mcp_id of [chrome,edge]) {
+    for (const unwanted of [{mode:"existing"},{user_data_dir:"C:/other"},{endpoint:"ws://localhost:9222/"}]) {
+      assert.equal((await invoke("builtin_mcp_discover","bad-input",{mcp_id,...unwanted})).body.result?.isError,true);
+    }
+  }
+  assert.equal(f.calls.length,0);
+  for (const [mcp_id, instance_id] of [[chrome,chromeInstance],[edge,edgeInstance]] as const) {
+    const started = await invoke("builtin_mcp_discover","start-"+mcp_id,{mcp_id});
+    assert.equal(started.body.result?.isError,false);
+    assert.equal(JSON.parse(started.body.result?.content?.[0]?.text ?? "{}").session_id,instance_id);
+    const called = await invoke("builtin_mcp_call","call-"+mcp_id,{mcp_id,instance_id,name:"list_pages",arguments:{}});
+    assert.equal(called.body.result?.isError,false);
+    const stopped = await invoke("stop_session","stop-"+mcp_id,{session_id:instance_id});
+    assert.equal(stopped.body.result?.isError,false);
+  }
+  assert.equal((await invoke("builtin_mcp_discover","old-agent",{mcp_id:chrome})).body.result?.isError,true);
+  const unavailable = await invoke("builtin_mcp_discover","unavailable-edge",{mcp_id:edge});
+  assert.deepEqual(JSON.parse(unavailable.body.result?.content?.[0]?.text ?? "{}"),{
+    operation_id:"unavailable-edge",status:"unavailable",receipt:null,session_id:null,
+  });
+  const expected = [
+    {tool:"mcp_start",operation_id:"start-"+chrome,arguments:{mcp_id:chrome}},
+    {tool:"mcp_call",operation_id:"call-"+chrome,arguments:{mcp_id:chrome,instance_id:chromeInstance,name:"list_pages",arguments:{}}},
+    {tool:"force_terminate",operation_id:"stop-"+chrome,arguments:{session_id:chromeInstance}},
+    {tool:"mcp_start",operation_id:"start-"+edge,arguments:{mcp_id:edge}},
+    {tool:"mcp_call",operation_id:"call-"+edge,arguments:{mcp_id:edge,instance_id:edgeInstance,name:"list_pages",arguments:{}}},
+    {tool:"force_terminate",operation_id:"stop-"+edge,arguments:{session_id:edgeInstance}},
+    {tool:"mcp_start",operation_id:"old-agent",arguments:{mcp_id:chrome}},
+    {tool:"mcp_start",operation_id:"unavailable-edge",arguments:{mcp_id:edge}},
+  ].map(value=>({device_id:deviceId,...value}));
+  assert.deepEqual(f.calls.map(call=>call.body),expected);
+  assert.equal(f.legacyCalls(),0);
+});

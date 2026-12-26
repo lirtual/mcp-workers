@@ -176,7 +176,7 @@ impl ExecutionLease {
         }
     }
 
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(all(test, any(target_os = "linux", windows)))]
     pub(crate) fn test_live(stop: &Arc<AtomicBool>) -> Self {
         Self::new(stop)
     }
@@ -1244,7 +1244,7 @@ pub fn connect_authenticated(
 }
 
 // Old Workers accept only the legacy signed report. New Workers advertise
-// the additional managed-only contract while retaining legacy result access.
+// the additional curated built-in MCP contract while retaining legacy result access.
 fn negotiated_builtin_protocol(headers: &tungstenite::http::HeaderMap) -> Option<&'static str> {
     if headers
         .get("x-rca-builtin-mcp")

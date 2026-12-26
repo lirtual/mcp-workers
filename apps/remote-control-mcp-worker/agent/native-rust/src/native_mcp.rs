@@ -181,15 +181,61 @@ struct Active {
     diagnostics: ProtocolDiagnostics,
     client: OwnedClient,
     installation: Option<(String, Option<String>)>,
+    #[cfg(windows)]
+    shared: Option<crate::shared_browser::SharedBrowser>,
 }
 impl Active {
+    fn shared_current(&self) -> bool {
+        #[cfg(windows)]
+        return self
+            .shared
+            .as_ref()
+            .is_none_or(|browser| browser.still_current());
+        #[cfg(not(windows))]
+        true
+    }
+
     fn catalog(&mut self, builtin: BuiltinMcp) -> Result<Value, Error> {
+        if !self.shared_current() {
+            return Err(Error::SharedBrowserUnavailable);
+        }
         let tools = self.client.list_tools()?;
+        if !self.shared_current() {
+            return Err(Error::SharedBrowserUnavailable);
+        }
         let mut result = json!({"mcp_id":builtin.id,"instance_id":self.instance,"serverInfo":self.client.server_info(),"tools":tools});
         if let Some((version, fallback)) = &self.installation {
             result["installation"] = json!({"version":version,"fallback":fallback});
         }
         Ok(result)
+    }
+
+    fn initial_catalog(
+        &mut self,
+        builtin: BuiltinMcp,
+        _sessions: &ManagedSessions,
+    ) -> Result<Value, Error> {
+        let catalog = self.catalog(builtin)?;
+        // An upstream catalog alone proves neither browser availability nor
+        // the actual user approval. Exercise the same native connection
+        // users will call; do not publish its private page list as discovery.
+        #[cfg(windows)]
+        if let Some(shared) = &mut self.shared {
+            let result = self.client.call_tool("list_pages", json!({}));
+            match result {
+                Ok(reply) if reply["isError"] != true => (),
+                Ok(_) | Err(Error::Rpc(_) | Error::UnknownTool) => {
+                    return Err(Error::SharedBrowserUnavailable)
+                }
+                Err(error) => return Err(error),
+            }
+            if !shared.pin_connection(|pid| _sessions.owns_protocol_process(&self.instance, pid))
+                || !shared.still_current()
+            {
+                return Err(Error::SharedBrowserUnavailable);
+            }
+        }
+        Ok(catalog)
     }
 }
 struct Finished {
@@ -213,7 +259,7 @@ struct Preparation {
     rollback: bool,
     lease: ExecutionLease,
     cancel: Arc<AtomicBool>,
-    rx: Receiver<Result<PreparedLaunch, InstallError>>,
+    rx: Receiver<Result<(PreparedLaunch, LaunchSelection), InstallError>>,
 }
 impl Drop for Preparation {
     fn drop(&mut self) {
@@ -431,9 +477,10 @@ impl McpInstance {
             };
             let p = self.preparing.take().expect("preparation");
             match result {
-                Ok(ready)
+                Ok((ready, selection))
                     if enabled && p.lease.is_active() && !p.cancel.load(Ordering::Acquire) =>
                 {
+                    self.selection = Some(selection);
                     self.start_prepared(
                         receipts,
                         &p.id,
@@ -457,6 +504,9 @@ impl McpInstance {
                             error,
                             InstallError::NotEnabled | InstallError::Account | InstallError::Busy
                         );
+                    #[cfg(windows)]
+                    let no_effect = no_effect
+                        || (!p.rollback && matches!(error, InstallError::SharedBrowser(_)));
                     let summary = error.to_string();
                     let (state, owned, diagnostic_session) = match error {
                         InstallError::Owned { session_id, .. } => {
@@ -523,13 +573,23 @@ impl McpInstance {
                     },
                     &pending.instance,
                     summary,
-                    &pending.diagnostics.excerpt(),
+                    // Shared browser diagnostics may contain unrelated
+                    // page details. Keep the same safe cause, not raw stderr.
+                    &if self.builtin.is_shared_browser() {
+                        Vec::new()
+                    } else {
+                        pending.diagnostics.excerpt()
+                    },
                 );
             }
         }
         if enabled
             && !pending.cancelled
             && pending.lease.is_active()
+            // A native approval failure is not package incompatibility.
+            // The isolated installation candidate probe already provides
+            // version fallback; never ask again silently in this intent.
+            && !self.builtin.is_shared_browser()
             && matches!(
                 finished.result,
                 Err(Error::Incompatible | Error::Transport(_) | Error::Protocol | Error::Oversize)
@@ -589,6 +649,12 @@ impl McpInstance {
             call_outcome(&finished.result)
         } else if finished.result.is_ok() {
             ("completed", "Upstream MCP returned a result.", false)
+        } else if matches!(finished.result, Err(Error::SharedBrowserUnavailable)) {
+            (
+                "failed",
+                Error::SharedBrowserUnavailable.safe_summary(),
+                true,
+            )
         } else {
             (
                 "unknown",
@@ -723,10 +789,7 @@ impl McpInstance {
         let parent = identity_parent.clone();
         let device_id = device_id.clone();
         let builtin_id = self.builtin.id;
-        let selection = self
-            .selection
-            .clone()
-            .expect("admitted installed launch selection");
+        let selection = self.selection.clone();
         let generation = self.consent_generation.clone();
         let builtin = self.builtin;
         let sessions = Arc::clone(&self.sessions);
@@ -738,23 +801,38 @@ impl McpInstance {
         if std::thread::Builder::new()
             .name("rca-mcp-prepare".into())
             .spawn(move || {
-                let result = builtin_install::prepare_selected(
-                    &parent,
-                    &device_id,
-                    builtin_id,
-                    &selection,
-                    rollback_from
-                        .as_ref()
-                        .map(|(instance, slot)| (instance.as_str(), slot.as_str())),
-                    &sessions,
-                    || {
-                        owned_lease.is_active()
-                            && !task_cancel.load(Ordering::Acquire)
-                            && generation.is_some()
-                            && generation
-                                == builtin_install::consent_generation(&parent, &device_id, builtin)
-                    },
-                );
+                let result = (|| {
+                    // Shared target preflight may perform bounded local OS
+                    // queries. Keep it in the existing asynchronous
+                    // preparation task rather than blocking the executor.
+                    let selection = match selection {
+                        Some(selection) => selection,
+                        None if builtin.is_shared_browser() => {
+                            LaunchSelection::resolve(builtin_id)?
+                        }
+                        None => return Err(InstallError::State),
+                    };
+                    let ready = builtin_install::prepare_selected(
+                        &parent,
+                        &device_id,
+                        builtin_id,
+                        &selection,
+                        rollback_from
+                            .as_ref()
+                            .map(|(instance, slot)| (instance.as_str(), slot.as_str())),
+                        &sessions,
+                        || {
+                            owned_lease.is_active()
+                                && !task_cancel.load(Ordering::Acquire)
+                                && generation.is_some()
+                                && generation
+                                    == builtin_install::consent_generation(
+                                        &parent, &device_id, builtin,
+                                    )
+                        },
+                    )?;
+                    Ok((ready, selection))
+                })();
                 let _ = tx.send(result);
             })
             .is_err()
@@ -793,6 +871,23 @@ impl McpInstance {
                 "Lease revoked before MCP instance launch.",
                 None,
                 false,
+            )?;
+            return Ok(operation_result(id, "failed", Some(&r)));
+        }
+        #[cfg(windows)]
+        let shared = self
+            .selection
+            .as_ref()
+            .and_then(LaunchSelection::shared_browser)
+            .cloned();
+        #[cfg(windows)]
+        if self.builtin.is_shared_browser() && shared.is_none() {
+            let r = receipts.update(
+                id,
+                "failed",
+                Error::SharedBrowserUnavailable.safe_summary(),
+                None,
+                true,
             )?;
             return Ok(operation_result(id, "failed", Some(&r)));
         }
@@ -876,6 +971,7 @@ impl McpInstance {
         let startup_slot = installation.as_ref().map(|(slot, _, _)| slot.clone());
         let diagnostics = io.diagnostics();
         let active_diagnostics = diagnostics.clone();
+        let owned_sessions = Arc::clone(&self.sessions);
         let spawned = std::thread::Builder::new()
             .name("rca-builtin-mcp-start".into())
             .spawn(move || {
@@ -893,8 +989,10 @@ impl McpInstance {
                         client,
                         installation: installation
                             .map(|(_, version, fallback)| (version, fallback)),
+                        #[cfg(windows)]
+                        shared,
                     };
-                    let result = active.catalog(builtin)?;
+                    let result = active.initial_catalog(builtin, &owned_sessions)?;
                     Ok(Finished {
                         active: Some(active),
                         result: Ok(result),
@@ -1054,6 +1152,10 @@ impl McpInstance {
                 BuiltinMcpLaunch::Installed {
                     identity_parent, ..
                 } => {
+                    if self.builtin.is_shared_browser() {
+                        self.selection = None;
+                        return self.start_installation(receipts, id, lease, None);
+                    }
                     let selected = if self.session_browser {
                         LaunchSelection::for_session(self.builtin.id, identity_parent)
                     } else {
@@ -1125,8 +1227,17 @@ impl McpInstance {
                     || active.deadline.set(Instant::now() + CALL_LIMIT).is_err()
                 {
                     Err(Error::Unusable)
+                } else if !active.shared_current() {
+                    Err(Error::SharedBrowserUnavailable)
                 } else {
-                    active.client.call_tool(&name, args)
+                    let result = active.client.call_tool(&name, args);
+                    // A lost or changed native connection after dispatch
+                    // cannot establish a trustworthy operation result.
+                    if !active.shared_current() {
+                        Err(Error::SharedBrowserChanged)
+                    } else {
+                        result
+                    }
                 };
                 let keep = matches!(
                     &result,
@@ -1776,5 +1887,305 @@ for line in sys.stdin:
             assert!(Instant::now() < end);
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+}
+
+// The only interactive acceptance path uses an explicitly disposable user
+// data directory; never run against an installed Agent's identity or browser.
+#[cfg(all(test, windows))]
+mod shared_browser_acceptance {
+    use super::*;
+    use crate::builtin_mcp::{CHROME_DEVTOOLS_SHARED_CHROME, CHROME_DEVTOOLS_SHARED_EDGE};
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Command};
+
+    struct SyntheticBrowser(Child);
+    impl Drop for SyntheticBrowser {
+        fn drop(&mut self) {
+            // Only the synthetic process launched by this test belongs here.
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[test]
+    #[ignore = "interactive isolated Windows synthetic fixture; requires Owner native approval"]
+    fn real_shared_browser_handoff_and_disconnect() {
+        // Explicit test-only paths are provided by the isolated test launcher,
+        // not a remote tool. Require a new dedicated root and standard layout
+        // underneath it; no test reads the ordinary browser's directory.
+        let root = PathBuf::from(
+            std::env::var_os("RCA_SHARED_BROWSER_TEST_ROOT").expect("dedicated root"),
+        );
+        let root = std::fs::canonicalize(root).expect("existing disposable test root");
+        assert!(root
+            .file_name()
+            .and_then(|v| v.to_str())
+            .is_some_and(|n| n.starts_with("slimo-rca1492-candidate-")));
+        assert_eq!(
+            std::fs::read_dir(&root).unwrap().count(),
+            0,
+            "fresh fixture only"
+        );
+        crate::seal_new_windows_private_directory(&root).unwrap();
+        let local = root.join("local");
+        let (builtin, other_builtin, data_subdir, exe_name, inspect_page) =
+            match std::env::var("RCA_SHARED_BROWSER_TEST_KIND").as_deref() {
+                Ok("chrome") => (
+                    CHROME_DEVTOOLS_SHARED_CHROME,
+                    CHROME_DEVTOOLS_SHARED_EDGE,
+                    "Google/Chrome/User Data",
+                    "chrome.exe",
+                    "chrome://inspect/#remote-debugging",
+                ),
+                Ok("edge") => (
+                    CHROME_DEVTOOLS_SHARED_EDGE,
+                    CHROME_DEVTOOLS_SHARED_CHROME,
+                    "Microsoft/Edge/User Data",
+                    "msedge.exe",
+                    "edge://inspect/#remote-debugging",
+                ),
+                _ => panic!("select one synthetic standard browser: chrome or edge"),
+            };
+        let udd = local.join(data_subdir);
+        std::fs::create_dir_all(&udd).unwrap();
+        let executable = PathBuf::from(
+            std::env::var_os("RCA_SHARED_BROWSER_TEST_EXECUTABLE")
+                .expect("known installed selected browser executable"),
+        );
+        assert!(executable.is_absolute() && executable.is_file());
+        assert_eq!(
+            executable.file_name().and_then(|v| v.to_str()),
+            Some(exe_name)
+        );
+        // Retain real Windows browser environment when starting the synthetic
+        // browser; only this test's later resolver sees the fixture local dir.
+        let page = root.join("handoff.html");
+        std::fs::write(
+            &page,
+            r#"<!doctype html><meta charset="utf-8"><title>RCA 1492 candidate synthetic</title>
+<body style="font:24px sans-serif;background:#dfedcf;padding:40px">
+<h1>RCA #1492 隔离验收</h1><p>请点击下方按钮，然后新开一页 FIXTURE_INSPECT_PAGE，开启远程调试。</p>
+<p>稍后原生连接弹窗出现时，仅允许本测试。不要关闭窗口。</p>
+<button onclick="document.querySelector('#state').textContent='human-ready'">人工准备完成</button>
+<p id="state">waiting-human</p></body>"#
+                .replace("FIXTURE_INSPECT_PAGE", inspect_page),
+        )
+        .unwrap();
+        let url = url::Url::from_file_path(&page).unwrap().to_string();
+        let actual_local = std::env::var_os("LOCALAPPDATA").expect("current browser environment");
+        std::env::set_var("LOCALAPPDATA", &local);
+        let identity = root.join("identity");
+        std::fs::create_dir(&identity).unwrap();
+        crate::seal_new_windows_private_directory(&identity).unwrap();
+        let device = "123e4567-e89b-42d3-a456-426614174000";
+        let sessions = Arc::new(ManagedSessions::new(Duration::from_secs(480)).unwrap());
+        let mut mcp = NativeMcp::new(
+            Arc::clone(&sessions),
+            builtin_install::installed_launches(&identity, device),
+            false,
+        )
+        .unwrap();
+        let mut receipts = ReceiptStore::open(&identity.join("receipts")).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let lease = ExecutionLease::test_live(&stop);
+        let deadline = || Instant::now() + Duration::from_secs(15);
+        let wait = |mcp: &mut NativeMcp, receipts: &mut ReceiptStore, op: &str, expected: &str| {
+            let end = Instant::now() + Duration::from_secs(275);
+            loop {
+                mcp.reconcile(receipts).unwrap();
+                let r = receipts.get(op).unwrap().expect("operation receipt");
+                if !matches!(r.state.as_str(), "running" | "admitted") {
+                    assert_eq!(r.state, expected, "{r:?}");
+                    return;
+                }
+                assert!(Instant::now() < end, "bounded candidate wait: {op}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let result = |mcp: &mut NativeMcp, receipts: &ReceiptStore, op: &str| -> Value {
+            let read = mcp.result(receipts, &json!({"operation_id":op})).unwrap();
+            assert_eq!(read["status"], "available");
+            assert_ne!(read["result"]["isError"], true, "{read}");
+            read["result"].clone()
+        };
+        let start = json!({"mcp_id":builtin.id});
+        assert_eq!(
+            mcp.execute(
+                &mut receipts,
+                "not-enabled",
+                START,
+                &start,
+                &lease,
+                deadline()
+            )
+            .unwrap()["status"],
+            "running"
+        );
+        wait(&mut mcp, &mut receipts, "not-enabled", "failed");
+        let preflight = receipts.get("not-enabled").unwrap().unwrap();
+        assert!(
+            preflight
+                .safe_result_summary
+                .as_deref()
+                .is_some_and(|summary| summary.contains(inspect_page)),
+            "actual bounded receipt must include complete official setting address"
+        );
+        assert!(
+            !receipts.is_guarded_for_test("not-enabled"),
+            "native preflight failure must be known not dispatched"
+        );
+        assert!(mcp.is_quiescent());
+        let mut browser = SyntheticBrowser(
+            Command::new(&executable)
+                .env("LOCALAPPDATA", actual_local)
+                .arg(format!("--user-data-dir={}", udd.display()))
+                .args(["--no-first-run", "--no-default-browser-check"])
+                .arg(&url)
+                .spawn()
+                .unwrap(),
+        );
+        println!("RCA1492_READY_ENABLE: synthetic selected synthetic browser only, human button then native debugging");
+        let end = Instant::now() + Duration::from_secs(180);
+        while !udd.join("DevToolsActivePort").is_file() {
+            assert!(
+                Instant::now() < end,
+                "native switch not enabled in synthetic instance"
+            );
+            assert!(
+                browser.0.try_wait().unwrap().is_none(),
+                "synthetic browser closed"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        // The other source is absent; a new request must never fall back to
+        // the Chrome instance the user is about to approve.
+        let other = json!({"mcp_id":other_builtin.id});
+        assert_eq!(
+            mcp.execute(&mut receipts, "other", START, &other, &lease, deadline())
+                .unwrap()["status"],
+            "running"
+        );
+        wait(&mut mcp, &mut receipts, "other", "failed");
+        println!(
+            "RCA1492_APPROVAL_PENDING: approve only the synthetic browser prompt when it appears"
+        );
+        assert_eq!(
+            mcp.execute(&mut receipts, "start", START, &start, &lease, deadline())
+                .unwrap()["status"],
+            "running"
+        );
+        wait(&mut mcp, &mut receipts, "start", "completed");
+        let catalog = result(&mut mcp, &receipts, "start");
+        let instance = catalog["instance_id"].as_str().unwrap().to_owned();
+        assert_eq!(catalog["mcp_id"], builtin.id);
+        assert!(catalog["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["name"] == "evaluate_script"));
+        // Refresh the exact live source, without a new native prompt.
+        assert_eq!(
+            mcp.execute(&mut receipts, "refresh", START, &start, &lease, deadline())
+                .unwrap()["status"],
+            "running"
+        );
+        wait(&mut mcp, &mut receipts, "refresh", "completed");
+        assert_eq!(
+            result(&mut mcp, &receipts, "refresh")["instance_id"],
+            instance
+        );
+        let invoke = |mcp: &mut NativeMcp,
+                      receipts: &mut ReceiptStore,
+                      op: &str,
+                      name: &str,
+                      args: Value| {
+            let args =
+                json!({"mcp_id":builtin.id,"instance_id":instance,"name":name,"arguments":args});
+            assert_eq!(
+                mcp.execute(receipts, op, CALL, &args, &lease, deadline())
+                    .unwrap()["status"],
+                "running"
+            );
+            wait(mcp, receipts, op, "completed");
+            result(mcp, receipts, op)
+        };
+        let pages = invoke(&mut mcp, &mut receipts, "pages", "list_pages", json!({}));
+        let page_id = pages["structuredContent"]["pages"]
+            .as_array()
+            .and_then(|p| {
+                p.iter()
+                    .find(|p| p["url"] == url)
+                    .and_then(|p| p["id"].as_u64())
+            })
+            .or_else(|| {
+                pages["content"]
+                    .as_array()?
+                    .iter()
+                    .filter_map(|x| x["text"].as_str())
+                    .flat_map(str::lines)
+                    .find_map(|line| {
+                        let (id, desc) = line.split_once(": ")?;
+                        desc.contains(&url)
+                            .then(|| id.parse::<u64>().ok())
+                            .flatten()
+                    })
+            })
+            .expect("exact synthetic page");
+        let response = invoke(
+            &mut mcp,
+            &mut receipts,
+            "handoff",
+            "evaluate_script",
+            json!({"pageId":page_id,"function":"() => { const el=document.querySelector('#state'); const before=el.textContent; if (before==='human-ready') el.textContent='agent-done'; return [before,el.textContent].join('|'); }"}),
+        );
+        assert!(
+            response.to_string().contains("human-ready|agent-done"),
+            "human and Agent must share same exact synthetic page"
+        );
+        let old_call =
+            json!({"mcp_id":builtin.id,"instance_id":instance,"name":"list_pages","arguments":{}});
+        let mut wrong = old_call.clone();
+        wrong["mcp_id"] = json!(other_builtin.id);
+        assert_eq!(
+            mcp.execute(&mut receipts, "wrong", CALL, &wrong, &lease, deadline())
+                .unwrap()["status"],
+            "unavailable"
+        );
+        // Same exact owned session stop as the public stop_session adapter.
+        assert!(sessions.request_stop(&instance));
+        let end = deadline();
+        while !mcp.is_quiescent() {
+            mcp.reconcile(&mut receipts).unwrap();
+            assert!(Instant::now() < end, "owned connection termination");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            sessions.get(&instance).unwrap().cleanup,
+            Some(CleanupState::Confirmed)
+        );
+        assert!(
+            browser.0.try_wait().unwrap().is_none(),
+            "daily browser ownership must remain with user"
+        );
+        assert_eq!(
+            mcp.execute(&mut receipts, "stale", CALL, &old_call, &lease, deadline())
+                .unwrap()["status"],
+            "unavailable"
+        );
+        assert_eq!(receipts.get("handoff").unwrap().unwrap().state, "completed");
+        // A local opt-out prevents subsequent discoveries, without touching
+        // the other curated source or deleting historical evidence.
+        builtin_install::disable(&identity, device, builtin.id).unwrap();
+        let disabled = mcp
+            .execute(&mut receipts, "disabled", START, &start, &lease, deadline())
+            .unwrap();
+        assert_eq!(disabled["status"], "failed");
+        assert!(mcp.is_quiescent());
+        println!("RCA1492_PASS: native approval, exact instance readiness, human-ready -> agent-done, refreshed same instance, other source rejected, owned stop confirmed while synthetic browser stayed running, old ID rejected and local opt-out preserved");
+        // The harness owns this synthetic browser; only after verifying it
+        // stayed open following RCA disconnect do we clean it up.
+        drop(browser);
+        assert!(Path::new(&page).exists());
     }
 }

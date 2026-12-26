@@ -1,11 +1,15 @@
 //! Release-curated npm installation, staged activation, and local opt-out.
 //! The existing managed process registry owns every executable child.
 use crate::builtin_mcp::{BuiltinMcp, CHROME_DEVTOOLS};
+#[cfg(windows)]
+use crate::builtin_mcp::{CHROME_DEVTOOLS_SHARED_CHROME, CHROME_DEVTOOLS_SHARED_EDGE};
 #[cfg(target_os = "macos")]
 use crate::darwin_managed::{DarwinManagedSessions as ManagedSessions, SessionState};
 #[cfg(target_os = "linux")]
 use crate::linux_managed::{LinuxManagedSessions as ManagedSessions, SessionState};
 use crate::mcp_client::Client;
+#[cfg(windows)]
+use crate::shared_browser::{SharedBrowser, SharedBrowserKind};
 #[cfg(windows)]
 use crate::windows_managed::{SessionState, WindowsManagedSessions as ManagedSessions};
 use serde::{Deserialize, Serialize};
@@ -35,6 +39,9 @@ pub enum InstallError {
     State,
     #[error("managed browser unavailable: {0}")]
     ManagedBrowser(&'static str),
+    #[cfg(windows)]
+    #[error(transparent)]
+    SharedBrowser(#[from] crate::shared_browser::SharedBrowserError),
     #[error("official npm latest metadata unavailable or invalid")]
     Metadata,
     #[error("compatible Node runtime unavailable")]
@@ -99,6 +106,8 @@ struct Config<'a> {
     launch_args: &'static [&'static str],
     browser: Option<&'a ManagedBrowser>,
     session_browser_root: Option<&'a Path>,
+    #[cfg(windows)]
+    shared_browser: Option<&'a SharedBrowser>,
     probe_tool: &'static str,
     node_compatible: fn(&str) -> bool,
 }
@@ -126,10 +135,29 @@ const CHROME: Config<'static> = Config {
     launch_args: CHROME_MANAGED,
     browser: None,
     session_browser_root: None,
+    #[cfg(windows)]
+    shared_browser: None,
     probe_tool: "list_pages",
     node_compatible: compatible_node,
 };
+#[cfg(not(windows))]
 const CURATED: &[Config<'static>] = &[CHROME];
+#[cfg(windows)]
+const SHARED_ARGS: &[&str] = &["--no-usage-statistics", "--no-performance-crux"];
+#[cfg(windows)]
+const CURATED: &[Config<'static>] = &[
+    CHROME,
+    Config {
+        builtin: CHROME_DEVTOOLS_SHARED_CHROME,
+        launch_args: SHARED_ARGS,
+        ..CHROME
+    },
+    Config {
+        builtin: CHROME_DEVTOOLS_SHARED_EDGE,
+        launch_args: SHARED_ARGS,
+        ..CHROME
+    },
+];
 fn curated(id: &str) -> Option<Config<'static>> {
     CURATED.iter().copied().find(|c| c.builtin.id == id)
 }
@@ -1484,15 +1512,50 @@ fn platform_executable(kind: BrowserKind) -> Option<PathBuf> {
 pub(crate) struct LaunchSelection {
     browser: Option<ManagedBrowser>,
     session_browser_root: Option<PathBuf>,
+    #[cfg(windows)]
+    shared_browser: Option<SharedBrowser>,
 }
 impl LaunchSelection {
     pub(crate) fn resolve(id: &str) -> Result<Self> {
         curated(id).ok_or(InstallError::NotEnabled)?;
+        #[cfg(windows)]
+        if let Some((kind, shared_kind, relative)) = match id {
+            "chrome_devtools_shared_chrome" => Some((
+                BrowserKind::Chrome,
+                SharedBrowserKind::Chrome,
+                "Google/Chrome/User Data",
+            )),
+            "chrome_devtools_shared_edge" => Some((
+                BrowserKind::Edge,
+                SharedBrowserKind::Edge,
+                "Microsoft/Edge/User Data",
+            )),
+            _ => None,
+        } {
+            // The caller chooses the curated source, not a path or address.
+            // A browser with a different user-data directory is not this source.
+            let executable = windows_executable(kind).ok_or(InstallError::ManagedBrowser(
+                "selected shared browser executable not found",
+            ))?;
+            let local = std::env::var_os("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .ok_or(InstallError::State)?;
+            let shared_browser =
+                SharedBrowser::resolve(shared_kind, &executable, &local.join(relative))?;
+            return Ok(Self {
+                browser: Some(ManagedBrowser { kind, executable }),
+                session_browser_root: None,
+                shared_browser: Some(shared_browser),
+            });
+        }
         let association = platform_default_browser();
         let browser = Some(select_browser(association.as_deref(), platform_executable)?);
         Ok(Self {
             browser,
             session_browser_root: None,
+            #[cfg(windows)]
+            shared_browser: None,
         })
     }
     // A Session restores browser data before RCA admission. Keep that data
@@ -1507,6 +1570,8 @@ impl LaunchSelection {
                 platform_executable,
             )?),
             session_browser_root: None,
+            #[cfg(windows)]
+            shared_browser: None,
         };
         private_path(identity_parent, true)?;
         let root = identity_parent.join("browser-data");
@@ -1521,10 +1586,22 @@ impl LaunchSelection {
         Some(root.join(self.browser.as_ref()?.kind.private_dirs().1))
     }
 
+    #[cfg(windows)]
+    pub(crate) fn shared_browser(&self) -> Option<&SharedBrowser> {
+        self.shared_browser.as_ref()
+    }
+
     fn config(&self, id: &str) -> Result<Config<'_>> {
         let mut config = curated(id).ok_or(InstallError::NotEnabled)?;
         config.browser = self.browser.as_ref();
         config.session_browser_root = self.session_browser_root.as_deref();
+        #[cfg(windows)]
+        {
+            config.shared_browser = self.shared_browser.as_ref();
+            if config.builtin.is_shared_browser() != config.shared_browser.is_some() {
+                return Err(InstallError::State);
+            }
+        }
         Ok(config)
     }
 }
@@ -1549,6 +1626,21 @@ fn launch(dir: &Path, config: Config, slot: &Slot, probe: bool) -> Result<String
             .map(|s| s.to_string()),
         )
         .collect::<Vec<_>>();
+    #[cfg(windows)]
+    if !probe {
+        if let Some(shared) = config.shared_browser {
+            // Do not launch a browser, import its environment, or accept
+            // a fresh endpoint after this target has been selected.
+            if !shared.still_current() {
+                return Err(InstallError::ManagedBrowser("shared browser instance changed; rediscover after enabling native remote debugging"));
+            }
+            args.push("--wsEndpoint".into());
+            args.push(shared.endpoint().to_owned());
+            let home = dir.join("shared-home");
+            private_directory(&home)?;
+            return managed_browser_command(&slot.runtime.node, &args, &home, &base, false, false);
+        }
+    }
     #[cfg(windows)]
     if !probe && !visible_window_station() {
         args.push("--headless".into());

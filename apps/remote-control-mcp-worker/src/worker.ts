@@ -782,7 +782,7 @@ const INTERACT_WITH_PROCESS_TOOL = {
 
 const FORCE_TERMINATE_TOOL = {
   name: "stop_session", title: "Stop managed session",
-  description: "Stop only a session started and still owned by this Agent. Uses a graceful signal followed by bounded escalation after rechecking the same process identity. A stale or unverified session is rejected.",
+  description: "Stop only a session started and still owned by this Agent. For daily-browser sharing, use the exact MCP connection session ID returned by discovery to disconnect without closing the user-owned browser. Uses a graceful signal followed by bounded escalation after rechecking the same process identity. A stale or unverified session is rejected.",
   inputSchema: { type: "object", properties: { device_id: { type: "string", description: "Explicit authorized device ID; required." }, operation_id: { type: "string", minLength: 1, maxLength: 128 }, session_id: { type: "string", format: "uuid" } }, required: ["operation_id", "session_id"], additionalProperties: false },
   annotations: { title: "Stop managed session", readOnlyHint: false, destructiveHint: true, openWorldHint: true },
 } as const;
