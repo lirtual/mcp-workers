@@ -140,7 +140,7 @@ selects the curated identifier explicitly.
 A Worker handshake advertises the unattended curated capability; only a
 configured, healthy compatible Agent reports it on the signed connection.
 The DO rejects unsupported or stale capability before starting an instance.
-The new Worker advertises managed-browser negotiation in addition to the legacy curated handshake. Only a fresh signed curated built-in MCP report admits starts/calls; older Agent reports retain result reads. The new Agent reports the legacy contract to an older Worker but rejects retired starts. Ordinary RCA operations remain unchanged. Deploy the compatible Worker before
+The Worker advertises managed and shared-browser negotiation in addition to the legacy curated handshake. A fresh signed managed or shared report admits managed starts/calls; shared starts/calls require the shared report negotiated with the Worker and derived from the actual registered launch identities. A managed-only report rejects shared starts/calls as unsupported_agent before dispatch, while a supported but unavailable instance retains its local failure result. Older Agent reports retain result reads. The new Agent reports the legacy contract to an older Worker but rejects retired starts. Ordinary RCA operations remain unchanged. Deploy the compatible Worker before
 issuing the corresponding Agent release. The Agent uses its existing SQLite receipt owner and managed
 Unix supervisor or Windows Job; protocol stdio remains separate from Shell
 input and output. Calls bind the curated MCP ID, actual instance, server
@@ -265,6 +265,14 @@ This test does not attach to a real daily browser or touch the installed
 Agent's identity. After the exact shared MCP stop is confirmed it verifies
 the synthetic browser remains running; the fixture itself then cleans up
 its own browser.
+To validate live native withdrawal and restart instead, run the same command
+with `real_shared_browser_handoff_and_revoke`. After the human/Agent handoff,
+when the fixture reports `RCA1492_REVOKE_PENDING`, turn remote debugging off
+in that synthetic browser. It checks loss of the live listener, rejection of
+the stale instance without a dispatched call, and preservation of the browser;
+it then restarts only the synthetic browser and local receipt owner, verifying
+the withdrawn endpoint and stale instance remain unavailable. It does not
+claim a real installed Agent upgrade or access the user's daily browser.
 
 The loopback Wrangler fixture uses a fresh temporary identity, first-use
 admission through the existing grant, actual npm latest, the existing DO and native WSS dispatch, and one

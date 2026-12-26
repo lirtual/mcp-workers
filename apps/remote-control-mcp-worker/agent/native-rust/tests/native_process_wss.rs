@@ -1556,6 +1556,7 @@ fn secure_input_request_congestion_reconnects_without_stopping_transport() {
         &mut answers_rx,
         ManagedTransportConfig {
             builtin_mcp: false,
+            shared_browser_mcp: false,
             receipt_health: Arc::new(AtomicBool::new(true)),
             timing: HeartbeatTiming::default(),
             managed: managed(),

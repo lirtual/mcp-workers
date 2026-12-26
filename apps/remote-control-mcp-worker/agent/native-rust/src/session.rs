@@ -827,6 +827,7 @@ enum FramePolicy {
 
 struct TransportMode {
     builtin_mcp: bool,
+    shared_browser_mcp: bool,
     receipt_health: Option<Arc<AtomicBool>>,
     timing: HeartbeatTiming,
     policy: FramePolicy,
@@ -853,6 +854,7 @@ pub fn maintain_authenticated_transport(
         outgoing,
         TransportMode {
             builtin_mcp: false,
+            shared_browser_mcp: false,
             receipt_health: None,
             timing,
             policy: FramePolicy::Any,
@@ -883,6 +885,7 @@ pub fn maintain_native_read_transport(
         outgoing,
         TransportMode {
             builtin_mcp: false,
+            shared_browser_mcp: false,
             receipt_health: None,
             timing,
             policy: FramePolicy::ReadOnly,
@@ -913,6 +916,7 @@ pub fn maintain_native_file_transport(
         outgoing,
         TransportMode {
             builtin_mcp: false,
+            shared_browser_mcp: false,
             receipt_health: None,
             timing,
             policy: FramePolicy::NativeFiles,
@@ -926,6 +930,7 @@ pub fn maintain_native_file_transport(
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub struct ManagedTransportConfig {
     pub builtin_mcp: bool,
+    pub shared_browser_mcp: bool,
     pub receipt_health: Arc<AtomicBool>,
     pub timing: HeartbeatTiming,
     pub managed: Arc<ManagedSessions>,
@@ -955,6 +960,7 @@ pub fn maintain_native_managed_transport(
         outgoing,
         TransportMode {
             builtin_mcp: config.builtin_mcp,
+            shared_browser_mcp: config.shared_browser_mcp,
             receipt_health: Some(config.receipt_health),
             timing: config.timing,
             policy: FramePolicy::NativeManaged {
@@ -1002,7 +1008,10 @@ fn maintain_transport_mode(
                         let frame = info.frame_with_wire(
                             healthy,
                             if mode.builtin_mcp {
-                                socket.builtin_mcp_protocol
+                                runtime_builtin_protocol(
+                                    socket.builtin_mcp_protocol,
+                                    mode.shared_browser_mcp,
+                                )
                             } else {
                                 None
                             },
@@ -1258,9 +1267,25 @@ fn negotiated_builtin_protocol(headers: &tungstenite::http::HeaderMap) -> Option
         .and_then(|v| v.to_str().ok())
         == Some("1")
     {
-        Some("curated-managed")
+        if headers
+            .get("x-rca-shared-browser")
+            .and_then(|v| v.to_str().ok())
+            == Some("1")
+        {
+            Some("curated-shared")
+        } else {
+            Some("curated-managed")
+        }
     } else {
         Some("curated-unattended")
+    }
+}
+
+fn runtime_builtin_protocol(offered: Option<&'static str>, shared: bool) -> Option<&'static str> {
+    if offered == Some("curated-shared") && !shared {
+        Some("curated-managed")
+    } else {
+        offered
     }
 }
 
@@ -1280,6 +1305,19 @@ mod tests {
         assert_eq!(
             negotiated_builtin_protocol(&headers),
             Some("curated-managed")
+        );
+        assert_eq!(
+            runtime_builtin_protocol(negotiated_builtin_protocol(&headers), true),
+            Some("curated-managed")
+        );
+        headers.insert("x-rca-shared-browser", "1".parse().unwrap());
+        assert_eq!(
+            runtime_builtin_protocol(negotiated_builtin_protocol(&headers), false),
+            Some("curated-managed")
+        );
+        assert_eq!(
+            runtime_builtin_protocol(negotiated_builtin_protocol(&headers), true),
+            Some("curated-shared")
         );
     }
     #[test]
