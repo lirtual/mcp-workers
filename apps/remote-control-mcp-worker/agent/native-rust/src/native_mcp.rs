@@ -62,6 +62,29 @@ fn failure_diagnostic_summary(tool: &str, result: &Result<Value, Error>) -> Opti
     }
 }
 
+// Disconnect always retires the instance, but it cannot make a confirmed
+// pre-dispatch rejection uncertain. Reuse the receipt classifier's no-effect
+// evidence; only a possible upstream effect becomes unknown on connection loss.
+fn settle_shared_call(result: Result<Value, Error>, current: bool) -> (Result<Value, Error>, bool) {
+    if !current {
+        let result = if call_outcome(&result).2 {
+            result
+        } else {
+            Err(Error::SharedBrowserChanged)
+        };
+        return (result, false);
+    }
+    let keep = matches!(
+        &result,
+        Ok(_)
+            | Err(Error::Rpc(_)
+                | Error::UnknownTool
+                | Error::InvalidArguments
+                | Error::CatalogChanged)
+    );
+    (result, keep)
+}
+
 pub(crate) fn valid_operation(tool: &str, args: &Value) -> bool {
     let Some(object) = args.as_object() else {
         return false;
@@ -1223,30 +1246,16 @@ impl McpInstance {
         let spawned = std::thread::Builder::new()
             .name("rca-builtin-mcp-call".into())
             .spawn(move || {
-                let result = if !owned_lease.is_active()
+                let (result, keep) = if !owned_lease.is_active()
                     || active.deadline.set(Instant::now() + CALL_LIMIT).is_err()
                 {
-                    Err(Error::Unusable)
+                    (Err(Error::Unusable), false)
                 } else if !active.shared_current() {
-                    Err(Error::SharedBrowserUnavailable)
+                    (Err(Error::SharedBrowserUnavailable), false)
                 } else {
                     let result = active.client.call_tool(&name, args);
-                    // A lost or changed native connection after dispatch
-                    // cannot establish a trustworthy operation result.
-                    if !active.shared_current() {
-                        Err(Error::SharedBrowserChanged)
-                    } else {
-                        result
-                    }
+                    settle_shared_call(result, active.shared_current())
                 };
-                let keep = matches!(
-                    &result,
-                    Ok(_)
-                        | Err(Error::Rpc(_)
-                            | Error::UnknownTool
-                            | Error::InvalidArguments
-                            | Error::CatalogChanged)
-                );
                 let _ = tx.send(Finished {
                     active: keep.then_some(active),
                     result,
@@ -1435,6 +1444,80 @@ impl NativeMcp {
 #[cfg(test)]
 mod failure_diagnostic_tests {
     use super::*;
+
+    // Use the actual MCP client with distinct on-wire evidence: a completed
+    // catalog ping (with or without a list_changed notice), a rejected ping,
+    // and an actual tools/call. Model exactly the subsequent connection loss.
+    #[test]
+    fn shared_disconnect_preserves_pre_dispatch_evidence_and_retires_connection() {
+        use crate::builtin_mcp::CHROME_DEVTOOLS;
+        use std::io::Cursor;
+
+        for case in ["catalog_changed", "catalog_check_failed", "dispatched"] {
+            let mut frames = vec![
+                json!({"jsonrpc":"2.0","id":1,"result":{
+                    "protocolVersion":"2025-11-25",
+                    "capabilities":{"tools":{"listChanged":true}},
+                    "serverInfo":{"name":"chrome_devtools","version":"fixture"}}}),
+                json!({"jsonrpc":"2.0","id":2,"result":{"tools":[
+                    {"name":"click","inputSchema":{"type":"object"}}]}}),
+            ];
+            match case {
+                "catalog_changed" => {
+                    frames
+                        .push(json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"}));
+                    frames.push(json!({"jsonrpc":"2.0","id":3,"result":{}}));
+                }
+                "catalog_check_failed" => frames.push(
+                    json!({"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"unavailable"}}),
+                ),
+                _ => {
+                    frames.push(json!({"jsonrpc":"2.0","id":3,"result":{}}));
+                    frames.push(json!({"jsonrpc":"2.0","id":4,"result":{"content":[]}}));
+                }
+            }
+            let wire = frames
+                .iter()
+                .map(Value::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+                + "\n";
+            let mut sent = Vec::new();
+            let result = {
+                let mut client =
+                    Client::connect(CHROME_DEVTOOLS, Cursor::new(wire.into_bytes()), &mut sent)
+                        .unwrap();
+                client.list_tools().unwrap();
+                client.call_tool("click", json!({}))
+            };
+            assert_eq!(
+                String::from_utf8(sent)
+                    .unwrap()
+                    .lines()
+                    .filter(
+                        |line| serde_json::from_str::<Value>(line).unwrap()["method"]
+                            == "tools/call"
+                    )
+                    .count(),
+                usize::from(case == "dispatched"),
+                "{case}: actual wire dispatch count"
+            );
+            let (result, keep) = settle_shared_call(result, false);
+            assert!(!keep, "{case}: disconnected instance must not be reused");
+            let (state, _, no_effect) = call_outcome(&result);
+            if case == "dispatched" {
+                assert!(matches!(result, Err(Error::SharedBrowserChanged)));
+                assert_eq!((state, no_effect), ("unknown", false));
+            } else {
+                assert_eq!((state, no_effect), ("failed", true), "{case}");
+                if case == "catalog_changed" {
+                    assert!(matches!(result, Err(Error::CatalogChanged)));
+                } else {
+                    assert!(matches!(result, Err(Error::CatalogCheck(_))));
+                }
+            }
+        }
+    }
 
     #[test]
     fn upstream_tool_failure_has_safe_private_diagnostic() {
@@ -1911,6 +1994,16 @@ mod shared_browser_acceptance {
     #[test]
     #[ignore = "interactive isolated Windows synthetic fixture; requires Owner native approval"]
     fn real_shared_browser_handoff_and_disconnect() {
+        real_shared_browser_handoff(false);
+    }
+
+    #[test]
+    #[ignore = "interactive isolated Windows synthetic fixture; requires native approval and withdrawal"]
+    fn real_shared_browser_handoff_and_revoke() {
+        real_shared_browser_handoff(true);
+    }
+
+    fn real_shared_browser_handoff(revoke: bool) {
         // Explicit test-only paths are provided by the isolated test launcher,
         // not a remote tool. Require a new dedicated root and standard layout
         // underneath it; no test reads the ordinary browser's directory.
@@ -2038,7 +2131,7 @@ mod shared_browser_acceptance {
         assert!(mcp.is_quiescent());
         let mut browser = SyntheticBrowser(
             Command::new(&executable)
-                .env("LOCALAPPDATA", actual_local)
+                .env("LOCALAPPDATA", &actual_local)
                 .arg(format!("--user-data-dir={}", udd.display()))
                 .args(["--no-first-run", "--no-default-browser-check"])
                 .arg(&url)
@@ -2152,6 +2245,153 @@ mod shared_browser_acceptance {
                 .unwrap()["status"],
             "unavailable"
         );
+        if revoke {
+            // Observe the *live*, approved native endpoint disappearing after
+            // the human explicitly disables remote debugging in this same
+            // disposable browser. A startup-before-enable failure does not
+            // provide this evidence.
+            let port: u16 = std::fs::read_to_string(udd.join("DevToolsActivePort"))
+                .unwrap()
+                .lines()
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap();
+            let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+            let listening = || {
+                std::net::TcpStream::connect_timeout(&address, Duration::from_millis(100)).is_ok()
+            };
+            assert!(listening(), "previously approved native listener");
+            println!(
+                "RCA1492_REVOKE_PENDING: turn off remote debugging in this same synthetic browser"
+            );
+            let end = Instant::now() + Duration::from_secs(120);
+            while listening() {
+                assert!(
+                    Instant::now() < end,
+                    "native listener still open after withdrawal"
+                );
+                assert!(
+                    browser.0.try_wait().unwrap().is_none(),
+                    "synthetic browser closed"
+                );
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let revoked = mcp
+                .execute(
+                    &mut receipts,
+                    "revoked-call",
+                    CALL,
+                    &old_call,
+                    &lease,
+                    deadline(),
+                )
+                .unwrap();
+            match revoked["status"].as_str() {
+                Some("running") => {
+                    wait(&mut mcp, &mut receipts, "revoked-call", "failed");
+                    assert!(!receipts.is_guarded_for_test("revoked-call"));
+                    assert_eq!(
+                        mcp.result(&receipts, &json!({"operation_id":"revoked-call"}))
+                            .unwrap()["status"],
+                        "result_unavailable"
+                    );
+                }
+                Some("unavailable" | "failed") => {
+                    if receipts.get("revoked-call").unwrap().is_some() {
+                        assert!(!receipts.is_guarded_for_test("revoked-call"));
+                    }
+                }
+                _ => panic!("revoked old instance can still dispatch: {revoked:?}"),
+            }
+            let end = deadline();
+            while !mcp.is_quiescent() {
+                mcp.reconcile(&mut receipts).unwrap();
+                assert!(Instant::now() < end, "revoked native MCP still owned");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(
+                browser.0.try_wait().unwrap().is_none(),
+                "withdrawal closed user browser"
+            );
+            assert_eq!(receipts.get("handoff").unwrap().unwrap().state, "completed");
+            println!("RCA1492_NATIVE_REVOKE_PASS: live native listener closed, old call rejected, original browser retained");
+            // Restart only the harness-created browser and the local
+            // NativeMcp/receipt owner. No production Agent lifecycle is
+            // simulated or claimed by this component fixture.
+            let first_pid = browser.0.id();
+            drop(browser);
+            drop(mcp);
+            drop(receipts);
+            let mut browser = SyntheticBrowser(
+                Command::new(&executable)
+                    .env("LOCALAPPDATA", &actual_local)
+                    .arg(format!("--user-data-dir={}", udd.display()))
+                    .args(["--no-first-run", "--no-default-browser-check"])
+                    .arg(&url)
+                    .spawn()
+                    .unwrap(),
+            );
+            assert_ne!(browser.0.id(), first_pid, "fixture browser must restart");
+            let sessions = Arc::new(ManagedSessions::new(Duration::from_secs(480)).unwrap());
+            let mut mcp = NativeMcp::new(
+                Arc::clone(&sessions),
+                builtin_install::installed_launches(&identity, device),
+                false,
+            )
+            .unwrap();
+            let mut receipts = ReceiptStore::open(&identity.join("receipts")).unwrap();
+            assert_eq!(receipts.get("handoff").unwrap().unwrap().state, "completed");
+            assert_eq!(
+                mcp.execute(
+                    &mut receipts,
+                    "restart-stale",
+                    CALL,
+                    &old_call,
+                    &lease,
+                    deadline()
+                )
+                .unwrap()["status"],
+                "unavailable"
+            );
+            // Do not attempt a new connection if a browser actually restored
+            // remote debugging. In the withdrawn state a new native discovery
+            // must remain unavailable without requesting another approval.
+            std::thread::sleep(Duration::from_secs(2));
+            assert!(
+                browser.0.try_wait().unwrap().is_none(),
+                "restarted synthetic browser closed"
+            );
+            let active_port = std::fs::read_to_string(udd.join("DevToolsActivePort"))
+                .ok()
+                .and_then(|marker| marker.lines().next()?.parse::<u16>().ok());
+            assert!(
+                active_port.is_none_or(|port| std::net::TcpStream::connect_timeout(
+                    &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+                    Duration::from_millis(100)
+                )
+                .is_err()),
+                "native debugging restored: stop instead of requesting another approval"
+            );
+            assert_eq!(
+                mcp.execute(
+                    &mut receipts,
+                    "restart-discover",
+                    START,
+                    &start,
+                    &lease,
+                    deadline()
+                )
+                .unwrap()["status"],
+                "running"
+            );
+            wait(&mut mcp, &mut receipts, "restart-discover", "failed");
+            assert!(!receipts.is_guarded_for_test("restart-discover"));
+            assert!(mcp.is_quiescent());
+            assert!(browser.0.try_wait().unwrap().is_none());
+            println!("RCA1492_RESTART_PASS: restarted synthetic browser and component receipt owner, old ID rejected, withdrawn native endpoint unavailable, historical receipt retained");
+            return;
+        }
         // Same exact owned session stop as the public stop_session adapter.
         assert!(sessions.request_stop(&instance));
         let end = deadline();

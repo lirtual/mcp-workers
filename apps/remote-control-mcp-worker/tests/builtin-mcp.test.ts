@@ -69,8 +69,10 @@ test("existing DO routes MCP operations and result reads only to current authori
     readyState:WebSocket.OPEN, deserializeAttachment:()=>({device_id:device,epoch,connected_at,device_info_reported:true}),
     send(text:string) {
       const frame=JSON.parse(text);frames.push(frame);
+      const unavailable = frame.tool==="mcp_start" && frame.arguments.mcp_id==="chrome_devtools_shared_edge";
       const reply=frame.kind==="operation"
-        ? {kind:"operation_result",result:{operation_id:frame.operation_id,status:"running"}}
+        ? {kind:"operation_result",result:{operation_id:frame.operation_id,...(unavailable
+            ? {status:"unavailable",receipt:null,session_id:null} : {status:"running"})}}
         : {kind:"read_result",status:"completed",text:JSON.stringify({operation_id:id,status:"result_unavailable"})};
       queueMicrotask(()=>{void owner.webSocketMessage(socket,JSON.stringify({request_id:frame.request_id,...reply}));});
     },
@@ -111,10 +113,27 @@ test("existing DO routes MCP operations and result reads only to current authori
   assert.equal((await invoke("operation","mcp_start",{mcp_id:"chrome_devtools"})).status,200);
   assert.equal((await invoke("operation","mcp_call",args)).status,200);
   assert.deepEqual(frames[3]?.arguments,args);
+  // Actual pre-#1492 Agent negotiates curated-managed and registers only chrome_devtools.
+  // Shared calls must be rejected before that Agent can return ambiguous unavailable.
+  for (const mcp_id of ["chrome_devtools_shared_chrome","chrome_devtools_shared_edge"]) {
+    for (const [tool, input] of [["mcp_start",{mcp_id}],["mcp_call",{...args,mcp_id}]] as const) {
+      const rejected = await invoke("operation",tool,input);
+      assert.equal(rejected.status,503);
+      assert.deepEqual(await rejected.json(),{error:"unsupported_agent"});
+    }
+  }
+  assert.equal(frames.length,4);
+  rows.set("device:"+device,{...(supported as object),device_info:{builtin_mcp_protocol:"curated-shared",os:"windows"}});
+  assert.equal((await invoke("operation","mcp_start",{mcp_id:"chrome_devtools"})).status,200);
+  assert.equal((await invoke("operation","mcp_call",args)).status,200);
   for (const mcp_id of ["chrome_devtools_shared_chrome","chrome_devtools_shared_edge"]) {
     const call = {...args,mcp_id,instance_id:randomUUID()};
     const before: number = frames.length;
-    assert.equal((await invoke("operation","mcp_start",{mcp_id})).status,200);
+    const start = await invoke("operation","mcp_start",{mcp_id});
+    assert.equal(start.status,200);
+    if (mcp_id==="chrome_devtools_shared_edge") {
+      assert.deepEqual(await start.json(),{operation_id:id,status:"unavailable"});
+    }
     assert.equal((await invoke("operation","mcp_call",call)).status,200);
     assert.deepEqual(frames.slice(before).map(frame=>({tool:frame.tool,arguments:frame.arguments})),[
       {tool:"mcp_start",arguments:{mcp_id}},
@@ -124,7 +143,7 @@ test("existing DO routes MCP operations and result reads only to current authori
   assert.equal((await invoke("read","mcp_result",{operation_id:id,offset:0})).status,200);
   rows.set("device:"+device,{device_id:device,revoked:true});
   assert.equal((await invoke("read","mcp_result",{operation_id:id,offset:0})).status,503);
-  assert.equal(frames.length,9);
+  assert.equal(frames.length,11);
 });
 
 test("all retired explicit modes are rejected before dispatch", async () => {

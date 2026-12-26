@@ -12,7 +12,7 @@ export type DeviceInfo = {
   upgrade_protocol?: "owner-one-shot-v1";
   wire_protocol?: "bounded";
   web_session_gui?: true;
-  builtin_mcp_protocol?: "curated" | "curated-unattended" | "curated-managed";
+  builtin_mcp_protocol?: "curated" | "curated-unattended" | "curated-managed" | "curated-shared";
 };
 
 /** First stable Agent build with runtime-derived (rather than legacy) capability hints.
@@ -47,7 +47,8 @@ export function parseDeviceInfo(raw: string): DeviceInfo | null {
       (v.browser_handoff_protocol !== undefined && (v.browser_handoff_protocol !== "v1" ||
         v.os !== "linux" || v.environment !== "native" || v.wire_protocol !== "bounded" ||
         v.builtin_mcp_protocol !== "curated-managed")) ||
-      (v.builtin_mcp_protocol !== undefined && ((v.builtin_mcp_protocol !== "curated" && v.builtin_mcp_protocol !== "curated-unattended" && v.builtin_mcp_protocol !== "curated-managed") || !Array.isArray(v.capabilities) || !v.capabilities.includes("shell"))) ||
+      (v.builtin_mcp_protocol !== undefined && ((v.builtin_mcp_protocol !== "curated" && v.builtin_mcp_protocol !== "curated-unattended" && v.builtin_mcp_protocol !== "curated-managed" && v.builtin_mcp_protocol !== "curated-shared") || !Array.isArray(v.capabilities) || !v.capabilities.includes("shell"))) ||
+      (v.builtin_mcp_protocol === "curated-shared" && (v.os !== "windows" || v.environment !== "native")) ||
       (v.upgrade_protocol !== undefined &&
         (v.upgrade_protocol !== "owner-one-shot-v1" ||
          !((v.os === "windows" && v.arch === "x64" && v.environment === "native") ||
@@ -73,6 +74,6 @@ export function parseDeviceInfo(raw: string): DeviceInfo | null {
     ...(v.web_session_gui === true ? { web_session_gui: true as const } : {}),
     ...(v.wire_protocol === "bounded" ? { wire_protocol: v.wire_protocol } : {}),
     ...(v.upgrade_protocol === "owner-one-shot-v1" ? { upgrade_protocol: v.upgrade_protocol } : {}),
-    ...((v.builtin_mcp_protocol === "curated" || v.builtin_mcp_protocol === "curated-unattended" || v.builtin_mcp_protocol === "curated-managed") ? { builtin_mcp_protocol: v.builtin_mcp_protocol } : {}),
+    ...((v.builtin_mcp_protocol === "curated" || v.builtin_mcp_protocol === "curated-unattended" || v.builtin_mcp_protocol === "curated-managed" || v.builtin_mcp_protocol === "curated-shared") ? { builtin_mcp_protocol: v.builtin_mcp_protocol } : {}),
   };
 }

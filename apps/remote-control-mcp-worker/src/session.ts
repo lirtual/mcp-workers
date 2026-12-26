@@ -364,6 +364,7 @@ export async function acceptAuthenticatedSocket(
     "sec-websocket-protocol": "rc-v2",
     "x-rca-builtin-mcp": "curated-unattended",
     "x-rca-managed-browser": "1",
+    "x-rca-shared-browser": "1",
     "x-rca-wire": "bounded",
   } });
 }
