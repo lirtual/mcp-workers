@@ -9,10 +9,10 @@ use crate::windows_output::{OutputCleanup, OutputPage, WindowsJobOutput};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, ErrorKind, Write};
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, RecvTimeoutError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::SYSTEMTIME;
@@ -88,6 +88,7 @@ struct Entry {
     stop: Arc<AtomicBool>,
     protocol: bool,
     protocol_workers: Mutex<Option<ProtocolWorkers>>,
+    protocol_job: Mutex<Weak<OwnedHandle>>,
 }
 
 struct Registry {
@@ -312,6 +313,7 @@ impl WindowsManagedSessions {
             stop: Arc::new(AtomicBool::new(false)),
             protocol: protocol_deadline.is_some(),
             protocol_workers: Mutex::new(None),
+            protocol_job: Mutex::new(Weak::new()),
         });
         {
             let mut registry = lock(&self.inner);
@@ -355,6 +357,7 @@ impl WindowsManagedSessions {
             }
         };
         let protocol = if let Some(deadline) = protocol_deadline {
+            *lock(&entry.protocol_job) = job.membership();
             let mut workers = ProtocolWorkers::new(Arc::clone(&entry.stop), false);
             match workers.attach(pipes.stdin, pipes.stdout, pipes.stderr, deadline) {
                 Ok(io) => {
@@ -397,6 +400,17 @@ impl WindowsManagedSessions {
             ));
         }
         Ok((snapshot(&id, &entry), protocol))
+    }
+
+    pub(crate) fn owns_protocol_process(&self, id: &str, pid: u32) -> bool {
+        let entry = lock(&self.inner).entries.get(id).cloned();
+        let Some(entry) =
+            entry.filter(|entry| entry.protocol && !entry.stop.load(Ordering::Acquire))
+        else {
+            return false;
+        };
+        let job = lock(&entry.protocol_job).upgrade();
+        job.is_some_and(|handle| windows_job::contains_process(&handle, pid))
     }
 
     pub fn get(&self, id: &str) -> Option<SessionSnapshot> {

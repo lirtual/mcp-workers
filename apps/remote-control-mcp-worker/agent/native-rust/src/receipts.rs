@@ -655,6 +655,18 @@ impl ReceiptStore {
         Ok(())
     }
 
+    #[cfg(all(test, windows))]
+    pub(crate) fn is_guarded_for_test(&self, id: &str) -> bool {
+        self.connection
+            .query_row(
+                "SELECT guarded FROM receipts WHERE operation_id=?1",
+                [id],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap()
+            != 0
+    }
+
     pub fn get(&self, id: &str) -> Result<Option<Receipt>, ReceiptError> {
         self.require_available()?;
         if !valid_id(id) {

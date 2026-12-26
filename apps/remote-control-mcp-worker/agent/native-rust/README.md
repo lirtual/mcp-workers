@@ -89,11 +89,15 @@ This example exercises a restricted test path, not the production managed execut
 ### Curated MCP
 
 The Standard Agent reuses the existing Owner/Device Grant for first
-use without a local confirmation or preinstallation. Local
+managed use without a local confirmation or preinstallation. Daily-browser
+sharing additionally requires the browser's native approval and explicit Owner
+authorization for the selected instance and task. Local
 `rca mcp-disable chrome_devtools` persists an opt-out and requests asynchronous
 cleanup of its owned instance; a successful CLI return does not prove process
 termination. Use managed session status for cleanup evidence.
 `rca mcp-enable chrome_devtools` explicitly removes the opt-out without a prompt.
+The same Owner CLI commands apply to the separately selected daily-browser
+identities below; enabling them does not grant native browser connection approval.
 A new generation invalidates previously admitted instances; installed packages,
 browser profile and historical receipts remain intact. This policy is not an
 independent OS security boundary. A legacy package directory with a missing
@@ -131,11 +135,12 @@ The existing Worker/DO routes internal `mcp_start`, `mcp_call` and
 `builtin_mcp_discover`, `builtin_mcp_call` and `builtin_mcp_result` at the
 existing authenticated endpoint. Recover pending operations through the
 existing receipt lookup, then read the original result without redispatch.
-The public surface is the three curated MCP tools; discover takes no mode.
+The public surface is the three curated MCP tools; discover takes no mode and
+selects the curated identifier explicitly.
 A Worker handshake advertises the unattended curated capability; only a
 configured, healthy compatible Agent reports it on the signed connection.
 The DO rejects unsupported or stale capability before starting an instance.
-The new Worker advertises managed-browser negotiation in addition to the legacy curated handshake. Only a fresh signed managed-only report admits starts/calls; older Agent reports retain result reads. The new Agent reports the legacy contract to an older Worker but rejects retired starts. Ordinary RCA operations remain unchanged. Deploy the compatible Worker before
+The new Worker advertises managed-browser negotiation in addition to the legacy curated handshake. Only a fresh signed curated built-in MCP report admits starts/calls; older Agent reports retain result reads. The new Agent reports the legacy contract to an older Worker but rejects retired starts. Ordinary RCA operations remain unchanged. Deploy the compatible Worker before
 issuing the corresponding Agent release. The Agent uses its existing SQLite receipt owner and managed
 Unix supervisor or Windows Job; protocol stdio remains separate from Shell
 input and output. Calls bind the curated MCP ID, actual instance, server
@@ -150,9 +155,10 @@ and selects the installed Chrome or Edge Stable executable. A recognized but
 missing executable fails; an unsupported or unavailable association selects
 installed Chrome then Edge. Linux/WSL2 queries the current user's HTTPS desktop association via a bounded xdg-mime lookup; macOS uses Launch Services. Both resolve standard installed Chrome or Edge paths and launch headlessly, except fixed Ubuntu Sessions: their managed launch uses a supervised local Xvfb display on demand (#1291). The isolated installation probe remains headless. On all platforms the isolated probe uses the selected executable before cached reuse. Unsupported or absent associations fall back to installed Chrome then Edge; a recognized default with no executable fails explicitly. Custom browser installation paths and other distributions are not claimed as supported.
 Chrome keeps the original managed-home and browser-profile; Edge uses separate
-managed-home-edge and browser-profile-edge directories. Daily browser data is
-not accessed, copied or attached. A new launch resolves the browser again; a
-live instance remains bound until stopped. Physical Windows Edge launch is verified in #1117; this does not claim
+managed-home-edge and browser-profile-edge directories. The managed default
+`chrome_devtools` does not access, copy or attach daily browser data. A new
+managed launch resolves the browser again; a live instance remains bound until
+stopped. Physical Windows Edge launch is verified in #1117; this does not claim
 real-device acceptance on every platform.
 Arbitrary flags, endpoints and commands are not
 accepted. The managed profile and home are outside installation slots so
@@ -171,10 +177,52 @@ metadata-based file stamp for completed files. This detects ordinary file
 changes but is not an immutable snapshot. The loopback fixture validates a
 real official screenshot file exceeding the MCP frame limit by SHA-256.
 
+#### Owner daily-browser instance sharing (#1492)
+
+Select `chrome_devtools_shared_chrome` for the current ordinary Windows
+user's standard Chrome Stable instance, or `chrome_devtools_shared_edge`
+for Edge Stable. These are distinct curated identities using the official
+Chrome DevTools MCP, not legacy connection modes. Each has its own RCA
+connection lifecycle and local opt-out. A compatible Agent and a
+verifiable native endpoint are required; hosted Sessions, custom data
+directories, other channels and unsupported platforms are not silently
+substituted. The managed default and #1460 Session Profile ownership
+are unchanged.
+
+The shared instance is the selected browser's entire User Data Directory:
+it can contain multiple Profiles and native browsing contexts, not isolated
+tabs or Profiles. Before sharing, the Owner explicitly selects the
+browser and approves the task scope. Only task-authorized data may be
+operated on; the Owner completes protected authentication and credential
+entry. Sharing does not bypass website restrictions or guarantee Google
+or Slack login success.
+
+If the native remote-debugging endpoint is not available, the Owner uses
+`chrome://inspect/#remote-debugging` or `edge://inspect/#remote-debugging`
+in the selected browser to enable debugging where permitted. The Agent
+does not change browser settings, start a debugging browser or accept
+approval for the Owner. A new native connection requires actual browser
+approval. Shared discovery completes only after a real read-only native
+connection probe and publishes the native tool catalog, not the probe's
+raw page data. Reuse a live discovered instance; a wrong, stale or
+unavailable target must fail, not select the default browser. Review
+the original receipt and its result before submitting a new intent.
+
+Stop the exact shared connection session ID using the existing
+`stop_session` operation and verify termination: only the RCA-owned MCP
+connection is stopped, not the user-owned browser. Use
+`rca mcp-disable chrome_devtools_shared_chrome` or
+`rca mcp-disable chrome_devtools_shared_edge` to persist a local opt-out
+and invalidate that identity's instances. Re-enable through
+`rca mcp-enable MCP_ID` if desired; native approval and fresh discovery
+are still required for reconnection. Agent release, platform support and
+actual attended connection acceptance must be verified separately from
+the Worker/public contract.
+
 Historical #1079, #1092 and #1096 acceptance records describe superseded
 browser connection contracts. #1117 records the replacement managed browser
 contract, actual Windows Edge interaction and persistence, and real ChatGPT
-client discovery/call. Daily browser attachment is retired. Linux abrupt
+client discovery/call; it is not acceptance of #1492. Linux abrupt
 interruption was exercised by killing the isolated update harness during actual
 npm installation, then restoring the previous official package; other OS crash
 paths are not yet verified. Failed managed install
@@ -203,6 +251,20 @@ cargo test --locked --lib builtin_install::tests::abrupt_install_restart -- --ig
 cargo test --locked --test builtin_install_wss -- --ignored --nocapture
 cargo test --locked --test mcp_client official_mcp_uses_owned_protocol_stream_and_effect_receipts -- --ignored --nocapture
 ```
+
+The opt-in Windows shared-browser candidate test uses a fresh, disjoint
+synthetic data directory and identity, and needs a human with the actual
+browser window. Set `RCA_SHARED_BROWSER_TEST_ROOT` to an existing **empty**
+disposable directory named `slimo-rca1492-candidate-*`, and
+`RCA_SHARED_BROWSER_TEST_EXECUTABLE` to the known installed selected browser executable, and
+`RCA_SHARED_BROWSER_TEST_KIND` to `chrome` or `edge`.
+Run `cargo test --locked --lib real_shared_browser_handoff_and_disconnect -- --ignored --nocapture --test-threads=1`.
+Only operate the explicitly created synthetic browser: click the fixture
+button, enable native debugging, and approve its actual native prompt.
+This test does not attach to a real daily browser or touch the installed
+Agent's identity. After the exact shared MCP stop is confirmed it verifies
+the synthetic browser remains running; the fixture itself then cleans up
+its own browser.
 
 The loopback Wrangler fixture uses a fresh temporary identity, first-use
 admission through the existing grant, actual npm latest, the existing DO and native WSS dispatch, and one

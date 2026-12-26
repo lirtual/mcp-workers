@@ -111,10 +111,20 @@ test("existing DO routes MCP operations and result reads only to current authori
   assert.equal((await invoke("operation","mcp_start",{mcp_id:"chrome_devtools"})).status,200);
   assert.equal((await invoke("operation","mcp_call",args)).status,200);
   assert.deepEqual(frames[3]?.arguments,args);
+  for (const mcp_id of ["chrome_devtools_shared_chrome","chrome_devtools_shared_edge"]) {
+    const call = {...args,mcp_id,instance_id:randomUUID()};
+    const before: number = frames.length;
+    assert.equal((await invoke("operation","mcp_start",{mcp_id})).status,200);
+    assert.equal((await invoke("operation","mcp_call",call)).status,200);
+    assert.deepEqual(frames.slice(before).map(frame=>({tool:frame.tool,arguments:frame.arguments})),[
+      {tool:"mcp_start",arguments:{mcp_id}},
+      {tool:"mcp_call",arguments:call},
+    ]);
+  }
   assert.equal((await invoke("read","mcp_result",{operation_id:id,offset:0})).status,200);
   rows.set("device:"+device,{device_id:device,revoked:true});
   assert.equal((await invoke("read","mcp_result",{operation_id:id,offset:0})).status,503);
-  assert.equal(frames.length,5);
+  assert.equal(frames.length,9);
 });
 
 test("all retired explicit modes are rejected before dispatch", async () => {

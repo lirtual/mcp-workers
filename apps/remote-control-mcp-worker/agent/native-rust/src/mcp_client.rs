@@ -69,6 +69,10 @@ pub enum Error {
     Oversize,
     #[error("MCP connection is unusable; reconcile any uncertain operation")]
     Unusable,
+    #[error("native browser connection unavailable; rediscover the selected instance")]
+    SharedBrowserUnavailable,
+    #[error("native browser connection changed during the operation; effect unknown")]
+    SharedBrowserChanged,
     #[error("MCP catalog changed during discovery; discover again")]
     CatalogChanged,
     #[error("MCP catalog check failed before tool dispatch: {0}")]
@@ -95,6 +99,8 @@ impl Error {
             }
             Self::Oversize => "MCP protocol or catalog size limit exceeded.",
             Self::Unusable => "MCP connection unavailable before dispatch.",
+            Self::SharedBrowserUnavailable => "Selected native browser connection unavailable or not approved; enable native remote debugging and rediscover the same instance.",
+            Self::SharedBrowserChanged => "Selected native browser connection changed during the operation; reconcile any effect before rediscovery.",
             Self::CatalogChanged => "MCP catalog changed; discover again before calling.",
             Self::CatalogCheck(_) => "MCP catalog check failed before tool dispatch.",
             Self::UnknownTool => "Tool not in current MCP catalog.",
@@ -124,6 +130,7 @@ pub(crate) fn call_outcome(result: &Result<Value, Error>) -> (&'static str, &'st
             error @ (Error::UnknownTool
             | Error::InvalidArguments
             | Error::Unusable
+            | Error::SharedBrowserUnavailable
             | Error::CatalogChanged
             | Error::CatalogCheck(_)),
         ) => ("failed", error.safe_summary(), true),

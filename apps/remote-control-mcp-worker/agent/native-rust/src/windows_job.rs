@@ -13,6 +13,7 @@ use std::os::windows::fs::MetadataExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Component, PathBuf, Prefix};
 use std::ptr::{null, null_mut};
+use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
@@ -65,6 +66,25 @@ fn powershell() -> io::Result<PathBuf> {
         return Err(invalid("untrusted Windows PowerShell executable"));
     }
     Ok(shell)
+}
+
+// Read-only: determine whether this local connection's owning process
+// actually belongs to our exact private Job. Never signal a numeric PID.
+pub(crate) fn contains_process(job: &OwnedHandle, pid: u32) -> bool {
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    if pid == 0 {
+        return false;
+    }
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
+        return false;
+    }
+    let process = unsafe { OwnedHandle::from_raw_handle(process) };
+    let mut member = 0;
+    unsafe {
+        IsProcessInJob(process.as_raw_handle(), job.as_raw_handle(), &mut member) != 0
+            && member != 0
+    }
 }
 
 pub(crate) fn valid_command_text(script: &str) -> bool {
@@ -186,7 +206,7 @@ impl Drop for HandleList {
 /// Owns both the process HANDLE and the unnamed kill-on-close Job HANDLE.
 /// The process is never resumed unless assignment to the private job succeeds.
 pub struct WindowsJobSession {
-    job: OwnedHandle,
+    job: Arc<OwnedHandle>,
     process: OwnedHandle,
 }
 
@@ -322,7 +342,16 @@ impl WindowsJobSession {
         if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
             return Err(io::Error::last_os_error());
         }
-        Ok(Self { job, process })
+        Ok(Self {
+            job: Arc::new(job),
+            process,
+        })
+    }
+
+    // Only internal protocol identity checks borrow this exact Job. The
+    // registry keeps a Weak, so it never extends the owned process lifetime.
+    pub(crate) fn membership(&self) -> Weak<OwnedHandle> {
+        Arc::downgrade(&self.job)
     }
 
     /// Reads kernel job accounting, not a stored or caller-provided numeric PID.
@@ -389,5 +418,37 @@ impl WindowsJobSession {
             }
             thread::sleep(Duration::from_millis(20));
         }
+    }
+}
+
+#[cfg(test)]
+mod membership_tests {
+    use super::*;
+    use windows_sys::Win32::System::Threading::GetProcessId;
+
+    #[test]
+    fn protocol_job_membership_is_exact_and_non_owning() {
+        let a = WindowsJobSession::start("Start-Sleep -Seconds 20").unwrap();
+        let b = WindowsJobSession::start("Start-Sleep -Seconds 20").unwrap();
+        let a_pid = unsafe { GetProcessId(a.process.as_raw_handle()) };
+        let b_pid = unsafe { GetProcessId(b.process.as_raw_handle()) };
+        let membership = a.membership();
+        {
+            let handle = membership.upgrade().unwrap();
+            assert!(contains_process(&handle, a_pid));
+            assert!(!contains_process(&handle, b_pid));
+            assert!(!contains_process(&handle, std::process::id()));
+        }
+        assert_eq!(
+            a.terminate_and_wait(Duration::from_secs(3)).unwrap(),
+            JobCleanup::Confirmed
+        );
+        drop(a);
+        assert!(membership.upgrade().is_none());
+        assert_eq!(b.wait_for_exit(Duration::ZERO).unwrap(), None);
+        assert_eq!(
+            b.terminate_and_wait(Duration::from_secs(3)).unwrap(),
+            JobCleanup::Confirmed
+        );
     }
 }
