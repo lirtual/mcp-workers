@@ -174,6 +174,17 @@ pub fn checked_transport_child_identity(
         .map_err(|_| SessionRunnerError::UntrustedIdentity)
 }
 
+/// Resolve the verified absolute Grant once against the local monotonic clock.
+fn session_expiry_deadline(expires_at_ms: u64) -> Result<std::time::Instant, SessionRunnerError> {
+    use std::time::{Duration, Instant};
+    let sampled_at = Instant::now();
+    let now_ms = current_time_ms()?;
+    if expires_at_ms <= now_ms || expires_at_ms > now_ms.saturating_add(300 * 60_000) {
+        return Err(SessionRunnerError::InvalidGrant);
+    }
+    Ok(sampled_at + Duration::from_millis(expires_at_ms - now_ms))
+}
+
 /// Stop the shared WSS/managed-session execution lease at the absolute Grant
 /// deadline. The owning caller must still wait for native cleanup and preserve
 /// Unknown if process termination cannot be confirmed. No new daemon is used.
@@ -182,14 +193,16 @@ pub fn start_session_expiry_watch(
     stop: &std::sync::Arc<std::sync::atomic::AtomicBool>,
     on_expiry: Option<crate::session::DiagnosticSink>,
 ) -> Result<std::thread::JoinHandle<()>, SessionRunnerError> {
+    start_session_expiry_watch_until(session_expiry_deadline(expires_at_ms)?, stop, on_expiry)
+}
+
+fn start_session_expiry_watch_until(
+    deadline: std::time::Instant,
+    stop: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    on_expiry: Option<crate::session::DiagnosticSink>,
+) -> Result<std::thread::JoinHandle<()>, SessionRunnerError> {
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
-    let now_ms = current_time_ms()?;
-    if expires_at_ms <= now_ms || expires_at_ms > now_ms.saturating_add(300 * 60_000) {
-        return Err(SessionRunnerError::InvalidGrant);
-    }
-    let remaining = Duration::from_millis(expires_at_ms - now_ms);
-    let deadline = Instant::now() + remaining;
     let stop = std::sync::Arc::clone(stop);
     std::thread::Builder::new()
         .name("rca-session-expiry".into())
@@ -240,7 +253,6 @@ pub fn run_verified_linux_session_child(
 ) -> Result<(), SessionChildError> {
     use std::sync::atomic::Ordering;
     use std::sync::Arc;
-    use std::time::Duration;
     if unsafe { libc::geteuid() } == 0 {
         return Err(SessionRunnerError::InvalidRunner.into());
     }
@@ -249,23 +261,26 @@ pub fn run_verified_linux_session_child(
     }
     let (file, identity) = checked_transport_child_identity(source, grant)?;
     checked_executable(supervisor)?;
-    let managed = crate::linux_managed::LinuxManagedSessions::new(
-        supervisor,
-        &crate::linux_command::configured_shell(),
-        Duration::from_secs(60 * 60),
-    )
-    .map(Arc::new)
-    .map_err(|_| SessionChildError::Supervisor)?;
     crate::session_recovery::verify_registered_session_device(&identity, grant)
         .map_err(|_| SessionChildError::Recovery)?;
     // A job cancellation arriving during HTTPS recovery must not admit WSS.
     if stop.load(Ordering::Acquire) {
         return Err(SessionChildError::Stopped);
     }
+    // Only after signed physical-Attempt recovery, bind ordinary Ubuntu
+    // Shell execution and the existing Session expiry watch to one deadline.
+    let deadline = session_expiry_deadline(grant.expires_at)?;
+    let managed = crate::linux_managed::LinuxManagedSessions::new_workflow_shell(
+        supervisor,
+        &crate::linux_command::configured_shell(),
+        deadline,
+    )
+    .map(Arc::new)
+    .map_err(|_| SessionChildError::Supervisor)?;
     let attempt = identity.attempt.clone();
     let expiry_attempt = attempt.clone();
-    let watch = start_session_expiry_watch(
-        grant.expires_at,
+    let watch = start_session_expiry_watch_until(
+        deadline,
         stop,
         Some(Arc::new(move |event| {
             record_session_diagnostic(&expiry_attempt, event);
