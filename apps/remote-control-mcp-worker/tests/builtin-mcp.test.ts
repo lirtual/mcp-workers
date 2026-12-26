@@ -65,8 +65,9 @@ test("existing DO routes MCP operations and result reads only to current authori
   ]);
   const frames:Record<string,unknown>[]=[];
   let owner!:OwnerCoordinator;
+  let shared_browser_mcp=false;
   const socket={
-    readyState:WebSocket.OPEN, deserializeAttachment:()=>({device_id:device,epoch,connected_at,device_info_reported:true}),
+    readyState:WebSocket.OPEN, deserializeAttachment:()=>({device_id:device,epoch,connected_at,device_info_reported:true,shared_browser_mcp}),
     send(text:string) {
       const frame=JSON.parse(text);frames.push(frame);
       const unavailable = frame.tool==="mcp_start" && frame.arguments.mcp_id==="chrome_devtools_shared_edge";
@@ -123,7 +124,7 @@ test("existing DO routes MCP operations and result reads only to current authori
     }
   }
   assert.equal(frames.length,4);
-  rows.set("device:"+device,{...(supported as object),device_info:{builtin_mcp_protocol:"curated-shared",os:"windows"}});
+  shared_browser_mcp=true;
   assert.equal((await invoke("operation","mcp_start",{mcp_id:"chrome_devtools"})).status,200);
   assert.equal((await invoke("operation","mcp_call",args)).status,200);
   for (const mcp_id of ["chrome_devtools_shared_chrome","chrome_devtools_shared_edge"]) {
@@ -187,4 +188,96 @@ test("retained discovery receipts and native upstream results remain unchanged",
   }
   payload={content:[{type:"text",text:"native"}],structuredContent:{supported_modes:["existing"]}};
   assert.deepEqual(await read(),payload,"native upstream tool results are not rewritten");
+});
+
+test("shared capability is scoped to current signed socket while durable protocol remains rollback-compatible", async () => {
+  const device=randomUUID(), id=randomUUID(), connected_at=Date.now();
+  let epoch=randomUUID();
+  const rows=new Map<string,unknown>([
+    ["device:"+device,{device_id:device,revoked:false,last_verified_online_at:connected_at,idle_window_ms:14*86_400_000,last_connected_at:connected_at}],
+    ["session:epoch:"+device,epoch],
+  ]);
+  let attachment: Record<string,unknown> = {device_id:device,epoch,connected_at};
+  let closed=false;
+  const frames: Record<string,unknown>[]=[];
+  interface Store {
+    get<T>(key:string):Promise<T|undefined>;
+    put(key:string,value:unknown):Promise<void>;
+    transaction<T>(fn:(tx:Store)=>Promise<T>):Promise<T>;
+  }
+  const store: Store = {
+    get:async<T>(key:string)=>rows.get(key) as T|undefined,
+    put:async(key:string,value:unknown)=>{rows.set(key,value);},
+    transaction:async<T>(fn:(tx:Store)=>Promise<T>):Promise<T>=>fn(store),
+  };
+  let owner!:OwnerCoordinator;
+  const socket={
+    get readyState(){return closed?WebSocket.CLOSED:WebSocket.OPEN;},
+    deserializeAttachment:()=>attachment,
+    serializeAttachment(value:Record<string,unknown>){attachment=value;},
+    close(){closed=true;},
+    send(text:string) {
+      if(text==="rc-v2:wire-ok")return;
+      const frame=JSON.parse(text);frames.push(frame);
+      const reply=frame.kind==="operation"
+        ? {kind:"operation_result",result:{operation_id:frame.operation_id,status:"running"}}
+        : {kind:"read_result",status:"completed",result:{operation_id:id,status:"available",result:{content:[{type:"text",text:"history"}]}}};
+      queueMicrotask(()=>{void owner.webSocketMessage(socket,JSON.stringify({request_id:frame.request_id,...reply}));});
+    },
+  } as unknown as WebSocket;
+  const state={storage:store,getWebSockets:(tag:string)=>tag==="device:"+device?[socket]:[]} as unknown as DurableObjectState;
+  owner=new OwnerCoordinator(state);
+  const report=(builtin_mcp_protocol:string)=>owner.webSocketMessage(socket,JSON.stringify({
+    kind:"device_info",hostname:"fixture",os:"windows",os_version:"fixture",arch:"x64",environment:"native",
+    agent_version:"v0.1.99",capabilities:["read","shell"],wire_protocol:"bounded",builtin_mcp_protocol,
+  }));
+  const invoke=(kind:string,tool:string,args:unknown)=>owner.fetch(new Request("https://device.internal/"+kind,{
+    method:"POST",headers:{"content-type":"application/json"},
+    body:JSON.stringify({device_id:device,tool,arguments:args,...(kind==="operation"?{operation_id:id}:{})}),
+  }));
+  const shared={mcp_id:"chrome_devtools_shared_chrome"};
+  const managed={mcp_id:"chrome_devtools"};
+  const assertSharedRejected=async()=>{
+    const before=frames.length;
+    assert.equal((await invoke("operation","mcp_start",shared)).status,503);
+    assert.equal(frames.length,before);
+  };
+  await report("curated-shared");
+  assert.equal(closed,false);
+  const recorded=rows.get("device:"+device) as {device_info:{builtin_mcp_protocol:string},last_connected_at:number};
+  // 510eff90's route recognizes only this persisted base for starts/calls.
+  assert.equal(recorded.device_info.builtin_mcp_protocol,"curated-managed");
+  assert.equal(Object.hasOwn(recorded.device_info,"shared_browser_mcp"),false);
+  assert.equal(recorded.last_connected_at,connected_at);
+  assert.equal(attachment.device_info_reported,true);
+  assert.equal(attachment.shared_browser_mcp,true);
+  assert.equal((await invoke("operation","mcp_start",managed)).status,200);
+  assert.equal((await invoke("operation","mcp_call",{...managed,instance_id:randomUUID(),name:"list_pages",arguments:{}})).status,200);
+  const history=await invoke("read","mcp_result",{operation_id:id,offset:0});
+  assert.equal(history.status,200);
+  assert.deepEqual(await history.json(),{status:"completed",result:{operation_id:id,status:"available",result:{content:[{type:"text",text:"history"}]}}});
+  assert.equal((await invoke("operation","mcp_start",shared)).status,200);
+  // A different Worker instance reads the same preserved attachment and durable row.
+  owner=new OwnerCoordinator(state);
+  assert.equal((await invoke("operation","mcp_start",shared)).status,200);
+  // Missing capability or a pre-report replacement must not borrow prior state.
+  const prior=attachment;
+  attachment={...prior,connected_at:connected_at-1};
+  await assertSharedRejected();
+  attachment={...prior,shared_browser_mcp:undefined};
+  await assertSharedRejected();
+  epoch=randomUUID(); rows.set("session:epoch:"+device,epoch);
+  attachment={...prior}; // stale epoch, including old shared flag
+  await assertSharedRejected();
+  attachment={device_id:device,epoch,connected_at:Date.now()};
+  await assertSharedRejected();
+  await report("curated-managed");
+  assert.equal(closed,false);
+  assert.notEqual(attachment.shared_browser_mcp,true);
+  await assertSharedRejected();
+  // An already-reported old Agent cannot upgrade its permission with a second report.
+  await report("curated-shared");
+  assert.equal(closed,true);
+  assert.notEqual(attachment.shared_browser_mcp,true);
+  await assertSharedRejected();
 });

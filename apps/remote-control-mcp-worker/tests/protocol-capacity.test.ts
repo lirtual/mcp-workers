@@ -97,8 +97,10 @@ test("shared browser protocol is a healthy Windows native runtime capability", (
   const info = {kind:"device_info",hostname:"fixture",os:"windows",os_version:"fixture",arch:"x64",
     environment:"native",agent_version:"v0.1.99",capabilities:["read","shell"],wire_protocol:"bounded",
     builtin_mcp_protocol:"curated-shared"};
-  assert.equal(parseDeviceInfo(JSON.stringify(info))?.builtin_mcp_protocol,"curated-shared");
+  assert.equal(parseDeviceInfo(JSON.stringify(info))?.builtin_mcp_protocol,"curated-managed");
+  assert.equal(parseDeviceInfo(JSON.stringify(info))?.shared_browser_mcp,true);
   assert.equal(parseDeviceInfo(JSON.stringify({...info,os:"linux"})),null);
+  assert.equal(parseDeviceInfo(JSON.stringify({...info,builtin_mcp_protocol:"curated-managed",shared_browser_mcp:true})),null);
   assert.equal(parseDeviceInfo(JSON.stringify({...info,capabilities:["read"]})),null);
   assert.equal(parseDeviceInfo(JSON.stringify({...info,builtin_mcp_protocol:"curated-managed"}))?.builtin_mcp_protocol,"curated-managed");
 });

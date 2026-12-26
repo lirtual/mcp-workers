@@ -365,14 +365,13 @@ export class OwnerCoordinator {
     }
     if (!active) return Response.json({ error: "offline" }, { status: 503 });
     if (["mcp_start","mcp_call","mcp_result"].includes(arg.tool)) {
-      const metadata = active.deserializeAttachment() as { device_info_reported?: boolean; connected_at?: number };
+      const metadata = active.deserializeAttachment() as { device_info_reported?: boolean; connected_at?: number; shared_browser_mcp?: boolean };
       const protocol = device?.device_info?.builtin_mcp_protocol;
       // Shared sources require their own negotiated capability; managed does not imply shared.
       // Retain legacy result reads: they never dispatch a browser effect.
       const mcpId = (arg.arguments as {mcp_id?: string}).mcp_id;
       const shared = mcpId === "chrome_devtools_shared_chrome" || mcpId === "chrome_devtools_shared_edge";
-      const compatible = protocol === "curated-shared" ||
-        (protocol === "curated-managed" && !shared) ||
+      const compatible = (protocol === "curated-managed" && (!shared || metadata.shared_browser_mcp === true)) ||
         (arg.tool === "mcp_result" && (protocol === "curated" || protocol === "curated-unattended"));
       if (metadata.device_info_reported !== true || !Number.isSafeInteger(metadata.connected_at) ||
           metadata.connected_at !== device?.last_connected_at || !compatible) {
