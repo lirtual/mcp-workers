@@ -163,12 +163,29 @@ struct Registry {
     entries: HashMap<String, Arc<Entry>>,
 }
 
+/// Process lifetime, independent of protocol startup handshake time.
+#[derive(Clone, Copy)]
+enum ExecutionDeadline {
+    AfterStart(Duration),
+    At(Instant),
+}
+
+impl ExecutionDeadline {
+    fn at_start(self, started: Instant) -> Instant {
+        match self {
+            Self::AfterStart(lifetime) => started + lifetime,
+            Self::At(deadline) => deadline,
+        }
+    }
+}
+
 /// At most ten owned live/uncertain Unix commands. Completed history is
 /// bounded independently, and an unknown cleanup never frees active capacity.
 pub struct UnixManagedSessions {
     helper: PathBuf,
     shell: PathBuf,
     lifetime: Duration,
+    workflow_shell_deadline: Option<Instant>,
     inner: Mutex<Registry>,
 }
 
@@ -354,11 +371,31 @@ impl UnixManagedSessions {
             helper: helper.to_owned(),
             shell: shell.to_owned(),
             lifetime,
+            workflow_shell_deadline: None,
             inner: Mutex::new(Registry {
                 closed: false,
                 entries: HashMap::new(),
             }),
         })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn new_workflow_shell(
+        helper: &Path,
+        shell: &Path,
+        deadline: Instant,
+    ) -> io::Result<Self> {
+        if deadline <= Instant::now() {
+            return Err(io::Error::new(
+                ErrorKind::TimedOut,
+                "Workflow grant expired",
+            ));
+        }
+        // Only the separately verified Ubuntu transport passes its signed
+        // Grant deadline. Ordinary and protocol limits remain unchanged.
+        let mut sessions = Self::new(helper, shell, MAX_LIFETIME)?;
+        sessions.workflow_shell_deadline = Some(deadline);
+        Ok(sessions)
     }
 
     fn prune(registry: &mut Registry) {
@@ -400,7 +437,11 @@ impl UnixManagedSessions {
     }
 
     pub(crate) fn start_owned(&self, command: &str) -> Result<SessionSnapshot, LaunchError> {
-        self.start_inner(command, None, self.lifetime, STOP_GRACE, false)
+        let deadline = self.workflow_shell_deadline.map_or(
+            ExecutionDeadline::AfterStart(self.lifetime),
+            ExecutionDeadline::At,
+        );
+        self.start_inner(command, None, deadline, STOP_GRACE, false)
             .map(|(snapshot, _)| snapshot)
     }
 
@@ -411,8 +452,13 @@ impl UnixManagedSessions {
         command: &str,
         deadline: Instant,
     ) -> Result<(SessionSnapshot, ProtocolIo), LaunchError> {
-        let (snapshot, protocol) =
-            self.start_inner(command, Some(deadline), self.lifetime, STOP_GRACE, false)?;
+        let (snapshot, protocol) = self.start_inner(
+            command,
+            Some(deadline),
+            ExecutionDeadline::AfterStart(self.lifetime),
+            STOP_GRACE,
+            false,
+        )?;
         Ok((
             snapshot,
             protocol.expect("protocol start returns its exclusive pipes"),
@@ -428,7 +474,7 @@ impl UnixManagedSessions {
         let (snapshot, protocol) = self.start_inner(
             command,
             Some(deadline),
-            SESSION_SERVICE_LIFETIME,
+            ExecutionDeadline::AfterStart(SESSION_SERVICE_LIFETIME),
             STOP_GRACE,
             true,
         )?;
@@ -439,7 +485,7 @@ impl UnixManagedSessions {
         &self,
         command: &str,
         protocol_deadline: Option<Instant>,
-        lifetime: Duration,
+        execution_deadline: ExecutionDeadline,
         stop_grace: Duration,
         browser_close_first: bool,
     ) -> Result<(SessionSnapshot, Option<ProtocolIo>), LaunchError> {
@@ -486,17 +532,22 @@ impl UnixManagedSessions {
             registry.entries.insert(id.clone(), Arc::clone(&entry));
         }
 
-        if entry.stop.load(Ordering::Acquire) {
+        let spawned_at = Instant::now();
+        let deadline = execution_deadline.at_start(spawned_at);
+        let revoked = entry.stop.load(Ordering::Acquire);
+        if revoked || deadline <= spawned_at {
             let mut record = lock(&entry.record);
             record.state = SessionState::Failed;
             record.cleanup = Some(CleanupState::Confirmed); // No native launch.
             record.finished_at = Some(Instant::now());
-            return Err(
-                io::Error::new(ErrorKind::Interrupted, "session revoked before launch").into(),
-            );
+            return Err(if revoked {
+                io::Error::new(ErrorKind::Interrupted, "session revoked before launch")
+            } else {
+                io::Error::new(ErrorKind::TimedOut, "Workflow grant expired before launch")
+            }
+            .into());
         }
 
-        let spawned_at = Instant::now();
         let mut supervisor =
             match SupervisorSession::start_with_cleanup(&self.helper, &self.shell, command) {
                 Ok(supervisor) => supervisor,
@@ -567,7 +618,6 @@ impl UnixManagedSessions {
             None
         };
         let worker = Arc::clone(&entry);
-        let deadline = spawned_at + lifetime;
         // Retain ownership until the monitoring thread actually exists.
         // Builder::spawn drops its closure on failure, so moving the only
         // supervisor into that closure would discard the wait evidence.
@@ -831,6 +881,126 @@ impl Drop for UnixManagedSessions {
 #[cfg(all(test, target_os = "linux"))]
 mod session_service_tests {
     use super::*;
+
+    fn native_helper() -> PathBuf {
+        PathBuf::from(std::env::var("RCA_NATIVE_SUPERVISOR_BIN").unwrap())
+    }
+
+    fn await_owned_exit(
+        sessions: &UnixManagedSessions,
+        id: &str,
+        deadline: Instant,
+    ) -> SessionSnapshot {
+        loop {
+            let state = sessions.get(id).unwrap();
+            if state.state != SessionState::Running {
+                assert_eq!(state.cleanup, Some(CleanupState::Confirmed));
+                return state;
+            }
+            assert!(Instant::now() < deadline, "owned cleanup");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn absolute_deadline_is_independent_of_actual_launch_time() {
+        let start = Instant::now();
+        let grant_deadline = start + Duration::from_secs(300 * 60);
+        let later = start + Duration::from_secs(2 * 60 * 60);
+        let inherited = ExecutionDeadline::At(grant_deadline);
+        assert_eq!(inherited.at_start(start), grant_deadline);
+        assert_eq!(inherited.at_start(later), grant_deadline);
+        let ordinary = ExecutionDeadline::AfterStart(Duration::from_secs(60 * 60));
+        assert_eq!(ordinary.at_start(start), start + MAX_LIFETIME);
+        assert_eq!(ordinary.at_start(later), later + MAX_LIFETIME);
+    }
+
+    #[test]
+    fn ordinary_constructor_cannot_extend_command_lifetime_beyond_sixty_minutes() {
+        assert!(UnixManagedSessions::new(
+            Path::new("/unused/supervisor"),
+            Path::new("/bin/sh"),
+            Duration::from_secs(60 * 60 + 1),
+        )
+        .is_err());
+    }
+
+    #[test]
+    #[ignore = "requires disposable Linux Runner and native C helper"]
+    fn workflow_shell_outlives_ordinary_limit_without_extending_protocol() {
+        let helper = native_helper();
+        let shell = Path::new("/bin/sh");
+        let ordinary_limit = Duration::from_millis(600);
+        let grant_deadline = Instant::now() + Duration::from_secs(6);
+        let mut hosted =
+            UnixManagedSessions::new_workflow_shell(&helper, shell, grant_deadline).unwrap();
+        // Scale the ordinary 60m boundary only in this real native fixture.
+        hosted.lifetime = ordinary_limit;
+        let ordinary = UnixManagedSessions::new(&helper, shell, ordinary_limit).unwrap();
+        let plain = ordinary.start("exec sleep 30").unwrap();
+        let long = hosted.start("sleep 1.4; printf complete").unwrap();
+        let (protocol, io) = hosted
+            .start_protocol("exec sleep 30", grant_deadline)
+            .unwrap();
+
+        let normal_end = await_owned_exit(&ordinary, &plain.session_id, grant_deadline);
+        assert!(normal_end.deadline_exceeded);
+        let protocol_end = await_owned_exit(&hosted, &protocol.session_id, grant_deadline);
+        assert!(protocol_end.deadline_exceeded);
+        drop(io);
+        let long_end = await_owned_exit(&hosted, &long.session_id, grant_deadline);
+        assert_eq!(long_end.state, SessionState::Completed);
+        assert!(!long_end.deadline_exceeded);
+        let output = hosted
+            .read_output(&long.session_id, 0, 256)
+            .unwrap()
+            .unwrap();
+        assert_eq!(output.page.output, "complete");
+    }
+
+    #[test]
+    #[ignore = "requires disposable Linux Runner and native C helper"]
+    fn workflow_shell_late_start_does_not_extend_grant_and_expired_launch_has_no_effect() {
+        let helper = native_helper();
+        let shell = Path::new("/bin/sh");
+        let grant_deadline = Instant::now() + Duration::from_secs(6);
+        let sessions =
+            UnixManagedSessions::new_workflow_shell(&helper, shell, grant_deadline).unwrap();
+        let first = sessions.start("exec sleep 30").unwrap();
+        thread::sleep(Duration::from_millis(2200));
+        let second = sessions.start("exec sleep 30").unwrap();
+        let end = grant_deadline + Duration::from_millis(1500);
+        assert!(await_owned_exit(&sessions, &first.session_id, end).deadline_exceeded);
+        assert!(await_owned_exit(&sessions, &second.session_id, end).deadline_exceeded);
+        let marker_dir = tempfile::tempdir().unwrap();
+        let marker = marker_dir.path().join("must-not-exist");
+        let launch = sessions.start_owned(&format!("touch '{}'", marker.display()));
+        assert!(launch.is_err());
+        assert!(launch.unwrap_err().session_id.is_none());
+        assert!(!marker.exists());
+    }
+
+    #[test]
+    #[ignore = "requires disposable Linux Runner and native C helper"]
+    fn workflow_shell_remains_busy_and_stoppable_before_grant_expiry() {
+        let helper = native_helper();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let sessions = Arc::new(
+            UnixManagedSessions::new_workflow_shell(&helper, Path::new("/bin/sh"), deadline)
+                .unwrap(),
+        );
+        let started = sessions.start("exec sleep 30").unwrap();
+        let engine = crate::native_process::NativeProcessEngine::new(Arc::clone(&sessions));
+        assert!(!engine.is_quiescent_for_upgrade());
+        assert_eq!(
+            sessions.stop_all(Duration::from_secs(8)),
+            CleanupState::Confirmed
+        );
+        assert!(engine.is_quiescent_for_upgrade());
+        let end = sessions.get(&started.session_id).unwrap();
+        assert_ne!(end.state, SessionState::Running);
+        assert!(!end.deadline_exceeded);
+    }
 
     #[test]
     #[ignore = "requires disposable Linux Runner and native C helper"]
