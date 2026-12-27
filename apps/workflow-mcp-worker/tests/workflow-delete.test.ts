@@ -7,7 +7,7 @@ import {CLERK_ISSUER} from '@mcp-workers/portal-auth/clerk-public';
 import {handleOwnerUi,WORKFLOW_OWNER_ORIGIN} from '../src/owner-ui.ts';
 import {WorkflowService,StateError,type Env} from '../src/store.ts';
 
-const definition=(name:string)=>JSON.stringify({version:1,name,steps:[
+const definition=(name:string)=>JSON.stringify({version:1,triggers:[{type:'manual' as const}],name,steps:[
   {id:'emit',uses:'result.emit',with:{data:'done'}},
 ]});
 const fails=async (fn:()=>Promise<unknown>,code:string)=>
@@ -134,6 +134,32 @@ test('Owner Workflow controls require owner origin and exact revisions and expos
       method:'POST',headers:{origin:options.origin??WORKFLOW_OWNER_ORIGIN,'content-type':'application/json',
         ...(options.auth===false?{}:{authorization:'Bearer '+token})},body:JSON.stringify(body),
     }),{...env,CLERK_OWNER_USER_ID:owner});
+  // The actual same-origin authenticated endpoint must refuse a direct manual
+  // request for an auto-only Published Plan, regardless of a new Draft.
+  const autoDefinition=JSON.stringify({...JSON.parse(definition('Automatic')),triggers:[{type:'cron',schedule:'0 9 * * *'}]});
+  const automatic=await service.create(autoDefinition);
+  await service.publish(automatic.workflow_id,1);
+  const publishedAuto=await service.get(automatic.workflow_id);
+  const autoRequest={workflow_id:automatic.workflow_id,idempotency_key:crypto.randomUUID(),
+    expected_published_version_id:publishedAuto.published_version_id,inputs:{}};
+  const automaticDetail=await (await call('workflow',{workflow_id:automatic.workflow_id})).json() as {manual_admission_allowed:boolean};
+  assert.equal(automaticDetail.manual_admission_allowed,false);
+  const denied=await call('run',autoRequest);
+  assert.equal(denied.status,409);
+  assert.deepEqual(await denied.json(),{error:'manual_trigger_required'});
+  await service.update(automatic.workflow_id,1,definition('Automatic'));
+  const draftOnly=await (await call('workflow',{workflow_id:automatic.workflow_id})).json() as {manual_admission_allowed:boolean};
+  assert.equal(draftOnly.manual_admission_allowed,false,'editing Draft does not alter published eligibility');
+  assert.equal((await call('run',autoRequest)).status,409);
+  assert.equal((await call('run',{...autoRequest,trigger_type:'manual'})).status,400,'caller cannot forge trusted source');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM runs WHERE workflow_id=?').get(automatic.workflow_id)?.n,0);
+  await service.publish(automatic.workflow_id,2);
+  const publishedManual=await (await call('workflow',{workflow_id:automatic.workflow_id})).json() as {manual_admission_allowed:boolean;published_version_id:string};
+  assert.equal(publishedManual.manual_admission_allowed,true);
+  const admittedAfterPublication=await call('run',{...autoRequest,expected_published_version_id:publishedManual.published_version_id});
+  assert.equal(admittedAfterPublication.status,200);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM runs WHERE workflow_id=?').get(automatic.workflow_id)?.n,1);
+
   const {workflow_id}=await service.create(definition('Owner control draft'));
   const valid={workflow_id,action:'delete',expected_revision:1};
   assert.equal((await call('workflow-control',valid,{auth:false})).status,401);

@@ -7,7 +7,7 @@ import {readBoundedAttachment,approvedAttachmentUrl,type ChatGptFile} from './se
 import {reviewedActionDeployment,canonical} from './cloudflare-action-contract.ts';
 import {validateJsonActionInput} from './action-input-schema.ts';
 import {cloudflareSelectedFilePlan,type CloudflareFilePlan} from './cloudflare-selected-file.ts';
-import type {Plan} from './plan.ts';
+import {allowsManualStart,type Plan} from './plan.ts';
 
 type Outcome={status:'succeeded'|'failed'|'indeterminate';error_code?:string;output?:Record<string,unknown>};
 const FILENAME=/^[^\/\\\u0000-\u001f\u007f]{1,160}$/u;
@@ -63,6 +63,7 @@ export async function startSelectedFile(env:Env,args:{
   throw new StateError('published_version_changed');
  let plan:Plan;
  try{plan=JSON.parse(row.plan) as Plan;}catch{throw new StateError('published_plan_invalid');}
+ if(!allowsManualStart(plan))throw new StateError('manual_trigger_required');
  const capability=cloudflareSelectedFilePlan(plan);
  if(!capability)throw new StateError('selected_file_plan_required');
  return startCloudflareSelectedFile(env,args,capability,row.active_version_id);

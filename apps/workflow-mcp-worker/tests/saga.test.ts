@@ -18,7 +18,7 @@ const step=(id:string,needs:string[]=[])=>({
  with:{capability:'github.action',action:ACTION},
  compensate:{kind:'github.session.cancel'},
 });
-const sample=()=>({version:1,name:'Temporary Session saga',saga:{on:['failure','cancel']},
+const sample=()=>({version:1,triggers:[{type:'manual' as const}],name:'Temporary Session saga',saga:{on:['failure','cancel']},
  steps:[step('first'),step('second',['first']),
   {id:'last',needs:['second'],uses:'result.emit',with:{data:'ok'}}],
 });

@@ -54,9 +54,38 @@ remains a manual, independent GitHub entry. No automatic replay or force cancell
 
 For current accepted values and input schemas, use the live Workflow MCP tools, compiler and Action manifests rather than copying example payloads from README.
 
-### Multiple automatic triggers
+### Declared workflow triggers
 
-A Published Plan can combine automatic sources. If it has more than one trigger, give each a unique stable ID; routing and idempotency use that ID, never array position. A single legacy trigger keeps its existing route and deduplication behavior.
+A Draft may omit `triggers` or use an empty list while being edited. Validation
+for Publish and actual Publish require at least one declared trigger. Use
+`triggers: [{type: manual}]` for an explicitly manual Workflow. A single manual
+trigger has no route, identifier or additional arguments. It may coexist with
+automatic triggers. The immutable Published Plan, not the Draft or caller
+inputs, determines whether MCP and Portal may start it manually (including file
+admission). Inspect `published_run_interface.manual_admission_allowed` for the
+published trigger qualification; pause, approval, capacity, version and
+idempotency requirements still apply. Fixed-version child admission follows
+its own approved binding, not the manual trigger.
+
+Give each automatic trigger a unique stable ID when there is more than one
+automatic trigger; routing and idempotency use that ID, never array position.
+Adding or removing manual does not require an ID on a previously solitary
+automatic trigger and does not change that source's route or admission key.
+
+**Migration (#1498).** First deploy the recognition-compatible Worker. It
+continues the existing manual admission semantics only for pre-migration
+immutable Plans; every newly validated/published Plan declares triggers and
+enforces manual qualification immediately. Before republishing, inventory
+published versions, Draft divergence, paused states, fixed child bindings and
+in-flight Runs. Add manual to operator-run Session, Task and notification
+Workflows and to report/release Workflows without changing their automatic
+sources; do not grant it to automatically triggered alerts without an approved
+manual use. Preserve old version records and fixed child approvals. Verify
+the new exact version and migration of every active plan before removing the
+legacy fallback in the final Worker cutover. Do not run release merely to
+verify migration. If compatibility cannot be verified, stop and restore the
+matching runtime/plan combination; do not run an old runtime against new
+declarations.
 
 #### Webhook request data
 
@@ -505,6 +534,7 @@ and is passed via the existing `{ref: inputs.<name>}` expression. For example:
 ```yaml
 version: 1
 name: report
+triggers: [{type: manual}]
 parameters:
   message:
     type: string

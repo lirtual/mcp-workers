@@ -91,7 +91,7 @@ function setup(t:test.TestContext){
   } as unknown as Env;
   const service=new WorkflowService(env);
   async function admit(steps:unknown[],inputs:Record<string,unknown>={},approvals:ReadonlyOperation[]=[]){
-    const w=await service.create(JSON.stringify({version:1,name:'Review regression',steps}));
+    const w=await service.create(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Review regression',steps}));
     await service.publish(w.workflow_id,1,approvals,approvals.length>0);
     return service.start(w.workflow_id,inputs);
   }
@@ -228,7 +228,7 @@ test('status exposes running delayed MCP call, waiting dependency and retained t
     await entered.promise;
     // Edit and republish the Draft while the original pinned Plan is active.
     await service.update((await service.status(admitted.run_id)).workflow_id,1,
-      JSON.stringify({version:1,name:'Different Plan',steps:[{id:'newStep',uses:'result.emit',with:{data:'new'}}]}));
+      JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Different Plan',steps:[{id:'newStep',uses:'result.emit',with:{data:'new'}}]}));
     const owner=(await service.status(admitted.run_id)).workflow_id;
     await service.publish(owner,2);
     const status=await service.status(admitted.run_id);
@@ -312,7 +312,7 @@ test('MCP Publish requires explicit matching read approval without a stage toggl
     endpoint:'https://mcp-portal.lirtual.dpdns.org/mcp',tool:'echo',scope:'read',
     input_schema:PINNED_SCHEMA,arguments:{value:'hello'},
   }}];
-  const plan=JSON.stringify({version:1,name:'MCP approval gate',steps});
+  const plan=JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'MCP approval gate',steps});
   const created=await service.create(plan);
   const grant:ReadonlyOperation={endpoint:'https://mcp-portal.lirtual.dpdns.org/mcp',tool:'echo',scope:'read',schema_digest:PINNED_DIGEST};
   assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM workflow_versions').get()?.n,0);
@@ -456,7 +456,7 @@ test('remote tool without readOnlyHint is rejected before tools/call despite own
 
 test('MCP workflow_validate exposes exact schema-bound approval for owner review',async t=>{
   const {service,env}=setup(t);
-  const created=await service.create(JSON.stringify({version:1,name:'Schema approval',steps:[{
+  const created=await service.create(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Schema approval',steps:[{
     id:'read',uses:'mcp.call',with:{
       endpoint:'https://mcp-portal.lirtual.dpdns.org/mcp',tool:'echo',scope:'read',
       input_schema:PINNED_SCHEMA,arguments:{value:'hello'},
@@ -687,11 +687,11 @@ test('retired fixed GitHub executor is neither publishable nor runnable',async t
   const {service,env,sqlite}=setup(t);
   const retired={id:'old',uses:'github.run',needs:[],with:{capability:'github.workflow.check'}};
   const retiredPublic={...retired,uses:'action.run',with:{executor:'github',...retired.with}};
-  const draft=await service.create(JSON.stringify({version:1,name:'Unsupported',steps:[retiredPublic]}));
+  const draft=await service.create(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Unsupported',steps:[retiredPublic]}));
   const validity=await service.validate(draft.workflow_id,1);
   assert.equal(validity.valid,false);
   await assert.rejects(()=>service.publish(draft.workflow_id,1,[],false,true),/unsupported_github_capability/);
-  const supported=await service.create(JSON.stringify({version:1,name:'Known',steps:[
+  const supported=await service.create(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Known',steps:[
     {id:'emit',uses:'result.emit',with:{data:'safe'}},
   ]}));
   const published=await service.publish(supported.workflow_id,1);
@@ -719,7 +719,7 @@ test('MCP refuses publish when Portal is not configured',async t=>{
   const {service,env,sqlite}=setup(t);
   env.WORKFLOW_MCP_PORTAL_ENDPOINT=undefined;
   const grant:ReadonlyOperation={endpoint:'https://mcp-portal.lirtual.dpdns.org/mcp',tool:'echo',scope:'read',schema_digest:PINNED_DIGEST};
-  const wf=await service.create(JSON.stringify({version:1,name:'requires pinned Portal',steps:[
+  const wf=await service.create(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'requires pinned Portal',steps:[
     {id:'read',uses:'mcp.call',with:{endpoint:grant.endpoint,tool:grant.tool,scope:'read',
       input_schema:PINNED_SCHEMA,arguments:{value:'no dispatch'}}},
   ]}));
@@ -734,7 +734,7 @@ test('MCP pinned Portal refuses a different approved endpoint at Publish',async 
     endpoint:'https://another.example.org/mcp',tool:'echo',scope:'read',
     schema_digest:PINNED_DIGEST,
   };
-  const wf=await service.create(JSON.stringify({version:1,name:'portal pinned',steps:[
+  const wf=await service.create(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'portal pinned',steps:[
     {id:'read',uses:'mcp.call',with:{
       endpoint:grant.endpoint,tool:grant.tool,scope:grant.scope,
       input_schema:PINNED_SCHEMA,arguments:{value:'must not be published'},
@@ -747,7 +747,7 @@ test('MCP pinned Portal refuses a different approved endpoint at Publish',async 
 
 test('new Tag publication is rejected without creating a Version; historical Plan remains immutable',async t=>{
   const {service,sqlite}=setup(t);
-  const tagDefinition=JSON.stringify({version:1,name:'Historical',steps:[{
+  const tagDefinition=JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Historical',steps:[{
     id:'task',uses:'action.run',with:{executor:'github',capability:'github.action',
       action:{repository:'lirtual/github-actions',repositoryId:1430925009,
         workflowId:401335372,workflowPath:'.github/workflows/download.yml',
@@ -875,7 +875,7 @@ test('a skipped first repeat iteration prevents later dispatches',async t=>{
 test('inline bounded-repeat validation reports repairable errors without D1 writes',async t=>{
   const {service,sqlite}=setup(t);
   const before=sqlite.prepare('SELECT COUNT(*) AS n FROM workflows').get() as {n:number};
-  const invalid=await service.validateDefinition(JSON.stringify({version:1,name:'Invalid repeat',
+  const invalid=await service.validateDefinition(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Invalid repeat',
     steps:[{id:'loop',flow:'repeat',times:99,
       template:{uses:'result.emit',with:{data:'unused'}}}]}));
   assert.equal(invalid.valid,false);
@@ -1029,7 +1029,7 @@ const readForeach=(args:Record<string,unknown>={value:{ref:'item.value'}}, extra
 
 test('foreach MCP requires exact owner approval and freezes input before bounded calls',async t=>{
   const {service,admit,env,sqlite}=setup(t);
-  const definition=JSON.stringify({version:1,name:'Readonly foreach',steps:[readForeach()]});
+  const definition=JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Readonly foreach',steps:[readForeach()]});
   const validation=await service.validateDefinition(definition);
   assert.equal(validation.valid,true);
   if(!('required_approvals' in validation))throw Error('MCP template grant was omitted');
@@ -1723,10 +1723,12 @@ test('mixed skipped MCP prerequisite never dispatches a reviewed GitHub Task',as
 
 test('awaited child publish requires exact reviewed target; one native child and parent output',async t=>{
   const {service,env,sqlite}=setup(t);
-  const child=await service.create(JSON.stringify({version:1,name:'Child only owns its result',
+  const child=await service.create(JSON.stringify({version:1,triggers:[{type:'cron',schedule:'0 0 * * *'}],name:'Child only owns its result',
     steps:[{id:'echo',uses:'result.emit',with:{data:{ref:'inputs.value'}}}]}));
   const published=await service.publish(child.workflow_id,1);
-  const parent=await service.create(JSON.stringify({version:1,name:'Parent invokes pinned child',
+  await assert.rejects(()=>service.start(child.workflow_id,{value:'manual denied'}),/manual_trigger_required/);
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM runs').get()?.n,0);
+  const parent=await service.create(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Parent invokes pinned child',
     inputs:{value:null},steps:[
       {id:'delegate',flow:'child',workflow_id:child.workflow_id,
         version_id:published.published_version_id,inputs:{value:{ref:'inputs.value'}}},
@@ -1768,10 +1770,10 @@ test('awaited child publish requires exact reviewed target; one native child and
 
 test('detached child completes independently after parent reaches terminal success',async t=>{
   const {service,env,sqlite}=setup(t);
-  const child=await service.create(JSON.stringify({version:1,name:'Detached result',
+  const child=await service.create(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Detached result',
     steps:[{id:'emit',uses:'result.emit',with:{data:'independent completion'}}]}));
   const childVersion=await service.publish(child.workflow_id,1);
-  const parent=await service.create(JSON.stringify({version:1,name:'Detached launch',steps:[
+  const parent=await service.create(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Detached launch',steps:[
     {id:'launch',flow:'child',mode:'detached',workflow_id:child.workflow_id,
       version_id:childVersion.published_version_id,inputs:{}},
     {id:'result',uses:'result.emit',needs:['launch'],with:{data:{ref:'steps.launch.output'}}},
@@ -1810,10 +1812,10 @@ test('detached child completes independently after parent reaches terminal succe
 
 test('detached child at capacity limit fails definitely without a native child create',async t=>{
   const {service,env,sqlite}=setup(t);
-  const child=await service.create(JSON.stringify({version:1,name:'Only emit',
+  const child=await service.create(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Only emit',
     steps:[{id:'emit',uses:'result.emit',with:{data:1}}]}));
   const childPublished=await service.publish(child.workflow_id,1);
-  const parent=await service.create(JSON.stringify({version:1,name:'Bounded detached',steps:[
+  const parent=await service.create(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Bounded detached',steps:[
     {id:'launch',flow:'child',mode:'detached',workflow_id:child.workflow_id,
       version_id:childPublished.published_version_id,inputs:{}},
   ]}));
@@ -1823,7 +1825,7 @@ test('detached child at capacity limit fails definitely without a native child c
   let nativeCreates=0;
   env.WORKFLOW.create=async()=>{nativeCreates++;};
   const started=await service.start(parent.workflow_id);
-  const filler=await service.create(JSON.stringify({version:1,name:'Filler',steps:[
+  const filler=await service.create(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Filler',steps:[
     {id:'emit',uses:'result.emit',with:{data:1}},
   ]}));
   await service.publish(filler.workflow_id,1);
@@ -1845,10 +1847,10 @@ test('detached child at capacity limit fails definitely without a native child c
 
 test('late child success after an uncertain native cancellation never authorizes parent output',async t=>{
   const {service,env,sqlite}=setup(t);
-  const child=await service.create(JSON.stringify({version:1,name:'Child finishes late',
+  const child=await service.create(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Child finishes late',
     steps:[{id:'emit',uses:'result.emit',with:{data:'late result'}}]}));
   const published=await service.publish(child.workflow_id,1);
-  const parent=await service.create(JSON.stringify({version:1,name:'Parent must honor cancellation',
+  const parent=await service.create(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Parent must honor cancellation',
     steps:[
       {id:'delegate',flow:'child',workflow_id:child.workflow_id,
         version_id:published.published_version_id,inputs:{}},
@@ -1893,10 +1895,10 @@ test('late child success after an uncertain native cancellation never authorizes
 
 test('cancel committed before native child entry prevents any business step after delayed create',async t=>{
   const {service,env,sqlite}=setup(t);
-  const child=await service.create(JSON.stringify({version:1,name:'Late native create',
+  const child=await service.create(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Late native create',
     steps:[{id:'emit',uses:'result.emit',with:{data:'must not run'}}]}));
   const published=await service.publish(child.workflow_id,1);
-  const parent=await service.create(JSON.stringify({version:1,name:'Parent cancels before child executes',
+  const parent=await service.create(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Parent cancels before child executes',
     steps:[
       {id:'delegate',flow:'child',workflow_id:child.workflow_id,
         version_id:published.published_version_id,inputs:{}},
@@ -1939,10 +1941,10 @@ test('cancel committed before native child entry prevents any business step afte
 
 test('paused pinned child is a definite failure without a child Run or native create',async t=>{
   const {service,env,sqlite}=setup(t);
-  const child=await service.create(JSON.stringify({version:1,name:'Paused child admission',
+  const child=await service.create(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Paused child admission',
     steps:[{id:'emit',uses:'result.emit',with:{data:'must not execute'}}]}));
   const pub=await service.publish(child.workflow_id,1);
-  const parent=await service.create(JSON.stringify({version:1,name:'Parent blocked by paused child',
+  const parent=await service.create(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Parent blocked by paused child',
     steps:[
       {id:'delegate',flow:'child',workflow_id:child.workflow_id,
         version_id:pub.published_version_id,inputs:{}},
@@ -1971,10 +1973,10 @@ test('paused pinned child is a definite failure without a child Run or native cr
 
 test('pinned child failure does not turn parent join into success',async t=>{
   const {service,env,sqlite}=setup(t);
-  const child=await service.create(JSON.stringify({version:1,name:'Child missing runtime input',
+  const child=await service.create(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Child missing runtime input',
     steps:[{id:'oops',uses:'result.emit',if:{ref:'inputs.missing'},with:{data:'never'}}]}));
   const pub=await service.publish(child.workflow_id,1);
-  const parent=await service.create(JSON.stringify({version:1,name:'Parent should fail',
+  const parent=await service.create(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Parent should fail',
     steps:[
       {id:'delegate',flow:'child',workflow_id:child.workflow_id,
        version_id:pub.published_version_id,inputs:{}},
@@ -2006,10 +2008,10 @@ test('pinned child failure does not turn parent join into success',async t=>{
 
 test('awaited child cancellation is one-shot, terminal evidence required, and no GitHub token needed',async t=>{
   const {service,sqlite,env}=setup(t);
-  const target=await service.create(JSON.stringify({version:1,name:'Cancelable child',
+  const target=await service.create(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Cancelable child',
     steps:[{id:'emit',uses:'result.emit',with:{data:'ok'}}]}));
   const published=await service.publish(target.workflow_id,1);
-  const parent=await service.create(JSON.stringify({version:1,name:'Parent cancellation owner',
+  const parent=await service.create(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Parent cancellation owner',
     steps:[{id:'delegate',flow:'child',workflow_id:target.workflow_id,
       version_id:published.published_version_id,inputs:{}}]}));
   const reviewed=(await service.validateDefinition((await service.get(parent.workflow_id)).definition)) as
@@ -2053,10 +2055,10 @@ test('awaited child cancellation is one-shot, terminal evidence required, and no
 
 test('unknown native termination response cannot POST terminate twice',async t=>{
   const {service,sqlite,env}=setup(t);
-  const target=await service.create(JSON.stringify({version:1,name:'Uncertain child',
+  const target=await service.create(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Uncertain child',
     steps:[{id:'emit',uses:'result.emit',with:{data:'ok'}}]}));
   const published=await service.publish(target.workflow_id,1);
-  const parent=await service.create(JSON.stringify({version:1,name:'Uncertain parent',
+  const parent=await service.create(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Uncertain parent',
     steps:[{id:'delegate',flow:'child',workflow_id:target.workflow_id,
       version_id:published.published_version_id,inputs:{}}]}));
   const validation=await service.validateDefinition((await service.get(parent.workflow_id)).definition);
@@ -2085,16 +2087,16 @@ test('unknown native termination response cannot POST terminate twice',async t=>
 
 test('child publish refuses unmanaged physical GitHub actions until cancellation is verified',async t=>{
   const {service,sqlite}=setup(t);
-  const child=await service.create(JSON.stringify({version:1,name:'Child physical job guard',
+  const child=await service.create(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Child physical job guard',
     steps:[{id:'emit',uses:'result.emit',with:{data:'ok'}}]}));
   const version=await service.publish(child.workflow_id,1);
   sqlite.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(
-    JSON.stringify({version:1,name:'Unsafe child',steps:[{
+    JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Unsafe child',steps:[{
       id:'unmanaged',uses:'github.run',needs:[],with:{
         capability:'github.action',action:{type:'session'},
       },
     }]}),version.published_version_id);
-  const definition=JSON.stringify({version:1,name:'Parent cannot approve unsafe child',
+  const definition=JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Parent cannot approve unsafe child',
     steps:[{id:'call',flow:'child',workflow_id:child.workflow_id,
       version_id:version.published_version_id,inputs:{}}]});
   const validation=await service.validateDefinition(definition);
@@ -2107,10 +2109,10 @@ test('child publish refuses unmanaged physical GitHub actions until cancellation
 
 async function reservedChildTestFixture(t:test.TestContext){
   const f=setup(t);
-  const target=await f.service.create(JSON.stringify({version:1,name:'Cancel-race child',
+  const target=await f.service.create(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Cancel-race child',
     steps:[{id:'emit',uses:'result.emit',with:{data:'ok'}}]}));
   const childVersion=await f.service.publish(target.workflow_id,1);
-  const parent=await f.service.create(JSON.stringify({version:1,name:'Cancel-race parent',
+  const parent=await f.service.create(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Cancel-race parent',
     steps:[{id:'delegate',flow:'child',workflow_id:target.workflow_id,
       version_id:childVersion.published_version_id,inputs:{}}]}));
   const validation=await f.service.validateDefinition((await f.service.get(parent.workflow_id)).definition) as
@@ -2411,7 +2413,7 @@ test('reviewed MCP dispatch runs exactly once after pinned Publish approval',asy
   ]});
   const grant:ReadonlyOperation={endpoint:target,tool:'github-actions_workflow_dispatch',scope:'write',
     schema_digest:String(plan.steps[0]?.with.schema_digest)};
-  const created=await service.create(JSON.stringify({version:1,name:'Reviewed dispatch fixture',steps:[
+  const created=await service.create(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Reviewed dispatch fixture',steps:[
     {id:'write',uses:'mcp.call',with:{endpoint:target,tool:'github-actions_workflow_dispatch',
       scope:'write',arguments:args,input_schema:schema}},
   ]}));
@@ -2549,7 +2551,7 @@ test('reviewed bounded MCP loop requires exact Publish grant and executes one fe
   const {service,env,sqlite,run}=setup(t);
   let calls=0;
   mockPublicPeer(t,async()=>{calls++;});
-  const source={version:1,name:'Reviewed loop e2e',steps:[
+  const source={version:1,triggers:[{type:'manual' as const}],name:'Reviewed loop e2e',steps:[
     {id:'loop',flow:'until',max_iterations:3,condition:{eq:[{ref:'item.index'},1]},
       template:{uses:'mcp.call',with:{endpoint:ECHO_GRANT.endpoint,
         tool:'echo',scope:'read',input_schema:PINNED_SCHEMA,
@@ -2590,7 +2592,7 @@ test('lost MCP acknowledgment fences bounded loop replay and prevents later iter
     return response;
   }) as typeof fetch;
   t.after(()=>{globalThis.fetch=oldFetch;});
-  const created=await service.create(JSON.stringify({version:1,name:'MCP unknown loop',
+  const created=await service.create(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'MCP unknown loop',
     steps:[{id:'loop',flow:'until',max_iterations:3,condition:false,
       template:{uses:'mcp.call',with:{endpoint:ECHO_GRANT.endpoint,tool:'echo',
         scope:'read',input_schema:PINNED_SCHEMA,arguments:{value:'one'}}}},
@@ -2614,7 +2616,7 @@ test('Portal revoke and stale Published Plan suppress bounded-loop MCP dispatch'
   const {service,env,sqlite,run}=setup(t);
   let calls=0;
   mockPublicPeer(t,async()=>{calls++;});
-  const created=await service.create(JSON.stringify({version:1,name:'Revoked loop',
+  const created=await service.create(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Revoked loop',
     steps:[{id:'loop',flow:'until',max_iterations:3,condition:false,
       template:{uses:'mcp.call',with:{endpoint:ECHO_GRANT.endpoint,tool:'echo',
         scope:'read',input_schema:PINNED_SCHEMA,arguments:{value:'safe'}}}}]}));
@@ -2648,7 +2650,7 @@ test('cancellation during first bounded MCP call never admits the next iteration
     if(calls===1)
       sqlite.prepare("UPDATE runs SET outcome='cancelled' WHERE id=?").run(activeRun);
   });
-  const created=await service.create(JSON.stringify({version:1,name:'Cancelled loop',
+  const created=await service.create(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Cancelled loop',
     steps:[{id:'loop',flow:'until',max_iterations:3,condition:false,
       template:{uses:'mcp.call',with:{endpoint:ECHO_GRANT.endpoint,tool:'echo',
         scope:'read',input_schema:PINNED_SCHEMA,arguments:{value:'test'}}}}]}));
@@ -2753,7 +2755,7 @@ test('callback dispatch binds actual Run, exposes persisted receipt during wait 
   await client.connect(transport);
   const schema=(await client.listTools()).tools.find(x=>x.name==='github-actions_workflow_dispatch')!.inputSchema;
   await client.close();
-  const definition={version:1,name:'Callback fixture',triggers:[{type:'cron',schedule:'* * * * *'}],steps:[
+  const definition={version:1,name:'Callback fixture',triggers:[{type:'manual'},{type:'cron',schedule:'* * * * *'}],steps:[
     {id:'gate',uses:'result.emit',if:{eq:[{ref:'trigger.type'},'cron']},with:{data:true}},
     {id:'write',uses:'mcp.call',needs:['gate'],callback_step:'signal',with:{endpoint:target,
       tool:'github-actions_workflow_dispatch',scope:'write',input_schema:schema,
@@ -2872,7 +2874,7 @@ for(const typed of [false,true])test((typed?'typed':'legacy')+' unified daily re
   const definition={version:1,name:'Unified daily report fixture',...(typed
     ?{parameters:Object.fromEntries(Object.entries(defaults).map(([key,value])=>[key,{type:typeof value,default:value}]))}
     :{inputs:defaults}),
-    triggers:[{type:'cron',schedule:'15 23 * * *'}],steps:[
+    triggers:[{type:'manual'},{type:'cron',schedule:'15 23 * * *'}],steps:[
       {id:'gate',uses:'result.emit',if:{or:[cron,replay]},with:{data:null}},
       {id:'dispatch',uses:'mcp.call',needs:['gate'],if:cron,callback_step:'signal',with:{endpoint:target,
         tool:'github-actions_workflow_dispatch',scope:'write',input_schema:schema,
@@ -2979,7 +2981,7 @@ for(const typed of [false,true])test((typed?'typed':'legacy')+' unified daily re
 
 test('typed Child admission freezes defaults and rejects bad input before capacity transfer',async t=>{
  const {service,env,sqlite}=setup(t);
- const child=await service.create(JSON.stringify({version:1,name:'Typed child',parameters:{
+ const child=await service.create(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Typed child',parameters:{
   value:{type:'integer',required:true,minimum:1,maximum:300},
   note:{type:'string',default:''},enabled:{type:'boolean',default:false},
  },steps:[{id:'emit',uses:'result.emit',with:{data:{value:{ref:'inputs.value'},note:{ref:'inputs.note'},enabled:{ref:'inputs.enabled'}}}}]}));
@@ -2995,7 +2997,7 @@ test('typed Child admission freezes defaults and rejects bad input before capaci
   if(row?.parent_run_id)await execute(id);
  };
  for(const mode of ['awaited','detached']){
-  const parent=await service.create(JSON.stringify({version:1,name:'Typed '+mode,steps:[
+  const parent=await service.create(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Typed '+mode,steps:[
    {id:'child',flow:'child',...(mode==='detached'?{mode}:{}),workflow_id:child.workflow_id,
     version_id:published.published_version_id,inputs:{value:{ref:'inputs.value'}}},
   ]}));
@@ -3087,7 +3089,7 @@ test('explicit Workflow result selects one projection, never the last internal e
   {id:'last',uses:'result.emit',needs:['z_private'],with:{data:'not the public result'}},
  ];
  for(const output of [{step:'a_public',schema},null,undefined]){
-  const workflow=await service.create(JSON.stringify({version:1,name:'Explicit result',output,steps}));
+  const workflow=await service.create(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Explicit result',output,steps}));
   const published=await service.publish(workflow.workflow_id,1);
   const view=(await service.get(workflow.workflow_id)).published_run_interface!;
   assert.equal(view.published_version_id,published.published_version_id);
@@ -3103,7 +3105,7 @@ test('explicit Workflow result selects one projection, never the last internal e
   assert.deepEqual(diag.result,output?{ok:false}:null);
   assert.equal((await service.stepResult(start.run_id,'z_private')).result_state,'not_public');
  }
- const bad=await service.create(JSON.stringify({version:1,name:'Bad projection',output:{step:'a_public',schema},steps:[
+ const bad=await service.create(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Bad projection',output:{step:'a_public',schema},steps:[
   {...steps[0],with:{data:{ok:'wrong'}}},...steps.slice(1),
   {id:'blocked',uses:'result.emit',needs:['a_public'],with:{data:'must not run'}},
  ]}));
@@ -3332,7 +3334,7 @@ test('retired Poll definitions cannot be created, validated or published',async 
  const validation=await service.validateDefinition(definition);
  assert.equal(validation.valid,false);assert.match(JSON.stringify(validation),/poll_trigger_retired/);
  await assert.rejects(service.create(definition),/poll_trigger_retired/);
- const wf=await service.create(JSON.stringify({version:1,name:'draft',steps:[{id:'out',uses:'result.emit',with:{data:'ok'}}]}));
+ const wf=await service.create(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'draft',steps:[{id:'out',uses:'result.emit',with:{data:'ok'}}]}));
  await assert.rejects(service.update(wf.workflow_id,1,definition),/poll_trigger_retired/);
  sqlite.prepare('UPDATE workflows SET draft=? WHERE id=?').run(definition,wf.workflow_id);
  await assert.rejects(service.publish(wf.workflow_id,1),/poll_trigger_retired/);
@@ -3341,7 +3343,7 @@ test('retired Poll definitions cannot be created, validated or published',async 
 
 test('historical Poll Plan and Run remain readable but cannot be resumed, started or replayed',async t=>{
  const {service,run,env,sqlite}=setup(t);
- const wf=await service.create(JSON.stringify({version:1,name:'historical source',steps:[{id:'out',uses:'result.emit',with:{data:'never'}}]}));
+ const wf=await service.create(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'historical source',steps:[{id:'out',uses:'result.emit',with:{data:'never'}}]}));
  await service.publish(wf.workflow_id,1);
  const started=await service.start(wf.workflow_id,{},'historical-key');
  const version=started.published_version_id;
@@ -3378,9 +3380,9 @@ test('historical Poll Plan and Run remain readable but cannot be resumed, starte
 
 test('a pinned historical Poll child is rejected at publication and at runtime without admission',async t=>{
  const {service,run,env,sqlite}=setup(t);
- const child=await service.create(JSON.stringify({version:1,name:'historical child',steps:[{id:'out',uses:'result.emit',with:{data:'never'}}]}));
+ const child=await service.create(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'historical child',steps:[{id:'out',uses:'result.emit',with:{data:'never'}}]}));
  const published=await service.publish(child.workflow_id,1);
- const definition=JSON.stringify({version:1,name:'historical parent',steps:[{id:'delegate',flow:'child',workflow_id:child.workflow_id,version_id:published.published_version_id,inputs:{}}]});
+ const definition=JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'historical parent',steps:[{id:'delegate',flow:'child',workflow_id:child.workflow_id,version_id:published.published_version_id,inputs:{}}]});
  const parent=await service.create(definition);
  const checked=await service.validateDefinition(definition) as {valid:boolean;required_children?:Array<{workflow_id:string;version_id:string;digest:string}>};
  assert.equal(checked.valid,true);
@@ -3425,7 +3427,7 @@ test('extended calculations use immutable Run/Cron facts instead of wall clock',
  const {service,run,sqlite,env}=setup(t);
  const calc=(op:string,...args:unknown[])=>({calc:[op,...args]});
  const wf=await service.create(JSON.stringify({version:1,name:'Pinned times',expressions:'extended',
-  triggers:[{type:'cron',schedule:'0 17 * * *'}],steps:[{id:'emit',uses:'result.emit',with:{data:{
+  triggers:[{type:'manual'},{type:'cron',schedule:'0 17 * * *'}],steps:[{id:'emit',uses:'result.emit',with:{data:{
     run:calc('run_time'),cron:calc('cron_time'),local:calc('date',calc('cron_time'),'Asia/Shanghai')}}}]}));
  await service.publish(wf.workflow_id,1);
  const {admitScheduledCron}=await import('../src/scheduled.ts');
@@ -3507,7 +3509,7 @@ test('ordinary Cloudflare Actions compose with independent receipts and declared
   }} as Env['ACTIONS'];
  const action=(id:string,action_id:string,message:unknown,needs:string[]=[],when?:boolean)=>({
   id,uses:'action.run',needs,...(when===undefined?{}:{if:when}),with:{action_id,input:{message}}});
- const definition={version:1,name:'Composed ordinary Actions',steps:[
+ const definition={version:1,triggers:[{type:'manual' as const}],name:'Composed ordinary Actions',steps:[
   action('a','json.report','initial'),action('b','json.mark','parallel'),
   action('c','json.report',{ref:'steps.a.output.receipt'},['a']),
   action('d','json.report','never',['b'],false),
@@ -3605,7 +3607,7 @@ test('ordinary Cloudflare Actions compose with independent receipts and declared
  // Cross-executor race: HTTP already has its durable fence, Cloudflare B
  // has not reserved, and C must never start in a later wave.
  api.getContract=contract;api.execute=execute;disposition='accepted';posts.length=0;
- const mixed=await service.create(JSON.stringify({version:1,name:'Mixed cancel',steps:[
+ const mixed=await service.create(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Mixed cancel',steps:[
   {id:'http',uses:'http.request',with:{url:'https://example.invalid/send',method:'POST'}},
   action('b','json.mark','cancelled'),action('c','json.report','later',['http'])]}));
  await service.publishReviewed(mixed.workflow_id,1);
@@ -3638,7 +3640,7 @@ test('Cloudflare cancellation before native wait admission does not start a new 
   const manifest=await failureBarkManifest('bark');
   const deployment='22222222-2222-4222-8222-222222222222';
   env.ACTIONS={listActions:async()=>[{action_id:manifest.action}],getContract:async()=>({manifest:Object.fromEntries(Object.entries(manifest).filter(([key])=>key!=='contract_digest')),contract_digest:manifest.contract_digest,deployment_id:deployment}),execute:async()=>{throw Error('unexpected notification');}} as any;
-  const created=await service.create(JSON.stringify({version:1,name:'Cancel before wait',steps:[wait,{id:'note',uses:'action.run',with:{action_id:manifest.action,input:{body:'never'}}}]}));
+  const created=await service.create(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Cancel before wait',steps:[wait,{id:'note',uses:'action.run',with:{action_id:manifest.action,input:{body:'never'}}}]}));
   await service.publishReviewed(created.workflow_id,1,{approved_actions:[{executor:'cloudflare',provider:'bark',
    action_id:'bark.send',contract_digest:manifest.contract_digest,deployment_id:deployment}]});
   const start=await service.start(created.workflow_id,{});

@@ -1,6 +1,6 @@
 import {hasRetiredBarkAction} from './cloudflare-action-contract.ts';
 import {workflowOutputInterface} from './workflow-output.ts';
-import type {Plan} from './plan.ts';
+import {allowsManualStart,type Plan} from './plan.ts';
 import {hasRetiredGitHubFileAction} from './github-file-retirement.ts';
 import {cloudflareSelectedFilePlan} from './cloudflare-selected-file.ts';
 import {isSessionDurationInputRef} from './github-action-inputs.ts';
@@ -22,6 +22,7 @@ export function publishedRunInterface(plan:Plan,published_version_id:string){
  if(plan.parameters!==undefined)Object.assign(inputs,plan.parameters);
  const base={
    published_version_id,
+   manual_admission_allowed:allowsManualStart(plan),
    ...workflowOutputInterface(plan),
    inputs,
    undeclared_input_policy:plan.parameters===undefined?'not_declared':'reject',

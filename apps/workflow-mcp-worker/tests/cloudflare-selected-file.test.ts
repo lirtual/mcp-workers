@@ -32,6 +32,11 @@ test('a third source-reviewed Cloudflare Action declares bounded in-memory file 
  assert.equal(result.step_id,'file');
  assert.equal(result.manifest,manifest);
 });
+test('explicit manual preserves selected-file contract; automatic-only or mixed plans are ineligible',()=>{
+ assert.ok(cloudflareSelectedFilePlan({...plan,manual_admission:'explicit',triggers:[{type:'manual'}]}));
+ assert.equal(cloudflareSelectedFilePlan({...plan,manual_admission:'explicit',triggers:[{type:'cron',schedule:'* * * * *'}]}),null);
+ assert.equal(cloudflareSelectedFilePlan({...plan,manual_admission:'explicit',triggers:[{type:'manual'},{type:'cron',schedule:'* * * * *'}]}),null);
+});
 test('Cloudflare selected file refuses arbitrary fields, unapproved consumer and triggers',()=>{
  assert.equal(cloudflareSelectedFilePlan({...plan,triggers:[{
  type:'cron',expression:'* * * * *'}] as unknown as Plan['triggers']}),null);
@@ -61,7 +66,7 @@ test('source-reviewed Cloudflare file ingress makes exactly one bounded private 
  const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(
   JSON.stringify(canonical(source))));
  const actualDigest=Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('');
- const authenticatedPlan:Plan={...plan,
+ const authenticatedPlan:Plan={...plan,manual_admission:'explicit',triggers:[{type:'manual'}],
   cloudflare_action_contracts:{file:{...manifest,contract_digest:actualDigest}},
   cloudflare_action_approvals:plan.cloudflare_action_approvals!.map(g=>({...g,contract_digest:actualDigest})),
   steps:[{...plan.steps[0],with:{...plan.steps[0].with,contract_digest:actualDigest}}]};
@@ -112,6 +117,12 @@ test('source-reviewed Cloudflare file ingress makes exactly one bounded private 
     public_file_upload_accepted:true,extra:1}])
   await assert.rejects(run(v),/selected_file_public_upload_consent_required/);
  assert.equal(reads,0);assert.equal(posts,0);
+ // Removing manual before attachment ingress must reject before any source GET,
+ // Run reservation, or provider execution.
+ db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify({...authenticatedPlan,triggers:[{type:'cron',schedule:'* * * * *'}]}),version);
+ await assert.rejects(run({public_file_upload_accepted:true}),/manual_trigger_required/);
+ assert.equal(reads,0);assert.equal(posts,0);assert.equal(starts,0);
+ db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify(authenticatedPlan),version);
  const result=await run({public_file_upload_accepted:true});
  assert.equal(result.status,'succeeded');assert.equal(reads,1);assert.equal(posts,1);
  assert.equal(starts,1);assert.equal(signals,1);

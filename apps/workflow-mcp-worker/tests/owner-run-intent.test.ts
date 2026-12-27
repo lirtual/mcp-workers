@@ -82,3 +82,16 @@ test('existing fixed Session reuse clears the attempted admission without fabric
  const r=await submitRunIntent(s,(async()=>({run_id:'held',status:'existing_session'})) as OwnerCall,workflow,{},()=> 'key');
  assert.equal(r.result?.run_id,'held');assert.equal(storedRunIntent(s,'w'),undefined);
 });
+
+test('explicit manual admission rejection is not treated as an unknown dispatch or retried',async()=>{
+ const s=storage();let calls=0;
+ const call=(async()=>{calls++;throw new OwnerApiError(409,'manual_trigger_required')}) as OwnerCall;
+ const result=await submitRunIntent(s,call,workflow,{},()=> 'original');
+ assert.equal(result.intent?.state,'rejected');
+ assert.match(result.message,/does not allow manual runs/);
+ await submitRunIntent(s,call,workflow,{});
+ assert.equal(calls,1);
+ assert.equal(storedRunIntent(s,'w')?.key,'original');
+ reconcileRun(s,{...workflow,run_recovery:null});
+ assert.equal(storedRunIntent(s,'w'),undefined);
+});

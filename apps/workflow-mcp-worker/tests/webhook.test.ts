@@ -66,7 +66,7 @@ test('compiler accepts one digest-only Webhook and rejects secret/schedule leaks
 
 test('Webhook authenticates independently and rejects invalid payloads before admission',async t=>{
   const s=setup(t);
-  const wf=await s.service.create(JSON.stringify(definition()));
+  const wf=await s.service.create(JSON.stringify({...definition(),triggers:[{type:'manual'},...definition().triggers]}));
   await s.service.publish(wf.workflow_id,1);
   const id=wf.workflow_id;
   const invoke=(token:string,input:unknown={payload:'ok'},eventId?:string,h:Record<string,string>={})=>

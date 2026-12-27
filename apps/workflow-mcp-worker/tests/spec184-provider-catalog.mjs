@@ -100,7 +100,7 @@ for(const action of discovered.actions){
  else
   assert.equal('output_schema' in action,false,action.action_id+' may omit output schema');
  const service=new WorkflowService({ACTIONS:cloudflareDispatcher});
- const result=await service.validateDefinition(JSON.stringify({version:1,
+ const result=await service.validateDefinition(JSON.stringify({version:1,triggers:[{type:'manual'}],
   name:'provider contract '+action.action_id,
   steps:[{id:'action',uses:'action.run',with:{action_id:action.action_id,
    input:providerContractInputs[action.action_id]}}]}));
@@ -164,7 +164,7 @@ async function verifyComposedProviderActions(){
   const run=run_id=>new WorkflowOrchestrator({},env).run({payload:{run_id}},{do:async(_name,_opts,callback)=>callback()});
   const bark=(id,body,needs=[],condition)=>({id,uses:'action.run',needs,...(condition===undefined?{}:{if:condition}),with:{action_id:'bark.send',input:{body}}});
   const mail=(id,needs=[])=>({id,uses:'action.run',needs,with:{action_id:'email.send',input:providerContractInputs['email.send']}});
-  const create=steps=>service.create(JSON.stringify({version:1,name:'Provider composition fixture',steps}));
+  const create=steps=>service.create(JSON.stringify({version:1,triggers:[{type:'manual'}],name:'Provider composition fixture',steps}));
   const cost=[];
   for(const n of [1,2]){
    const wf=await create(Array.from({length:n},(_,i)=>bark('note_'+i,'note '+i)));
@@ -357,7 +357,7 @@ function sampleInput(rule){
 const makeInputs=schema=>Object.fromEntries(Object.entries(schema.properties)
  .filter(([name,input])=>schema.required.includes(name)||input.default!==undefined)
  .map(([name,input])=>[name,sampleInput(input)]));
-const makeGithubDefinition=action=>JSON.stringify({version:1,name:'contract cross-check '+action.action_id,steps:[{id:'action',uses:'action.run',with:{action_id:action.action_id,input:makeInputs(action.input_schema)}}]});
+const makeGithubDefinition=action=>JSON.stringify({version:1,triggers:[{type:'manual'}],name:'contract cross-check '+action.action_id,steps:[{id:'action',uses:'action.run',with:{action_id:action.action_id,input:makeInputs(action.input_schema)}}]});
 const api=githubApi(filesWithProbe);
 const previousFetch=globalThis.fetch;
 const validatedGithubActions=[];

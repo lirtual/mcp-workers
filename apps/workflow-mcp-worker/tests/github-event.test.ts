@@ -273,7 +273,7 @@ test('GitHub OIDC ingress admits one Run per verified Actions run; rerun replays
 
 test('typed GitHub event freezes business defaults separately from verified trigger identity',async t=>{
  const s=setup(t),pair=await generateKeyPair('RS256');
- const definition={...wf(),inputs:undefined,parameters:{
+ const definition={...wf(),triggers:[{type:'manual'},...wf().triggers],inputs:undefined,parameters:{
   enabled:{type:'boolean',default:false},count:{type:'integer',default:0},
  }};
  await assert.rejects(()=>compilePlan({...definition,parameters:{count:{type:'integer',required:true}}}),/github_event_required_parameters/);

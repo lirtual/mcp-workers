@@ -138,14 +138,14 @@ test('dispatch callback names a reachable native wait and reserves one input slo
 });
 
 test('only top-level step conditions can reference trusted admission type',async()=>{
-  const base={version:1,name:'Admission',steps:[{id:'gate',uses:'result.emit',if:{eq:[{ref:'trigger.type'},'cron']},with:{data:true}}]};
+  const base={version:1,triggers:[{type:'manual' as const}],name:'Admission',steps:[{id:'gate',uses:'result.emit',if:{eq:[{ref:'trigger.type'},'cron']},with:{data:true}}]};
   await compilePlan(base);
   await assert.rejects(()=>compilePlan({...base,steps:[{id:'gate',uses:'result.emit',with:{data:{ref:'trigger.type'}}}]}),/invalid_step_reference/);
   await assert.rejects(()=>compilePlan({...base,steps:[{...base.steps[0],if:{eq:[{ref:'trigger.schedule'},'cron']}}]}),/invalid_step_reference/);
 });
 
 test('result requirements use only bounded trusted conditions without changing ordinary result or nested templates',async()=>{
-  const base={version:1,name:'Required receipt',steps:[{id:'gate',uses:'result.emit',with:{data:null,require:{eq:[{ref:'trigger.utc_date'},'2026-12-10']}}}]};
+  const base={version:1,triggers:[{type:'manual' as const}],name:'Required receipt',steps:[{id:'gate',uses:'result.emit',with:{data:null,require:{eq:[{ref:'trigger.utc_date'},'2026-12-10']}}}]};
   assert.deepEqual((await compilePlan(base)).plan.steps[0].with,base.steps[0].with);
   for(const require of ['false',null,{eq:[{ref:'trigger.id'},'x']},{eq:[{ref:'steps.unrelated.output'},'x']}]){
     await assert.rejects(()=>compilePlan({...base,steps:[{...base.steps[0],with:{data:null,require}}]}));
@@ -248,7 +248,7 @@ test('manual release parameters reach the reviewed dispatch and missing values f
     {matches:[{ref:'inputs.version'},'^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$']},
     {matches:[{ref:'inputs.message'},'^[\\s\\S]{1,1000}$']},
   ]};
-  const definition={version:1,name:'Agent-driven release',parameters:{
+  const definition={version:1,triggers:[{type:'manual' as const}],name:'Agent-driven release',parameters:{
     sha:{type:'string',required:false,minLength:40,maxLength:40,pattern:'^[0-9a-f]{40}$'},
     version:{type:'string',required:false,pattern:'^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$'},
     message:{type:'string',required:false,minLength:1,maxLength:1000},

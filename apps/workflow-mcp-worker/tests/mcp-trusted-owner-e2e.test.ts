@@ -166,7 +166,7 @@ test('Portal-authenticated MCP -> validate -> approve -> Publish -> Run -> Resul
       }else assert.notEqual(output.isError,true,name+' '+JSON.stringify(value));
       return value;
     }
-    const definition={version:1,name:'Trusted owner-scoped test',inputs:{message:'draft-only-private-literal'},steps:[{
+    const definition={version:1,triggers:[{type:'manual' as const}],name:'Trusted owner-scoped test',inputs:{message:'draft-only-private-literal'},steps:[{
       id:'lookup',uses:'mcp.call',with:{
         endpoint:TRUSTED,tool:'echo',scope:'read',input_schema:INPUT_SCHEMA,
         arguments:{value:{ref:'inputs.message'}},
@@ -279,7 +279,7 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
       assert.equal(reportAction?.output_schema_status,'none');
       assert.equal(Object.hasOwn(reportAction??{},'output_schema'),false);
 
-      const githubDefinition={version:1,name:'Exact GitHub approval fixture',steps:[{
+      const githubDefinition={version:1,triggers:[{type:'manual' as const}],name:'Exact GitHub approval fixture',steps:[{
         id:'report',uses:'action.run',with:{action_id:'github.report',input:{}},
       }]};
       const githubDraft=await call('workflow_create',{definition:JSON.stringify(githubDefinition)});
@@ -356,7 +356,7 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
       endpoint:TRUSTED,tool:'echo',scope:'read',schema_digest:DIGEST,
     }]);
     const inlineRejected=await call('workflow_validate',{definition:JSON.stringify({
-      version:1,name:'Invalid',steps:[{id:'run',uses:'shell',with:{}}],
+      version:1,triggers:[{type:'manual' as const}],name:'Invalid',steps:[{id:'run',uses:'shell',with:{}}],
     })});
     assert.equal(inlineRejected.valid,false);
     assert.equal(inlineRejected.issues[0].code,'unsupported_capability');
@@ -536,7 +536,7 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
       getContract:async(_action_id:string)=>({deployment_id:deployment,contract_digest:barkDigest,manifest:barkManifest}),
       execute:async()=>{barkSends++;throw Error('must_not_send');},
     } as any;
-    const barkDefinition={version:1,name:'Reviewed Bark publish boundary',steps:[
+    const barkDefinition={version:1,triggers:[{type:'manual' as const}],name:'Reviewed Bark publish boundary',steps:[
       {id:'source',uses:'result.emit',with:{data:{id:42}}},
       {id:'notify',uses:'action.run',needs:['source'],with:{
         executor:'cloudflare',provider:'bark',action:'bark.send',
@@ -550,7 +550,7 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
     assert.equal(barkCatalog.actions.length,1);
     assert.deepEqual(barkCatalog.actions[0].input_schema,barkManifest.input_schema);
     const publicBarkDefinition=(input:Record<string,unknown>)=>({
-      version:1,name:'Public Bark publish boundary',steps:[{
+      version:1,triggers:[{type:'manual' as const}],name:'Public Bark publish boundary',steps:[{
         id:'notify',uses:'action.run',with:{action_id:barkCatalog.actions[0].action_id,input},
       }],
     });
@@ -648,7 +648,7 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
     await call('workflow_action_list',{query:'json.bulk_0'},'internal_error');
     env.ACTIONS=originalActions;
     assert.equal(jsonCalls,0);
-    const jsonDefinition={version:1,name:'new-json-action',steps:[
+    const jsonDefinition={version:1,triggers:[{type:'manual' as const}],name:'new-json-action',steps:[
       {id:'report',uses:'action.run',with:{action_id:'json.report',
         input:{message:{ref:'inputs.message'}}}},
       {id:'emit',uses:'result.emit',needs:['report'],
@@ -715,7 +715,7 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
         return {status:'accepted',input_digest:payload.input_digest,report_id:'approved-local-marker'};
       },
     } as any;
-    const privilegedDefinition=JSON.stringify({version:1,name:'privileged',steps:[
+    const privilegedDefinition=JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'privileged',steps:[
       {id:'privileged',uses:'action.run',with:{action_id:'json.privileged',
         input:{message:'never execute'}}},
     ]});
@@ -829,6 +829,26 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
       delete env.GITHUB_DISPATCH_TOKEN;
       delete env.WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE;
     }
+    // #1498: exercise the actual authenticated MCP transport, including file
+    // ingress. The server-owned immutable Published Plan controls admission.
+    const autoOnly={version:1,name:'Automatic only',triggers:[{type:'cron',schedule:'* * * * *'}],
+      steps:[{id:'out',uses:'result.emit',with:{data:'fixture'}}]};
+    const autoDraft=await call('workflow_create',{definition:JSON.stringify(autoOnly)});
+    const autoPub=await call('workflow_publish',{workflow_id:autoDraft.workflow_id,expected_revision:1});
+    const beforeAutoRuns=sqlite.prepare('SELECT count(*) AS n FROM runs').get()?.n;
+    const beforeAutoFetch=internetCalls;
+    await call('workflow_run',{workflow_id:autoDraft.workflow_id,
+      expected_published_version_id:autoPub.published_version_id},'manual_trigger_required');
+    await call('workflow_run',{workflow_id:autoDraft.workflow_id,idempotency_key:'fixture-file-no-manual',
+      file:{file_id:'file_fixture',file_name:'fixture.txt',
+        download_url:'https://files.oaiusercontent.com/fixture?token=fake-only'}},'manual_trigger_required');
+    await call('workflow_update',{workflow_id:autoDraft.workflow_id,expected_revision:1,
+      definition:JSON.stringify({...autoOnly,triggers:[...autoOnly.triggers,{type:'manual'}]})});
+    const autoView=await call('workflow_get',{workflow_id:autoDraft.workflow_id});
+    assert.equal(autoView.published_run_interface.manual_admission_allowed,false);
+    await call('workflow_run',{workflow_id:autoDraft.workflow_id},'manual_trigger_required');
+    assert.equal(sqlite.prepare('SELECT count(*) AS n FROM runs').get()?.n,beforeAutoRuns);
+    assert.equal(internetCalls,beforeAutoFetch,'a denied manual or file attempt never fetches or dispatches');
   }finally{
     await client.close();
   }

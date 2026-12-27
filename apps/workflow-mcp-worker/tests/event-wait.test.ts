@@ -13,7 +13,7 @@ import {WorkflowService,type Env} from '../src/store.ts';
 const token=Buffer.alloc(32,0x42).toString('base64url');
 const other=Buffer.alloc(32,0x43).toString('base64url');
 const hash=(v:string)=>createHash('sha256').update(v).digest('hex');
-const definition=(duration=30)=>({version:1,name:'External event wait',steps:[
+const definition=(duration=30)=>({version:1,triggers:[{type:'manual' as const}],name:'External event wait',steps:[
   {id:'signal',flow:'wait_event',token_sha256:hash(token),timeout_seconds:duration},
   {id:'done',uses:'result.emit',needs:['signal'],
    with:{data:{ref:'steps.signal.output.value'}}},

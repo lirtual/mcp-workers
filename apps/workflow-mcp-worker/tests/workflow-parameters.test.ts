@@ -12,7 +12,7 @@ import {registerAndDispatchGitHubAction} from '../src/github-action-orchestratio
 import {resolvePublicGitHubInputs,readGitHubTaskInputSources} from '../src/github-action-public-inputs.ts';
 import {WorkflowService} from '../src/store.ts';
 
-const basic={version:1,name:'typed',parameters:{
+const basic={version:1,triggers:[{type:'manual' as const}],name:'typed',parameters:{
  text:{type:'string',required:true},limit:{type:'integer',minimum:0,maximum:300,default:0},
  active:{type:'boolean',default:false},date:{type:'string',format:'date'},
  urls:{type:'array',items:{type:'string',minLength:1},minItems:1},
@@ -74,7 +74,7 @@ const yaml=[
  'jobs:','  run:','    runs-on: ubuntu-latest','    steps: [{run: echo synthetic}]',
 ].join('\n');
 const env={GITHUB_DISPATCH_TOKEN:'synthetic',WORKFLOW_GITHUB_ACTION_IDENTITY:JSON.stringify({repository:repo,repositoryId,ciWorkflowId})};
-const base={version:1,name:'cloud-download',parameters:{
+const base={version:1,triggers:[{type:'manual' as const}],name:'cloud-download',parameters:{
  links:{bind:{step:'download',input:'urls'},maxItems:5},
  path:{bind:{step:'download',input:'path'}},
  tool:{bind:{step:'download',input:'tool'}},
@@ -303,7 +303,7 @@ for(const explicit of [false,true])test((explicit?'declared':'historical')+' typ
  }) as typeof fetch;
  const f=setup(t);
  for(const name of names){
-  const definition={version:1,name,parameters:{minutes:{bind:{step:'session',input:'duration_minutes'}}},
+  const definition={version:1,triggers:[{type:'manual' as const}],name,parameters:{minutes:{bind:{step:'session',input:'duration_minutes'}}},
    steps:[{id:'session',uses:'action.run',with:{action_id:'github.'+name,input:{duration_mode:'explicit'}}}]};
   const validated=await f.service.validateDefinition(JSON.stringify(definition));
   assert.equal(validated.valid,true,JSON.stringify(validated));
@@ -426,7 +426,7 @@ test('direct Task output mapping uses the reviewed contract and durable successf
  }) as typeof fetch;
  const f=setup(t);
  const output={urls:['https://example.com/result'],path:'/result'};
- const definition={version:1,name:'data-composition',parameters:{tool:{type:'string',enum:['aria2','PikPak'],default:'aria2'}},
+ const definition={version:1,triggers:[{type:'manual' as const}],name:'data-composition',parameters:{tool:{type:'string',enum:['aria2','PikPak'],default:'aria2'}},
   steps:[{id:'produce',uses:'action.run',with:{action_id:'github.cloud-download',input:{urls:['https://example.com/source'],path:'/source'}}},
    {id:'consume',needs:['produce'],uses:'action.run',with:{action_id:'github.cloud-download',
     input:{urls:{ref:'steps.produce.output.urls'},path:{ref:'steps.produce.output.path'},tool:{ref:'inputs.tool'}}}}]};

@@ -59,7 +59,7 @@ test('public action_id resolves inside bounded GitHub Task foreach, not generic 
  const {compilePublicPlan}=await import('../src/plan-compiler.ts');
  const env={GITHUB_DISPATCH_TOKEN:'token',
   WORKFLOW_GITHUB_ACTION_IDENTITY:JSON.stringify({repository:repo,repositoryId:repoId,ciWorkflowId:901})};
- const definition=JSON.stringify({version:1,name:'reports',inputs:{items:['a']},steps:[{
+ const definition=JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'reports',inputs:{items:['a']},steps:[{
    id:'batch',flow:'foreach',items:{ref:'inputs.items'},max_items:1,template:{steps:[{
      id:'run',uses:'action.run',with:{action_id:'github.new-report',input:{}}},
    ]},

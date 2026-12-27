@@ -9,7 +9,7 @@ import {WorkflowService,type Env} from '../src/store.ts';
 
 const url='https://example.com/api?original=1';
 const definition=(withData:Record<string,unknown>)=>({
- version:1,name:'HTTP fixture',inputs:{url,method:'PATCH',message:'你好',query:{q:['a','b']}},
+ version:1,triggers:[{type:'manual' as const}],name:'HTTP fixture',inputs:{url,method:'PATCH',message:'你好',query:{q:['a','b']}},
  steps:[{id:'send',uses:'http.request',with:withData}],
 });
 const step=(await compilePlan(definition({url}))).plan.steps[0]!;

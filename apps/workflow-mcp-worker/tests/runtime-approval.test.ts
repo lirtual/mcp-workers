@@ -25,7 +25,7 @@ const action={repository:'lirtual/github-actions',repositoryId:123,workflowId:45
 const approvedAction={repository:action.repository,repositoryId:action.repositoryId,
  workflowId:action.workflowId,workflowPath:action.workflowPath,commitSha:action.commitSha,
  type:'task' as const,contractDigest:action.contractDigest};
-const definition={version:1,name:'Reviewed approved Task',steps:[
+const definition={version:1,triggers:[{type:'manual' as const}],name:'Reviewed approved Task',steps:[
  {id:'run_task',uses:'github.run',approval:{required:true},
   with:{capability:'github.action',action}},
 ]};

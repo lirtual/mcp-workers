@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { handleOwnerUi } from '../src/owner-ui.ts';
 
 const task = (id, name, extra = {}) => ({
-  workflow_id: id, name, state: 'active', published_version_id: 'fixture-version',
+  workflow_id: id, name, state: 'active', published_version_id: 'fixture-version', manual_admission_allowed: true,
   published_run_interface: { kind: 'generic', inputs: {} },
   recent_runs: [], active_runs: [], session_runs: [], active_sessions: [], ...extra,
 });
@@ -62,7 +62,7 @@ const stopSession={workflow_id:'ubuntu',name:'Ubuntu',run_id:'held-ubuntu',step_
  deadline_at:fixtureNow+3600000};
 const stopCommands=[];
 const groupSearchWorkflows=[
-  task('group-task','Pair Task',{is_singleton_session:false}),
+  task('group-task','Pair Task',{is_singleton_session:false,manual_admission_allowed:false,trigger_types:['cron']}),
   task('group-session','Pair Session',{is_singleton_session:true}),
 ];
 let detailScenario="",detailCancelled=false;const detailCalls=[];
@@ -84,7 +84,7 @@ const pauseHolders=[1,2,3,4].map(slot=>({
   recorded_state:'ready',deadline_at:fixtureNow+3600000,
 }));
 const draftRow=()=>task('draft-lifecycle',lifecycleDraft,{
-  state:'draft',draft_revision:3,published_version_id:null,published_run_interface:null,
+  state:'draft',draft_revision:3,published_version_id:null,manual_admission_allowed:false,published_run_interface:null,
 });
 let reads = 0;
 const submitted=[];
@@ -723,6 +723,7 @@ try {
   stopScenario=false;groupSearchScenario=true;
   await call('/url','POST',{url});
   await eventually(()=>js('return !!document.querySelector("#workflow-sessions [data-workflow-id=group-session]")&&!!document.querySelector("#workflow-tasks [data-workflow-id=group-task]")'),'ready grouped search fixture');
+  assert.equal(await js('return !!document.querySelector("[data-workflow-id=group-task] [data-trigger-type=cron]")&&!document.querySelector("[data-control-workflow=group-task]")&&!!document.querySelector("[data-control-workflow=group-session]")'),true,'automatic-only workflow retains trigger marker without exposing a Run control');
   await click('button[aria-label="Search workflows"]');
   const groupSearchState=()=>js(`const q=s=>document.querySelector(s);
     return {sessions:q('#workflow-sessions')!==null,tasks:q('#workflow-tasks')!==null,slots:q('#session-slots')!==null,

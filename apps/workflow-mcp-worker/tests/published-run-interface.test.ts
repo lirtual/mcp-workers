@@ -58,3 +58,11 @@ test('historical Chrome Profile selection is not advertised as a current input',
  for(const mode of ['shared','independent',{ref:'inputs.profile_mode'}])
   assert.ok(!Object.hasOwn(describe(make(mode)).inputs,'profile_mode'));
 });
+
+test('manual qualification comes from the immutable Plan, not caller inputs',()=>{
+ const raw={steps:[{uses:'result.emit',with:{data:1}}]};
+ // Pre-migration immutable plans preserve their existing manual behavior.
+ assert.equal(describe(raw).manual_admission_allowed,true);
+ assert.equal(describe({...raw,manual_admission:'explicit',triggers:[{type:'manual'}]}).manual_admission_allowed,true);
+ assert.equal(describe({...raw,manual_admission:'explicit',triggers:[{type:'cron',schedule:'* * * * *'}]}).manual_admission_allowed,false);
+});

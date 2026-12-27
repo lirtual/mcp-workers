@@ -26,7 +26,7 @@ import {requiresFrozenForeachTaskInputs,validateForeachTaskInputTemplate,isSessi
 import { reviewedGitHubAction, assertReviewedGitHubAction, assertReviewedGitHubActionIdentity, type ReviewedGitHubAction } from './github-action-review.ts';
 import { currentExecutorRepository } from './github-action-catalog.ts';
 import {hasHistoricalTaggedGitHubAction,isDynamicMainAction} from './github-action-main.ts';
-import {hasRetiredPollTrigger, PlanError, canonicalJsonString} from './plan.ts';
+import {allowsManualStart, hasRetiredPollTrigger, PlanError, canonicalJsonString} from './plan.ts';
 import {compilePublicPlan, assertPublicActionSyntax, validateStaticOutputReferences} from './plan-compiler.ts';
 import {inspectPlanConfiguration} from './plan-configuration.ts';
 import {settleVerifiedAuxiliaryBusiness} from './auxiliary-bark-recovery.ts';
@@ -335,26 +335,29 @@ export class WorkflowService {
       }
     }
     let is_fixed_ubuntu=false,is_singleton_session=false;
-    const row=await this.db.prepare(`SELECT v.plan FROM workflows w
-      JOIN workflow_versions v ON v.workflow_id=w.id AND v.id=w.active_version_id
-      WHERE w.id=? AND w.deleted_at IS NULL`).bind(workflow_id).first<{plan:string}>();
+    // Read the same immutable version as get(), not a potentially republished version.
+    const row=await this.db.prepare('SELECT plan FROM workflow_versions WHERE id=? AND workflow_id=?')
+      .bind(workflow.published_version_id,workflow_id).first<{plan:string}>();
     if(row){try{const plan=JSON.parse(row.plan);is_fixed_ubuntu=isFixedUbuntuPlan(plan);is_singleton_session=isSingletonSessionPlan(plan);}catch{}}
     return {...workflow,
       active_runs:activeRuns,
       active_sessions:activeRows.map(({workflow_id:_workflow_id,...session})=>session),
       session_runs:sessionRuns,
       is_fixed_ubuntu,is_singleton_session,
+      manual_admission_allowed:workflow.published_run_interface?.manual_admission_allowed===true,
     };
   }
   /** Existing fixed Ubuntu holders are reused by the Owner page and may only
    * leave through the normal Session Stop lifecycle. */
-  async ownerExistingFixedUbuntuSessionRun(workflow_id:string):Promise<string|null>{
+  async ownerExistingFixedUbuntuSessionRun(workflow_id:string,expected_published_version_id?:string):Promise<string|null>{
     assertId(workflow_id);
-    const row=await this.db.prepare(`SELECT v.plan FROM workflows w
+    const row=await this.db.prepare(`SELECT v.plan,w.active_version_id FROM workflows w
       JOIN workflow_versions v ON v.workflow_id=w.id AND v.id=w.active_version_id
-      WHERE w.id=? AND w.deleted_at IS NULL`).bind(workflow_id).first<{plan:string}>();
+      WHERE w.id=? AND w.deleted_at IS NULL`).bind(workflow_id).first<{plan:string;active_version_id:string}>();
     if(!row)return null;
-    let fixed=false;try{fixed=isFixedUbuntuPlan(JSON.parse(row.plan));}catch{}
+    if(expected_published_version_id&&row.active_version_id!==expected_published_version_id)
+      throw new StateError('published_version_changed');
+    let fixed=false;try{const plan=JSON.parse(row.plan);fixed=isFixedUbuntuPlan(plan)&&allowsManualStart(plan);}catch{}
     if(!fixed)return null;
     const sessions=await this.db.prepare(`SELECT s.run_id FROM session_executions s
       JOIN runs r ON r.id=s.run_id WHERE r.workflow_id=? AND s.state!='terminated'
@@ -414,13 +417,14 @@ export class WorkflowService {
     }
     const inventoryNow=Date.now();
     const workflows=visibleRows.map(row=>{
-      let is_singleton_session=false,trigger_types:string[]=[],next_cron_at:number|null=null;
+      let is_singleton_session=false,manual_admission_allowed=false,trigger_types:string[]=[],next_cron_at:number|null=null;
       if(row.plan)try{
         const plan=JSON.parse(row.plan) as Plan;
         is_singleton_session=isSingletonSessionPlan(plan);
+        manual_admission_allowed=allowsManualStart(plan);
         const triggers=Array.isArray(plan.triggers)?plan.triggers:[];
         const types=new Set(triggers.map(trigger=>trigger.type));
-        const triggerOrder=['cron','webhook','github_event','email'] as const;
+        const triggerOrder=['manual','cron','webhook','github_event','email'] as const;
         trigger_types=triggerOrder.filter(type=>types.has(type));
         if(row.state==='active'){
           const nextTimes=triggers.flatMap(trigger=>{
@@ -433,7 +437,7 @@ export class WorkflowService {
       }catch{/* An invalid historical Published Plan cannot establish trigger metadata. */}
       return {workflow_id:row.id,name:row.name,draft_revision:row.draft_revision,
         published_version_id:row.active_version_id,state:row.state,is_singleton_session,
-        trigger_types,next_cron_at};
+        manual_admission_allowed,trigger_types,next_cron_at};
     });
     return {workflows,active_runs:activeRuns,
       active_sessions:activeSessions.map(({fixed_key,...session})=>({...session,
@@ -732,8 +736,8 @@ export class WorkflowService {
         'Use flow: repeat with a literal times integer from 1 to 8 and one template Action; nested/dynamic loops are not supported. All expanded Steps must fit the maxSteps limit.':
         code.startsWith('invalid_github_event_')||code==='unsupported_github_event'?
         'Use one push event with an exact repository name/id, branch ref and trusted .github/workflows/*.yml relay; declare inputs.github and consult the Workflow Skill and validate the Draft.':
-        code==='unsupported_trigger'||code==='invalid_triggers'?
-        'Use exactly one supported Cron, Webhook, Email or GitHub event trigger in the Workflow Skill.':
+        ['unsupported_trigger','invalid_triggers','manual_trigger_required','duplicate_manual_trigger','missing_triggers'].includes(code)?
+        'Declare at least one supported manual, Cron, Webhook, Email or GitHub event trigger in /triggers. A manual trigger may appear once.':
         code==='invalid_cron_schedule'?
         'Use one supported five-field UTC Cron schedule in the Workflow Skill; no timezone or Quartz extensions.':
         code==='invalid_webhook_token_hash'?
@@ -1355,6 +1359,10 @@ throw new StateError('reserved_idempotency_key');
     if(hasHistoricalTaggedGitHubAction(activePlan))throw new StateError('tagged_plan_admission_retired');
     if(activePlan.steps.some(s=>s.approval?.required))
       throw new StateError('runtime_approval_retired');
+    // Only external trigger handlers supply the server-owned expected version.
+    // Caller-supplied version assertions never establish automatic provenance.
+    if(!expected_version_id&&!allowsManualStart(activePlan))
+      throw new StateError('manual_trigger_required');
     // Reject invalid/unapproved runtime overrides before reserving a Run.
     // A legacy literal Session Plan remains immutable and must not pretend
     // that a supplied duration was honored.

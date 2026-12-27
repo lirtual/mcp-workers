@@ -7,10 +7,10 @@ import {cloudflareActionManifest} from '../src/cloudflare-action-contract.ts';
 import {inspectPlanConfiguration} from '../src/plan-configuration.ts';
 
 const validDefinition=JSON.stringify({
-  version:1,name:'Inline preview',
+  version:1,triggers:[{type:'manual' as const}],name:'Inline preview',
   steps:[{id:'emit',uses:'result.emit',with:{data:{message:'ok'}}}],
 });
-const largeConfigurationDefinition=JSON.stringify({version:1,name:'Large configuration diagnostics',
+const largeConfigurationDefinition=JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Large configuration diagnostics',
  steps:Array.from({length:4},(_,stepIndex)=>({id:`send${stepIndex}`,uses:'http.request',with:{
   url:'https://example.com',method:'POST',body:Object.fromEntries(Array.from({length:100},(_,index)=>[
    `value${index}`,{variable:`S${stepIndex}_CONFIG_${index}`},
@@ -30,7 +30,7 @@ test('inline validation uses published compiler but never touches D1',async()=>{
 
 test('inline validation reports configuration readiness separately from definition validity',async()=>{
  const service=new WorkflowService({DB:{prepare(){throw Error('inline validation must not touch D1');}}} as unknown as Env);
- const definition=JSON.stringify({version:1,name:'Business configuration',inputs:{enabled:true,dynamic:'x'},steps:[
+ const definition=JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Business configuration',inputs:{enabled:true,dynamic:'x'},steps:[
   {id:'send',uses:'http.request',if:{eq:[{ref:'inputs.enabled'},true]},with:{
    url:'https://example.com',method:'POST',
    headers:{authorization:{secret:'WEBHOOK'}},
@@ -71,7 +71,7 @@ test('inline validation reports configuration readiness separately from definiti
   expected_binding_name:'VAR_REGION',code:'configuration_unverified',status:'unverified'},
   {step_id:'send',path:'/steps/0/with',configuration_name:'WEBHOOK',configuration_type:'secret',
    expected_binding_name:'SECRET_WEBHOOK',code:'configuration_unverified',status:'unverified'}]);
- const conflict=await service.validateDefinition(JSON.stringify({version:1,name:'Binding conflict',steps:[{
+ const conflict=await service.validateDefinition(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Binding conflict',steps:[{
   id:'send',uses:'http.request',with:{url:'https://example.com',method:'POST',
    body:{variable:{variable:'TOKEN'},secret:{secret:'TOKEN'}}},
  }]}));
@@ -133,7 +133,7 @@ test('Publish returns current configuration diagnostics without changing publica
   active_version_id TEXT,state TEXT,deleted_at INTEGER,updated_at INTEGER);
   CREATE TABLE workflow_versions(id TEXT PRIMARY KEY,workflow_id TEXT,digest TEXT,plan TEXT,created_at INTEGER);`);
  const id='11111111-1111-4111-8111-111111111111';
- const definition=JSON.stringify({version:1,name:'Publish configuration',steps:[{id:'send',uses:'http.request',
+ const definition=JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Publish configuration',steps:[{id:'send',uses:'http.request',
   with:{url:'https://example.com',headers:{authorization:{secret:'WEBHOOK'}}}}]});
  sqlite.prepare('INSERT INTO workflows VALUES(?,?,?,?,?,?,?,?)')
   .run(id,'Publish configuration',definition,1,null,'draft',null,1);
@@ -191,7 +191,7 @@ test('Publish returns current configuration diagnostics without changing publica
 test('unknown capability returns stable structured issue without D1',async()=>{
   const db={prepare(){throw Error('unexpected D1 access');}};
   const service=new WorkflowService({DB:db} as unknown as Env);
-  const invalid=JSON.stringify({version:1,name:'Invalid',
+  const invalid=JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Invalid',
     steps:[{id:'run',uses:'shell',with:{}}]});
   const result=await validateWorkflowTarget(service,{definition:invalid});
   assert.equal(result.valid,false);
@@ -227,7 +227,7 @@ test('diagnostics locate unsupported trigger, Action and step field without leak
   const service=new WorkflowService({DB:{
     prepare(){throw Error('validation must not touch D1');},
   }} as unknown as Env);
-  const base={version:1,name:'Inspect',steps:[{
+  const base={version:1,triggers:[{type:'manual' as const}],name:'Inspect',steps:[{
     id:'one',uses:'result.emit',with:{data:'ok'},
   }]};
   for(const [definition,expectedCode,expectedPath] of [
@@ -260,7 +260,7 @@ test('MCP field errors include stable paths while inline validation stays D1-fre
   const service=new WorkflowService({DB:{
     prepare(){throw Error('inline validation touched D1');},
   }} as unknown as Env);
-  const base={version:1,name:'Read',steps:[{
+  const base={version:1,triggers:[{type:'manual' as const}],name:'Read',steps:[{
     id:'read',uses:'mcp.call',with:{
       endpoint:'https://mcp-portal.lirtual.dpdns.org/mcp',
       tool:'catalog_lookup',scope:'read',arguments:{limit:1},
@@ -286,13 +286,13 @@ test('nested references pinpoint safe fields without reflecting private argument
     prepare(){throw Error('inline validation touched D1');},
   }} as unknown as Env);
   for(const [definition,expectedPath] of [
-    [{version:1,name:'Unknown dependency',steps:[
+    [{version:1,triggers:[{type:'manual' as const}],name:'Unknown dependency',steps:[
       {id:'one',uses:'result.emit',with:{data:{ref:'steps.missing.output'}}},
     ]},'/steps/0/with/data/ref'],
-    [{version:1,name:'Broken conditional',steps:[
+    [{version:1,triggers:[{type:'manual' as const}],name:'Broken conditional',steps:[
       {id:'one',uses:'result.emit',if:{and:[true,{eq:[{ref:'steps.secret.output'},'ok']} ]},with:{data:'ok'}},
     ]},'/steps/0/if/and/1/eq/0/ref'],
-    [{version:1,name:'Malformed reference',steps:[
+    [{version:1,triggers:[{type:'manual' as const}],name:'Malformed reference',steps:[
       {id:'one',uses:'result.emit',with:{data:{ref:'bad token'}}},
     ]},'/steps/0/with/data/ref'],
   ] as const){
@@ -304,7 +304,7 @@ test('nested references pinpoint safe fields without reflecting private argument
   const privateField='DoNotExposePrivateAccountNumber';
   const privateValue='DoNotExposeRawSecretValue';
   const answer=await validateWorkflowTarget(service,{definition:JSON.stringify({
-    version:1,name:'Private fields',steps:[{
+    version:1,triggers:[{type:'manual' as const}],name:'Private fields',steps:[{
       id:'one',uses:'result.emit',with:{data:{[privateField]:{ref:privateValue}}},
     }],
   })});
@@ -321,7 +321,7 @@ test('inline validation rejects proven missing literal output fields at the cons
     {id:'source',uses:'result.emit',with:{data:{answer:42,nested:{label:'yes'}}}},
     {id:'consumer',needs:['source'],uses:'result.emit',with:{data:{ref:'steps.source.output.field_that_does_not_exist'}}},
   ];
-  const validate=async()=>validateWorkflowTarget(service,{definition:JSON.stringify({version:1,name:'Static references',steps})});
+  const validate=async()=>validateWorkflowTarget(service,{definition:JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Static references',steps})});
   let response=await validate();
   assert.equal(response.valid,false);
   assert.equal(response.issues[0].code,'unknown_output_field');
@@ -340,7 +340,7 @@ test('numeric comparison rejects proven incompatible output type, but unknown ou
   const source:{id:string;uses:string;with:{data:unknown}}={id:'source',uses:'result.emit',with:{data:{answer:'text'}}};
   const consumer={id:'consumer',needs:['source'],uses:'result.emit',
     if:{gt:[{ref:'steps.source.output.answer'},0]},with:{data:'ok'}};
-  const validate=(steps:unknown[])=>validateWorkflowTarget(service,{definition:JSON.stringify({version:1,name:'Types',steps})});
+  const validate=(steps:unknown[])=>validateWorkflowTarget(service,{definition:JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Types',steps})});
   let response=await validate([source,consumer]);
   assert.equal(response.valid,false);
   assert.equal(response.issues[0].code,'incompatible_output_type');
@@ -361,7 +361,7 @@ test('reviewed closed Cloudflare output schema rejects undeclared fields but acc
  const source={id:'notify',uses:'action.run',with:{executor:'cloudflare',provider:'bark',
    action:'bark.send',contract_digest,input:{notification:{body:'reviewed'}}}};
  const output={id:'done',needs:['notify'],uses:'result.emit',with:{data:{ref:'steps.notify.output.unknown_key'}}};
- const validate=()=>validateWorkflowTarget(service,{definition:JSON.stringify({version:1,name:'Reviewed contract',steps:[source,output]})});
+ const validate=()=>validateWorkflowTarget(service,{definition:JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Reviewed contract',steps:[source,output]})});
  const rejected=await validate();
  assert.equal(rejected.valid,false);
  assert.equal(rejected.issues[0].code,'unknown_output_field');
@@ -371,7 +371,7 @@ test('reviewed closed Cloudflare output schema rejects undeclared fields but acc
 
 test('untrusted MCP declared output and runtime inputs cannot be claimed as statically closed',async()=>{
  const service=new WorkflowService({DB:{prepare(){throw Error('no D1 access');}}} as unknown as Env);
- const definition={version:1,name:'Unknown outputs',steps:[
+ const definition={version:1,triggers:[{type:'manual' as const}],name:'Unknown outputs',steps:[
    {id:'call',uses:'mcp.call',with:{endpoint:'https://mcp-portal.lirtual.dpdns.org/mcp',
      tool:'catalog_lookup',scope:'read',arguments:{},input_schema:{type:'object'},
      output_schema:{type:'object',additionalProperties:false,properties:{known:{type:'string'}}}}},
@@ -384,7 +384,7 @@ test('untrusted MCP declared output and runtime inputs cannot be claimed as stat
 test('static output reference failures never echo arbitrary user object keys',async()=>{
  const service=new WorkflowService({DB:{prepare(){throw Error('no D1 access');}}} as unknown as Env);
  const key='PRIVATE_Access_Token_123';
- const result=await validateWorkflowTarget(service,{definition:JSON.stringify({version:1,name:'Safe errors',steps:[
+ const result=await validateWorkflowTarget(service,{definition:JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Safe errors',steps:[
    {id:'source',uses:'result.emit',with:{data:{ok:true}}},
    {id:'done',uses:'result.emit',needs:['source'],with:{data:{[key]:{ref:'steps.source.output.no_such_field'}}}},
  ]})});
@@ -398,7 +398,7 @@ test('Create and Update reject retired public github.run syntax before any D1 wr
  const service=new WorkflowService({DB:{prepare(){touched++;throw Error('unexpected_d1_access');}}} as unknown as Env);
  const id='11111111-1111-4111-8111-111111111111';
  for(const definition of [
-  JSON.stringify({version:1,name:'legacy',steps:[{id:'old',uses:'github.run',with:{capability:'github.action'}}]}),
+  JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'legacy',steps:[{id:'old',uses:'github.run',with:{capability:'github.action'}}]}),
   'version: 1\nname: legacy\nsteps:\n  - id: batch\n    flow: foreach\n    template:\n      steps:\n        - id: old\n          uses: github.run\n',
   'version: 1\nname: legacy\nsteps:\n  - id: retry\n    flow: repeat\n    template:\n      uses: github.run\n',
  ]){
@@ -411,7 +411,7 @@ test('Create and Update reject retired public github.run syntax before any D1 wr
 test('single Step sample verifies representative email logic without execution or storage',async()=>{
  const service=new WorkflowService({DB:{prepare(){throw Error('unexpected D1');}},
   WORKFLOW:{create(){throw Error('unexpected Run');}}} as unknown as Env);
- const definition=JSON.stringify({version:1,name:'Sample email',steps:[
+ const definition=JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Sample email',steps:[
   {id:'source',uses:'result.emit',with:{data:{body:{ref:'inputs.body'}}}},
   {id:'report',uses:'result.emit',needs:['source'],
    if:{matches:[{ref:'steps.source.output.body'},'Order [0-9]+']},
@@ -444,7 +444,7 @@ test('single Step sample verifies representative email logic without execution o
 test('HTTP sample prepares real request syntax but cannot resolve runtime credentials',async()=>{
  const env={DB:{prepare(){throw Error('unexpected D1');}},SECRET_SAMPLE:'synthetic-secret-value'} as unknown as Env;
  const service=new WorkflowService(env);
- const definition=(headers:unknown)=>JSON.stringify({version:1,name:'HTTP sample',steps:[
+ const definition=(headers:unknown)=>JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'HTTP sample',steps:[
   {id:'request',uses:'http.request',with:{url:'https://example.com/orders',method:'POST',headers,body:{message:{ref:'inputs.message'}}}}
  ]});
  const sample={step_id:'request',inputs:{message:'fixture'}};
@@ -463,7 +463,7 @@ test('ordinary Bark sample normalizes content and rejects a wrong field type wit
  const service=new WorkflowService({DB:{prepare(){throw Error('unexpected D1');}},
   ACTIONS:{execute(){throw Error('unexpected notification');}}} as unknown as Env);
  const {contract_digest}=await cloudflareActionManifest('bark');
- const definition=JSON.stringify({version:1,name:'Notification sample',steps:[
+ const definition=JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Notification sample',steps:[
   {id:'notify',uses:'action.run',with:{executor:'cloudflare',provider:'bark',
    action:'bark.send',contract_digest,input:{notification:{body:{ref:'inputs.body'},title:{ref:'inputs.title'}}}}}
  ]});

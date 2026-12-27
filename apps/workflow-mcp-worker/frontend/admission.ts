@@ -4,7 +4,7 @@ import {needsRunRecovery,reconcileRun,storedRunIntent,submitRunIntent,workflowRe
 import type {SessionAttempt,SessionDevice} from './stop-intent.ts';
 export interface RunRecord {run_id:string;created_at?:number;updated_at?:number;recorded_outcome?:string;start_state?:string}
 export interface WorkflowDetails extends RunSelection{
-  name:string;state:string;is_fixed_ubuntu?:boolean;is_singleton_session?:boolean;
+  name:string;state:string;is_fixed_ubuntu?:boolean;is_singleton_session?:boolean;manual_admission_allowed?:boolean;
   active_runs?:RunRecord[];recent_runs?:RunRecord[];
   session_runs?:{run_id:string;sessions:SessionAttempt[]}[];
   ubuntu_state?:{session?:SessionAttempt|null;device?:SessionDevice|null};
@@ -31,7 +31,7 @@ export function admissionView(storage:IntentStorage,workflow:WorkflowDetails,res
   const form=describeRunForm(workflow.published_run_interface);
   const rejection=recovery.editRejected?.rejection;
   return {workflow,form,values:initialValues(form,recovery.editRejected?.inputs??original),locked:original!==undefined,
-    admissible:Boolean(workflow.state==='active'&&workflow.published_version_id&&workflow.published_run_interface&&!form.unavailableReason&&!heldSession(workflow)&&intent?.state!=='rejected'&&
+    admissible:Boolean(workflow.state==='active'&&workflow.manual_admission_allowed===true&&workflow.published_version_id&&workflow.published_run_interface&&!form.unavailableReason&&!heldSession(workflow)&&intent?.state!=='rejected'&&
       !(intent?.state==='unknown'&&(intent.published_version_id!==workflow.published_version_id||workflow.run_recovery||intent.run_id))),
     invalidField:rejection?.field,message:rejection?((rejection.field?rejection.field+': ':'')+rejection.code.replaceAll('_',' ').replace(/^./,c=>c.toUpperCase())):recovery.message??''};
 }

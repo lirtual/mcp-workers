@@ -682,3 +682,65 @@ test('Workflow plan compiler rejects Owner-only Configuration tools in direct, l
     {id:'read',uses:'mcp.call',with:withConfig},
    ]}}]}),rejected);
 });
+
+test('public plans require explicit triggers while legacy internal plans remain readable',async()=>{
+ const {compilePublicPlan}=await import('../src/plan-compiler.ts');
+ const {allowsManualStart}=await import('../src/plan.ts');
+ for(const source of [one,{...one,triggers:[]}]) {
+  await assert.rejects(()=>compilePublicPlan(source),e=>e instanceof PlanError&&e.code==='invalid_triggers'&&e.path==='/triggers');
+ }
+ const legacy=(await compilePlan(one)).plan;
+ assert.equal(legacy.manual_admission,undefined);
+ assert.equal(allowsManualStart(legacy),true);
+ const manual=(await compilePublicPlan({...one,triggers:[{type:'manual'}]})).plan;
+ assert.equal(manual.manual_admission,'explicit');
+ assert.deepEqual(manual.triggers,[{type:'manual'}]);
+ assert.equal(allowsManualStart(manual),true);
+ const automatic=(await compilePublicPlan({...one,triggers:[{type:'cron',schedule:'0 8 * * *'}]})).plan;
+ assert.equal(allowsManualStart(automatic),false);
+ assert.equal(allowsManualStart((await compilePlan({...one,triggers:[{type:'cron',schedule:'0 8 * * *'}]})).plan),true);
+ await assert.rejects(()=>compilePublicPlan({...one,manual_admission:'explicit',triggers:[{type:'cron',schedule:'0 8 * * *'}]}),/unsupported_field/);
+});
+
+test('manual does not alter identities, routes or limits of automatic triggers',async()=>{
+ const {compilePublicPlan}=await import('../src/plan-compiler.ts');
+ const {hasManualTrigger,hasAutomaticTriggers}=await import('../src/plan.ts');
+ const manual={type:'manual'};
+ const automatic=[
+  {type:'cron',schedule:'0 8 * * *'},
+  {type:'webhook',token_sha256:'a'.repeat(64)},
+  {type:'email',address:'owner@example.test'},
+  {type:'github_event',repository:'owner/repo',repository_id:1,event:'push',ref:'refs/heads/main',workflow_path:'.github/workflows/relay.yml'},
+ ];
+ for(const source of automatic) {
+  const definition={...one,inputs:{github:{}},triggers:[source]};
+  const before=(await compilePublicPlan(definition)).plan;
+  const after=(await compilePublicPlan({...definition,triggers:[source,manual]})).plan;
+  assert.deepEqual(after.triggers?.filter(trigger=>trigger.type!=='manual'),before.triggers);
+  assert.equal(hasManualTrigger(before),false);
+  assert.equal(hasAutomaticTriggers(before),true);
+  assert.equal(hasManualTrigger(after),true);
+ }
+ await assert.rejects(()=>compilePublicPlan({...one,triggers:[manual,manual]}),/duplicate_manual_trigger/);
+ await assert.rejects(()=>compilePublicPlan({...one,triggers:[{type:'manual',id:'route'}]}),/unsupported_field/);
+ await assert.rejects(()=>compilePublicPlan({...one,triggers:[automatic[0],automatic[1],manual]}),/trigger_id_required/);
+ const multiple=(await compilePublicPlan({...one,triggers:[{...automatic[0],id:'daily'},{...automatic[1],id:'callback'},manual]})).plan;
+ assert.deepEqual(multiple.triggers?.map(trigger=>trigger.id),['daily','callback',undefined]);
+ const many=Array.from({length:16},(_,i)=>({type:'cron',id:'source'+i,schedule:'0 8 * * *'}));
+ assert.equal((await compilePublicPlan({...one,triggers:[...many,manual]})).plan.triggers?.length,17);
+ await assert.rejects(()=>compilePublicPlan({...one,triggers:[...many,{...many[0],id:'extra'},manual]}),/invalid_triggers/);
+ assert.equal(hasAutomaticTriggers((await compilePublicPlan({...one,triggers:[manual]})).plan),false);
+});
+
+test('explicit manual preserves auxiliary session Ready notification classification',async()=>{
+ const {isAuxiliarySessionBark}=await import('../src/plan.ts');
+ const legacy:Pick<import('../src/plan.ts').Plan,'name'|'steps'|'triggers'|'saga'>={
+  name:'ubuntu',steps:[
+   {id:'session',uses:'github.run',needs:[],with:{capability:'github.action',action:{type:'session',workflowPath:'.github/workflows/ubuntu.yml'}}},
+   {id:'ready',uses:'action.run',needs:['session'],with:{executor:'cloudflare',provider:'bark',action:'bark.send',input:{session_step_id:'session',notification:{body:'Completed'}}}},
+  ],
+ };
+ assert.equal(isAuxiliarySessionBark(legacy),true);
+ assert.equal(isAuxiliarySessionBark({...legacy,triggers:[{type:'manual'}]}),true);
+ assert.equal(isAuxiliarySessionBark({...legacy,triggers:[{type:'manual'},{type:'cron',schedule:'0 8 * * *'}]}),false);
+});

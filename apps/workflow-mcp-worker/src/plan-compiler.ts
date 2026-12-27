@@ -381,19 +381,31 @@ if(!Array.isArray(spec.on)||spec.on.length<1||spec.on.length>2||
 
   if(o.inputs!==undefined) {const inp=object(o.inputs,'invalid_inputs');if(Object.keys(inp).length>PLAN_LIMITS.maxInputs)throw new PlanError('too_many_inputs');}
   let triggers:WorkflowTrigger[]|undefined;
+  if(publicDefinition&&o.triggers===undefined)
+    throw new PlanError('invalid_triggers','/triggers');
   if(o.triggers!==undefined){
-    if(!Array.isArray(o.triggers)||o.triggers.length<1||o.triggers.length>16)
+    if(!Array.isArray(o.triggers)||o.triggers.length<1||o.triggers.length>17)
       throw new PlanError('invalid_triggers','/triggers');
+    const automaticCount=o.triggers.filter(trigger=>!trigger||typeof trigger!=='object'||trigger.type!=='manual').length;
+    if(automaticCount>16)throw new PlanError('invalid_triggers','/triggers');
+    let manualSeen=false;
     const ids=new Set<string>();
     const emailAddresses=new Set<string>(),webhookTokens=new Set<string>();
     triggers=[];
     for(const [triggerIndex,rawTrigger] of o.triggers.entries()){
       const path='/triggers/'+triggerIndex;
       const item=object(rawTrigger,'invalid_trigger');
+      if(item.type==='manual'){
+        keys(item,['type'],path);
+        if(manualSeen)throw new PlanError('duplicate_manual_trigger',path);
+        manualSeen=true;
+        triggers.push({type:'manual'});
+        continue;
+      }
       const id=item.id;
       if(id!==undefined&&(typeof id!=='string'||!SAFE_ID.test(id)))
         throw new PlanError('invalid_trigger_id',path+'/id');
-      if(o.triggers.length>1&&id===undefined)
+      if(automaticCount>1&&id===undefined)
         throw new PlanError('trigger_id_required',path+'/id');
       if(typeof id==='string'){
         if(ids.has(id))throw new PlanError('duplicate_trigger_id',path+'/id');
@@ -1160,7 +1172,7 @@ if(withData.executor!==manifest.executor||withData.provider!==manifest.provider|
       output={step:source.id};
     }
   }
-  const plan:Plan={version:1,name:o.name,steps:sorted,...(extended?{expressions:"extended" as const}:{}),...(o.failure_notification===true?{failure_notification:true as const}:{}),...(output===undefined?{}:{output}),...(Object.keys(trustedManifests).length?{cloudflare_action_contracts:trustedManifests}:{}),...(saga?{saga}:{}),...(o.inputs===undefined?{}:{inputs:o.inputs as Record<string,unknown>}),...(parameters===undefined?{}:{parameters}),...(triggers?{triggers}:{})};
+  const plan:Plan={version:1,name:o.name,steps:sorted,...(publicDefinition||triggers?.some(trigger=>trigger.type==='manual')?{manual_admission:'explicit' as const}:{}),...(extended?{expressions:"extended" as const}:{}),...(o.failure_notification===true?{failure_notification:true as const}:{}),...(output===undefined?{}:{output}),...(Object.keys(trustedManifests).length?{cloudflare_action_contracts:trustedManifests}:{}),...(saga?{saga}:{}),...(o.inputs===undefined?{}:{inputs:o.inputs as Record<string,unknown>}),...(parameters===undefined?{}:{parameters}),...(triggers?{triggers}:{})};
   const serial=canonicalJsonString(plan);
   const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(serial));
   const digest=[...new Uint8Array(hash)].map(x=>x.toString(16).padStart(2,'0')).join('');

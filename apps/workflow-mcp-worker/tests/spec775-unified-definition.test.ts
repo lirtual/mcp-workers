@@ -16,7 +16,7 @@ const contract_digest=Array.from(new Uint8Array(digest),x=>x.toString(16).padSta
 const provider={listActions:async()=>[{action_id:'json.report'}],
  getContract:async()=>({manifest,contract_digest,deployment_id:deployment})};
 const service=new WorkflowService({ACTIONS:provider} as any);
-const definition=(input:unknown)=>JSON.stringify({version:1,name:'report',steps:[{
+const definition=(input:unknown)=>JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'report',steps:[{
  id:'report',uses:'action.run',with:{action_id:'json.report',input},
 }]});
 test('single action_id compiles to reviewed Cloudflare JSON Action and persists contract',async()=>{
@@ -31,7 +31,7 @@ test('a new side effect compiles from the Provider contract without a Consumer n
  const markedProvider={listActions:async()=>[{action_id:'json.mark'}],
   getContract:async()=>({manifest:marked,contract_digest:markedDigest,deployment_id:deployment})};
  const markedService=new WorkflowService({ACTIONS:markedProvider} as any);
- const result=await markedService.validateDefinition(JSON.stringify({version:1,name:'mark',steps:[{
+ const result=await markedService.validateDefinition(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'mark',steps:[{
   id:'mark',uses:'action.run',with:{action_id:'json.mark',input:{message:'hello'}},
  }]}));
  assert.equal(result.valid,true,JSON.stringify(result));
@@ -48,7 +48,7 @@ test('generic input rejects extra fields and missing required fields before Publ
 test('input references from Run are allowed but undeclared output fields are not',async()=>{
  const variable=await service.validateDefinition(definition({message:{ref:'inputs.message'}}));
  assert.equal(variable.valid,true,JSON.stringify(variable));
- const leak=JSON.stringify({version:1,name:'report',steps:[
+ const leak=JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'report',steps:[
   {id:'report',uses:'action.run',with:{action_id:'json.report',input:{message:'hello'}}},
   {id:'emit',uses:'result.emit',needs:['report'],with:{data:{ref:'steps.report.output.secret'}}},
  ]});
@@ -89,7 +89,7 @@ test('generic discovery refuses caller-owned invocation metadata and unbounded e
  }
 });
 test('ordinary reviewed output is allowed as generic input, undeclared protected fields are not',async()=>{
- const make=(field:string)=>JSON.stringify({version:1,name:'reference',steps:[
+ const make=(field:string)=>JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'reference',steps:[
   {id:'source',uses:'result.emit',with:{data:{status:'accepted'}}},
   {id:'target',needs:['source'],uses:'action.run',with:{action_id:'json.report',input:{message:{ref:'steps.source.output.'+field}}}},
  ]});
@@ -107,7 +107,7 @@ test('public Provider binding inherits the reviewed field and validates native J
  const {compilePublicPlan}=await import('../src/plan-compiler.ts');
  const {checkCloudflarePublicAdmission,materializeCloudflarePublicInput}=await import('../src/cloudflare-public-inputs.ts');
  const {resolveWorkflowParameters}=await import('../src/workflow-parameters.ts');
- const source={version:1,name:'report',parameters:{message:{bind:{step:'report',input:'message'},minLength:1}},
+ const source={version:1,triggers:[{type:'manual' as const}],name:'report',parameters:{message:{bind:{step:'report',input:'message'},minLength:1}},
   steps:[{id:'report',uses:'action.run',with:{action_id:'json.report',input:{}}}]};
  const resolved=await resolvePublicActionDefinition(JSON.stringify(source),{ACTIONS:provider} as any);
  const {plan}=await compilePublicPlan(resolved.definition,resolved.manifests);
@@ -130,7 +130,7 @@ test('typed email content can bind but the reviewed recipient remains a literal'
  const actions={listActions:async()=>[{action_id:'email.send'}],
   getContract:async()=>({manifest:email,contract_digest:pin,deployment_id:deployment})};
  const env={ACTIONS:actions} as any;
- const source={version:1,name:'mail',parameters:{subject:{bind:{step:'mail',input:'subject'}},
+ const source={version:1,triggers:[{type:'manual' as const}],name:'mail',parameters:{subject:{bind:{step:'mail',input:'subject'}},
   text:{bind:{step:'mail',input:'text'}}},
   steps:[{id:'mail',uses:'action.run',with:{action_id:'email.send',input:{to:'owner@example.test'}}}]};
  const resolved=await resolvePublicActionDefinition(JSON.stringify(source),env);
@@ -146,8 +146,8 @@ test('typed email content can bind but the reviewed recipient remains a literal'
 test('ordinary definitions reuse the already checked YAML/JSON document without changing compiled Plan or digest',async()=>{
  const {resolvePublicActionDefinition}=await import('../src/public-action-definition.ts');
  const {compilePublicPlan}=await import('../src/plan-compiler.ts');
- const source={version:1,name:'sample',steps:[{id:'emit',uses:'result.emit',with:{data:{value:'Order 123'}}}]};
- for(const definition of [JSON.stringify(source),`version: 1\nname: sample\nsteps:\n  - id: emit\n    uses: result.emit\n    with:\n      data: { value: 'Order 123' }\n`]){
+ const source={version:1,triggers:[{type:'manual' as const}],name:'sample',steps:[{id:'emit',uses:'result.emit',with:{data:{value:'Order 123'}}}]};
+ for(const definition of [JSON.stringify(source),`version: 1\nname: sample\ntriggers: [{type: manual}]\nsteps:\n  - id: emit\n    uses: result.emit\n    with:\n      data: { value: 'Order 123' }\n`]){
   const resolved=await resolvePublicActionDefinition(definition,{});
   assert.equal(typeof resolved.definition,'object');
   assert.deepEqual(await compilePublicPlan(resolved.definition,resolved.manifests),await compilePublicPlan(definition));
@@ -181,7 +181,7 @@ test('transformed definitions preserve the prior JSON projection and compile wit
  const {compilePublicPlan}=await import('../src/plan-compiler.ts');
  const {normalizeParameterContract}=await import('../src/workflow-parameters.ts');
  const source=[
-  'version: 1','name: normalized','parameters: {text: {type: string}}','steps:',
+  'version: 1','name: normalized','triggers: [{type: manual}]','parameters: {text: {type: string}}','steps:',
   '  - id: first','    uses: result.emit','    with:','      data: &data',
   '        date: !!timestamp 2026-12-14','        bytes: !!binary aGk=',
   '        set: !!set {a: null, b: null}','        zero: -0',
@@ -209,7 +209,7 @@ test('transformed paths reject nonfinite numbers and preserve original and expan
  for(const parameters of ['', 'parameters: {text: {type: string}}\n']){
   const action=parameters?'':'  - id: report\n    uses: action.run\n    with: {action_id: json.report, input: {message: hello}}\n';
   for(const invalid of ['.nan','.inf','-.inf']){
-   const source='version: 1\nname: invalid\n'+parameters+'steps:\n'+action+
+   const source='version: 1\nname: invalid\ntriggers: [{type: manual}]\n'+parameters+'steps:\n'+action+
     '  - id: emit\n    uses: result.emit\n    with: {data: '+invalid+'}\n';
    const result=await service.validateDefinition(source);
    assert.equal(result.valid,false,JSON.stringify(result));

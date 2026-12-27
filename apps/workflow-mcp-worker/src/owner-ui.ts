@@ -114,7 +114,7 @@ export async function handleOwnerUi(request: Request, env: Env): Promise<Respons
       if(!exactKeys(input,['workflow_id','inputs','idempotency_key','expected_published_version_id'])||
         !isOwnerUiId(input.workflow_id)||!isOwnerUiId(input.idempotency_key)||
         !isOwnerUiId(input.expected_published_version_id)||(input.inputs!==undefined&&!isObject(input.inputs)))return json(400,'bad_request');
-      const existingSessionRun=await service.ownerExistingFixedUbuntuSessionRun(input.workflow_id);
+      const existingSessionRun=await service.ownerExistingFixedUbuntuSessionRun(input.workflow_id,input.expected_published_version_id);
       if(existingSessionRun)return Response.json({status:'existing_session',run_id:existingSessionRun},{headers});
       const result=await service.start(input.workflow_id,input.inputs as Record<string,unknown>|undefined,
         input.idempotency_key,undefined,false,input.expected_published_version_id);

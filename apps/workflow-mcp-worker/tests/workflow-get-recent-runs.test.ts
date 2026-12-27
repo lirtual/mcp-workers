@@ -4,7 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import {WorkflowService,StateError,type Env} from '../src/store.ts';
 
-const definition=(name:string)=>JSON.stringify({version:1,name,steps:[
+const definition=(name:string)=>JSON.stringify({version:1,name,triggers:[{type:'manual'}],steps:[
   {id:'emit',uses:'result.emit',with:{data:'done'}},
 ]});
 const fails=async (fn:()=>Promise<unknown>,code:string)=>
@@ -145,7 +145,11 @@ test('Owner UI preserves an existing fixed Ubuntu Session instead of admitting a
     (run_id,step_id,slot,state,created_at,updated_at,fixed_key)
     VALUES (?,?,1,'ready',1,2,'fixed-ubuntu')`).run(run_id,'ubuntu');
 
-  assert.equal(await service.ownerExistingFixedUbuntuSessionRun(workflow_id),run_id);
+  assert.equal(await service.ownerExistingFixedUbuntuSessionRun(workflow_id,version_id),run_id);
+  await fails(()=>service.ownerExistingFixedUbuntuSessionRun(workflow_id,'wrong-version'),'published_version_changed');
+  db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify({...plan,manual_admission:'explicit',triggers:[{type:'cron',schedule:'* * * * *'}]}),version_id);
+  assert.equal(await service.ownerExistingFixedUbuntuSessionRun(workflow_id,version_id),null);
+  db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify(plan),version_id);
   assert.equal(await service.ownerIsActiveFixedUbuntuSessionStep(run_id,'ubuntu'),true);
   assert.equal(await service.ownerIsActiveFixedUbuntuSessionStep(run_id,'other-step'),false);
   db.prepare("UPDATE session_executions SET state='terminated' WHERE run_id=? AND step_id='ubuntu'")
@@ -319,4 +323,35 @@ test('Owner inventory projects active workflows outside a search with their exac
  assert.equal(writes.length,0);
  assert.equal(inventory.truncated,false);
  assert.equal(JSON.stringify(inventory).includes('"plan"'),false);
+});
+
+test('#1498 incomplete Drafts save, but validation and publish preserve the previous active version',async t=>{
+  const {db,service}=setup(t);
+  const incomplete={version:1,name:'incomplete',steps:[{id:'emit',uses:'result.emit',with:{data:'done'}}]};
+  const created=await service.create(JSON.stringify(incomplete));
+  const invalid=await service.validate(created.workflow_id,1);
+  assert.equal(invalid.valid,false);
+  assert.equal(invalid.issues[0].path,'/triggers');
+  assert.match(invalid.issues[0].suggestion??'',/Declare at least one/);
+  await assert.rejects(()=>service.publish(created.workflow_id,1),/invalid_triggers/);
+  assert.equal((await service.get(created.workflow_id)).published_version_id,null);
+  const workflow_id=await createPublished(service,'existing valid Plan');
+  const before=(await service.get(workflow_id)).published_version_id;
+  let revision=1;
+  for(const draft of [incomplete,{...incomplete,triggers:[]}]){
+    const updated=await service.update(workflow_id,revision,JSON.stringify(draft));
+    revision++;
+    assert.equal(updated.draft_revision,revision);
+    const saved=await service.get(workflow_id);
+    assert.deepEqual(JSON.parse(saved.definition),draft);
+    assert.equal(saved.published_version_id,before);
+    const validation=await service.validate(workflow_id,revision);
+    assert.equal(validation.valid,false);
+    assert.equal(validation.issues[0].code,'invalid_triggers');
+    assert.equal(validation.issues[0].path,'/triggers');
+    assert.match(validation.issues[0].suggestion??'',/Declare at least one/);
+    await assert.rejects(()=>service.publish(workflow_id,revision),/invalid_triggers/);
+    assert.equal((await service.get(workflow_id)).published_version_id,before);
+  }
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM workflow_versions WHERE workflow_id=?').get(workflow_id)?.n,1);
 });

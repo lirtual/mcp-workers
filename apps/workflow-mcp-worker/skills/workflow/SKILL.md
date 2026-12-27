@@ -11,9 +11,9 @@ This Skill documents static routing and DSL usage, not live contracts, credentia
 
 | Intent | Tool route |
 | --- | --- |
-| Run an existing Published Workflow with a known ID and known inputs | `workflow_run` → `workflow_result`; only use `workflow_status` when unsettled |
+| Run an existing Published Workflow with an authorized manual trigger and known inputs | `workflow_run` → `workflow_result`; only use `workflow_status` when unsettled |
 | Unknown Workflow ID | `workflow_list({query:"known name or ID"})` → choose exact ID |
-| Unknown Published input contract | `workflow_get` → `published_run_interface`; never infer from editable Draft |
+| Unknown Published input contract or manual start qualification | `workflow_get` → `published_run_interface`; never infer from editable Draft |
 | Inspect a particular Workflow | `workflow_get`; use `recent_runs_limit` to read bounded history; match non-null `cron_scheduled_at` (UTC epoch milliseconds) to the exact planned minute for natural Cron acceptance, then check `workflow_result` |
 | Author or edit | This Skill → discovery only for external Actions → `workflow_validate({definition})` → `workflow_create` or `workflow_update` |
 | Publish | `workflow_get` → `workflow_validate` → explicit target-risk permission → `workflow_publish` |
@@ -26,7 +26,14 @@ Search is literal (ASCII case-insensitive) and returns complete matching contrac
 
 ## Multiple triggers
 
-A Workflow can have several automatic sources. Give each trigger a unique stable ID when there is more than one; IDs do not depend on array position. A lone legacy trigger keeps its route.
+A Draft can omit triggers while incomplete, but Validate for Publish and Publish
+require at least one. Add `triggers: [{type: manual}]` for manual starts. There
+is at most one manual trigger; it has no route or ID. Check the immutable
+`published_run_interface.manual_admission_allowed` when the published qualification
+is unknown. Several automatic triggers require distinct stable IDs, never array
+positions. A lone automatic source (even beside manual) keeps its original route.
+During the #1498 cutover, pre-migration immutable Plans retain compatibility;
+newly published Plans never infer a manual trigger from its absence.
 
 Use Cron with a reviewed Action for periodic checks, at a frequency appropriate to the business. Use GitHub Actions for heavy computation or file processing; keep Workflow orchestration light. Native Poll is retired and historical Plans/Runs are read-only.
 
@@ -34,10 +41,10 @@ GitHub Event supports push, release, issues, pull_request, workflow_run, and rep
 
 ## Draft language quick reference
 
-A definition is YAML/JSON with `version: 1`, `name`, optional `inputs` and `triggers`, and bounded `steps`. For a simple manual workflow, a single result emitter is enough:
+A definition is YAML/JSON with `version: 1`, `name`, optional `inputs`, declared `triggers`, and bounded `steps`. For a simple manual workflow, a single result emitter is enough:
 
 ```json
-{"version":1,"name":"Echo","inputs":{"message":"hello"},"steps":[{"id":"out","uses":"result.emit","with":{"data":{"ref":"inputs.message"}}}]}
+{"version":1,"name":"Echo","inputs":{"message":"hello"},"triggers":[{"type":"manual"}],"steps":[{"id":"out","uses":"result.emit","with":{"data":{"ref":"inputs.message"}}}]}
 ```
 
 Each Step needs a stable `id`. `needs` declares dependencies, `if` conditions are compiler-supported structured expressions (not executable scripts), and `{ "ref": "inputs.message" }` references a runtime value. Supported step families include `result.emit`, reviewed `mcp.call`, reviewed GitHub/Cloudflare `action.run`, generic `http.request`, and bounded `flow` operations (`repeat`, `foreach`, `until`, child, wait, wait_event). Cron uses a five-field UTC schedule; Webhook needs its independent bearer token; signed GitHub push relay is not a general webhook. Nested arbitrary loops, unapproved external writes and arbitrary commands are not supported. `workflow_validate` is authoritative for supported shapes, limits and error paths.

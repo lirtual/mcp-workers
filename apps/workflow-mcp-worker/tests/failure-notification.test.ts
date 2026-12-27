@@ -9,7 +9,7 @@ import {cloudflareActionManifest} from '../src/cloudflare-action-contract.ts';
 import {deliverPendingFailureNotifications,recordMissedCrons,recordUnconfirmedRunStart} from '../src/failure-notification.ts';
 import {admitScheduledCron} from '../src/scheduled.ts';
 
-const definition={version:1,name:'Unattended task',steps:[{id:'out',uses:'result.emit',with:{data:'ok'}}]};
+const definition={version:1,triggers:[{type:'manual' as const}],name:'Unattended task',steps:[{id:'out',uses:'result.emit',with:{data:'ok'}}]};
 const id='11111111-1111-4111-8111-111111111111';
 const deployment='33333333-3333-4333-8333-333333333333';
 
@@ -93,7 +93,7 @@ async function runtime(t:test.TestContext){
    return {status:mode,input_digest:input.input_digest};}};
  const env={DB:db,ACTIONS:provider,WORKFLOW:{async create(){},async get(){return {async status(){return {status:'running'};}};}}} as unknown as Env;
  const service=new WorkflowService(env);
- const wf=await service.create(JSON.stringify({...definition,failure_notification:true,triggers:[{type:'cron',schedule:'* * * * *'}]}));
+ const wf=await service.create(JSON.stringify({...definition,failure_notification:true,triggers:[{type:'cron',schedule:'* * * * *'},{type:'manual'}]}));
  const grant={executor:'cloudflare' as const,provider:'bark',action_id:manifest.action,contract_digest:manifest.contract_digest,deployment_id:deployment};
  const published=await service.publishReviewed(wf.workflow_id,1,{approved_actions:[grant]});
  const run=(key:string|null=null)=>{
