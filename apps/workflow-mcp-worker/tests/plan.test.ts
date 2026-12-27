@@ -690,21 +690,28 @@ test('public plans require explicit triggers while legacy internal plans remain 
   await assert.rejects(()=>compilePublicPlan(source),e=>e instanceof PlanError&&e.code==='invalid_triggers'&&e.path==='/triggers');
  }
  const legacy=(await compilePlan(one)).plan;
- assert.equal(legacy.manual_admission,undefined);
- assert.equal(allowsManualStart(legacy),true);
+ assert.equal(Object.hasOwn(legacy,'manual_admission'),false);
+ assert.equal(allowsManualStart(legacy),false);
  const manual=(await compilePublicPlan({...one,triggers:[{type:'manual'}]})).plan;
- assert.equal(manual.manual_admission,'explicit');
+ assert.equal(Object.hasOwn(manual,'manual_admission'),false);
  assert.deepEqual(manual.triggers,[{type:'manual'}]);
  assert.equal(allowsManualStart(manual),true);
  const automatic=(await compilePublicPlan({...one,triggers:[{type:'cron',schedule:'0 8 * * *'}]})).plan;
  assert.equal(allowsManualStart(automatic),false);
- assert.equal(allowsManualStart((await compilePlan({...one,triggers:[{type:'cron',schedule:'0 8 * * *'}]})).plan),true);
+ assert.equal(Object.hasOwn(automatic,'manual_admission'),false);
+ const oldAutomatic=(await compilePlan({...one,triggers:[{type:'cron',schedule:'0 8 * * *'}]})).plan;
+ assert.equal(allowsManualStart(oldAutomatic),false);
+ // Immutable transition Plans can carry the retired field; it cannot grant starts.
+ const transitionAutomatic={...oldAutomatic,manual_admission:'explicit'};
+ assert.equal(allowsManualStart(transitionAutomatic),false);
+ const transitionManual={...manual,manual_admission:'explicit'};
+ assert.equal(allowsManualStart(transitionManual),true);
  await assert.rejects(()=>compilePublicPlan({...one,manual_admission:'explicit',triggers:[{type:'cron',schedule:'0 8 * * *'}]}),/unsupported_field/);
 });
 
 test('manual does not alter identities, routes or limits of automatic triggers',async()=>{
  const {compilePublicPlan}=await import('../src/plan-compiler.ts');
- const {hasManualTrigger,hasAutomaticTriggers}=await import('../src/plan.ts');
+ const {allowsManualStart,hasAutomaticTriggers}=await import('../src/plan.ts');
  const manual={type:'manual'};
  const automatic=[
   {type:'cron',schedule:'0 8 * * *'},
@@ -717,9 +724,9 @@ test('manual does not alter identities, routes or limits of automatic triggers',
   const before=(await compilePublicPlan(definition)).plan;
   const after=(await compilePublicPlan({...definition,triggers:[source,manual]})).plan;
   assert.deepEqual(after.triggers?.filter(trigger=>trigger.type!=='manual'),before.triggers);
-  assert.equal(hasManualTrigger(before),false);
+  assert.equal(allowsManualStart(before),false);
   assert.equal(hasAutomaticTriggers(before),true);
-  assert.equal(hasManualTrigger(after),true);
+  assert.equal(allowsManualStart(after),true);
  }
  await assert.rejects(()=>compilePublicPlan({...one,triggers:[manual,manual]}),/duplicate_manual_trigger/);
  await assert.rejects(()=>compilePublicPlan({...one,triggers:[{type:'manual',id:'route'}]}),/unsupported_field/);

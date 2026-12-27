@@ -33,9 +33,9 @@ test('a third source-reviewed Cloudflare Action declares bounded in-memory file 
  assert.equal(result.manifest,manifest);
 });
 test('explicit manual preserves selected-file contract; automatic-only or mixed plans are ineligible',()=>{
- assert.ok(cloudflareSelectedFilePlan({...plan,manual_admission:'explicit',triggers:[{type:'manual'}]}));
- assert.equal(cloudflareSelectedFilePlan({...plan,manual_admission:'explicit',triggers:[{type:'cron',schedule:'* * * * *'}]}),null);
- assert.equal(cloudflareSelectedFilePlan({...plan,manual_admission:'explicit',triggers:[{type:'manual'},{type:'cron',schedule:'* * * * *'}]}),null);
+ assert.ok(cloudflareSelectedFilePlan({...plan,triggers:[{type:'manual'}]}));
+ assert.equal(cloudflareSelectedFilePlan({...plan,triggers:[{type:'cron',schedule:'* * * * *'}]}),null);
+ assert.equal(cloudflareSelectedFilePlan({...plan,triggers:[{type:'manual'},{type:'cron',schedule:'* * * * *'}]}),null);
 });
 test('Cloudflare selected file refuses arbitrary fields, unapproved consumer and triggers',()=>{
  assert.equal(cloudflareSelectedFilePlan({...plan,triggers:[{
@@ -66,7 +66,7 @@ test('source-reviewed Cloudflare file ingress makes exactly one bounded private 
  const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(
   JSON.stringify(canonical(source))));
  const actualDigest=Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('');
- const authenticatedPlan:Plan={...plan,manual_admission:'explicit',triggers:[{type:'manual'}],
+ const authenticatedPlan:Plan={...plan,triggers:[{type:'manual'}],
   cloudflare_action_contracts:{file:{...manifest,contract_digest:actualDigest}},
   cloudflare_action_approvals:plan.cloudflare_action_approvals!.map(g=>({...g,contract_digest:actualDigest})),
   steps:[{...plan.steps[0],with:{...plan.steps[0].with,contract_digest:actualDigest}}]};
@@ -131,6 +131,13 @@ test('source-reviewed Cloudflare file ingress makes exactly one bounded private 
  assert(!row.inputs.includes(file.file_id));
  assert(!row.inputs.includes(body));
  assert.equal((await recordedCloudflareFileStep(env.DB,authenticatedPlan,result.run_id,'file'))?.status,'succeeded');
+ const {triggers:_manual,...historicalPlan}=authenticatedPlan;
+ db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify(historicalPlan),version);
+ assert.ok(cloudflareSelectedFilePlan(historicalPlan),'historical file structure remains readable');
+ assert.equal((await recordedCloudflareFileStep(env.DB,historicalPlan,result.run_id,'file'))?.status,'succeeded');
+ await assert.rejects(run({public_file_upload_accepted:true},'legacy-new'),/manual_trigger_required/);
+ assert.equal(reads,1);assert.equal(starts,1);assert.equal(posts,1);
+ db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify(authenticatedPlan),version);
  await assert.rejects(run({public_file_upload_accepted:true}),/selected_file_duplicate_admission/);
  assert.equal(posts,1);
 });

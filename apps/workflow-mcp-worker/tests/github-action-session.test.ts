@@ -1434,6 +1434,7 @@ test('Session admission fails before Run reservation if the Action executor is n
   f.db.prepare("UPDATE workflows SET active_version_id='v' WHERE id='wf'").run();
   const current=JSON.parse(f.db.prepare('SELECT plan FROM workflow_versions WHERE id=?').get('v')?.plan as string);
   current.steps[0].with.action.ref='refs/heads/main';
+  current.triggers=[{type:'manual'}];
   f.db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify(current),'v');
   let created=0;
   const env={DB:f.adapter,WORKFLOW:{create:async()=>{created++;}}} as unknown as Env;
@@ -1605,7 +1606,7 @@ test('Workflow admission only permits opted-in Session duration override within 
  const f=fixture();
  try{
   const currentAction={...plan.steps[0].with.action,ref:'refs/heads/main'};
-  const current={...plan,steps:[{...plan.steps[0],with:{...plan.steps[0].with,action:currentAction}}]};
+  const current={...plan,triggers:[{type:'manual' as const}],steps:[{...plan.steps[0],with:{...plan.steps[0].with,action:currentAction}}]};
   const bound={...current,inputs:{duration_minutes:300},steps:[{
    ...current.steps[0],with:{...current.steps[0].with,action:{
     ...currentAction,inputs:{
@@ -1702,7 +1703,7 @@ test('retired profile override and old Plan reject new admission before dispatch
   selectSession(f,1,'chrome',{profile_mode:'shared'});
   assert.equal(await reservePublishedSessionSlot(f.adapter,run(1),'launch'),'denied');
   const chrome={...action,workflowPath:'.github/workflows/chrome.yml'};
-  const current={...plan,github_action_approvals:[chrome],steps:[{...plan.steps[0],
+  const current={...plan,triggers:[{type:'manual' as const}],github_action_approvals:[chrome],steps:[{...plan.steps[0],
    with:{...plan.steps[0].with,action:{...plan.steps[0].with.action,...chrome,ref:'refs/heads/main',inputs:{}}}}]};
   f.db.prepare('UPDATE workflows SET active_version_id=? WHERE id=?').run('v','wf');
   f.db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify(current),'v');

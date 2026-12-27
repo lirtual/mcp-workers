@@ -434,21 +434,29 @@ test('#1498 manual admission follows only the immutable active Plan; old reserva
   assert.equal(s.db.prepare('SELECT count(*) AS n FROM runs').get()?.n,2);
 });
 
-test('#1498 deployed pre-migration automatic Plan remains available until explicit republish',async t=>{
+test('#1498 pre-migration Plans cannot start manually after compatibility retirement; accepted Runs and Cron survive',async t=>{
   const s=setup(t);
   const old=emission('Old Plan','* * * * *');
-  const wf=await s.service.create(JSON.stringify(old));
+  const wf=await s.service.create(JSON.stringify({...old,triggers:[{type:'manual'},...old.triggers]}));
   const pub=await s.service.publish(wf.workflow_id,1);
+  const admitted=await s.service.start(wf.workflow_id,{},'old-admission');
   const historic=s.db.prepare('SELECT plan FROM workflow_versions WHERE id=?').get(pub.published_version_id)!;
   const plan=JSON.parse(String(historic.plan));
   delete plan.manual_admission;
+  // Fixture models an immutable pre-migration Plan and its accepted Run.
+  delete plan.triggers;
   s.db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify(plan),pub.published_version_id);
-  assert.equal((await s.service.ownerUiWorkflow(wf.workflow_id)).manual_admission_allowed,true);
-  const admitted=await s.service.start(wf.workflow_id,{},'old-admission');
-  assert.equal(admitted.published_version_id,pub.published_version_id);
-  // A fresh auto-only Plan cannot acquire the same migration exception.
-  await s.service.update(wf.workflow_id,1,JSON.stringify(old));
-  await s.service.publish(wf.workflow_id,2);
-  await assert.rejects(()=>s.service.start(wf.workflow_id,{},'new-admission'),{message:'manual_trigger_required'});
+  assert.equal((await s.service.ownerUiWorkflow(wf.workflow_id)).manual_admission_allowed,false);
+  await assert.rejects(()=>s.service.start(wf.workflow_id,{},'new-manual-no-triggers'),{message:'manual_trigger_required'});
+  assert.equal((await s.service.start(wf.workflow_id,{},'old-admission')).run_id,admitted.run_id);
   assert.equal(s.dispatches,1);
+  plan.triggers=old.triggers;
+  s.db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify(plan),pub.published_version_id);
+  assert.equal((await s.service.ownerUiWorkflow(wf.workflow_id)).manual_admission_allowed,false);
+  await assert.rejects(()=>s.service.start(wf.workflow_id,{},'new-manual-auto-only'),{message:'manual_trigger_required'});
+  const minute=Math.floor(Date.now()/60000)*60000;
+  assert.equal((await admitScheduledCron(s.env,minute)).started,1);
+  assert.equal((await admitScheduledCron(s.env,minute)).replayed,1);
+  assert.equal(s.dispatches,2);
+  assert.equal(s.db.prepare('SELECT count(*) AS n FROM runs').get()?.n,2);
 });
