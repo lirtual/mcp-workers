@@ -76,6 +76,7 @@ const githubEnv={WORKFLOW_GITHUB_ACTION_IDENTITY:sourceIdentity,
  GITHUB_DISPATCH_TOKEN:token};
 const cloudflareDispatcher=createActionDispatcher({
  CF_VERSION_METADATA:{id:'11111111-1111-4111-8111-111111111111'},
+ AGENT_EMAIL_TO:'fixture@example.invalid',
 });
 const providerList=await cloudflareDispatcher.listActions();
 const discovered=await discoverCloudflareActionCatalog({ACTIONS:cloudflareDispatcher});
@@ -87,6 +88,20 @@ const providerContractInputs=JSON.parse(readFileSync(
  resolve(providerRoot,'apps/actions-worker/tests/public-contract-inputs.json'),'utf8'));
 assert.deepEqual(Object.keys(providerContractInputs).sort(),expectedIds,
  'Provider-owned contract samples must cover the real Provider catalog exactly');
+// Changing only the configured target changes the reviewed Agent contract,
+// while the existing general-purpose email contract remains identical.
+const changedTarget=createActionDispatcher({
+ CF_VERSION_METADATA:{id:'11111111-1111-4111-8111-111111111111'},
+ AGENT_EMAIL_TO:'different@example.invalid',
+});
+const originalAgent=await cloudflareDispatcher.getContract('agent.send');
+const changedAgent=await changedTarget.getContract('agent.send');
+assert.notEqual(originalAgent.contract_digest,changedAgent.contract_digest);
+assert.equal((await cloudflareDispatcher.getContract('email.send')).contract_digest,
+ (await changedTarget.getContract('email.send')).contract_digest);
+assert.doesNotMatch(JSON.stringify(originalAgent),/fixture@example\.invalid/);
+const unconfigured=createActionDispatcher({CF_VERSION_METADATA:{id:'11111111-1111-4111-8111-111111111111'}});
+assert.equal((await unconfigured.listActions()).some(item=>item.action_id==='agent.send'),false);
 const cloudflareActionsCompiled=[];
 for(const action of discovered.actions){
  const contract=await cloudflareDispatcher.getContract(action.action_id);
@@ -128,6 +143,7 @@ async function verifyComposedProviderActions(){
  const sqlite=new DatabaseSync(':memory:');
  const priorFetch=globalThis.fetch;
  let mode='accepted',emailCalls=0,barkCalls=0;
+ const agentMessages=[];
  const notes=[];
  const counters={list:0,contracts:0,execute:0,reads:0,writes:0,batches:0};
  const measure=async(fn)=>{for(const key of Object.keys(counters))counters[key]=0;const cpu=process.cpuUsage();const value=await fn();const used=process.cpuUsage(cpu);return {value,cost:{...counters,node_cpu_ms:Math.round((used.user+used.system)/100)/10}};};
@@ -135,8 +151,11 @@ async function verifyComposedProviderActions(){
  const testKey='12345678901234567890123456789012';
  const dispatcher=createActionDispatcher({CF_VERSION_METADATA:{id:deployment},
   BARK_DEVICE_KEY:'12345678901234567890',BARK_ENCRYPTION_KEY:testKey,
+  AGENT_EMAIL_TO:'fixture@example.invalid',
   EMAIL_SENDER:'actions@notify.example.invalid',EMAIL:{async send(value){
-   emailCalls++;assert.equal(value.to,'recipient@example.invalid');
+   emailCalls++;
+   if(value.to==='fixture@example.invalid'){assert.equal(value.subject,'[Event] Workflow Message');agentMessages.push(value.text);}
+   else assert.equal(value.to,'recipient@example.invalid');
    if(mode==='rejected')throw Object.assign(Error('fixture rejection'),{code:'E_RECIPIENT_NOT_ALLOWED'});
    if(mode==='unknown')throw Object.assign(Error('fixture uncertainty'),{code:'E_DELIVERY_FAILED'});
    return {messageId:'fixture-message-'+emailCalls};
@@ -213,15 +232,18 @@ async function verifyComposedProviderActions(){
    const replay=await measure(()=>run(start.run_id));assert.equal(replay.cost.execute,0);
   }
   console.log(JSON.stringify({real_provider_composition:'pass',cost,mixed_validate:validated.cost,mixed_publish:published.cost}));
+  const {verifyAgentMessageMigration}=await import('./agent-message-migration.mjs');
+  await verifyAgentMessageMigration({service,env,sqlite,run,agentMessages,
+    setMode:value=>{mode=value;}});
  }finally{globalThis.fetch=priorFetch;sqlite.close();}
 }
 await verifyComposedProviderActions();
 
 // The retired entrypoints must remain absent even when discovery is pointed at an older execution checkout.
 const retainedGitHubIds=(await listAvailableGitHubActions(githubEnv,githubApi(workflowFiles))).actions.map(({action_id})=>action_id).sort();
-assert.deepEqual(retainedGitHubIds,['github.agent','github.chrome','github.cloud-download','github.cloud-transfer',
+assert.deepEqual(retainedGitHubIds,['github.chrome','github.cloud-download','github.cloud-transfer',
  'github.code-server','github.media-download','github.openlist','github.ubuntu','github.windows'].sort());
-assert.deepEqual(actualIds,['bark.send','email.send']);
+assert.deepEqual(actualIds,['agent.send','bark.send','email.send']);
 
 // A generic required-URL Action with no output schema proves that Consumer
 // discovery follows the public contract rather than a list of business IDs

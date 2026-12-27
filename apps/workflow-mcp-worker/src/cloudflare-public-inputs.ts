@@ -11,6 +11,7 @@ const object=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&
  * and approval boundary are reviewed. */
 export function cloudflareBusinessInput(action:string,effect:string,key:string):boolean{
  if(effect==='none'||effect==='read_only')return true;
+ if(action==='agent.send')return effect==='send_message_to_configured_agent'&&key==='message';
  if(action==='email.send')return ['subject','text','html'].includes(key);
  if(action==='bark.send')return ['body','title','subtitle','markdown'].includes(key);
  return false;
