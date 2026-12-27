@@ -429,7 +429,7 @@ test("#1018/#1039 actual Worker browser authorization preserves enrollment and c
   assert.equal((await f.register(pending.request)).status,202);
   const beforeDenials=f.dispatches();
   for(const overrides of [
-    {sub:"user_other"},{azp:"https://other.example"},{azp:undefined},{v:1},{sid:undefined},
+    {sub:"mch_fixture"},{azp:"https://other.example"},{azp:undefined},{v:1},{sid:undefined},
     {sts:"pending"},{act:{sub:"user_other"}},{aud:"client",scope:"openid",client_id:"client"},
     {iss:"https://other.example"},{exp:Math.floor(Date.now()/1000)-10},
     {exp:Math.floor(Date.now()/1000)+120},{sub:"mch_fixture",sid:undefined},
@@ -440,7 +440,8 @@ test("#1018/#1039 actual Worker browser authorization preserves enrollment and c
   assert.equal(f.dispatches(),beforeDenials);
   assert.equal((await f.rpc("pairing_lookup",{code:pending.code},token)).response.status,401);
   assert.equal((await post("/agent/pair/start",pending.request)).status,405);
-  const looked=await post("/pair/lookup",{code:pending.code});
+  const secondOwner=await mint({sub:"user_other"});
+  const looked=await post("/pair/lookup",{code:pending.code},secondOwner);
   assert.equal(looked.status,200);
   const detail=await looked.json() as Record<string,unknown>;
   assert.equal(detail.name,"<img src=x onerror=alert(1)>");
@@ -490,7 +491,7 @@ test("#1018/#1039 actual Worker browser authorization preserves enrollment and c
   });
   assert.ok(request);
   f.rows.set("session:epoch:"+deviceId,"fixture-epoch");
-  const input=await createSecureInputRecord(f.store as never,request,"user_fixture",{
+  const input=await createSecureInputRecord(f.store as never,request,{
     device_id:deviceId,epoch:"fixture-epoch",grant_type:"permanent",
   });
   const route="/secure-input/"+input.request_id;
@@ -502,8 +503,8 @@ test("#1018/#1039 actual Worker browser authorization preserves enrollment and c
   const pendingInput=await post(route+"/details",{});
   assert.equal(pendingInput.status,200);
   assert.equal((await pendingInput.json() as {state:string}).state,"pending");
+  assert.equal((await post(route+"/details",{},secondOwner)).status,200);
   const beforeCancel=f.dispatches();
-  assert.equal((await post(route+"/cancel",{},await mint({sub:"user_other"}))).status,401);
   assert.equal((await post(route+"/cancel",{},token,"https://other.example")).status,403);
   assert.equal((await f.send("https://other.example"+route+"/cancel",{
     method:"POST",headers:{origin,authorization:"Bearer "+token,"content-type":"application/json"},body:"{}",
@@ -513,7 +514,7 @@ test("#1018/#1039 actual Worker browser authorization preserves enrollment and c
     method:"POST",headers:{origin,authorization:"Bearer "+token,"content-type":"text/plain"},body:"{}",
   })).status,415);
   assert.equal(f.dispatches(),beforeCancel);
-  assert.equal((await post(route+"/cancel",{})).status,200);
+  assert.equal((await post(route+"/cancel",{},secondOwner)).status,200);
   const cancelled=await (await post(route+"/details",{})).json() as {state:string};
   assert.equal(cancelled.state,"cancelled");
   assert.equal((await post(route+"/cancel",{})).status,409);
@@ -523,6 +524,25 @@ test("#1018/#1039 actual Worker browser authorization preserves enrollment and c
   assert.doesNotMatch(await rejected.text(),new RegExp(marker));
   assert.doesNotMatch(JSON.stringify([...f.rows.values()]),new RegExp(marker));
   assert.match(await inputPage.text(),/<button[^>]*id="cancel"[^>]*type="button"[^>]*disabled>Cancel<\/button>/);
+  const legacyId=crypto.randomUUID();
+  const legacyBase={request_id:legacyId,task_id:legacyId,owner_user_id:"user_fixture",purpose:input.purpose,
+    target:input.target,execution:input.execution,is_production:input.is_production};
+  const legacy={...legacyBase,target_binding:createHash("sha256").update(JSON.stringify(legacyBase)).digest("hex"),
+    state:"pending",created_at:Date.now(),updated_at:Date.now(),expires_at:Date.now()+60_000};
+  f.rows.set("secure-input:"+legacyId,legacy);
+  const legacyRoute="/secure-input/"+legacyId;
+  for (const action of ["details","cancel","submit"]) {
+    const body=action==="submit"?{secret:"synthetic-marker",target_confirmed:true,production_authorized:false}:{};
+    assert.equal((await post(legacyRoute+"/"+action,body,secondOwner)).status,404);
+  }
+  assert.deepEqual(f.rows.get("secure-input:"+legacyId),legacy);
+  assert.equal((await post(legacyRoute+"/details",{})).status,200);
+  assert.equal((await f.rpc("get_secure_input_status",{request_id:legacyId})).object.state,"pending");
+  assert.equal((await post(legacyRoute+"/cancel",{})).status,200);
+  const retained=f.rows.get("secure-input:"+legacyId) as typeof legacy;
+  assert.equal(retained.target_binding,legacy.target_binding);
+  assert.equal(retained.owner_user_id,"user_fixture");
+  assert.equal((await f.rpc("get_secure_input_status",{request_id:legacyId})).object.state,"cancelled");
   assert.equal(keyRequests,1);
 
   // Exercise the real configured verifier and jose's existing JWKS cache

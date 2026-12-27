@@ -1,5 +1,5 @@
-// Public Clerk application settings. Owner identity and management credentials
-// are injected separately by the protected release workflow.
+// Public settings for the dedicated Clerk application. Management credentials
+// are separate from browser session verification.
 const frontendHost = "clerk.lirtual.dpdns.org";
 export const CLERK_ISSUER = "https://" + frontendHost;
 export const CLERK_ACCOUNT_PORTAL = "https://accounts.lirtual.dpdns.org";

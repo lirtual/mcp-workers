@@ -126,14 +126,17 @@ test('Owner Workflow controls require owner origin and exact revisions and expos
     assert.equal(String(input),CLERK_ISSUER+'/.well-known/jwks.json');
     return Response.json({keys:[{...jwk,kid,alg:'RS256',use:'sig'}]});
   });
-  const token=await new SignJWT({azp:WORKFLOW_OWNER_ORIGIN,v:2,sid:'sess_fixture'})
-    .setProtectedHeader({alg:'RS256',typ:'JWT',kid}).setIssuer(CLERK_ISSUER).setSubject(owner)
+  const sign=(subject:string)=>new SignJWT({azp:WORKFLOW_OWNER_ORIGIN,v:2,sid:'sess_fixture'})
+    .setProtectedHeader({alg:'RS256',typ:'JWT',kid}).setIssuer(CLERK_ISSUER).setSubject(subject)
     .setIssuedAt(now).setNotBefore(now).setExpirationTime(now+30).sign(privateKey);
-  const call=(route:string,body:object,options:{auth?:boolean;origin?:string}={})=>
+  const token=await sign(owner);
+  const secondOwnerToken=await sign('user_second');
+  const nonPersonToken=await sign('org_notperson');
+  const call=(route:string,body:object,options:{auth?:boolean;origin?:string;token?:string}={})=>
     handleOwnerUi(new Request(WORKFLOW_OWNER_ORIGIN+'/owner-api/'+route,{
       method:'POST',headers:{origin:options.origin??WORKFLOW_OWNER_ORIGIN,'content-type':'application/json',
-        ...(options.auth===false?{}:{authorization:'Bearer '+token})},body:JSON.stringify(body),
-    }),{...env,CLERK_OWNER_USER_ID:owner});
+        ...(options.auth===false?{}:{authorization:'Bearer '+(options.token??token)})},body:JSON.stringify(body),
+    }),env);
   // The actual same-origin authenticated endpoint must refuse a direct manual
   // request for an auto-only Published Plan, regardless of a new Draft.
   const autoDefinition=JSON.stringify({...JSON.parse(definition('Automatic')),triggers:[{type:'cron',schedule:'0 9 * * *'}]});
@@ -165,6 +168,10 @@ test('Owner Workflow controls require owner origin and exact revisions and expos
 
   const {workflow_id}=await service.create(definition('Owner control draft'));
   const valid={workflow_id,action:'delete',expected_revision:1};
+  // The isolated Clerk signer represents the dedicated instance's formally
+  // admitted personnel; synthetic non-person credentials must still fail.
+  assert.equal((await call('workflow',{workflow_id},{token:secondOwnerToken})).status,200);
+  assert.equal((await call('workflow',{workflow_id},{token:nonPersonToken})).status,401);
   assert.equal((await call('workflow-control',valid,{auth:false})).status,401);
   assert.equal((await call('workflow-control',valid,{origin:'https://other.example'})).status,403);
   for(const body of [{workflow_id,action:'delete'},{...valid,expected_revision:'1'},

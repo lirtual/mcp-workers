@@ -8,7 +8,6 @@ import {
 export interface Env {
   CLERK_SECRET_KEY: string;
   CLERK_PUBLISHABLE_KEY: string;
-  CLERK_OWNER_USER_ID: string;
   CLERK_ISSUER: string;
   GATEWAY_ORIGIN: string;
   PORTAL_MCP_URL: string;
@@ -49,12 +48,11 @@ function error(status: number, code: string, challenge?: string): Response {
 
 function configured(env: Env): boolean {
   const values = [
-    env.CLERK_SECRET_KEY, env.CLERK_PUBLISHABLE_KEY, env.CLERK_OWNER_USER_ID,
+    env.CLERK_SECRET_KEY, env.CLERK_PUBLISHABLE_KEY,
     env.CLERK_ISSUER, env.GATEWAY_ORIGIN, env.PORTAL_MCP_URL,
     env.CF_ACCESS_CLIENT_ID, env.CF_ACCESS_CLIENT_SECRET,
   ];
   if (values.some((v) => typeof v !== "string" || !v.trim())) return false;
-  if (!/^user_[a-zA-Z0-9]+$/.test(env.CLERK_OWNER_USER_ID)) return false;
   try {
     const gateway = new URL(env.GATEWAY_ORIGIN);
     const issuer = new URL(env.CLERK_ISSUER);
@@ -96,7 +94,9 @@ async function verifyOAuth(request: Request, resource: string, env: Env, apiUrl?
   }
   if (!state.isAuthenticated || state.tokenType !== "oauth_token") return "invalid";
   const auth = state.toAuth();
-  if (auth?.userId !== env.CLERK_OWNER_USER_ID) return "forbidden";
+  // The dedicated, restricted Clerk instance is the personnel admission authority.
+  // This does not grant resource access without native token verification above.
+  if (typeof auth?.userId !== "string" || !/^user_[A-Za-z0-9]+$/.test(auth.userId)) return "forbidden";
   return RESOURCE_SCOPES.every((scope) => auth.scopes.includes(scope)) ? "authorized" : "insufficient_scope";
 }
 

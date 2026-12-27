@@ -717,8 +717,11 @@ Remote Control when its current connection or capability matters.
 
 For local visual and interaction feedback, install the workspace dependencies as usual and run `pnpm --filter workflow-mcp-worker build:portal && node --experimental-strip-types apps/workflow-mcp-worker/tests/owner-ui-browser.mjs` from the repository root (Linux with Chromium and matching ChromeDriver on PATH). It uses the built React page and embedded resources, synthetic loopback data, and an isolated browser to check narrow and wide viewports in both themes, local Cron time/DST, typed Run and Stop recovery, workflow Pause/Resume/Delete and a lost Delete receipt, stale assets and signed-out bootstrap, and save screenshots in a temporary directory. No credentials or production operations; this is an optional development check, not a new CI gate or a substitute for physical-device acceptance.
 
-The same-origin Owner page at `https://workflow.lirtual.dpdns.org/` discovers
-the current Workflow inventory and searches by name or ID. Workflow names retain
+The same-origin Owner page at `https://workflow.lirtual.dpdns.org/` uses the native
+Account Portal; the dedicated, restricted Clerk instance admits Owner accounts
+under [#1504](https://github.com/lirtual/mcp-workers/issues/1504). Each browser
+request still requires the exact origin and a verified short-lived person session.
+The page discovers the current Workflow inventory and searches by name or ID. Workflow names retain
 their original casing in the list, tooltips, and dialogs. Names are static labels;
 the capsule handles Run and Session operations. Run inputs come only from the immutable Published interface:
 declared simple types use native controls and undeclared types require explicit

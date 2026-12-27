@@ -356,7 +356,6 @@ function workflowReadbackFixture(){
     {name:"WORKFLOW",type:"workflow",workflow_name:"workflow-mcp-orchestrator",class_name:"WorkflowOrchestrator"},
     {name:"ACTIONS",type:"service",service:"cloudflare-actions",entrypoint:"ActionsEntrypoint",environment:"production"},
     {name:"REMOTE_CONTROL_OWNER",type:"service",service:"remote-control-mcp-worker",entrypoint:"WorkflowOwnerControl",environment:"production"},
-    {name:"CLERK_OWNER_USER_ID",type:"plain_text",text:"user_fixture"},
     {name:"WORKFLOW_MCP_PORTAL_ENDPOINT",type:"plain_text",text:"https://mcp-portal.lirtual.dpdns.org/mcp"},
     {name:"WORKFLOW_GITHUB_ACTION_OIDC_AUDIENCE",type:"plain_text",text:"workflow-github-action"},{name:"SESSION_DOMAIN",type:"plain_text",text:"sessions.example.invalid"},{name:"CLOUDFLARE_ACCOUNT_ID",type:"plain_text",text:"a".repeat(32)},
   ];
@@ -1102,6 +1101,14 @@ test('native Workflow candidate preserves active runtime values and applies revi
  assert.deepEqual(body.compatibility_flags,source.compatibility_flags);
  assert.ok(!body.bindings.some(b=>b.name==='CONFIGURATION'));
  assert.ok(body.bindings.filter(b=>b.type==='inherit').every(b=>!('text' in b)));
+ // #1504 has no new Workflow dependency on a fixed person, but publishing
+ // the code never deletes an existing operator-maintained variable.
+ assert.ok(!body.bindings.some(b=>b.name==='CLERK_OWNER_USER_ID'));
+ const legacyOwner={name:'CLERK_OWNER_USER_ID',type:'plain_text',text:'user_fixture'};
+ const stagedOwner=nativeWorkflowVersionCandidate({...version,bindings:[...version.bindings,legacyOwner]},modules,sha,source);
+ assert.deepEqual(stagedOwner.body.bindings.find(b=>b.name===legacyOwner.name),
+   {name:legacyOwner.name,type:'inherit',version_id:activeId});
+
  const candidate={...body,id:nextId,bindings:expectedBindings.map(b=>b.type==='d1'?{...b,id:b.database_id}:b)};
  assert.equal(desiredWorkflowConfigDigest,configurationDigest(candidate));
  const previous={desiredWorkflowConfigDigest,desiredWorkflowModuleDigest:workflowModulesDigest(modules)};

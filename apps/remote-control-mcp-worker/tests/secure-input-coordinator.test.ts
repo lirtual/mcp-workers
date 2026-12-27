@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
 import test from "node:test";
 import { DeviceCoordinator } from "../src/worker.ts";
 
@@ -31,7 +31,7 @@ test("secure input request requires the current authenticated target socket and 
   } as unknown as DurableObjectState);
   const creation = owner.fetch(new Request("https://do.internal/secure-input/request", {
     method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ owner_user_id: "user_owner", request: {
+    body: JSON.stringify({ request: {
       purpose: "Check deployment credential access", execution: { device_id: id },
       target: { kind: "github_repository_secret", repository: "lirtual/mcp-workers", name: "DEPLOY_TOKEN" },
     } }),
@@ -52,7 +52,7 @@ test("secure input request requires the current authenticated target socket and 
   rows.set("device:" + id, { ...(rows.get("device:" + id) as object), name: "RAY-WORKSPACE" });
   const status = await owner.fetch(new Request("https://do.internal/secure-input/status", {
     method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ owner_user_id: "user_owner", request_id: record.request_id }),
+    body: JSON.stringify({ request_id: record.request_id }),
   }));
   assert.equal(status.status, 200);
   const viewed = await status.json() as { device_name?: string; execution: { device_id: string }; target: { repository: string; name: string } };
@@ -60,6 +60,38 @@ test("secure input request requires the current authenticated target socket and 
   assert.equal(viewed.execution.device_id, id);
   assert.equal(viewed.target.repository, "lirtual/mcp-workers");
   assert.equal(viewed.target.name, "DEPLOY_TOKEN");
+  // Legacy internal create format fails before provider preflight, rather than creating
+  // records with a substituted person. Existing stored personal records are different.
+  const before = socket.sent.length;
+  assert.equal((await owner.fetch(new Request("https://do.internal/secure-input/request",{
+    method:"POST",body:JSON.stringify({owner_user_id:"user_owner",request:{
+      purpose:"Synthetic legacy create",execution:{device_id:id},
+      target:{kind:"github_repository_secret",repository:"lirtual/mcp-workers",name:"DEPLOY_TOKEN"}
+    }})
+  }))).status,400);
+  assert.equal(socket.sent.length,before);
+  const current=rows.get("secure-input:"+record.request_id) as import("../src/secure-input.ts").SecureInputRecord;
+  const legacyId=randomUUID();
+  const canonical={request_id:legacyId,task_id:legacyId,owner_user_id:"user_owner",
+    purpose:current.purpose,target:current.target,execution:current.execution,is_production:current.is_production,
+    provider_principal:current.provider_principal};
+  const legacy={...canonical,target_binding:createHash("sha256").update(JSON.stringify(canonical)).digest("hex"),
+    state:"pending",created_at:Date.now(),updated_at:Date.now(),expires_at:Date.now()+60_000};
+  rows.set("secure-input:"+legacyId,legacy);
+  const submit=(legacyOwner?:string)=>owner.fetch(new Request("https://do.internal/secure-input/submit",{
+    method:"POST",body:JSON.stringify({request_id:legacyId,...(legacyOwner?{owner_user_id:legacyOwner}:{}),
+      secret:"synthetic-marker",target_confirmed:true,production_authorized:true})
+  }));
+  assert.equal((await submit()).status,404);
+  assert.equal((await submit("user_other")).status,404);
+  assert.equal(socket.sent.length,before);
+  assert.equal((await submit("user_owner")).status,200);
+  assert.equal(JSON.parse(socket.sent.at(-1)!).request_id,legacyId);
+  assert.equal((await submit("user_owner")).status,409);
+  const consumed=rows.get("secure-input:"+legacyId) as typeof legacy;
+  assert.equal(consumed.target_binding,legacy.target_binding);
+  assert.equal(consumed.owner_user_id,legacy.owner_user_id);
+
 });
 
 test("secure task input requires the same live Workflow physical Attempt at creation and dispatch", async () => {
@@ -102,7 +134,7 @@ test("secure task input requires the same live Workflow physical Attempt at crea
   } });
   const post = (route: string, data: object) => owner.fetch(new Request("https://do.internal/secure-input/" + route, {
     method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ owner_user_id: "user_owner", ...data }),
+    body: JSON.stringify(data),
   }));
   const request = { purpose: "Synthetic task input", execution: { device_id: id }, is_production: false,
     target: { kind: "task_process", session_id: randomUUID(), name: "SYNTHETIC_MARKER" } as Record<string, unknown> };

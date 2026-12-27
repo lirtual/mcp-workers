@@ -1,3 +1,4 @@
+import { isLegacyOwnerUserId } from "./secure-input.ts";
 import { protocolLimits } from "./protocol-limits.ts";
 import { authenticatePortalRequest } from "@mcp-workers/portal-auth";
 import { handleAgentInstallerRequest, renderLinuxLatestInstallShell } from "./install-bootstrap.ts";
@@ -422,7 +423,7 @@ async function callSecureInputTool(
 ): Promise<Response> {
   const owner = deviceCoordinator(env);
   const config = env as WorkerEnv;
-  if (!owner || !clerkOwnerConfigured(config) || !config.CLERK_OWNER_USER_ID) {
+  if (!owner || !clerkOwnerConfigured(config)) {
     return toolError(id, "Clerk Owner secure input is not configured.");
   }
   if (!args || typeof args !== "object" || Array.isArray(args)) return toolError(id, "Invalid secure input request.");
@@ -440,8 +441,8 @@ async function callSecureInputTool(
   }
   const route = name === "request_secure_input" ? "request" : name === "get_secure_input_status" ? "status" : "cancel";
   const payload = name === "request_secure_input"
-    ? { owner_user_id: config.CLERK_OWNER_USER_ID, request: record }
-    : { owner_user_id: config.CLERK_OWNER_USER_ID, request_id: requestId };
+    ? { request: record }
+    : { ...(isLegacyOwnerUserId(config.CLERK_OWNER_USER_ID) ? { owner_user_id: config.CLERK_OWNER_USER_ID } : {}), request_id: requestId };
   try {
     const response = await owner.fetch("https://device.internal/secure-input/" + route, {
       method: "POST", headers: { "content-type": "application/json", "cache-control": "no-store" },
