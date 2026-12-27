@@ -37,6 +37,7 @@ test("request_secure_input forwards explicit production classification and rejec
   const response = await call(false);
   assert.equal(response.status, 200);
   assert.equal((forwarded[0] as { request: { is_production: boolean } }).request.is_production, false);
+  assert.deepEqual(Object.keys(forwarded[0] as object), ["request"]);
   assert.match(await response.text(), new RegExp(requestId));
 
   const bad = await call("false");
@@ -47,6 +48,28 @@ test("request_secure_input forwards explicit production classification and rejec
   const updated = await call(false, presentation);
   assert.match(await updated.text(), new RegExp(requestId));
   assert.deepEqual((forwarded[1] as { request: { presentation: unknown } }).request.presentation, presentation);
+});
+
+test("workspace status and cancellation do not depend on malformed legacy configuration", async () => {
+  const requestId=randomUUID(), forwarded: unknown[]=[];
+  const owner={async fetch(input:RequestInfo|URL,init?:RequestInit){
+    const request=input instanceof Request?input:new Request(input,init);
+    forwarded.push(await request.json());
+    return Response.json({request_id:requestId,state:"pending"});
+  }};
+  for(const value of [undefined,"bad legacy id","user_fixture"]){
+    const env={MCP_ACCESS_TOKEN:"portal-owner-token",
+      CLERK_PUBLISHABLE_KEY:"pk_live_"+Buffer.from("clerk.lirtual.dpdns.org$").toString("base64"),
+      CLERK_OWNER_USER_ID:value,DEVICE_COORDINATOR:{idFromName:()=> "owner",get:()=>owner}} as never;
+    for(const tool of ["get_secure_input_status","cancel_secure_input"]){
+      const response=await worker.fetch(new Request("https://rca.test/mcp",{method:"POST",
+        headers:{authorization:"Bearer portal-owner-token","content-type":"application/json"},
+        body:JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/call",params:{name:tool,arguments:{request_id:requestId}}}),
+      }),env);
+      assert.match(await response.text(),new RegExp(requestId));
+      assert.deepEqual(forwarded.at(-1),{request_id:requestId,...(value==="user_fixture"?{owner_user_id:value}:{})});
+    }
+  }
 });
 
 test("request_secure_input schema scopes presentation metadata to task_process targets", async () => {

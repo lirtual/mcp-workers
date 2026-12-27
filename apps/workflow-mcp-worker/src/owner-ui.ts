@@ -45,10 +45,10 @@ async function boundedBody(request: Request,maxBytes=32768): Promise<unknown | n
   } catch { return null; }
 }
 
-async function ownerRequest(request: Request, env: Env): Promise<boolean> {
+async function ownerRequest(request: Request): Promise<boolean> {
   if (new URL(request.url).origin !== WORKFLOW_OWNER_ORIGIN ||
       request.headers.get('origin') !== WORKFLOW_OWNER_ORIGIN) return false;
-  return verifyClerkOwner(request, env, WORKFLOW_OWNER_ORIGIN);
+  return verifyClerkOwner(request, WORKFLOW_OWNER_ORIGIN);
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -68,7 +68,7 @@ export async function handleOwnerUi(request: Request, env: Env): Promise<Respons
   if (!url.pathname.startsWith(base + '/') || url.pathname===base+'/configuration' || url.pathname.startsWith(base+'/configuration/')) return json(404, 'not_found');
   if (request.method !== 'POST') return json(405, 'method_not_allowed');
   if (url.origin !== WORKFLOW_OWNER_ORIGIN || request.headers.get('origin') !== WORKFLOW_OWNER_ORIGIN) return json(403, 'invalid_origin');
-  if (!await ownerRequest(request, env)) return json(401, 'unauthorized');
+  if (!await ownerRequest(request)) return json(401, 'unauthorized');
   const input = await boundedBody(request);
   if (!isObject(input)) return json(400, 'bad_request');
   const service = new WorkflowService(env);

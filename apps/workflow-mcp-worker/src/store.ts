@@ -58,7 +58,6 @@ export type Env = {
     create(options:{id:string;params:{run_id:string}}):Promise<unknown>;
     get(id:string):Promise<{status():Promise<{status:string}>;terminate?(options?:{rollback?:boolean}):Promise<void>;sendEvent?(event:{type:string;payload:unknown}):Promise<void>}>;
   };
-  CLERK_OWNER_USER_ID?: string;
   REMOTE_CONTROL_OWNER?: {
     listDevices(): Promise<unknown>;
     startSessionCommand(input:{device_id:string;attempt_id:string;run_id:number;run_attempt:number;

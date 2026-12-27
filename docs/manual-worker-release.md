@@ -18,6 +18,8 @@ Workflow 使用独立原生 Version 路径：Wrangler dry-run 构建模块，以
 
 Workflow Acceptance 的 portal-readonly 验证 Portal 认证、发现，并通过 inline workflow_validate 对现有与合成缺失配置作只读对照；它不创建 Draft、Publish 或 Run。production-* 可能创建真实 Run/Job；portal-register 和 transcript-portal-register 会修改正式 Portal，须明确 confirm_portal_write。Runner 输入有独立工程用途，不是 Worker 的运行配置权威。Workflow Maintenance 继续使用独立授权的 freeze/reopen、精确 Provider/Consumer 版本及严格执行围栏；普通 Release 不改变 gate。改变仍在使用的 Bark 契约须使用既有维护停窗，单独确认入口停止（Release Worker 的 workflow_ingress_quiesced）；原生上传、激活各自复核严格排空及精确 Provider pin。普通发布只检查当前有效 Published Plan，历史版本不授予执行权限。已退役的旧 Bark/Litterbox 一次性调用如有匹配原 Plan、Invocation、来源以及原生完成事实，其业务 Unknown 保留原状，不要求补证或重放。未结束的执行、可续跑路径及待发送的独立失败通知仍须核实；冻结期间不把尚未发送的通知标记为已结算。
 
+[#1504](https://github.com/lirtual/mcp-workers/issues/1504) 的人员准入切换须先完成该专属 Clerk 实例、现有/历史账户、会话与 OAuth 授权的一次性实际核实；证据不足则保持当前生产门禁。RCA 切换还须核实真实 Secure Input 存量、原授权及能理解当前记录的回退版本；新旧 Worker/DO 的创建请求格式不兼容，必须协调至同一受审核版本，不能将混合版本视为支持新请求的状态，必要时另获授权短暂停止受影响的新请求入口。明确未派发的拒绝与未知效果分别处理。旧记录及待确认回执按原生命周期处置，不能为了恢复而改写个人归属或重复派发。不认识新记录的旧版本不是无损回退候选；若未能证明兼容或正常退出，应停止受影响切换。绑定清理与发布分别授权，以 [运行配置](runtime-configuration.md) 和 Spec 的实际验收为准。
+
 未知上传或激活结果先回读，不自动重复写入。配置更新与代码恢复分开：只还原需要回退的代码，保留现行配置、资源和发布契约，审核后以新提交合入 `main`。CI 通过并获发布授权后，将当前已审核的 `main` HEAD 完整 SHA 填入 `expected_release_sha`，按正常流程发布。回读活跃版本，并验证实际消费者仍使用当前凭据。不要直接派发历史 SHA，也不要恢复已撤销的 Secret。
 
 Workflow 的显式 manual 准入切换完成后，新 Plan 不再写入临时 `manual_admission` 标记。回退到仍支持隐式手动准入的旧 Worker 前，须确认所有现行仅自动触发的 Published Plan 均保留该旧版要求的明确标记；否则旧 Worker 会错误开放手动入口，不得直接回退，应使用保持显式准入的已审核代码候选。历史 Plan 和 Run 不重写。

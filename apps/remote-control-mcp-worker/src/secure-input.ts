@@ -7,6 +7,11 @@ export const MAX_SECURE_INPUT_FRAME_BYTES = 65_536;
 export const SECURE_INPUT_MAX_RECORDS = 64;
 const SECURE_INPUT_MAX_ACTIVE = 4;
 
+/** Historical coordinator contract only; new workspace requests have no person ID. */
+export function isLegacyOwnerUserId(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+}
+
 const ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const KEY_NAME = /^[A-Z_][A-Z0-9_]{0,99}$/;
 const REPOSITORY = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
@@ -49,7 +54,9 @@ export type SecureInputProviderPrincipal =
 export interface SecureInputRecord {
   request_id: string;
   task_id: string;
-  owner_user_id: string;
+  /** New workspace records never contain a personal ID; old signed records have only owner_user_id. */
+  owner_scope?: "workspace";
+  owner_user_id?: string;
   purpose: string;
   target: SecureInputTarget;
   presentation?: SecureInputPresentation;
@@ -218,10 +225,17 @@ export function secureInputChallengeFits(body: ReturnType<typeof secureInputOwne
 }
 
 export async function secureInputTargetBinding(record: Pick<SecureInputRecord,
-  "request_id" | "task_id" | "owner_user_id" | "purpose" | "target" | "execution" | "is_production"> &
+  "request_id" | "task_id" | "owner_scope" | "owner_user_id" | "purpose" | "target" | "execution" | "is_production"> &
   Partial<Pick<SecureInputRecord, "provider_principal" | "presentation">>): Promise<string> {
+  if (!(record.owner_scope === "workspace" && record.owner_user_id === undefined) &&
+      !(record.owner_scope === undefined && typeof record.owner_user_id === "string" && record.owner_user_id.length > 0)) {
+    throw new Error("invalid_secure_input_ownership");
+  }
   const canonical = JSON.stringify({
-    request_id: record.request_id, task_id: record.task_id, owner_user_id: record.owner_user_id,
+    request_id: record.request_id, task_id: record.task_id,
+    ...(record.owner_scope === "workspace" && record.owner_user_id === undefined
+      ? { owner_scope: record.owner_scope }
+      : { owner_user_id: record.owner_user_id }),
     purpose: record.purpose, target: record.target, execution: record.execution,
     is_production: record.is_production,
     ...(record.provider_principal ? { provider_principal: record.provider_principal } : {}),
@@ -241,14 +255,13 @@ export function hasSecureInputCapacity(rows: ReadonlyMap<string, SecureInputReco
 export async function createSecureInputRecord(
   store: SecureInputStore,
   input: ParsedSecureInputRequest,
-  ownerUserId: string,
   execution: SecureInputExecution,
   providerPrincipal?: SecureInputProviderPrincipal,
   now = Date.now(),
 ): Promise<SecureInputRecord> {
   const requestId = crypto.randomUUID();
   const base = {
-    request_id: requestId, task_id: requestId, owner_user_id: ownerUserId,
+    request_id: requestId, task_id: requestId, owner_scope: "workspace" as const,
     purpose: input.purpose, target: input.target, execution, is_production: input.is_production,
     ...(input.presentation ? { presentation: input.presentation } : {}),
     ...(providerPrincipal ? { provider_principal: providerPrincipal } : {}),
@@ -271,6 +284,13 @@ export async function createSecureInputRecord(
   return record;
 }
 
+/** The internal caller has already authenticated as Owner. Legacy personal access is separate. */
+function belongsToOwner(record: SecureInputRecord, legacyOwnerUserId?: string): boolean {
+  if (record.owner_scope === "workspace") return record.owner_user_id === undefined;
+  return record.owner_scope === undefined && typeof record.owner_user_id === "string" &&
+    record.owner_user_id.length > 0 && record.owner_user_id === legacyOwnerUserId;
+}
+
 const keyFor = (id: string) => "secure-input:" + id;
 const reject = (status: number, error: string) => ({ status, body: { error } });
 const terminal = (state: SecureInputState) =>
@@ -291,12 +311,12 @@ async function settlePending(
 }
 
 export async function getSecureInputRecord(
-  store: SecureInputStore, requestId: string, ownerUserId: string, now = Date.now(),
+  store: SecureInputStore, requestId: string, legacyOwnerUserId: string | undefined, now = Date.now(),
 ): Promise<{ status: number; body: SecureInputRecord | object }> {
   if (!ID.test(requestId)) return reject(400, "bad_request");
   return store.transaction(async tx => {
     const stored = await tx.get<SecureInputRecord>(keyFor(requestId));
-    if (!stored || stored.owner_user_id !== ownerUserId) return reject(404, "not_found");
+    if (!stored || !belongsToOwner(stored, legacyOwnerUserId)) return reject(404, "not_found");
     const current = await settlePending(tx, stored, now);
     if ((current.state === "accepted" || current.state === "running") &&
         now - current.updated_at > SECURE_INPUT_STALE_MS) {
@@ -309,12 +329,12 @@ export async function getSecureInputRecord(
 }
 
 export async function cancelSecureInputRecord(
-  store: SecureInputStore, requestId: string, ownerUserId: string, now = Date.now(),
+  store: SecureInputStore, requestId: string, legacyOwnerUserId: string | undefined, now = Date.now(),
 ): Promise<{ status: number; body: object }> {
   if (!ID.test(requestId)) return reject(400, "bad_request");
   return store.transaction(async tx => {
     const current = await tx.get<SecureInputRecord>(keyFor(requestId));
-    if (!current || current.owner_user_id !== ownerUserId) return reject(404, "not_found");
+    if (!current || !belongsToOwner(current, legacyOwnerUserId)) return reject(404, "not_found");
     if (current.state !== "pending") return reject(409, "already_consumed");
     if (current.expires_at <= now) {
       await tx.put(keyFor(requestId), { ...current, state: "expired", updated_at: now });
@@ -327,14 +347,14 @@ export async function cancelSecureInputRecord(
 
 /** Atomic one-time consume; validation is ephemeral, never persisted. */
 export async function consumeSecureInputRecord(
-  store: SecureInputStore, requestId: string, ownerUserId: string,
+  store: SecureInputStore, requestId: string, legacyOwnerUserId: string | undefined,
   confirmation: { target_confirmed: boolean; production_authorized: boolean }, now = Date.now(),
   validate?: (record: SecureInputRecord) => boolean,
 ): Promise<{ status: number; body: object; record?: SecureInputRecord }> {
   if (!ID.test(requestId)) return reject(400, "bad_request");
   return store.transaction(async tx => {
     const current = await tx.get<SecureInputRecord>(keyFor(requestId));
-    if (!current || current.owner_user_id !== ownerUserId) return reject(404, "not_found");
+    if (!current || !belongsToOwner(current, legacyOwnerUserId)) return reject(404, "not_found");
     if (current.state === "failed" && current.error_code === "target_changed" && current.consumed_at === undefined) {
       return reject(409, "target_changed");
     }

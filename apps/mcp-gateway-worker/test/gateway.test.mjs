@@ -7,7 +7,6 @@ const portal = "https://portal.example.test/mcp";
 const env = {
   CLERK_SECRET_KEY: "sk_test_example",
   CLERK_PUBLISHABLE_KEY: "pk_test_example",
-  CLERK_OWNER_USER_ID: "user_Test123",
   CLERK_ISSUER: "https://issuer.example.test",
   GATEWAY_ORIGIN: origin,
   PORTAL_MCP_URL: portal,
@@ -79,7 +78,7 @@ test("direct cross-server and Portal management calls never reach the shared mac
   }
 });
 
-test("invalid authorization, non-Owner and insufficient scope never forward a tools/call", async () => {
+test("invalid authorization, non-person credentials and insufficient scope never forward a tools/call", async () => {
   for (const [verification, status] of [["invalid",401],["forbidden",403],["insufficient_scope",403]]) {
     let forwarded = false;
     const response = await gatewayFetch(request("sentry","POST",message("tools/call",{name:"sentry_issue_list"})), env, {
@@ -91,7 +90,7 @@ test("invalid authorization, non-Owner and insufficient scope never forward a to
   }
 });
 
-test("authenticated non-Owners receive 403 without a login challenge", async () => {
+test("non-person credentials receive 403 without a login challenge", async () => {
   let forwarded = false;
   const response = await gatewayFetch(request("sentry"), env, {
     verifyOAuth: async () => "forbidden",
@@ -112,7 +111,7 @@ test("Gateway uses the pinned Clerk SDK for opaque token identity and Resource c
     CLERK_PUBLISHABLE_KEY: "pk_test_Y2xlcmsuZXhhbXBsZS5jb20k",
   };
   let audience = origin + "/mcp/sentry";
-  let subject = env.CLERK_OWNER_USER_ID;
+  let subject = "user_Test123";
   let scopes = "openid offline_access";
   let backendStatus = 200;
   let clerkRequests = 0;
@@ -149,12 +148,20 @@ test("Gateway uses the pinned Clerk SDK for opaque token identity and Resource c
 
     audience = origin + "/mcp/sentry";
     subject = "user_Other";
-    const nonOwner = await call({"Mcp-Session-Id":"synthetic-other-session"});
-    assert.equal(nonOwner.status, 403);
-    assert.equal(nonOwner.headers.has("www-authenticate"), false);
-    assert.equal(portalRequests, 1);
+    // The synthetic Clerk verification service models a second account formally
+    // admitted to the dedicated instance, with its own valid Resource grant.
+    const otherOwner = await call();
+    assert.equal(otherOwner.status, 200);
+    assert.equal(portalRequests, 2);
 
-    subject = env.CLERK_OWNER_USER_ID;
+    for (const invalidSubject of ["org_NotHuman", "machine_example", "", undefined]) {
+      subject = invalidSubject;
+      const nonPerson = await call({"Mcp-Session-Id":"synthetic-other-session"});
+      assert.equal(nonPerson.status, 403, String(invalidSubject));
+      assert.equal(portalRequests, 2);
+    }
+
+    subject = "user_Test123";
     scopes = "email offline_access";
     const insufficientScope = await call({"Mcp-Session-Id":"synthetic-other-session"});
     assert.equal(insufficientScope.status, 403);
@@ -162,20 +169,28 @@ test("Gateway uses the pinned Clerk SDK for opaque token identity and Resource c
     assert.match(insufficientScope.headers.get("www-authenticate"), /error="insufficient_scope"/);
     assert.match(insufficientScope.headers.get("www-authenticate"), /scope="openid"/);
     assert.match(insufficientScope.headers.get("www-authenticate"), /resource_metadata=/);
-    assert.equal(portalRequests, 1);
+    assert.equal(portalRequests, 2);
+
+    // A token denied by the native verifier (for example revoked or unknown to
+    // this instance) cannot use an old transport session to regain access.
+    scopes = "openid offline_access";
+    backendStatus = 404;
+    const deniedToken = await call({"Mcp-Session-Id":"synthetic-other-session"});
+    assert.equal(deniedToken.status, 401);
+    assert.equal(portalRequests, 2);
 
     backendStatus = 503;
     const clerkUnavailable = await call();
     assert.equal(clerkUnavailable.status, 503);
     assert.equal(clerkUnavailable.headers.has("www-authenticate"), false);
-    assert.equal(portalRequests, 1);
+    assert.equal(portalRequests, 2);
 
     backendStatus = 401;
     const clerkCredentialsRejected = await call();
     assert.equal(clerkCredentialsRejected.status, 503);
     assert.equal(clerkCredentialsRejected.headers.has("www-authenticate"), false);
-    assert.equal(portalRequests, 1);
-    assert.equal(clerkRequests, 6);
+    assert.equal(portalRequests, 2);
+    assert.equal(clerkRequests, 11);
   } finally {
     globalThis.fetch = originalFetch;
     if (originalNodeEnv === undefined) delete process.env.NODE_ENV;

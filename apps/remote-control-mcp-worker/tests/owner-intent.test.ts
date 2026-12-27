@@ -87,15 +87,22 @@ test('secure input Owner Intent binds the exact request and atomically consumes 
    target:{kind:'github_repository_secret',repository:'lirtual/mcp-workers',name:'DEPLOY_TOKEN'},
   });
   assert.ok(parsed);
-  const record=await createSecureInputRecord(store as never,parsed,'user_owner',{
+  const record=await createSecureInputRecord(store as never,parsed,{
    device_id:targetId,epoch:'target-epoch-1',grant_type:'permanent',
   },{provider:'github',identity:'lirtual',repository:'lirtual/mcp-workers',permission:'admin'},now);
+  const originalBody={request_id:record.request_id,task_id:record.task_id,owner_user_id:'user_owner',
+   purpose:record.purpose,target:record.target,execution:record.execution,is_production:record.is_production,
+   provider_principal:record.provider_principal};
+  const {owner_scope:_scope,...legacy}=record;
+  const oldDigest=Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(originalBody)))).toString('hex');
+  rows.set('secure-input:'+record.request_id,{...legacy,owner_user_id:'user_owner',target_binding:oldDigest});
   const challenge=await issueOwnerIntentChallenge(store as never,{
    action:'secure_input',device_id:ownerId,request_id:record.request_id,
   });
   assert.equal(challenge.status,200);
   const c=challenge.body as {nonce:string;generation:number;target_binding:string;expires_at:number};
   assert.equal(c.expires_at,record.expires_at);
+  assert.equal(c.target_binding,oldDigest);
   const proof=Buffer.from(sign(null,Buffer.from(secureInputOwnerIntentTranscript(
    record.request_id,ownerId,c.generation,c.target_binding,c.nonce,true,true,owner.public_key,
   )),createPrivateKey(material.privateKeyPem))).toString('base64url');
@@ -114,6 +121,8 @@ test('secure input Owner Intent binds the exact request and atomically consumes 
   assert.equal(committed.secureInput?.secret,'one-time-value');
   const stored=rows.get('secure-input:'+record.request_id) as Record<string,unknown>;
   assert.equal(stored.state,'unknown');
+  assert.equal(stored.target_binding,oldDigest);
+  assert.equal(stored.owner_user_id,'user_owner');
   assert.equal(typeof stored.consumed_at,'number');
   assert.equal(typeof stored.production_authorized_at,'number');
   assert.equal(Object.hasOwn(stored,'secret'),false);
@@ -145,7 +154,7 @@ test('signed task form refuses old scalar and invalid input without consuming ch
    target:{kind:'task_process',session_id:randomUUID(),fields:[{id:'USER',label:'账号',type:'text'},{id:'PASS',label:'密码',type:'password'}]},
   });
   assert.ok(parsed);
-  const record=await createSecureInputRecord(store as never,parsed,'user_owner',{
+  const record=await createSecureInputRecord(store as never,parsed,{
    device_id:targetId,epoch:'target-epoch-1',grant_type:'permanent',
   },undefined,now);
   const challenge=await issueOwnerIntentChallenge(store as never,{
@@ -212,7 +221,7 @@ test('secure input intent refuses '+invalidation+' before consuming the request'
   const parsed=parseSecureInputRequest({purpose:'Rotate a test secret',execution:{device_id:targetId},
    target:{kind:'task_process',session_id:targetId,name:'DEPLOY_TOKEN'}});
   assert.ok(parsed);
-  const record=await createSecureInputRecord(store as never,parsed,'user_owner',{
+  const record=await createSecureInputRecord(store as never,parsed,{
    device_id:targetId,epoch:'target-epoch-1',grant_type:'permanent',...sessionGrant,
   },undefined,now);
   // Represent an existing request persisted under the former five-minute rule.

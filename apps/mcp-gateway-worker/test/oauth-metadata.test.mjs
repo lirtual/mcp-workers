@@ -7,7 +7,6 @@ const issuer = "https://clerk.example.test";
 const env = {
   CLERK_SECRET_KEY: "sk_test_example",
   CLERK_PUBLISHABLE_KEY: "pk_test_example",
-  CLERK_OWNER_USER_ID: "user_Test123",
   CLERK_ISSUER: issuer,
   GATEWAY_ORIGIN: origin,
   PORTAL_MCP_URL: "https://portal.example.test/mcp",
