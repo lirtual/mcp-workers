@@ -8,6 +8,7 @@ import {CLOUDFLARE_ACTION_ID, type PublicActionContract} from './action-contract
 const DEPLOYMENT=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const AUDITED_EFFECTS:Record<string,string>={
  'bark.send':'send_to_configured_owner_only',
+ 'agent.send':'send_message_to_configured_agent',
 };
 const EFFECT=/^[a-z][a-z0-9_]{0,80}$/;
 const RESERVED_EFFECTS=new Set(Object.values(AUDITED_EFFECTS));

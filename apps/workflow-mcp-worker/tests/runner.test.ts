@@ -3707,3 +3707,78 @@ test('Workflow runtime blocks Configuration tools even when a published Plan is 
  assert.equal(result.steps[0].error_code,'step_execution_failed');
  assert.equal(networkCalls,0);
 });
+
+test('#1499 Agent Message binds only reviewed message input and preserves one-shot outcomes',async t=>{
+  const {service,env,sqlite,run}=setup(t);
+  for(const file of ['0013_cloudflare_action_invocations.sql','0018_cloudflare_action_migration_fence.sql'])
+    sqlite.exec(readFileSync(new URL('../migrations/'+file,import.meta.url),'utf8'));
+  const {canonical}=await import('../src/cloudflare-action-contract.ts');
+  const deployment='22222222-2222-4222-8222-222222222222';
+  const manifest={executor:'cloudflare',provider:'agent',action:'agent.send',version:1,
+    source_repository:'lirtual/actions',service:'cloudflare-actions',entrypoint:'ActionsEntrypoint',
+    side_effect:'send_message_to_configured_agent',max_input_bytes:24576,recipient_sha256:'a'.repeat(64),
+    error_codes:['agent_not_configured','E_RECIPIENT_NOT_ALLOWED','E_DELIVERY_FAILED'],
+    input_schema:{type:'object',additionalProperties:false,required:['message'],
+      properties:{message:{type:'string',minLength:1,pattern:'\\S'}}},
+    output_schema:{type:'object',additionalProperties:false,required:['status','message_id'],
+      properties:{status:{enum:['accepted']},message_id:{type:'string',pattern:'\\S'}}}};
+  const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex');
+  const pin=digest(manifest); let current=manifest;
+  const sent:string[]=[];let outcome='accepted';
+  env.ACTIONS={
+    async listActions(){return [{action_id:'agent.send'}];},
+    async getContract(){return {manifest:current,contract_digest:digest(current),deployment_id:deployment};},
+    async execute(action:string,payload:any){
+      assert.equal(action,'agent.send');
+      assert.equal(payload.contract_digest,pin);
+      assert.deepEqual(Object.keys(payload).sort(),['contract_digest','deployment_id','input_digest','invocation_id','message']);
+      sent.push(payload.message);
+      const identity={input_digest:payload.input_digest,invocation_id:payload.invocation_id,deployment_id:deployment};
+      if(outcome==='lost')throw Error('fixture lost receipt');
+      if(outcome==='rejected'||outcome==='unknown')return {...identity,status:outcome,
+        error_code:outcome==='rejected'?'E_RECIPIENT_NOT_ALLOWED':'E_DELIVERY_FAILED'};
+      return {...identity,status:'accepted',message_id:outcome==='malformed'?' ':'fixture-message'};
+    },
+  } as unknown as Env['ACTIONS'];
+  const definition={version:1,name:'Agent Message',triggers:[{type:'manual'}],
+    parameters:{message:{type:'string',required:true}},steps:[
+      {id:'send',uses:'action.run',with:{action_id:'agent.send',input:{message:{ref:'inputs.message'}}}}
+    ],output:{step:'send'}};
+  const created=await service.create(JSON.stringify(definition));
+  const validated=await service.validate(created.workflow_id,1);
+  assert.equal(validated.valid,true,JSON.stringify(validated));
+  assert.ok('required_action_approvals' in validated);
+  assert.equal(validated.required_action_approvals?.length,1);
+  await assert.rejects(service.publishReviewed(created.workflow_id,1),/cloudflare_action_explicit_authorization_required/);
+  const pub=await service.publishReviewed(created.workflow_id,1,{approved_actions:validated.required_action_approvals!});
+  // A renamed effect may not evade the exact explicit grant.
+  current={...manifest,side_effect:'read_only'};
+  const {discoverCloudflareActionCatalog}=await import('../src/action-catalog.ts');
+  await assert.rejects(()=>discoverCloudflareActionCatalog(env),/cloudflare_action_catalog_untrusted/);
+  current=manifest;
+  assert.equal((await service.get(created.workflow_id)).published_run_interface?.manual_admission_allowed,true);
+  for(const input of [{message:' '},{message:''},{message:'好'.repeat(9000)},{message:'hello',to:'other@example.invalid'},{message:'hello',subject:'override'}])
+    await assert.rejects(()=>service.start(created.workflow_id,input));
+  assert.equal(sent.length,0);
+  const message=' 中文多行消息 \n 第二行  ';
+  for(const status of ['accepted','rejected','unknown','lost','malformed']){
+    outcome=status;
+    const started=await service.start(created.workflow_id,{message},status);
+    await run(started.run_id);
+    const result=await service.result(started.run_id);
+    assert.equal(result.status,status==='accepted'?'succeeded':status==='rejected'?'failed':'indeterminate',JSON.stringify(result));
+    if(status==='accepted')assert.deepEqual(result.result,{status:'accepted',message_id:'fixture-message'});
+    const count:number=sent.length;
+    await run(started.run_id);
+    assert.equal(sent.length,count);
+  }
+  assert.deepEqual(sent,Array(5).fill(message));
+  current={...manifest,recipient_sha256:'b'.repeat(64)};
+  const changed=await service.start(created.workflow_id,{message},'changed-recipient');
+  await run(changed.run_id);
+  const result=await service.result(changed.run_id);
+  assert.equal(result.steps.find(s=>s.step_id==='send')?.error_code,'cloudflare_provider_identity_mismatch');
+  assert.equal(sent.length,5);
+  assert.equal(sqlite.prepare('SELECT count(*) AS n FROM cloudflare_action_invocations WHERE run_id=?').get(changed.run_id)?.n,0);
+  assert.equal((await service.get(created.workflow_id)).published_version_id,pub.published_version_id);
+});
