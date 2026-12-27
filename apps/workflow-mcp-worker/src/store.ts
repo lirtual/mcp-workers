@@ -1359,6 +1359,10 @@ throw new StateError('reserved_idempotency_key');
     if(hasHistoricalTaggedGitHubAction(activePlan))throw new StateError('tagged_plan_admission_retired');
     if(activePlan.steps.some(s=>s.approval?.required))
       throw new StateError('runtime_approval_retired');
+    // No new or replayed Litterbox invocation is authorized after retirement.
+    if(activePlan.steps.some(s=>s.uses==='action.run'&&s.with.provider==='litterbox'))
+      throw new StateError('litterbox_action_retired');
+    if(hasRetiredGitHubFileAction(activePlan))throw new StateError('github_file_action_retired');
     // Only external trigger handlers supply the server-owned expected version.
     // Caller-supplied version assertions never establish automatic provenance.
     if(!expected_version_id&&!allowsManualStart(activePlan))
@@ -1383,10 +1387,6 @@ throw new StateError('reserved_idempotency_key');
       sessionSteps.some(s=>Object.hasOwn((s.with.action as {inputs?:Record<string,unknown>}).inputs??{},'profile_mode'))))
       throw new StateError('session_profile_mode_retired');
 
-    // No new or replayed Litterbox invocation is authorized after retirement.
-    if(activePlan.steps.some(s=>s.uses==='action.run'&&s.with.provider==='litterbox'))
-      throw new StateError('litterbox_action_retired');
-    if(hasRetiredGitHubFileAction(activePlan))throw new StateError('github_file_action_retired');
     const isCloudflareSelected=cloudflareSelectedFilePlan(activePlan)!==null;
     if(isCloudflareSelected!==(allowTransientFile==='cloudflare_selected_file'))
       throw new StateError('selected_file_tool_required');

@@ -835,6 +835,9 @@ ${session?'    timeout-minutes: 360\n':''}    steps:
       steps:[{id:'out',uses:'result.emit',with:{data:'fixture'}}]};
     const autoDraft=await call('workflow_create',{definition:JSON.stringify(autoOnly)});
     const autoPub=await call('workflow_publish',{workflow_id:autoDraft.workflow_id,expected_revision:1});
+    const priorAuto=sqlite.prepare('SELECT plan FROM workflow_versions WHERE id=?').get(autoPub.published_version_id)!;
+    const legacyAuto=JSON.parse(String(priorAuto.plan));delete legacyAuto.manual_admission;
+    sqlite.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify(legacyAuto),autoPub.published_version_id);
     const beforeAutoRuns=sqlite.prepare('SELECT count(*) AS n FROM runs').get()?.n;
     const beforeAutoFetch=internetCalls;
     await call('workflow_run',{workflow_id:autoDraft.workflow_id,

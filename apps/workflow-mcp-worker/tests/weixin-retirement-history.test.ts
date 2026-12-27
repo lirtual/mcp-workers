@@ -230,7 +230,7 @@ test('stale historical Weixin start cannot block unrelated reviewed Workflow adm
  const f=await fixture(t,'active','queued','start_unknown');
  const other='44444444-4444-4444-8444-444444444444';
  const newVersion='55555555-5555-4555-8555-555555555555';
- const current={version:1,name:'Unaffected new workflow',
+ const current={version:1,name:'Unaffected new workflow',triggers:[{type:'manual'}],
   steps:[{id:'emit',uses:'result.emit',with:{data:'safe'}}]};
  const json=JSON.stringify(current);
  f.sqlite.prepare('INSERT INTO workflows(id,name,draft,draft_revision,state,active_version_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)')

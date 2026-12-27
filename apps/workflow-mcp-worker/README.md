@@ -72,20 +72,11 @@ automatic trigger; routing and idempotency use that ID, never array position.
 Adding or removing manual does not require an ID on a previously solitary
 automatic trigger and does not change that source's route or admission key.
 
-**Migration (#1498).** First deploy the recognition-compatible Worker. It
-continues the existing manual admission semantics only for pre-migration
-immutable Plans; every newly validated/published Plan declares triggers and
-enforces manual qualification immediately. Before republishing, inventory
-published versions, Draft divergence, paused states, fixed child bindings and
-in-flight Runs. Add manual to operator-run Session, Task and notification
-Workflows and to report/release Workflows without changing their automatic
-sources; do not grant it to automatically triggered alerts without an approved
-manual use. Preserve old version records and fixed child approvals. Verify
-the new exact version and migration of every active plan before removing the
-legacy fallback in the final Worker cutover. Do not run release merely to
-verify migration. If compatibility cannot be verified, stop and restore the
-matching runtime/plan combination; do not run an old runtime against new
-declarations.
+A Published Plan without an explicit manual trigger does not permit new manual
+starts. Historical Plans and existing Run receipts remain readable; old
+transition metadata does not grant manual admission. Preserve fixed child
+bindings and in-flight Runs when changing triggers. Do not add manual
+qualification to an automatic Workflow without an approved operator use.
 
 #### Webhook request data
 

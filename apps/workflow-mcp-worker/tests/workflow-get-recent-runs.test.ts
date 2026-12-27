@@ -135,7 +135,7 @@ test('Owner UI preserves an existing fixed Ubuntu Session instead of admitting a
   const workflow_id=await createPublished(service,'fixed Ubuntu reuse');
   const version_id=db.prepare('SELECT active_version_id FROM workflows WHERE id=?')
     .get(workflow_id)?.active_version_id as string;
-  const plan={version:1,inputs:{duration_minutes:300},steps:[{id:'ubuntu',uses:'github.run',with:{
+  const plan={version:1,triggers:[{type:'manual'}],inputs:{duration_minutes:300},steps:[{id:'ubuntu',uses:'github.run',with:{
     capability:'github.action',action:{type:'session',workflowPath:'.github/workflows/ubuntu.yml',inputs:{session_mode:'fixed'}},
   }}]};
   db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify(plan),version_id);
@@ -147,9 +147,12 @@ test('Owner UI preserves an existing fixed Ubuntu Session instead of admitting a
 
   assert.equal(await service.ownerExistingFixedUbuntuSessionRun(workflow_id,version_id),run_id);
   await fails(()=>service.ownerExistingFixedUbuntuSessionRun(workflow_id,'wrong-version'),'published_version_changed');
-  db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify({...plan,manual_admission:'explicit',triggers:[{type:'cron',schedule:'* * * * *'}]}),version_id);
+  db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify({...plan,triggers:[{type:'cron',schedule:'* * * * *'}]}),version_id);
   assert.equal(await service.ownerExistingFixedUbuntuSessionRun(workflow_id,version_id),null);
-  db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify(plan),version_id);
+  const {triggers:_manual,...oldPlan}=plan;
+  db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify(oldPlan),version_id);
+  assert.equal(await service.ownerExistingFixedUbuntuSessionRun(workflow_id,version_id),null);
+  assert.equal((await service.ownerUiWorkflow(workflow_id)).manual_admission_allowed,false);
   assert.equal(await service.ownerIsActiveFixedUbuntuSessionStep(run_id,'ubuntu'),true);
   assert.equal(await service.ownerIsActiveFixedUbuntuSessionStep(run_id,'other-step'),false);
   db.prepare("UPDATE session_executions SET state='terminated' WHERE run_id=? AND step_id='ubuntu'")

@@ -61,8 +61,10 @@ test('historical Chrome Profile selection is not advertised as a current input',
 
 test('manual qualification comes from the immutable Plan, not caller inputs',()=>{
  const raw={steps:[{uses:'result.emit',with:{data:1}}]};
- // Pre-migration immutable plans preserve their existing manual behavior.
- assert.equal(describe(raw).manual_admission_allowed,true);
+ // Historical Plan metadata stays readable but is not a manual grant.
+ assert.equal(describe(raw).manual_admission_allowed,false);
+ assert.equal(describe({...raw,triggers:[{type:'cron',schedule:'* * * * *'}]}).manual_admission_allowed,false);
+ assert.equal(describe({...raw,triggers:[{type:'manual'}]}).manual_admission_allowed,true);
  assert.equal(describe({...raw,manual_admission:'explicit',triggers:[{type:'manual'}]}).manual_admission_allowed,true);
  assert.equal(describe({...raw,manual_admission:'explicit',triggers:[{type:'cron',schedule:'* * * * *'}]}).manual_admission_allowed,false);
 });

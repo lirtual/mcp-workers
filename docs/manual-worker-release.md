@@ -20,6 +20,8 @@ Workflow Acceptance 的 portal-readonly 验证 Portal 认证、发现，并通�
 
 未知上传或激活结果先回读，不自动重复写入。配置更新与代码恢复分开：只还原需要回退的代码，保留现行配置、资源和发布契约，审核后以新提交合入 `main`。CI 通过并获发布授权后，将当前已审核的 `main` HEAD 完整 SHA 填入 `expected_release_sha`，按正常流程发布。回读活跃版本，并验证实际消费者仍使用当前凭据。不要直接派发历史 SHA，也不要恢复已撤销的 Secret。
 
+Workflow 的显式 manual 准入切换完成后，新 Plan 不再写入临时 `manual_admission` 标记。回退到仍支持隐式手动准入的旧 Worker 前，须确认所有现行仅自动触发的 Published Plan 均保留该旧版要求的明确标记；否则旧 Worker 会错误开放手动入口，不得直接回退，应使用保持显式准入的已审核代码候选。历史 Plan 和 Run 不重写。
+
 直接激活完整历史 Version 是另一项高影响操作。代码回退不会回退 D1/R2；保留已应用的迁移、有效历史回执和资源身份，不恢复已退役的接口或未经审核的旧版，不重放 Unknown 业务结果。
 
 详见 [原生配置](runtime-configuration.md) 与 [首次初始化](MANUAL-WORKER-BOOTSTRAP.md)。旧机制与验收证据保留于 Git 和原 Issue。

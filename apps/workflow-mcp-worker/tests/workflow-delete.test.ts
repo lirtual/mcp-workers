@@ -140,6 +140,9 @@ test('Owner Workflow controls require owner origin and exact revisions and expos
   const automatic=await service.create(autoDefinition);
   await service.publish(automatic.workflow_id,1);
   const publishedAuto=await service.get(automatic.workflow_id);
+  const historicPlan=JSON.parse(String(db.prepare('SELECT plan FROM workflow_versions WHERE id=?').get(publishedAuto.published_version_id)?.plan));
+  delete historicPlan.manual_admission;
+  db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify(historicPlan),publishedAuto.published_version_id);
   const autoRequest={workflow_id:automatic.workflow_id,idempotency_key:crypto.randomUUID(),
     expected_published_version_id:publishedAuto.published_version_id,inputs:{}};
   const automaticDetail=await (await call('workflow',{workflow_id:automatic.workflow_id})).json() as {manual_admission_allowed:boolean};

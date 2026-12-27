@@ -32,8 +32,8 @@ is at most one manual trigger; it has no route or ID. Check the immutable
 `published_run_interface.manual_admission_allowed` when the published qualification
 is unknown. Several automatic triggers require distinct stable IDs, never array
 positions. A lone automatic source (even beside manual) keeps its original route.
-During the #1498 cutover, pre-migration immutable Plans retain compatibility;
-newly published Plans never infer a manual trigger from its absence.
+A Published Plan without manual does not permit new manual starts; historical
+Plans and existing Runs remain readable.
 
 Use Cron with a reviewed Action for periodic checks, at a frequency appropriate to the business. Use GitHub Actions for heavy computation or file processing; keep Workflow orchestration light. Native Poll is retired and historical Plans/Runs are read-only.
 

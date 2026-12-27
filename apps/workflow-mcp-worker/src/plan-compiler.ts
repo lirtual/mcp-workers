@@ -1172,7 +1172,7 @@ if(withData.executor!==manifest.executor||withData.provider!==manifest.provider|
       output={step:source.id};
     }
   }
-  const plan:Plan={version:1,name:o.name,steps:sorted,...(publicDefinition||triggers?.some(trigger=>trigger.type==='manual')?{manual_admission:'explicit' as const}:{}),...(extended?{expressions:"extended" as const}:{}),...(o.failure_notification===true?{failure_notification:true as const}:{}),...(output===undefined?{}:{output}),...(Object.keys(trustedManifests).length?{cloudflare_action_contracts:trustedManifests}:{}),...(saga?{saga}:{}),...(o.inputs===undefined?{}:{inputs:o.inputs as Record<string,unknown>}),...(parameters===undefined?{}:{parameters}),...(triggers?{triggers}:{})};
+  const plan:Plan={version:1,name:o.name,steps:sorted,...(extended?{expressions:"extended" as const}:{}),...(o.failure_notification===true?{failure_notification:true as const}:{}),...(output===undefined?{}:{output}),...(Object.keys(trustedManifests).length?{cloudflare_action_contracts:trustedManifests}:{}),...(saga?{saga}:{}),...(o.inputs===undefined?{}:{inputs:o.inputs as Record<string,unknown>}),...(parameters===undefined?{}:{parameters}),...(triggers?{triggers}:{})};
   const serial=canonicalJsonString(plan);
   const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(serial));
   const digest=[...new Uint8Array(hash)].map(x=>x.toString(16).padStart(2,'0')).join('');
