@@ -316,13 +316,45 @@ try {
     }else await click(trigger);
     await eventually(async()=>(await menuItems()).length>0,'visible workflow management menu');
   };
+  const clockTrigger=id=>'[data-workflow-id='+id+'] [data-trigger-type=cron]';
+  const clockDetail=()=>js('return document.querySelector("[role=dialog]")?.textContent ?? ""');
+  const openClock=async(id,method='click')=>{
+    const trigger=clockTrigger(id);
+    await js('document.querySelector('+JSON.stringify(trigger)+').scrollIntoView({block:"nearest"})');
+    const point=await js('const r=document.querySelector('+JSON.stringify(trigger)+').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}');
+    if(method==='hover')await cdp('Input.dispatchMouseEvent',{type:'mouseMoved',...point});
+    else if(method==='touch'){
+      await cdp('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[point]});
+      await cdp('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+    }else if(method==='Enter'||method==='Space'){
+      const key=method==='Enter'?'\uE007':' ';
+      await call('/element/'+await element(trigger)+'/value','POST',{text:key,value:[key]});
+    }else await click(trigger);
+    await eventually(async()=>(await clockDetail()).includes('Cron trigger'),'visible cron detail');
+    const popup=await js('const p=document.querySelector("[role=dialog]"),r=p.getBoundingClientRect();return {left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:innerWidth,height:innerHeight,text:p.textContent,modal:p.getAttribute("aria-modal")}');
+    assert.ok(popup.left>=0&&popup.right<=popup.width&&popup.top>=0&&popup.bottom<=popup.height&&popup.modal!=='true','nonmodal clock popup stays in viewport');
+  };
+  const closeClock=async(method='outside')=>{
+    if(method==='Escape'){
+      const key='\uE00C';
+      await call('/actions','POST',{actions:[{type:'key',id:'keyboard',actions:[{type:'keyDown',value:key},{type:'keyUp',value:key}]}]});
+    }else if(method==='leave'){
+      await cdp('Input.dispatchMouseEvent',{type:'mouseMoved',x:1,y:1});
+    }else if(method==='tapAgain'){
+      const trigger=clockTrigger('lifecycle');
+      const point=await js('const r=document.querySelector('+JSON.stringify(trigger)+').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}');
+      await cdp('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[point]});
+      await cdp('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+    }else await click('h1');
+    await eventually(async()=>!(await clockDetail()).includes('Cron trigger'),'clock detail dismissed');
+  };
   const terminalDialog=()=>js('return document.querySelector("[role=dialog]")?.textContent');
   const deleteDialog=async name=>{
     await clickLabel('menuitem','Delete');
     await eventually(async()=>(await terminalDialog())?.includes(name),'explicit Delete confirmation');
     assert.match(await terminalDialog(),/history will be retained/i);
   };
-  const portalState=()=>js('return {paused:document.querySelector("[data-workflow-id=lifecycle] [data-workflow-state=paused]")?.textContent,cron:document.querySelector("[data-workflow-id=lifecycle] [data-trigger-type=cron] > span")?.textContent??"",disabled:!!document.querySelector("[data-control-workflow=lifecycle]")?.matches(":disabled,[aria-disabled=true]"),row:!!document.querySelector("[data-workflow-id=lifecycle]"),top:document.querySelector("#workflow-list")?.getBoundingClientRect().top}');
+  const portalState=()=>js('return {paused:document.querySelector("[data-workflow-id=lifecycle] [data-workflow-state=paused]")?.textContent,cron:document.querySelector("[data-workflow-id=lifecycle] [data-trigger-type=cron]")?.getAttribute("aria-label")??"",disabled:!!document.querySelector("[data-control-workflow=lifecycle]")?.matches(":disabled,[aria-disabled=true]"),row:!!document.querySelector("[data-workflow-id=lifecycle]"),top:document.querySelector("#workflow-list")?.getBoundingClientRect().top}');
   for(const width of [320,1280])for(const theme of themes){
     lifecycle={state:'active',cronAt:scheduledAt,denseActive:theme==='light',draftDeleted:false,calls:[],mutations:[],reject:width===320&&theme==='dark',loseReceipt:theme==='dark'};
     await cdp('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile:width===320});
@@ -330,6 +362,7 @@ try {
     await call('/url','POST',{url:lifecycleUrl});
     await eventually(()=>js('return !!document.querySelector("[data-manage-workflow=lifecycle]")'),'lifecycle controls');
     const initial=await portalState();
+    assert.equal(await js('return document.querySelector("[data-workflow-id=lifecycle] [data-trigger-type=cron]").textContent.trim()'), '', 'Cron marker must not contain inline date text');
     const held=await js(`return ['paused-session','pause-multi'].map(id=>{
       const row=document.querySelector('[data-workflow-id='+id+']');
       const control=document.querySelector('[data-control-workflow='+id+']'), manage=document.querySelector('[data-manage-workflow='+id+']');
@@ -343,18 +376,26 @@ try {
       {visibleName:true,triggers:4,slots:1,running:true,fits:true},
       {visibleName:true,triggers:4,slots:3,running:true,fits:true},
     ],'dense rows retain their identity, markers and live controls, without overlap');
-    assert.equal(initial.cron,'16:00','active displays its next Cron time');
+    assert.match(initial.cron,/16:00.*Asia\/Shanghai/,'active clock carries its next Cron time');
+    await openClock('lifecycle',width===320?'touch':'hover');
+    assert.match(await clockDetail(),/16:00.*Asia\/Shanghai/);
+    await closeClock(width===320?'tapAgain':'leave');
+    assert.equal(lifecycle.mutations.length,0,'clock interaction must not activate a workflow operation');
     await openMenu('lifecycle',width===320?'touch':'keyboard');
     assert.deepEqual(await menuItems(),['Pause'],'active menu does not offer Delete or Resume');
     await clickLabel('menuitem','Pause');
     await eventually(async()=>/Paused/.test((await portalState()).paused??''),'server-confirmed pause');
     assert.equal((await portalState()).disabled,true,'paused cannot start a new Run');
-    assert.equal((await portalState()).cron,'','paused hides next Cron');
+    assert.equal((await portalState()).cron,'Cron trigger. Paused','paused hides next Cron');
+    await openClock('lifecycle','click');assert.match(await clockDetail(),/Paused/);assert.doesNotMatch(await clockDetail(),/Next run:/);await closeClock();
+
     await openMenu('lifecycle');
     assert.deepEqual(await menuItems(),['Resume','Delete'],'paused menu permits Resume or Delete');
     await clickLabel('menuitem','Resume');
-    await eventually(async()=>(await portalState()).cron==='17:00','server-confirmed resume restores fresh next Cron from inventory');
+    await eventually(async()=>(await portalState()).cron.includes('17:00'),'server-confirmed resume restores fresh next Cron from inventory');
     assert.equal((await portalState()).disabled,false,'resume allows a new Run');
+    await openClock('lifecycle','click');assert.match(await clockDetail(),/17:00/);await closeClock();
+
     await openMenu('lifecycle');
     await clickLabel('menuitem','Pause');
     await eventually(async()=>/Paused/.test((await portalState()).paused??''),'paused before independent delete');
@@ -448,8 +489,8 @@ try {
         unknown:q('[data-control-workflow=unknown]').dataset.unknown,
         paused:q('[data-control-workflow=paused]').matches(':disabled,[aria-disabled=true]'),
         triggerTypes:[...trigger.children].map(item=>item.dataset.triggerType),
-        cronTime:trigger.querySelector('[data-trigger-type=cron] span')?.textContent,
-        cronTitle:trigger.children[0].title,
+        cronTime:trigger.querySelector('[data-trigger-type=cron]').textContent.trim(),
+        cronTitle:trigger.children[0].getAttribute('aria-label'),
         titleTruncated:title.scrollWidth>title.clientWidth,
         titleBeforeTrigger:titleRect.right<=triggerRect.left||titleRect.bottom<=triggerRect.top,
         triggerBeforeSlot:triggerRect.right<=slotRect.left,
@@ -486,16 +527,17 @@ try {
     }
     if(width===1280&&theme==='light'){
       const expected=await js(`return [...document.querySelectorAll('.workflow-row')].flatMap(row=>{
-        const run=row.querySelector('[data-control-workflow]'),manage=row.querySelector('[data-manage-workflow]');
-        return [run,manage].filter(e=>e&&!e.matches(':disabled,[aria-disabled=true]'))
-          .map(e=>[e.dataset.controlWorkflow??null,e.dataset.manageWorkflow??null]);
+        const clock=row.querySelector('[data-trigger-type=cron]'),run=row.querySelector('[data-control-workflow]'),manage=row.querySelector('[data-manage-workflow]');
+        return [clock,run,manage].filter(e=>e&&!e.matches(':disabled,[aria-disabled=true]'))
+          .map(e=>[e.dataset.controlWorkflow??null,e.dataset.manageWorkflow??null,e.dataset.triggerType??null]);
       });`);
       await js(`document.querySelector('button[aria-label="Search workflows"]').focus()`);
       const tab=String.fromCharCode(0xE004);
       for(const target of expected){
         await call('/actions','POST',{actions:[{type:'key',id:'keyboard',actions:[{type:'keyDown',value:tab},{type:'keyUp',value:tab}]}]});
-        assert.deepEqual(await js('return [document.activeElement.dataset.controlWorkflow??null,document.activeElement.dataset.manageWorkflow??null]'),target,
+        assert.deepEqual(await js('return [document.activeElement.dataset.controlWorkflow??null,document.activeElement.dataset.manageWorkflow??null,document.activeElement.dataset.triggerType??null]'),target,
           'Tab follows visible row-major order and includes each enabled Manage control');
+        if(target[2]==='cron')assert.equal(await js('return document.activeElement.matches(":focus-visible")&&getComputedStyle(document.activeElement).boxShadow!=="none"'),true,'keyboard clock focus is visible');
       }
     }
     assert.ok(layout.center.every(n=>Math.abs(n)<1)&&layout.target, 'icon alignment and hit target');
@@ -538,7 +580,7 @@ try {
     assert.notEqual(layout.unknownRowBorder,'dashed');
     assert.equal(layout.pending,'true'); assert.equal(layout.unknown,'true'); assert.ok(layout.paused);
     assert.deepEqual(layout.triggerTypes,['cron','webhook','github_event','email']);
-    assert.equal(layout.cronTime,'16:00','same-day 08:00 UTC shows only the local time in Shanghai');
+    assert.equal(layout.cronTime,'','all views present the clock icon without inline date text');
     assert.ok(layout.cronTitle.includes('Asia/Shanghai'));
     assert.ok(layout.titleTruncated,'the long workflow name is ellipsized before the fixed markers');
     assert.ok(layout.titleBeforeTrigger&&layout.triggerBeforeSlot,'the long name, trigger icons and Slot marker do not overlap');
@@ -637,6 +679,19 @@ try {
     assert.deepEqual(unexpected,[]);
     const shot=await cdp('Page.captureScreenshot',{format:'png',fromSurface:true});
     await writeFile(join(output,width+'-'+theme+'.png'),Buffer.from(shot.data,'base64'));
+    if([320,390,1280].includes(width)){
+      const effects=submitted.length;
+      const method=width<768?'touch':'Enter';
+      await openClock('scheduled',method);
+      assert.match(await clockDetail(),/16:00.*Asia\/Shanghai/);
+      const clockShot=await cdp('Page.captureScreenshot',{format:'png',fromSurface:true});
+      await writeFile(join(output,'cron-'+width+'-'+theme+'.png'),Buffer.from(clockShot.data,'base64'));
+      await closeClock(width<768?'outside':'Escape');
+      if(width===1280){
+        await openClock('scheduled','Space');await closeClock('Escape');
+      }
+      assert.equal(submitted.length,effects,'Cron controls do not start a Run');
+    }
     console.log(width,theme,'PASS');
   }
   await cdp('Emulation.setTimezoneOverride',{timezoneId:'America/Los_Angeles'});
@@ -644,10 +699,10 @@ try {
   await call('/url','POST',{url:'http://127.0.0.1:'+server.address().port});
   await eventually(()=>js('return document.querySelectorAll(\".workflow-row\").length===13'),'Los Angeles inventory');
   const la=await js(`const item=id=>document.querySelector('[data-workflow-id="'+id+'"] [data-trigger-type=cron]');
-    return {date:item('la-date').lastElementChild.textContent,dateTitle:item('la-date').title,
-      before:item('la-before').lastElementChild.textContent,beforeTitle:item('la-before').title,
-      after:item('la-after').lastElementChild.textContent,afterTitle:item('la-after').title};`);
-  assert.ok(la.date.includes('12/17')&&la.date.includes('5:00 PM'),'UTC-to-local conversion crosses the Los Angeles calendar date');
+    return {date:item('la-date').getAttribute('aria-label'),dateTitle:item('la-date').getAttribute('aria-label'),
+      before:item('la-before').getAttribute('aria-label'),beforeTitle:item('la-before').getAttribute('aria-label'),
+      after:item('la-after').getAttribute('aria-label'),afterTitle:item('la-after').getAttribute('aria-label')};`);
+  assert.ok(la.date.includes('December 17')&&la.date.includes('5:00 PM'),'UTC-to-local conversion crosses the Los Angeles calendar date');
   assert.ok(la.dateTitle.includes('America/Los_Angeles'));
   assert.ok(la.before.includes('1:30 AM')&&la.beforeTitle.includes('PST'));
   assert.ok(la.after.includes('3:30 AM')&&la.afterTitle.includes('PDT'));
@@ -656,8 +711,8 @@ try {
   await call('/url','POST',{url:'http://127.0.0.1:'+server.address().port});
   await eventually(()=>js('return document.querySelectorAll(\".workflow-row\").length===13'),'Berlin inventory');
   const berlin=await js(`const item=id=>document.querySelector('[data-workflow-id="'+id+'"] [data-trigger-type=cron]');
-    return {before:item('berlin-before').lastElementChild.textContent,beforeTitle:item('berlin-before').title,
-      after:item('berlin-after').lastElementChild.textContent,afterTitle:item('berlin-after').title};`);
+    return {before:item('berlin-before').getAttribute('aria-label'),beforeTitle:item('berlin-before').getAttribute('aria-label'),
+      after:item('berlin-after').getAttribute('aria-label'),afterTitle:item('berlin-after').getAttribute('aria-label')};`);
   assert.ok(berlin.before.includes('1:30 AM')&&berlin.beforeTitle.includes('GMT+1')&&berlin.beforeTitle.includes('Europe/Berlin'));
   assert.ok(berlin.after.includes('3:30 AM')&&berlin.afterTitle.includes('GMT+2')&&berlin.afterTitle.includes('Europe/Berlin'));
   await cdp('Emulation.setTimezoneOverride',{timezoneId:'UTC'});
@@ -665,9 +720,9 @@ try {
   await call('/url','POST',{url:'http://127.0.0.1:'+server.address().port});
   await eventually(()=>js('return document.querySelectorAll(\".workflow-row\").length===13'),'UTC inventory');
   const utc=await js(`const item=document.querySelector('[data-workflow-id=scheduled] [data-trigger-type=cron]');
-    return {text:item.lastElementChild.textContent,title:item.title};`);
+    return {text:item.getAttribute('aria-label'),title:item.getAttribute('aria-label')};`);
   const utcDate=new Intl.DateTimeFormat('en-US',{month:'2-digit',day:'2-digit',timeZone:'UTC'}).format(new Date(scheduledAt));
-  assert.ok(utc.text.includes(utcDate)&&utc.text.includes('8:00 AM'),'08:00 UTC stays 08:00 in a UTC browser');
+  assert.ok(utc.text.includes('December 17')&&utc.text.includes('8:00 AM'),'08:00 UTC stays 08:00 in a UTC browser');
   assert.ok(utc.title.includes('UTC'),'the accessible Cron time identifies the UTC browser zone');
   console.log('Asia/Shanghai, UTC, Los Angeles date/DST, and Berlin DST conversions PASS');
   const browserLogs=await call('/log','POST',{type:'browser'});
@@ -724,6 +779,7 @@ try {
   await call('/url','POST',{url});
   await eventually(()=>js('return !!document.querySelector("#workflow-sessions [data-workflow-id=group-session]")&&!!document.querySelector("#workflow-tasks [data-workflow-id=group-task]")'),'ready grouped search fixture');
   assert.equal(await js('return !!document.querySelector("[data-workflow-id=group-task] [data-trigger-type=cron]")&&!document.querySelector("[data-control-workflow=group-task]")&&!!document.querySelector("[data-control-workflow=group-session]")'),true,'automatic-only workflow retains trigger marker without exposing a Run control');
+  await openClock('group-task','click');assert.match(await clockDetail(),/Next time unavailable/);await closeClock();
   await click('button[aria-label="Search workflows"]');
   const groupSearchState=()=>js(`const q=s=>document.querySelector(s);
     return {sessions:q('#workflow-sessions')!==null,tasks:q('#workflow-tasks')!==null,slots:q('#session-slots')!==null,
