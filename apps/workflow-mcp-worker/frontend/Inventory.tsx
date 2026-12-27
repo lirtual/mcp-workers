@@ -1,3 +1,4 @@
+import {Popover} from '@base-ui/react/popover';
 import {Clock,GitBranch,Link2,Mail,Play,Search,X,LoaderCircle,CircleHelp} from 'lucide-react';
 import {Button} from './ui/button';
 import {Input} from './ui/input';
@@ -6,14 +7,28 @@ import {WorkflowLifecycleMenu} from './WorkflowLifecycleMenu';
 import {localCronDisplay,slotPresentation,type InventorySnapshot,type InventoryRow,type WorkflowControl,type WorkflowSummary,type WorkflowLifecycleAction} from './inventory';
 const triggers={cron:{Icon:Clock,label:'Cron trigger'},webhook:{Icon:Link2,label:'Webhook trigger'},github_event:{Icon:GitBranch,label:'GitHub event trigger'},email:{Icon:Mail,label:'Email trigger'}};
 const tones={empty:'bg-muted-foreground/30',unknown:'bg-neutral-500',green:'bg-[#22a65b]',yellow:'bg-[#dba719]',red:'bg-[#e34c4c]'};
-function TriggerMarkers({workflow,now,compact}:{workflow:WorkflowSummary;now:number;compact:boolean}){
+function TriggerMarkers({workflow,compact}:{workflow:WorkflowSummary;compact:boolean}){
   return <span className={'inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground'+(compact?' max-[399px]:min-w-0 max-[399px]:shrink max-[399px]:gap-1':'')}>
     {Object.entries(triggers).filter(([key])=>workflow.trigger_types?.includes(key)).map(([key,{Icon,label}])=>{
       const paused=workflow.state==='paused';
-      const next=key==='cron'&&!paused&&typeof workflow.next_cron_at==='number'&&Number.isSafeInteger(workflow.next_cron_at)?localCronDisplay(workflow.next_cron_at,now):null;
-      const title=key==='cron'?(paused?label+'. Paused':next?label+'. '+next.title:label+'. Next time unavailable'):label;
-      return <span key={key} data-trigger-type={key} className={'inline-flex items-center gap-1 whitespace-nowrap'+(compact&&key==='cron'?' max-[399px]:min-w-0 max-[399px]:gap-0.5':'')} role="img" aria-label={title} title={title}>
-        <Icon size={15} className={compact?'shrink-0 max-[399px]:size-3':undefined} aria-hidden="true"/>{next&&<span aria-hidden="true" className={compact?'max-[399px]:truncate':undefined}>{next.text}</span>}
+      const next=key==='cron'&&!paused&&typeof workflow.next_cron_at==='number'&&Number.isSafeInteger(workflow.next_cron_at)?localCronDisplay(workflow.next_cron_at):null;
+      if(key==='cron'){
+        const detail=paused?'Paused':next??'Next time unavailable';
+        return <Popover.Root key={key}>
+          <Popover.Trigger type="button" openOnHover aria-label={label+'. '+detail} data-trigger-type={key}
+            className="inline-flex size-6 shrink-0 items-center justify-center rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">
+            <Icon size={15} className={compact?'shrink-0 max-[399px]:size-3':undefined} aria-hidden="true"/>
+          </Popover.Trigger>
+          <Popover.Portal><Popover.Positioner sideOffset={4} collisionPadding={8} className="z-40">
+            <Popover.Popup initialFocus={false} className="max-w-[calc(100vw-16px)] rounded-lg bg-popover px-3 py-2 text-sm text-popover-foreground shadow-md ring-1 ring-foreground/10">
+              <Popover.Title className="font-medium">{label}</Popover.Title>
+              <Popover.Description>{detail}</Popover.Description>
+            </Popover.Popup>
+          </Popover.Positioner></Popover.Portal>
+        </Popover.Root>;
+      }
+      return <span key={key} data-trigger-type={key} className="inline-flex shrink-0 items-center whitespace-nowrap" role="img" aria-label={label} title={label}>
+        <Icon size={15} className={compact?'shrink-0 max-[399px]:size-3':undefined} aria-hidden="true"/>
       </span>;
     })}
   </span>;
@@ -52,7 +67,7 @@ export function Inventory(p:Props){
             <span title={w.name} className="row-title min-w-0 flex-1 truncate font-medium">{w.name}</span>
             {paused&&<span data-workflow-state="paused" className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground"><span aria-hidden="true" className="size-2 rounded-full bg-neutral-500"/>Paused</span>}
             <div className={'contents'+(compact?' max-[399px]:col-span-2 max-[399px]:flex max-[399px]:items-center max-[399px]:gap-1':'')}>
-            <TriggerMarkers workflow={w} now={p.now} compact={compact}/>
+            <TriggerMarkers workflow={w} compact={compact}/>
             {row.sessions.filter(s=>Number.isSafeInteger(s.slot)).sort((a,b)=>a.slot-b.slot).map(s=>{
               const {tone,status}=slotPresentation(s,p.now,p.inventoryUnavailable);
               const label='Session slot '+s.slot+': '+status;

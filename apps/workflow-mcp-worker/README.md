@@ -723,8 +723,8 @@ declared simple types use native controls and undeclared types require explicit
 JSON; file inputs unsupported by the page remain available through the
 existing Workflow MCP interface. The inventory shows each Workflow once, with
 stable global name ordering (workflow ID breaks name ties). Automatic trigger icons summarize only
-the current Published Plan; active Cron includes its next planned time in the browser's local time zone.
-Paused Workflows retain the trigger icons but do not show or refresh a next Cron run time.
+the current Published Plan; hover, tap, or use the keyboard to open the Cron clock icon and see its next planned time in the browser's local time zone.
+Paused Workflows retain the trigger icons but the Cron detail shows Paused instead of refreshing or showing a next run time.
 The right-hand menu manages the Workflow itself. Pause blocks new Runs without
 cancelling an existing Run, Task or Session; Resume allows new admissions again.
 A Published Active Workflow must be paused manually before Delete is offered.

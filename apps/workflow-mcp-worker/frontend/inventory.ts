@@ -81,16 +81,12 @@ export function runLabel(run:{created_at?:number;updated_at?:number},now=Date.no
   const created=timestamp(run.created_at),updated=timestamp(run.updated_at);
   return created||(updated?'Updated '+updated:'Time unavailable');
 }
-export function localCronDisplay(value:number,now=Date.now()) {
+export function localCronDisplay(value:number) {
   const date=new Date(value);
   if(!Number.isFinite(date.getTime()))return null;
-  const today=new Date(now);
-  const sameDay=date.getFullYear()===today.getFullYear()&&date.getMonth()===today.getMonth()&&date.getDate()===today.getDate();
-  const time=new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit'}).format(date);
-  const dateLabel=sameDay?'':new Intl.DateTimeFormat(undefined,{month:'2-digit',day:'2-digit',...(date.getFullYear()===today.getFullYear()?{}:{year:'2-digit'})}).format(date);
   const full=new Intl.DateTimeFormat(undefined,{year:'numeric',month:'long',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'}).format(date);
   const zone=Intl.DateTimeFormat().resolvedOptions().timeZone;
-  return {text:[dateLabel,time].filter(Boolean).join(' '),title:'Next run: '+full+(zone?' ('+zone+')':'')};
+  return 'Next run: '+full+(zone?' ('+zone+')':'');
 }
 export function slotTone(holder:ActiveSession|undefined,now=Date.now()):'empty'|'unknown'|'green'|'yellow'|'red' {
   if(!holder)return 'empty';
