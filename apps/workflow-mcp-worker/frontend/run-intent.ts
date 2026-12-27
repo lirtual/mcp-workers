@@ -88,6 +88,10 @@ export async function submitRunIntent(storage:IntentStorage,call:OwnerCall,workf
       intent={...intent,state:'rejected',rejection:{code:e.code,field:e.field}};save(storage,id,intent);
       return {intent,message:'Input rejected. Checking the original admission before editing.'};
     }
+    if(e instanceof OwnerApiError&&e.status===409&&e.code==='manual_trigger_required'){
+      intent={...intent,state:'rejected'};save(storage,id,intent);
+      return {intent,message:'This Published Version does not allow manual runs. Checking the original Run receipt.'};
+    }
     if(e instanceof OwnerApiError&&e.code==='published_version_changed'){
       intent={...intent,state:'rejected'};save(storage,id,intent);
       return {intent,message:'The Published Version changed. Checking whether the original intent created a Run before allowing another.'};

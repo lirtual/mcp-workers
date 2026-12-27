@@ -49,14 +49,14 @@ const historicalWeixin=new Set([0,1,6,7,8,15,18]);
 const withText=new Set([0,1,6,7,8]);
 function definition(i:number):string {
  const isLegacy=historicalWeixin.has(i);
- if(!isLegacy)return JSON.stringify({version:1,name:'Regular example',steps:[
+ if(!isLegacy)return JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Regular example',steps:[
   {id:'emit',uses:'result.emit',with:{data:{status:'synthetic'}}}]});
  const provider=i===1||i===7?'bark':'weixin';
  const action=i===0||i===8||i===18?'send_text':
   i===1?'weixin.send_text':i===6?'weixin_legacy':
   i===7?'weixin.notify_download':'weixin-legacy';
  if(i===7)return `version: 1\nname: Legacy Draft\nsteps:\n  - id: notify\n    uses: action.run\n    with:\n      executor: cloudflare\n      provider: bark\n      action: weixin.notify_download\n      input:\n        text: synthetic test text\n`;
- return JSON.stringify({version:1,name:'Historical Draft',steps:[
+ return JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Historical Draft',steps:[
   {id:'notify',uses:'action.run',with:{executor:'cloudflare',provider,action,
    input:withText.has(i)?{text:'synthetic test text'}:{}}}]});
 }
@@ -121,7 +121,7 @@ test('YAML historical Drafts classify by structured Action identity, not text se
  assert.equal(classifyDraft(legacy),'weixin');
  assert.equal(classifyDraft(alias),'weixin');
  assert.equal(classifyDraft(other),'other');
- assert.equal(classifyDraft(JSON.stringify({version:1,name:'Regular',steps:[
+ assert.equal(classifyDraft(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Regular',steps:[
   {id:'emit',uses:'result.emit',with:{data:'weixin.send_text only as text'}}]})),
   'other');
 });
@@ -138,7 +138,7 @@ test('historical Flow nesting and unknown executable shapes fail closed',()=>{
   {id:'unknown',uses:'flow.custom',with:{}},
  ];
  for(const step of unknowns){
-  const source={version:1,name:'Historical nested',steps:[step]};
+  const source={version:1,triggers:[{type:'manual' as const}],name:'Historical nested',steps:[step]};
   assert.equal(classifyDraft(JSON.stringify(source)),'indeterminate');
   assert.equal(classifyDraft(YAML.stringify(source)),'indeterminate');
  }
@@ -148,14 +148,14 @@ test('historical Flow nesting and unknown executable shapes fail closed',()=>{
  ];
  for(const source of malformed)assert.equal(classifyDraft(source),'indeterminate');
  // A known retired top-level Action remains a positive even with other unknown Steps.
- assert.equal(classifyDraft(YAML.stringify({version:1,name:'Mixed',steps:
+ assert.equal(classifyDraft(YAML.stringify({version:1,triggers:[{type:'manual' as const}],name:'Mixed',steps:
   [action,unknowns[0]]})),'weixin');
 });
 
 test('no executable Step array cannot count as a confirmed negative',()=>{
  for(const source of [
-  JSON.stringify({version:1,name:'Empty',steps:[]}),
+  JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'Empty',steps:[]}),
   YAML.stringify({version:1,name:'Missing'}),
-  YAML.stringify({version:1,name:'Bad',steps:[null]}),
+  YAML.stringify({version:1,triggers:[{type:'manual' as const}],name:'Bad',steps:[null]}),
  ]) assert.equal(classifyDraft(source),'indeterminate');
 });

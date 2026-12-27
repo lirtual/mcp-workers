@@ -27,7 +27,7 @@ test('unchanged Draft reuses only the same reviewed Provider version, and repins
  } as unknown as Env['DB'];
  const manifest=await cloudflareActionManifest('bark');
  const id='11111111-1111-4111-8111-111111111111';
- const definition={version:1,name:'Bark repin',steps:[{
+ const definition={version:1,triggers:[{type:'manual' as const}],name:'Bark repin',steps:[{
   id:'notify',uses:'action.run',with:{executor:'cloudflare',provider:'bark',
    action:'bark.send',contract_digest:manifest.contract_digest,
    input:{notification:{body:'Safe Owner-only test'}}}}]};

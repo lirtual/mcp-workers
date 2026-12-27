@@ -76,7 +76,7 @@ async function accept(){
     'Live MCP publish schema must declare approved_children');
 
   const receipt={receipt:'verified',acceptance:label};
-  const childDefinition={version:1,name:names+'-child',steps:[
+  const childDefinition={version:1,triggers:[{type:'manual'}],name:names+'-child',steps:[
     {id:'emit',uses:'result.emit',with:{data:receipt}},
   ]};
   const child=await tool('workflow_create',{definition:JSON.stringify(childDefinition)});
@@ -88,7 +88,7 @@ async function accept(){
   });
   assert.ok(childPublished.published_version_id);
 
-  const parentDefinition={version:1,name:names+'-parent',steps:[
+  const parentDefinition={version:1,triggers:[{type:'manual'}],name:names+'-parent',steps:[
     {id:'call',flow:'child',workflow_id:child.workflow_id,
       version_id:childPublished.published_version_id,inputs:{proof:'production'}},
     {id:'forward',uses:'result.emit',needs:['call'],
@@ -150,7 +150,7 @@ async function accept(){
   // The delayed child has no GitHub, Portal, or notification side effects.
   const detachedReceipt={receipt:'detached-child-verified',acceptance:label};
   const detachedChild=await tool('workflow_create',{definition:JSON.stringify({
-    version:1,name:names+'-detached-child',
+    version:1,triggers:[{type:'manual'}],name:names+'-detached-child',
     steps:[
       {id:'hold',flow:'wait',duration_seconds:20},
       {id:'emit',uses:'result.emit',needs:['hold'],with:{data:detachedReceipt}},
@@ -161,7 +161,7 @@ async function accept(){
     workflow_id:detachedChild.workflow_id,expected_revision:1,
   });
   const detachedParent=await tool('workflow_create',{definition:JSON.stringify({
-    version:1,name:names+'-detached-parent',
+    version:1,triggers:[{type:'manual'}],name:names+'-detached-parent',
     steps:[
       {id:'launch',flow:'child',mode:'detached',
         workflow_id:detachedChild.workflow_id,

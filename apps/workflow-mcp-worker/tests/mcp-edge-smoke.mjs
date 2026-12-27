@@ -33,7 +33,7 @@ try{
   const echo=(await fixture.listTools()).tools.find(t=>t.name==='echo');
   check(echo?.annotations?.readOnlyHint===true,'disposable fixture is read-only-labelled');
   client=await makeClient(endpoint,{requestInit:{headers:{authorization:'Bearer '+token}}});
-  const definition={version:1,name:'Temporary trusted MCP edge smoke',steps:[
+  const definition={version:1,triggers:[{type:'manual'}],name:'Temporary trusted MCP edge smoke',steps:[
     {id:'read',uses:'mcp.call',with:{
       endpoint:target,tool:'echo',scope:'read',input_schema:echo.inputSchema,
       ...(echo.outputSchema?{output_schema:echo.outputSchema}:{}),

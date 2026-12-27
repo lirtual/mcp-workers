@@ -9,7 +9,7 @@ const storage=():IntentStorage=>{
  const map=new Map<string,string>();
  return {getItem:k=>map.get(k)??null,setItem:(k,v)=>{map.set(k,v)},removeItem:k=>{map.delete(k)}};
 };
-const normal={workflow_id:'w',name:'Report',state:'active',published_version_id:'v',published_run_interface:{inputs:{}},active_runs:[],session_runs:[]};
+const normal={workflow_id:'w',name:'Report',state:'active',published_version_id:'v',manual_admission_allowed:true,published_run_interface:{inputs:{}},active_runs:[],session_runs:[]};
 const inventory=(w:WorkflowSummary=normal):InventorySnapshot=>({workflows:[w],active_runs:[],active_sessions:[]});
 const deferred=<T>()=>{let resolve!:(v:T)=>void;const promise=new Promise<T>(r=>{resolve=r});return {promise,resolve};};
 test('stale inventory response cannot overwrite the newest search',async t=>{
@@ -519,9 +519,10 @@ test('legacy unresolved admission without stored inputs is retried only by expli
  await c.submit({minutes:17});assert.equal(requests[0]?.idempotency_key,'legacy');assert.deepEqual(requests[0]?.inputs,{minutes:17});
 });
 
-test('paused, unpublished, unsupported and file interfaces do not expose new Run admission',async t=>{
+test('paused, unpublished, automatic-only, unsupported and file interfaces do not expose new Run admission',async t=>{
  for(const w of [
-  {...normal,state:'paused'},{...normal,published_version_id:null},
+  {...normal,state:'paused'},{...normal,published_version_id:null,manual_admission_allowed:false},
+  {...normal,manual_admission_allowed:false},
   {...normal,published_run_interface:{inputs:{object:{type:'object'}}}},
   {...normal,published_run_interface:{inputs:{},top_level_file:{name:'file'}}}
  ]){
@@ -695,4 +696,21 @@ test('a delayed Cron inventory read cannot overwrite the exact Pause result',asy
  assert.equal(mutations,1);
  assert.equal(c.getSnapshot().rows[0]?.workflow.state,'paused');
  assert.equal(c.getSnapshot().status,'');
+});
+
+test('an eligible inventory row cannot admit after the Published Version no longer permits manual starts',async t=>{
+ const s=storage();let mutations=0;
+ const c=new PortalController((async(path)=>{
+  if(path==='/inventory')return inventory();
+  if(path==='/workflow')return {...normal,published_version_id:'automatic',manual_admission_allowed:false};
+  if(path==='/run')mutations++;
+  throw Error(path);
+ }) as OwnerCall,s);
+ t.after(()=>c.dispose());await c.search();
+ assert.equal(c.getSnapshot().rows[0]?.controlVisible,true);
+ await c.select(c.getSnapshot().rows[0]!.control);
+ assert.equal(c.getSnapshot().admission?.admissible,false);
+ await c.submit({});
+ assert.equal(mutations,0);
+ assert.equal(storedRunIntent(s,'w'),undefined);
 });

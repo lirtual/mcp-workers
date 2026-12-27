@@ -41,7 +41,7 @@ export type Step = {
 /** Only the three new Ready notifications are auxiliary. Existing Chrome,
  * OpenList and download Plans retain their original result semantics. */
 export function isAuxiliarySessionBark(plan:Pick<Plan,'name'|'steps'|'triggers'|'saga'>):boolean{
- if(plan.steps.length!==2||plan.triggers?.length||plan.saga)return false;
+ if(plan.steps.length!==2||hasAutomaticTriggers(plan)||plan.saga)return false;
  const allowed:Record<string,string>={
   ubuntu:'.github/workflows/ubuntu.yml',
   windows:'.github/workflows/windows.yml',
@@ -82,9 +82,22 @@ export const GITHUB_EVENT_PATTERNS=Object.freeze({
 });
 export type EmailTrigger = {type:'email';id?:string;address:string};
 export const emailAddressPattern=/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
-export type WorkflowTrigger = CronTrigger | WebhookTrigger | GithubEventTrigger | EmailTrigger;
+export type ManualTrigger = {type:'manual';id?:never};
+export type WorkflowTrigger = CronTrigger | WebhookTrigger | GithubEventTrigger | EmailTrigger | ManualTrigger;
+export function hasManualTrigger(plan:Pick<Plan,'triggers'>):boolean{
+  return plan.triggers?.some(trigger=>trigger.type==='manual')??false;
+}
+export function hasAutomaticTriggers(plan:Pick<Plan,'triggers'>):boolean{
+  return plan.triggers?.some(trigger=>trigger.type!=='manual')??false;
+}
+/** Transition only: pre-cutover Published Plans allowed implicit manual starts.
+ * New public compilations explicitly record the admission contract, including
+ * automatic-only Plans. Remove this legacy fallback after migration. */
+export function allowsManualStart(plan:Pick<Plan,'triggers'|'manual_admission'>):boolean{
+  return plan.manual_admission===undefined||hasManualTrigger(plan);
+}
 export type PublicWorkflowOutput={step:string;schema?:Record<string,unknown>}|null;
-export type Plan = { version: 1; failure_notification?:true; expressions?:'extended'; output?:PublicWorkflowOutput; name: string; steps: Step[]; saga?:{on:('failure'|'cancel')[]}; saga_compensation_approved?:true; inputs?: Record<string, unknown>; parameters?:ParameterContract; triggers?: WorkflowTrigger[]; mcp_approvals?: ReadonlyOperation[]; mcp_target_risks_accepted?: true; mcp_write_execution_approved?:true; mcp_connection_generation?: number; github_execution_approved?: true; cloudflare_execution_approved?: true; cloudflare_action_approvals?:Array<{executor:'cloudflare';provider:string;action:string;contract_digest:string;deployment_id:string}>;  github_action_approvals?: Array<{repository:string;repositoryId:number;workflowId:number;workflowPath:string;commitSha:string;type:'task'|'session';contractDigest:string}>; github_dynamic_input_contracts?:Record<string,DiscoveredAction>; child_approvals?:Array<{workflow_id:string;version_id:string;digest:string}>; cloudflare_action_contracts?:Record<string,Record<string,unknown>> };
+export type Plan = { version: 1; manual_admission?:'explicit'; failure_notification?:true; expressions?:'extended'; output?:PublicWorkflowOutput; name: string; steps: Step[]; saga?:{on:('failure'|'cancel')[]}; saga_compensation_approved?:true; inputs?: Record<string, unknown>; parameters?:ParameterContract; triggers?: WorkflowTrigger[]; mcp_approvals?: ReadonlyOperation[]; mcp_target_risks_accepted?: true; mcp_write_execution_approved?:true; mcp_connection_generation?: number; github_execution_approved?: true; cloudflare_execution_approved?: true; cloudflare_action_approvals?:Array<{executor:'cloudflare';provider:string;action:string;contract_digest:string;deployment_id:string}>;  github_action_approvals?: Array<{repository:string;repositoryId:number;workflowId:number;workflowPath:string;commitSha:string;type:'task'|'session';contractDigest:string}>; github_dynamic_input_contracts?:Record<string,DiscoveredAction>; child_approvals?:Array<{workflow_id:string;version_id:string;digest:string}>; cloudflare_action_contracts?:Record<string,Record<string,unknown>> };
 
 // YAML accepts .nan/.inf, but JSON persistence silently changes them to null.
 // Reject these before computing an immutable Published Plan digest.

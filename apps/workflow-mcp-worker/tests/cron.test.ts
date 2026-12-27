@@ -10,7 +10,7 @@ import {compilePlan} from '../src/plan-compiler.ts';
 import {PlanError} from '../src/plan.ts';
 
 const emission=(name:string, schedule?:string)=>({
-  version:1,name,...(schedule?{triggers:[{type:'cron',schedule}]}:{}),
+  version:1,name,triggers:schedule?[{type:'cron',schedule}]:[{type:'manual'}],
   steps:[{id:'out',uses:'result.emit',with:{data:'ok'}}],
 });
 
@@ -79,7 +79,7 @@ test('compiler pins only one supported UTC Cron, rejects unapproved syntax with 
   assert.deepEqual(plan.triggers?.[0],{type:'cron',schedule:'0 9 * * 1-5'});
   assert.equal((await compilePlan(emission('Timed','0 9 * * 1-5'))).digest,digest);
   const manual=await compilePlan(emission('Timed'));
-  assert.equal(manual.plan.triggers,undefined);
+  assert.deepEqual(manual.plan.triggers,[{type:'manual'}]);
   assert.notEqual(manual.digest,digest);
   for(const bad of [
     {...emission('No'),triggers:[]},
@@ -160,7 +160,7 @@ test('scheduled admission is version-pinned, minute-idempotent, and uses the exi
 test('recent Run receipts distinguish actual Cron admission from manual and historical keys',async t=>{
   const s=setup(t);
   const scheduledAt=Math.floor(Date.now()/60000)*60000;
-  const wf=await s.service.create(JSON.stringify(emission('Daily','* * * * *')));
+  const wf=await s.service.create(JSON.stringify({...emission('Daily','* * * * *'),triggers:[{type:'manual'},{type:'cron',schedule:'* * * * *'}]}));
   await s.service.publish(wf.workflow_id,1);
   await admitScheduledCron(s.env,scheduledAt);
   const manual=await s.service.start(wf.workflow_id,{},'user-supplied-key');
@@ -240,13 +240,16 @@ test('Owner inventory exposes safe automatic trigger summaries from the Publishe
   assert.equal(resumedEntry.state,'active');
   assert.equal(typeof resumedEntry.next_cron_at,'number','resuming restores the next scheduled Cron time');
   const manualEntry=inventory.workflows.find(row=>row.workflow_id===manual.workflow_id)!;
-  assert.deepEqual(manualEntry.trigger_types,[]);
+  assert.deepEqual(manualEntry.trigger_types,['manual']);
+  assert.equal(manualEntry.manual_admission_allowed,true);
+  assert.equal(entry.manual_admission_allowed,false);
   assert.equal(manualEntry.next_cron_at,null);
   const impossibleEntry=inventory.workflows.find(row=>row.workflow_id===impossible.workflow_id)!;
   assert.deepEqual(impossibleEntry.trigger_types,['cron']);
   assert.equal(impossibleEntry.next_cron_at,null,'an impossible calendar expression keeps its trigger type without inventing a time');
   const unpublishedEntry=inventory.workflows.find(row=>row.workflow_id===unpublished.workflow_id)!;
   assert.equal(unpublishedEntry.published_version_id,null);
+  assert.equal(unpublishedEntry.manual_admission_allowed,false);
   assert.deepEqual(unpublishedEntry.trigger_types,[],'a Draft without a Published Plan never exposes automatic trigger markers');
   assert.equal(unpublishedEntry.next_cron_at,null,'a Draft without a Published Plan has no projected next Cron time');
 });
@@ -389,4 +392,63 @@ test('two same-type Cron sources admit independently under stable trigger IDs',a
  assert.equal(result.started,2);assert.equal(s.dispatches,2);
  const keys=s.db.prepare('SELECT admission_key FROM runs ORDER BY admission_key').all() as Array<{admission_key:string}>;
  assert.deepEqual(keys.map(x=>x.admission_key),['cron-every_half_hour-'+Math.floor(tick/60000).toString(36),'cron-half_hour-'+Math.floor(tick/60000).toString(36)].sort());
+});
+
+test('#1498 manual admission follows only the immutable active Plan; old reservations and automatic events survive',async t=>{
+  const s=setup(t);
+  const minute=Math.floor(Date.now()/60000)*60000;
+  const auto=emission('Automatic only','* * * * *');
+  const wf=await s.service.create(JSON.stringify(auto));
+  const id=wf.workflow_id;
+  const pub=await s.service.publish(id,1);
+  // New automatic-only versions deny manual attempts, even with asserted version
+  // or supplied trigger provenance; no Run or native instance is created.
+  await assert.rejects(()=>s.service.start(id,{},'manual',undefined,false,pub.published_version_id),{message:'manual_trigger_required'});
+  await assert.rejects(()=>s.service.start(id,{trigger:{type:'cron'}},'forged'),{message:'manual_trigger_required'});
+  await assert.rejects(()=>s.service.start(id,{},'cron-'+(minute/60000).toString(36)),{message:'reserved_idempotency_key'});
+  assert.equal(s.dispatches,0);
+  assert.equal(s.db.prepare('SELECT count(*) AS n FROM runs').get()?.n,0);
+  const detail=await s.service.ownerUiWorkflow(id);
+  assert.equal(detail.manual_admission_allowed,false);
+  assert.equal(detail.published_run_interface?.manual_admission_allowed,false);
+  const mixed={...auto,triggers:[{type:'manual'},...auto.triggers]};
+  await s.service.update(id,1,JSON.stringify(mixed));
+  assert.equal((await s.service.ownerUiWorkflow(id)).manual_admission_allowed,false,'Draft is not admission authority');
+  const autoResult=await admitScheduledCron(s.env,minute);
+  assert.equal(autoResult.started,1);
+  const mixedPub=await s.service.publish(id,2);
+  assert.equal((await s.service.ownerUiWorkflow(id)).manual_admission_allowed,true);
+  await assert.rejects(()=>s.service.start(id,{},'stale',undefined,false,pub.published_version_id),{message:'published_version_changed'});
+  const manual=await s.service.start(id,{},'accepted',undefined,false,mixedPub.published_version_id);
+  assert.equal(s.dispatches,2);
+  await s.service.update(id,2,JSON.stringify(auto));
+  await s.service.publish(id,3);
+  // Removal affects new starts, not previously admitted pinned Runs.
+  await assert.rejects(()=>s.service.start(id,{},'new-manual'),{message:'manual_trigger_required'});
+  assert.equal((await s.service.start(id,{},'accepted')).run_id,manual.run_id);
+  assert.equal(s.dispatches,2);
+  await admitScheduledCron(s.env,minute); // prior minute cannot create a second Run after republish
+  assert.equal(s.dispatches,2);
+  await s.service.pause(id);
+  await assert.rejects(()=>s.service.start(id,{},'paused-manual'),{message:'workflow_not_active'});
+  assert.equal(s.db.prepare('SELECT count(*) AS n FROM runs').get()?.n,2);
+});
+
+test('#1498 deployed pre-migration automatic Plan remains available until explicit republish',async t=>{
+  const s=setup(t);
+  const old=emission('Old Plan','* * * * *');
+  const wf=await s.service.create(JSON.stringify(old));
+  const pub=await s.service.publish(wf.workflow_id,1);
+  const historic=s.db.prepare('SELECT plan FROM workflow_versions WHERE id=?').get(pub.published_version_id)!;
+  const plan=JSON.parse(String(historic.plan));
+  delete plan.manual_admission;
+  s.db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify(plan),pub.published_version_id);
+  assert.equal((await s.service.ownerUiWorkflow(wf.workflow_id)).manual_admission_allowed,true);
+  const admitted=await s.service.start(wf.workflow_id,{},'old-admission');
+  assert.equal(admitted.published_version_id,pub.published_version_id);
+  // A fresh auto-only Plan cannot acquire the same migration exception.
+  await s.service.update(wf.workflow_id,1,JSON.stringify(old));
+  await s.service.publish(wf.workflow_id,2);
+  await assert.rejects(()=>s.service.start(wf.workflow_id,{},'new-admission'),{message:'manual_trigger_required'});
+  assert.equal(s.dispatches,1);
 });

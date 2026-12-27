@@ -82,7 +82,7 @@ test('MIME decodes Chinese and distinguishes SMTP from header; volatile transpor
 });
 test('email admission routes only one active published Plan, deduplicates and rejects spoofed manual keys',async t=>{
  const s=fixture(t);
- const created=await s.service.create(JSON.stringify(definition));
+ const created=await s.service.create(JSON.stringify({...definition,triggers:[{type:'manual'},...definition.triggers]}));
  await s.service.publish(created.workflow_id,1);
  await handleWorkflowEmail(message(),s.env);
  await handleWorkflowEmail(message({received:'retry'}),s.env);

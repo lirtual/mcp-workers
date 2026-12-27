@@ -62,14 +62,14 @@ export function Inventory(p:Props){
             </div>
           </div>
           <div className="flex h-11 w-[46px] shrink-0 items-center justify-center">
-          {w.is_singleton_session&&row.control.mode!=='operation'&&!submitting?
+          {row.controlVisible&&(w.is_singleton_session&&row.control.mode!=='operation'&&!submitting?
             <Switch checked={row.on} disabled={disabled} data-control-workflow={w.workflow_id} aria-label={row.label} title={row.label} onCheckedChange={activate} className="after:-inset-x-2 after:-inset-y-4 data-checked:bg-[#269a60]" />:
             <Button type="button" variant="ghost" size="icon" className="h-11 w-[46px] hover:bg-transparent dark:hover:bg-transparent" disabled={disabled} aria-label={row.label} title={row.label}
               data-control-workflow={w.workflow_id} data-mode={row.control.mode} data-pending={submitting||row.pending} data-unknown={!submitting&&row.unknown} onClick={activate}>
               <span className="inline-flex size-8 items-center justify-center rounded-lg border border-border bg-background transition-colors group-hover/button:bg-muted">
                 {submitting||row.pending?<LoaderCircle className="motion-safe:animate-spin"/>:row.control.mode==='operation'?<CircleHelp/>:<Play fill="currentColor"/>}
               </span>
-            </Button>}
+            </Button>)}
           </div>
           <WorkflowLifecycleMenu workflow={w} disabled={p.busy||p.inventoryUnavailable} onAction={action=>p.onLifecycle(w,action)}/>
         </div>

@@ -4,7 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import {WorkflowService,StateError,type Env} from '../src/store.ts';
 
-const definition=(name:string)=>JSON.stringify({version:1,name,steps:[
+const definition=(name:string)=>JSON.stringify({version:1,name,triggers:[{type:'manual'}],steps:[
   {id:'emit',uses:'result.emit',with:{data:'done'}},
 ]});
 const fails=async (fn:()=>Promise<unknown>,code:string)=>
@@ -145,7 +145,11 @@ test('Owner UI preserves an existing fixed Ubuntu Session instead of admitting a
     (run_id,step_id,slot,state,created_at,updated_at,fixed_key)
     VALUES (?,?,1,'ready',1,2,'fixed-ubuntu')`).run(run_id,'ubuntu');
 
-  assert.equal(await service.ownerExistingFixedUbuntuSessionRun(workflow_id),run_id);
+  assert.equal(await service.ownerExistingFixedUbuntuSessionRun(workflow_id,version_id),run_id);
+  await fails(()=>service.ownerExistingFixedUbuntuSessionRun(workflow_id,'wrong-version'),'published_version_changed');
+  db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify({...plan,manual_admission:'explicit',triggers:[{type:'cron',schedule:'* * * * *'}]}),version_id);
+  assert.equal(await service.ownerExistingFixedUbuntuSessionRun(workflow_id,version_id),null);
+  db.prepare('UPDATE workflow_versions SET plan=? WHERE id=?').run(JSON.stringify(plan),version_id);
   assert.equal(await service.ownerIsActiveFixedUbuntuSessionStep(run_id,'ubuntu'),true);
   assert.equal(await service.ownerIsActiveFixedUbuntuSessionStep(run_id,'other-step'),false);
   db.prepare("UPDATE session_executions SET state='terminated' WHERE run_id=? AND step_id='ubuntu'")

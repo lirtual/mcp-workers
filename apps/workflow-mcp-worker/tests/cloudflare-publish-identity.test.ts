@@ -13,7 +13,7 @@ test('same Draft, changed actual action Worker version gets new immutable grant;
  for(const file of ['0001_s1.sql','0014_workflow_deletion.sql','0025_trigger_context.sql'])
   sqlite.exec(readFileSync(new URL('../migrations/'+file,import.meta.url),'utf8'));
  const manifest=await cloudflareActionManifest('bark');
- const definition={version:1,name:'Bark',steps:[{id:'notify',uses:'action.run',with:{
+ const definition={version:1,triggers:[{type:'manual' as const}],name:'Bark',steps:[{id:'notify',uses:'action.run',with:{
   executor:'cloudflare',provider:'bark',action:'bark.send',
   contract_digest:manifest.contract_digest,input:{notification:{body:'Hello'}}}}]};
  sqlite.prepare(`INSERT INTO workflows(id,name,draft,draft_revision,state,created_at,updated_at)

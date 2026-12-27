@@ -1,4 +1,4 @@
-import type {Plan} from './plan.ts';
+import {hasAutomaticTriggers,type Plan} from './plan.ts';
 
 /** The existing Cloudflare Service Binding accepts bounded bytes in memory.
  * This manifest field is source-reviewed, published and digested with the
@@ -38,12 +38,14 @@ export function reviewedCloudflareFilePolicy(raw:unknown):CloudflareFilePolicy|n
     Number(raw.max_bytes)>10*1024*1024)return null;
  return raw as CloudflareFilePolicy;
 }
-/** Exactly one manual, approved consumer with a frozen four-field binding.
+/** Exactly one non-automatic, approved consumer with a frozen four-field binding.
+ * Structural classification is also used to read already-admitted historical
+ * Plans; new manual admission is checked separately before file access.
  * Litterbox execution is retired; its historical D1 records remain available for audit.
  */
 export function cloudflareSelectedFilePlan(plan:Plan):CloudflareFilePlan|null{
  if(!plan||!Array.isArray(plan.steps)||plan.steps.length!==1||
-    plan.triggers?.length||plan.saga||plan.cloudflare_execution_approved!==true||
+    hasAutomaticTriggers(plan)||plan.saga||plan.cloudflare_execution_approved!==true||
     (plan.inputs&&Object.keys(plan.inputs).length!==0))return null;
  const step=plan.steps[0]!;
  if(step.uses!=='action.run'||step.needs.length!==0||

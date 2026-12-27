@@ -104,7 +104,7 @@ async function runSmoke() {
   // Reuse the existing authenticated native acceptance and cleanup pipeline
   // for a two-stage pure Foreach, retaining a normal final emit Step.
   const definition = {
-    version: 1, name: echo, inputs: { items: ['A','B'], subject: echo },
+    version: 1,triggers:[{type:'manual'}], name: echo, inputs: { items: ['A','B'], subject: echo },
     steps: [
       { id: 'each', flow: 'foreach', items: { ref: 'inputs.items' }, max_items: 2,
         template: { steps: [
@@ -191,7 +191,7 @@ async function runGitHubActionContractSmoke(workflowName) {
   assert.equal(found.input_schema.properties.batch_json.type,'string');
   assert.ok(found.input_schema.required.includes('batch_json'));
 
-  const definition={version:1,name:workflowName+'-'+label,steps:[{
+  const definition={version:1,triggers:[{type:'manual'}],name:workflowName+'-'+label,steps:[{
     id:'download',uses:'action.run',with:{
       action_id:found.action_id,input:{batch_json:'{}'},
     },
@@ -314,7 +314,7 @@ async function runHttpSmoke(){
   assert.ok(!Object.hasOwn(publish.inputSchema.properties??{},'approve_http_execution'));
   const oldTarget=await client.callTool({name:'workflow_connection_status',arguments:{target:'http'}});
   assert.equal(oldTarget.isError,true);
-  const definition={version:1,name:'http-acceptance-'+label,
+  const definition={version:1,triggers:[{type:'manual'}],name:'http-acceptance-'+label,
     inputs:{target:'https://example.com/',method:'GET'},
     steps:[{id:'fetch',uses:'http.request',
       with:{url:{ref:'inputs.target'},method:{ref:'inputs.method'},query:{smoke:label}}}]};

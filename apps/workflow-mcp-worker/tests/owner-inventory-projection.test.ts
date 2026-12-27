@@ -4,7 +4,7 @@ import { projectInventory, sessionIdentity, slotPresentation, slotTone, type Act
 const observation:InventoryObservation={
   runIntent:()=>undefined,stopIntent:()=>undefined,pendingStop:()=>false,cancellationUnknown:()=>false,runUnknown:()=>false,watching:()=>false,
 };
-const workflow={workflow_id:'w',name:'Ubuntu',state:'active',published_version_id:'v',is_singleton_session:true};
+const workflow={workflow_id:'w',name:'Ubuntu',state:'active',published_version_id:'v',manual_admission_allowed:true,is_singleton_session:true};
 const session:ActiveSession={workflow_id:'w',name:'Ubuntu',run_id:'r',slot:1,step_id:'s',recorded_state:'ready',attempt_id:'a',github_run_id:12,github_run_attempt:1};
 const snapshot=(extra:Partial<InventorySnapshot>={}):InventorySnapshot=>({workflows:[workflow],active_runs:[],active_sessions:[],...extra});
 const row=(data=snapshot(),state=observation)=>projectInventory(data,state)[0]!;
@@ -70,4 +70,19 @@ test('slot presentation conveys state and timing without depending on color',()=
   assert.deepEqual(slotPresentation(session,now),{tone:'unknown',status:'Ready, end time unknown'});
   assert.deepEqual(slotPresentation({...future,recorded_state:'uncertain'},now),{tone:'unknown',status:'Status unknown'});
   assert.deepEqual(slotPresentation({...future,deadline_at:now-1},now),{tone:'red',status:'Ready, past scheduled end'});
+});
+
+test('automatic-only published plan has no manual entry but retains active Run and Stop controls',()=>{
+  const automatic={...workflow,manual_admission_allowed:false,trigger_types:['cron']};
+  const state=snapshot({workflows:[automatic]});
+  assert.equal(row(state).controlVisible,false);
+  assert.equal(row(state).unavailable,true);
+  const running=row({...state,active_runs:[{...session,start_state:'started',recorded_outcome:'running'}]});
+  assert.equal(running.control.mode,'operation');
+  assert.equal(running.controlVisible,true);
+  const ready=row({...state,active_sessions:[session]});
+  assert.equal(ready.control.mode,'stop');
+  assert.equal(ready.controlVisible,true);
+  const legacyUnknown=row(snapshot({workflows:[{...workflow,manual_admission_allowed:undefined}]}));
+  assert.equal(legacyUnknown.controlVisible,false);
 });

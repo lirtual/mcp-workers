@@ -34,7 +34,7 @@ try {
     t.annotations?.destructiveHint!==true);
   if(!workflow) throw new Error('workflow_validate_readonly_tool_unavailable');
   console.log('WORKFLOW_VALIDATE_READONLY_TOOL_DISCOVERED',workflow.name);
-  const definition={version:1,name:'Spec 1468 configuration diagnostic probe',steps:[{
+  const definition={version:1,triggers:[{type:'manual'}],name:'Spec 1468 configuration diagnostic probe',steps:[{
     id:'probe',uses:'http.request',with:{url:'https://example.com',method:'POST',body:{
       configured:{secret:'FEISHU_WEBHOOK'},
       deliberately_missing:{secret:'SPEC_1468_MISSING_ACCEPTANCE'},

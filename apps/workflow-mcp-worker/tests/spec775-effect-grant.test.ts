@@ -20,7 +20,7 @@ async function fixture(t:test.TestContext,changes:Record<string,unknown>){
  const manifest={...baseManifest,...changes};
  const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(canonical(manifest))));
  const digest=Array.from(new Uint8Array(bytes),x=>x.toString(16).padStart(2,'0')).join('');
- const definition=JSON.stringify({version:1,name:'reviewed marker',steps:[{
+ const definition=JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'reviewed marker',steps:[{
   id:'mark',uses:'action.run',with:{action_id:'json.mark',input:{message:'hello'}}}]});
  sqlite.prepare("INSERT INTO workflows(id,name,draft,draft_revision,state,created_at,updated_at) VALUES(?,?,?,1,'draft',1,1)")
   .run(workflowId,'reviewed marker',definition);

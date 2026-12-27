@@ -7,6 +7,7 @@ export interface WorkflowSummary {
   draft_revision?:number;
   published_version_id?:string|null;
   is_singleton_session?:boolean;
+  manual_admission_allowed?:boolean;
   trigger_types?:string[];
   next_cron_at?:number|null;
 }
@@ -62,6 +63,7 @@ export interface InventoryRow {
   pending:boolean;
   unknown:boolean;
   unavailable:boolean;
+  controlVisible:boolean;
   label:string;
   activity:string;
   admission:string;
@@ -152,7 +154,8 @@ export function projectInventory(snapshot:InventorySnapshot,observation:Inventor
         workflow:w,sessions:held,control,on,label,activity,admission,
         pending:control.mode==='operation'&&transitional&&!unknown&&observed,
         unknown:control.mode==='operation'&&Boolean(unknown||stopIntent==='blocked'||(!observed&&transitional)||held.length>1||!w.state),
-        unavailable:control.mode==='start'&&(w.state!=='active'||!w.published_version_id),
+        unavailable:control.mode==='start'&&(w.state!=='active'||!w.published_version_id||w.manual_admission_allowed!==true),
+        controlVisible:control.mode!=='start'||w.manual_admission_allowed===true,
       };
     });
 }

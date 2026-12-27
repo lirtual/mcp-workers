@@ -21,7 +21,7 @@ function executeSql(sql){
 }
 try{
  await client.connect(transport);
- const def={version:1,name:'Workflow reserved fault',steps:[{id:'emit',uses:'result.emit',with:{data:{ref:'inputs.subject'}}}]};
+ const def={version:1,triggers:[{type:'manual'}],name:'Workflow reserved fault',steps:[{id:'emit',uses:'result.emit',with:{data:{ref:'inputs.subject'}}}]};
  const wf=await tool('workflow_create',{definition:JSON.stringify(def)});
  const published=await tool('workflow_publish',{workflow_id:wf.workflow_id,expected_revision:1});
  const runId=crypto.randomUUID(), now=Date.now(), args=JSON.stringify({subject:'recovered reserved run'});

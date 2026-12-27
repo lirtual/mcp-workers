@@ -18,7 +18,7 @@ test('minute tick admits ordinary Cron without reading retired Poll sources or s
  const s=setup(t);
  const wf=await s.service.create(JSON.stringify({version:1,name:'ordinary Cron',triggers:[{type:'cron',schedule:'0 * * * *'}],steps:[{id:'out',uses:'result.emit',with:{data:'ok'}}]}));
  await s.service.publish(wf.workflow_id,1);
- const historical=await s.service.create(JSON.stringify({version:1,name:'historical source',steps:[{id:'out',uses:'result.emit',with:{data:'never'}}]}));
+ const historical=await s.service.create(JSON.stringify({version:1,triggers:[{type:'manual' as const}],name:'historical source',steps:[{id:'out',uses:'result.emit',with:{data:'never'}}]}));
  await s.service.publish(historical.workflow_id,1);
  const old=(await s.service.get(historical.workflow_id)).published_version_id!;
  const plan=JSON.parse(String(s.db.prepare('SELECT plan FROM workflow_versions WHERE id=?').get(old)?.plan));
