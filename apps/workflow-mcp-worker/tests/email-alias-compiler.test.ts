@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {assertPublicActionSyntax, compilePublicPlan, compilePlan,draftEmailTriggers,previewEmailTriggers,emailDefinitionSuggestion} from '../src/plan-compiler.ts';
+import {assertPublicActionSyntax, compilePublicPlan, compilePlan,previewEmailTriggers,emailDefinitionSuggestion} from '../src/plan-compiler.ts';
 import {PlanError} from '../src/plan.ts';
 import {resolvePublicActionDefinition} from '../src/public-action-definition.ts';
 
@@ -59,36 +59,30 @@ test('receiver domain is required for email validation not draft saving or non-e
   assert.equal((await compilePublicPlan(manual)).digest,(await compilePublicPlan(manual,{},{receivingDomain:'bad'})).digest);
 });
 
-test('legacy public address is restricted to preexisting source identities and can coexist for migration',async()=>{
+test('public address is retired while historical literal routes keep their identity',async()=>{
   const legacy={type:'email' as const,id:'old',address:'alerts@example.org'};
   const triggers=[legacy,{type:'email',id:'new',alias:'daily-report'}];
   assert.throws(()=>write(triggers),bad('email_address_retired','/triggers/0/address'));
   await assert.rejects(compilePublicPlan(draft(triggers),{},options),bad('email_address_retired','/triggers/0/address'));
-  const migration={...options,legacyTriggers:[legacy]};
-  write(triggers,migration);
-  const {plan}=await compilePublicPlan(draft(triggers),{},migration);
-  assert.deepEqual(plan.triggers,[legacy,{type:'email',id:'new',alias:'daily-report',address:'workflow+daily-report@inbound.example.org'}]);
-  for(const modified of [{...legacy,id:'changed'},{...legacy,address:'other@example.org'},{type:'email',address:legacy.address}])
-    assert.throws(()=>write([modified],migration),bad('email_address_retired','/triggers/0/address'));
-  assert.throws(()=>write([{...legacy,alias:'a'}],migration),bad('email_alias_address_exclusive','/triggers/0/address'));
-  const colliding={...legacy,address:'workflow+daily-report@inbound.example.org'};
-  const collisionOptions={...options,legacyTriggers:[colliding]};
-  assert.throws(()=>write([colliding,triggers[1]],collisionOptions),bad('duplicate_email_alias','/triggers/1/alias'));
-  await assert.rejects(compilePublicPlan(draft([colliding,triggers[1]]),{},collisionOptions),bad('duplicate_email_alias','/triggers/1/alias'));
-  const migratedDomain={...options,receivingDomain:'other.example.org',legacyTriggers:[colliding]};
-  assert.throws(()=>write([colliding,triggers[1]],migratedDomain),bad('duplicate_email_alias','/triggers/1/alias'));
-  await assert.rejects(compilePublicPlan(draft([colliding,triggers[1]]),{},migratedDomain),bad('duplicate_email_alias','/triggers/1/alias'));
+  for(const modified of [{...legacy,address:null},{...legacy,address:'invalid'},{type:'email',address:legacy.address}]){
+    assert.throws(()=>write([modified]),bad('email_address_retired','/triggers/0/address'));
+    await assert.rejects(compilePublicPlan(draft([modified]),{},options),bad('email_address_retired','/triggers/0/address'));
+  }
+  assert.throws(()=>write([{...legacy,alias:'a'}]),bad('email_alias_address_exclusive','/triggers/0/address'));
+  await assert.rejects(compilePublicPlan(draft([{...legacy,alias:'a'}]),{},options),bad('email_alias_address_exclusive','/triggers/0/address'));
+  assert.match(emailDefinitionSuggestion('email_address_retired')??'',/address field is retired/);
   const old=await compilePlan(draft([legacy]));
   assert.deepEqual(old.plan.triggers,[legacy]);
+  const colliding={...legacy,address:'workflow+daily-report@inbound.example.org'};
+  await assert.rejects(compilePlan(draft([colliding,triggers[1]]),false,{},options),bad('duplicate_email_alias','/triggers/1/alias'));
+  await assert.rejects(compilePlan(draft([colliding,triggers[1]]),false,{},{receivingDomain:'other.example.org'}),bad('duplicate_email_alias','/triggers/1/alias'));
 });
 
-test('preview of unfinished draft shares validation and distinguishes historical addresses from aliases',()=>{
+test('preview of unfinished draft requires aliases without changing historical Plan inspection',()=>{
   const legacy={type:'email' as const,id:'old',address:'alerts@example.org'};
-  const source=JSON.stringify({triggers:[legacy,{type:'email',id:'new',alias:'daily-report'}]});
-  assert.deepEqual(draftEmailTriggers(source),[legacy]);
-  assert.deepEqual(previewEmailTriggers(source,{...options,legacyTriggers:[legacy]}),[
-    legacy,{type:'email',id:'new',alias:'daily-report',address:'workflow+daily-report@inbound.example.org'}]);
-  assert.deepEqual(draftEmailTriggers(JSON.stringify({triggers:[{...legacy,alias:'a'}]})),[]);
+  assert.throws(()=>previewEmailTriggers({triggers:[legacy]},options),bad('email_address_retired','/triggers/0/address'));
+  assert.deepEqual(previewEmailTriggers({triggers:[{type:'email',id:'new',alias:'daily-report'}]},options),[
+    {type:'email',id:'new',alias:'daily-report',address:'workflow+daily-report@inbound.example.org'}]);
   assert.match(emailDefinitionSuggestion('invalid_email_alias_format')??'',/alias: daily-report/);
 });
 
@@ -103,7 +97,6 @@ test('declared email syntax cannot be saved by hiding invalid values behind dupl
     await assert.rejects(compilePublicPlan(source,{},options),bad('invalid_email_definition','/triggers/0'));
     await assert.rejects(resolvePublicActionDefinition(source,{}),bad('invalid_email_definition','/triggers/0'));
     assert.throws(()=>previewEmailTriggers(source,options),bad('invalid_email_definition','/triggers/0'));
-    assert.deepEqual(draftEmailTriggers(source),[]);
   }
   // An unrelated unfinished Draft retains the previous editing behavior.
   for(const source of ['name: draft\nname: duplicate\n','steps:\n  - bad: [','triggers:\n  - type: cron\n    schedule: nope\n    schedule: duplicate\n'])

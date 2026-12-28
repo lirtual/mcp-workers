@@ -1,11 +1,9 @@
 import YAML from 'yaml';
 import {PlanError,PLAN_LIMITS,emailAddressPattern,type EmailTrigger} from './plan.ts';
 
-/** Configuration belongs to the Workflow receiver. Legacy grants come only
- * from an existing Workflow's persisted source/Plan, not caller arguments. */
+/** Configuration belongs to the Workflow receiver. */
 export type EmailDefinitionOptions = {
   receivingDomain?:string;
-  legacyTriggers?:readonly EmailTrigger[];
 };
 
 const emailAliasPattern=/^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -21,7 +19,7 @@ export function emailDefinitionSuggestion(code:string):string|undefined{
     'invalid_email_alias_format','email_address_retired','email_alias_address_exclusive',
     'duplicate_email_alias','duplicate_email_route','invalid_email_address',
     'invalid_email_definition','invalid_email_trigger_field'].includes(code))
-    return 'Use {type: email, alias: daily-report}; choose a unique alias with 1–55 lowercase ASCII letters, digits, or single internal hyphens. An old address may only be retained on its existing source during migration.';
+    return 'Use {type: email, alias: daily-report}; choose a unique alias with 1–55 lowercase ASCII letters, digits, or single internal hyphens. The address field is retired for public definitions.';
   if(code==='email_receiving_domain_not_configured'||code==='invalid_email_receiving_domain')
     return 'Configure the Workflow receiving domain through its reviewed deployment configuration, then validate again. Do not enter a complete recipient as the alias.';
   return undefined;
@@ -70,15 +68,6 @@ function legacyEmailTrigger(item:Record<string,unknown>):EmailTrigger|undefined{
      (item.id!==undefined&&typeof item.id!=='string'))return undefined;
   return {type:'email',address:item.address.toLowerCase(),...(item.id===undefined?{}:{id:item.id as string})};
 }
-/** Recover only literal legacy source identities from stored pre-existing
- * Drafts. The generated address of a new alias is not a legacy grant. */
-export function draftEmailTriggers(source:string|unknown):EmailTrigger[]{
-  return emailDraftItems(emailDraftRoot(source)).flatMap(([,item])=>{
-    const trigger=legacyEmailTrigger(item);
-    return trigger?[trigger]:[];
-  });
-}
-
 export function validateEmailDefinitions(raw:unknown,options:EmailDefinitionOptions,requireDomain:boolean,publicDefinition:boolean){
   const aliases=new Set<string>(),addresses=new Set<string>(),result=new Map<number,EmailTrigger>();
   const domain=validEmailDomain(options.receivingDomain);
@@ -92,11 +81,9 @@ export function validateEmailDefinitions(raw:unknown,options:EmailDefinitionOpti
     let address:string|undefined,alias:string|undefined;
     if(hasAlias&&hasAddress)throw new PlanError('email_alias_address_exclusive',path+'/address');
     if(hasAddress){
+      if(publicDefinition)throw new PlanError('email_address_retired',path+'/address');
       const legacy=legacyEmailTrigger(item);
       if(!legacy)throw new PlanError('invalid_email_address',path+'/address');
-      if(publicDefinition&&!options.legacyTriggers?.some(old=>old.alias===undefined&&
-        old.id===legacy.id&&old.address.toLowerCase()===legacy.address))
-        throw new PlanError('email_address_retired',path+'/address');
       address=legacy.address;
     }else{
       if(!hasAlias)throw new PlanError('email_alias_required',path+'/alias');

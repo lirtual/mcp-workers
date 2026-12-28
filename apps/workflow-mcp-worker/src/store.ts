@@ -27,7 +27,7 @@ import { reviewedGitHubAction, assertReviewedGitHubAction, assertReviewedGitHubA
 import { currentExecutorRepository } from './github-action-catalog.ts';
 import {hasHistoricalTaggedGitHubAction,isDynamicMainAction} from './github-action-main.ts';
 import {allowsManualStart, hasRetiredPollTrigger, PlanError, canonicalJsonString} from './plan.ts';
-import {compilePublicPlan, assertPublicActionSyntax, draftEmailTriggers, previewEmailTriggers, emailDefinitionSuggestion, validateStaticOutputReferences} from './plan-compiler.ts';
+import {compilePublicPlan, assertPublicActionSyntax, previewEmailTriggers, emailDefinitionSuggestion, validateStaticOutputReferences} from './plan-compiler.ts';
 import {inspectPlanConfiguration} from './plan-configuration.ts';
 import {settleVerifiedAuxiliaryBusiness} from './auxiliary-bark-recovery.ts';
 import {observeInstance, recordNativeTerminalObservation, type InstanceObservation, shouldExpireUnconfirmedOutcome, unresolvedNativeTerminalError, OUTCOME_SETTLE_WINDOW_MS} from './instance-observation.ts';
@@ -313,7 +313,7 @@ export class WorkflowService {
     // Preview only routes, not Steps or external Actions. A configuration error
     // must not hide the immutable published route or break historical inspection.
     try{
-      const routes=previewEmailTriggers(row.draft,{receivingDomain:this.env.WORKFLOW_EMAIL_DOMAIN,legacyTriggers:draftEmailTriggers(row.draft)});
+      const routes=previewEmailTriggers(row.draft,{receivingDomain:this.env.WORKFLOW_EMAIL_DOMAIN});
       if(routes.length)response.draft_email_routes=routeViews(routes);
     }catch(e){
       if(!(e instanceof PlanError))throw e;
@@ -562,20 +562,7 @@ export class WorkflowService {
   }
   async update(workflow_id:string,expected_revision:number,definition:string){
     assertId(workflow_id);if(!Number.isSafeInteger(expected_revision)||expected_revision<1)throw new StateError('invalid_revision');
-    // Only an existing legacy source/address pair can survive cutover. A new
-    // workflow or an inline definition cannot claim this migration exception.
-    const requested=draftEmailTriggers(definition);
-    if(requested.length){
-      const base=await this.row(workflow_id);
-      if(base.draft_revision!==expected_revision)throw new StateError('revision_conflict');
-      const prior=draftEmailTriggers(base.draft);
-      if(base.active_version_id&&requested.some(t=>!prior.some(p=>p.id===t.id&&p.address===t.address))){
-        const version=await this.db.prepare('SELECT plan FROM workflow_versions WHERE id=? AND workflow_id=?')
-          .bind(base.active_version_id,workflow_id).first<{plan:string}>();
-        if(version)prior.push(...planEmailTriggers(JSON.parse(version.plan) as Plan).filter(t=>t.alias===undefined));
-      }
-      assertPublicActionSyntax(definition,{receivingDomain:this.env.WORKFLOW_EMAIL_DOMAIN,legacyTriggers:prior});
-    }else assertPublicActionSyntax(definition,{receivingDomain:this.env.WORKFLOW_EMAIL_DOMAIN});
+    assertPublicActionSyntax(definition,{receivingDomain:this.env.WORKFLOW_EMAIL_DOMAIN});
     const name=draftName(definition);
     const x=await this.db.prepare('UPDATE workflows SET draft=?,name=?,draft_revision=draft_revision+1,updated_at=? WHERE id=? AND draft_revision=? AND deleted_at IS NULL').bind(definition,name,now(),workflow_id,expected_revision).run();
     if(!x.meta.changes) {await this.row(workflow_id);throw new StateError('revision_conflict');}
@@ -738,7 +725,7 @@ export class WorkflowService {
     try {
       const resolved=await resolvePublicActionDefinition(definition,this.env);
       const {digest,plan}=await compilePublicPlan(resolved.definition,resolved.manifests,{
-        receivingDomain:this.env.WORKFLOW_EMAIL_DOMAIN,legacyTriggers:owner?draftEmailTriggers(owner.draft):[],
+        receivingDomain:this.env.WORKFLOW_EMAIL_DOMAIN,
       });
       const emailRoutes=routeViews(planEmailTriggers(plan));
       if(emailRoutes.length){
@@ -887,7 +874,7 @@ export class WorkflowService {
     if(row.draft_revision!==expected_revision)throw new StateError('revision_conflict');
     const resolved=await resolvePublicActionDefinition(row.draft,this.env);
     const {plan,digest:plan_digest}=await compilePublicPlan(resolved.definition,resolved.manifests,{
-      receivingDomain:this.env.WORKFLOW_EMAIL_DOMAIN,legacyTriggers:draftEmailTriggers(row.draft),
+      receivingDomain:this.env.WORKFLOW_EMAIL_DOMAIN,
     });
     const emailRoutes=routeViews(planEmailTriggers(plan));
     if(emailRoutes.length&&!expected_digest)throw new PlanError('expected_email_digest_required','/expected_digest');

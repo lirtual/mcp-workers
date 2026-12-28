@@ -14,15 +14,9 @@ Workflow 使用独立原生 Version 路径：Wrangler dry-run 构建模块，以
 
 ## Workflow email routing migration
 
-[#1506](https://github.com/lirtual/mcp-workers/issues/1506) 冻结的操作顺序适用于从完整收件地址切到 alias。以下为待授权的生产切换步骤，不代表当前生产已部署或验收。
+[#1506](https://github.com/lirtual/mcp-workers/issues/1506) 记录了旧完整地址到 alias 的迁移和真实验收。生产告警旧入口已退役；当前源码的公共定义仅接受 alias，保留历史 Published Plan / Run 查询。源码、分发与生产生效状态分别以原 Issue 的对应证据为准。
 
-1. 回读所有 Draft、Active/Paused Published Plans、相关在途调用和外部邮件转发，核实旧地址消费者、目标域名及原生 Cloudflare Email Routing 的 subaddress 开关和基础地址 `workflow@{domain}`。另行核实 Catch-all 当前接收目标和旧专用路由移除后的实际去向。取得明确授权后设置 Repository Variable `WORKFLOW_EMAIL_DOMAIN`，按原生 Version Release 发布兼容运行时和调用方，核对活跃版本及实际绑定；不改外部邮件转发。
-2. 对 [Scrape Relay 告警](https://github.com/ray-workspace/scrape_relay/issues/1059) 回读最新生产 Draft/Published Version、修订、实际触发器 ID、筛选和 Webhook，协调在途所有权，不以历史快照覆盖新改动或未发布 Draft。按获准范围编辑原 Draft，保留旧地址 `scrape-relay-alert@lirtual.dpdns.org` 及原 ID，增加独立稳定 ID 的 alias `scrape-relay-alert`。按 [邮件契约](../apps/workflow-mcp-worker/README.md#email-trigger) 校验预计地址、冲突、旧业务行为及重新取得发布依据，再获准发布双路由的同一个 Workflow。
-3. 保持企业邮箱仍只转发旧目标。经授权以受控邮件确认新地址可收到且对应正确版本、来源、主题、Run 终态和实际业务效果；测试收件不能代替飞书送达。之后经授权只把企业邮箱转发目标切换一次至新地址 `workflow+scrape-relay-alert@{domain}`，回读确认不存在双转发。禁止并行转发到两地址，也不能依赖跨地址、跨来源 ID 去重。
-4. 核实真实目标告警完整链路：企业邮箱只转发一份，Run 的实际触发来源、目标 Published Version、业务筛选及飞书回执与真实送达一致。检查迁移引入的漏投和重复通知，不制造无关告警。未证实实际转发和飞书送达，验收保持未完成。
-5. 旧地址依赖与迟到邮件已清晰退出后，再经授权从 Plan 移除旧触发器并退役专用路由。确认 Catch-all 接管的实际去向可接受，不得无意将旧告警投入普通邮箱；证据不足保留必要兼容。确认无残留消费者后另行退役临时完整地址输入，保留已发布版本与历史 Run 查询。回读实际路由、配置、Published Version，以及 [Workflow Skill](../apps/workflow-mcp-worker/skills/workflow/SKILL.md)、工具说明和受影响业务手册，在原 Issue 分别记录源码、插件分发及真实宿主生效状态。
-
-切换异常时停止退役，先核实实际投递和未知副作用。确认旧路由及其有效 Published Version 可用后，经授权把企业邮箱恢复为唯一旧目标；不得盲目重发。旧地址如已退役，必须先证明恢复用运行时支持所需定义和不可变 Plan、路由有效且版本准入正确，再恢复单一转发。发布、生产配置、外部转发、真实外发及退役各自遵守明确授权；仅恢复源码或回退 Worker 不能证明收件和业务恢复。
+后续地址迁移须按 [邮件契约](../apps/workflow-mcp-worker/README.md#email-trigger) 核实有效/暂停版本、Draft、在途调用、外部转发、目标域名、基础 Worker 路由及 Catch-all。先验证新地址，再经授权切换企业邮箱唯一目标、验收实际通知；不能并行转发或依赖跨地址、跨来源 ID 去重。确认旧址迟到邮件去向及风险后，才可另行退役旧路由。未知结果不重发；恢复前核实受审核运行时、不可变 Plan、实际路由和准入条件，不能用源码回退替代业务恢复。
 
 ## 验收与恢复
 
