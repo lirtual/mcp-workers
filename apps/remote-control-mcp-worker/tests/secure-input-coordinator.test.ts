@@ -83,14 +83,17 @@ test("secure input request requires the current authenticated target socket and 
       secret:"synthetic-marker",target_confirmed:true,production_authorized:true})
   }));
   assert.equal((await submit()).status,404);
-  assert.equal((await submit("user_other")).status,404);
+  assert.equal((await submit("user_other")).status,400);
+  assert.equal((await submit("user_owner")).status,400);
+  for (const action of ["status", "cancel"]) {
+    const post = (oldPayload: boolean) => owner.fetch(new Request("https://do.internal/secure-input/"+action, {
+      method:"POST",body:JSON.stringify({request_id:legacyId,...(oldPayload?{owner_user_id:"user_owner"}:{})})
+    }));
+    assert.equal((await post(false)).status,404);
+    assert.equal((await post(true)).status,400);
+  }
   assert.equal(socket.sent.length,before);
-  assert.equal((await submit("user_owner")).status,200);
-  assert.equal(JSON.parse(socket.sent.at(-1)!).request_id,legacyId);
-  assert.equal((await submit("user_owner")).status,409);
-  const consumed=rows.get("secure-input:"+legacyId) as typeof legacy;
-  assert.equal(consumed.target_binding,legacy.target_binding);
-  assert.equal(consumed.owner_user_id,legacy.owner_user_id);
+  assert.deepEqual(rows.get("secure-input:"+legacyId),legacy);
 
 });
 

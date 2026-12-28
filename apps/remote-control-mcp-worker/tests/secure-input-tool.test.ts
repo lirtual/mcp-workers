@@ -17,7 +17,6 @@ test("request_secure_input forwards explicit production classification and rejec
   const env = {
     MCP_ACCESS_TOKEN: "portal-owner-token",
     CLERK_PUBLISHABLE_KEY: "pk_live_" + Buffer.from("clerk.lirtual.dpdns.org$").toString("base64"),
-    CLERK_OWNER_USER_ID: "user_testowner1",
     DEVICE_COORDINATOR: { idFromName: () => "owner", get: () => owner },
   } as never;
   const call = (isProduction: unknown, presentation?: unknown) => worker.fetch(new Request("https://rca.test/mcp", {
@@ -50,7 +49,7 @@ test("request_secure_input forwards explicit production classification and rejec
   assert.deepEqual((forwarded[1] as { request: { presentation: unknown } }).request.presentation, presentation);
 });
 
-test("workspace status and cancellation do not depend on malformed legacy configuration", async () => {
+test("workspace status and cancellation never forward old personal configuration", async () => {
   const requestId=randomUUID(), forwarded: unknown[]=[];
   const owner={async fetch(input:RequestInfo|URL,init?:RequestInit){
     const request=input instanceof Request?input:new Request(input,init);
@@ -67,7 +66,7 @@ test("workspace status and cancellation do not depend on malformed legacy config
         body:JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/call",params:{name:tool,arguments:{request_id:requestId}}}),
       }),env);
       assert.match(await response.text(),new RegExp(requestId));
-      assert.deepEqual(forwarded.at(-1),{request_id:requestId,...(value==="user_fixture"?{owner_user_id:value}:{})});
+      assert.deepEqual(forwarded.at(-1),{request_id:requestId});
     }
   }
 });
@@ -76,7 +75,6 @@ test("request_secure_input schema scopes presentation metadata to task_process t
   const env = {
     MCP_ACCESS_TOKEN: "portal-owner-token",
     CLERK_PUBLISHABLE_KEY: "pk_live_" + Buffer.from("clerk.lirtual.dpdns.org$").toString("base64"),
-    CLERK_OWNER_USER_ID: "user_testowner1",
     DEVICE_COORDINATOR: { idFromName: () => "owner", get: () => ({}) },
   } as never;
   const response = await worker.fetch(new Request("https://rca.test/mcp", {
@@ -110,7 +108,6 @@ async function secureInputPageFixture(
   const env = {
     MCP_ACCESS_TOKEN: "owner-test-credential",
     CLERK_PUBLISHABLE_KEY: "pk_live_" + Buffer.from("clerk.lirtual.dpdns.org$").toString("base64"),
-    CLERK_OWNER_USER_ID: "user_fixture",
     DEVICE_COORDINATOR: { idFromName: () => "owner", get: () => ({}) },
   } as never;
   const page = await worker.fetch(new Request(origin + "/secure-input/" + id), env);

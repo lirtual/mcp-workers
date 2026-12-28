@@ -35,14 +35,14 @@ Repository 配置的源码消费者如下（不读取 Secret 值）。实际设�
 | Raindrop | MCP_ACCESS_TOKEN、RAINDROP_ACCESS_TOKEN | 按业务需要 |
 | Transcript | MCP_ACCESS_TOKEN | 按业务需要 |
 | SSH | MCP_ACCESS_TOKEN、ENCRYPTION_KEY | 按业务需要 |
-| Remote Control | MCP_ACCESS_TOKEN | SESSION_DOMAIN；仅在旧 Secure Input 历史记录仍有恢复需要时保留 CLERK_OWNER_USER_ID |
+| Remote Control | MCP_ACCESS_TOKEN | SESSION_DOMAIN |
 | GitHub Actions | MCP_ACCESS_TOKEN、GITHUB_DISPATCH_TOKENS | 按业务需要 |
 | Workflow | MCP_ACCESS_TOKEN、GITHUB_DISPATCH_TOKEN、MCP_PORTAL_CLIENT_SECRET、TUNNEL_API_TOKEN、SECRET_<NAME> | MCP_PORTAL_CLIENT_ID、WORKFLOW_GITHUB_ACTION_IDENTITY、CLOUDFLARE_ACCOUNT_ID、SESSION_DOMAIN、WORKFLOW_EMAIL_DOMAIN、VAR_<NAME> |
 | MCP Gateway | CLERK_SECRET_KEY、CF_ACCESS_CLIENT_SECRET | CF_ACCESS_CLIENT_ID |
 
 Workflow 稳定 Portal 地址和 OIDC audience、Database SQL 限制及 Gateway 的公开 Clerk 配置等由源码声明；不再经 Release 注入。Workflow 的执行器身份在原生配置管理，在工程发布中核验其不可变 Repository ID、CI Workflow ID 与已审核仓库一致。
 
-[#1504](https://github.com/lirtual/mcp-workers/issues/1504) 的目标为专属 Invite-only Clerk 实例获准账户同属 Owner 工作空间。Gateway 与 Workflow 不再消费固定人员 ID；RCA 仅在历史请求兼容确有必要时使用原绑定，不参与新请求。生产仍需核实历史准入和授权、Secure Input 存量与恢复，并逐个取得明确发布和变量清理授权。旧输入期限至多 30 分钟（受 Grant 更早截止限制），正常记录保留至原截止后 24 小时；时间到不等于已清理、Unknown 不等于失败。旧请求摘要、原归属和既有合法通道保持，待其正常窗口结束并证实没有依赖后退出历史兼容。未被新代码消费的运行变量不由 Release 自动删除。
+[#1504](https://github.com/lirtual/mcp-workers/issues/1504) 定义专属 Invite-only Clerk 实例获准账户同属 Owner 工作空间。三个 Worker 的现行源码均不消费固定人员 ID；RCA 新 Secure Input 按工作空间归属及原请求、目标、Grant 和签名校验。退役后旧个人记录不再受理读、取消或新提交，但保留正常记录清理与原设备合法回执语义，不因退役改写或提前删除存量。输入期限至多 30 分钟（受 Grant 更早截止限制），正常记录保留至原截止后 24 小时；时间到不等于已清理、Unknown 不等于失败。实际生产切换、原绑定清理与验收/豁免见 #1504；未被源码消费的运行变量不由 Release 自动删除。
 
 ## Workflow 业务配置
 

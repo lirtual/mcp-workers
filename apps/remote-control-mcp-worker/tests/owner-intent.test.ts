@@ -95,14 +95,33 @@ test('secure input Owner Intent binds the exact request and atomically consumes 
    provider_principal:record.provider_principal};
   const {owner_scope:_scope,...legacy}=record;
   const oldDigest=Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(originalBody)))).toString('hex');
-  rows.set('secure-input:'+record.request_id,{...legacy,owner_user_id:'user_owner',target_binding:oldDigest});
+  const oldRecord={...legacy,owner_user_id:'user_owner',target_binding:oldDigest};
+  for (const retained of [oldRecord,{...oldRecord,owner_scope:'workspace'}]) {
+   rows.set('secure-input:'+record.request_id,retained);
+   const refused=await issueOwnerIntentChallenge(store as never,{action:'secure_input',device_id:ownerId,request_id:record.request_id});
+   assert.equal(refused.status,404);
+  }
+  // A valid pre-cutover local signature must not make a retained old request consumable.
+  rows.set('secure-input:'+record.request_id,oldRecord);
+  const nonce='A'.repeat(24),generation=0;
+  rows.set('owner:intent:nonce:'+ownerId,{action:'secure_input',request_id:record.request_id,
+   target_binding:oldDigest,generation,nonce,expires_at:record.expires_at});
+  const oldProof=Buffer.from(sign(null,Buffer.from(secureInputOwnerIntentTranscript(
+   record.request_id,ownerId,generation,oldDigest,nonce,true,true,owner.public_key,
+  )),createPrivateKey(material.privateKeyPem))).toString('base64url');
+  const oldCommit=await commitOwnerIntent(store as never,{action:'secure_input',device_id:ownerId,
+   request_id:record.request_id,nonce,generation,target_confirmed:true,production_authorized:true,proof:oldProof,secret:'one-time-value'});
+  assert.equal(oldCommit.status,401);
+  assert.equal(oldCommit.secureInput,undefined);
+  assert.deepEqual(rows.get('secure-input:'+record.request_id),oldRecord);
+  rows.set('secure-input:'+record.request_id,record);
   const challenge=await issueOwnerIntentChallenge(store as never,{
    action:'secure_input',device_id:ownerId,request_id:record.request_id,
   });
   assert.equal(challenge.status,200);
   const c=challenge.body as {nonce:string;generation:number;target_binding:string;expires_at:number};
   assert.equal(c.expires_at,record.expires_at);
-  assert.equal(c.target_binding,oldDigest);
+  assert.equal(c.target_binding,record.target_binding);
   const proof=Buffer.from(sign(null,Buffer.from(secureInputOwnerIntentTranscript(
    record.request_id,ownerId,c.generation,c.target_binding,c.nonce,true,true,owner.public_key,
   )),createPrivateKey(material.privateKeyPem))).toString('base64url');
@@ -121,8 +140,9 @@ test('secure input Owner Intent binds the exact request and atomically consumes 
   assert.equal(committed.secureInput?.secret,'one-time-value');
   const stored=rows.get('secure-input:'+record.request_id) as Record<string,unknown>;
   assert.equal(stored.state,'unknown');
-  assert.equal(stored.target_binding,oldDigest);
-  assert.equal(stored.owner_user_id,'user_owner');
+  assert.equal(stored.target_binding,record.target_binding);
+  assert.equal(stored.owner_scope,'workspace');
+  assert.equal(Object.hasOwn(stored,'owner_user_id'),false);
   assert.equal(typeof stored.consumed_at,'number');
   assert.equal(typeof stored.production_authorized_at,'number');
   assert.equal(Object.hasOwn(stored,'secret'),false);
@@ -240,7 +260,7 @@ test('secure input intent refuses '+invalidation+' before consuming the request'
   assert.equal(c.expires_at,record.expires_at);
   switch(invalidation){
    case 'expired': case 'earlier grant expired': case 'legacy request expired': now=record.expires_at;break;
-   case 'cancelled': assert.equal((await cancelSecureInputRecord(store as never,record.request_id,'user_owner',now)).status,200);break;
+   case 'cancelled': assert.equal((await cancelSecureInputRecord(store as never,record.request_id,now)).status,200);break;
    case 'owner revoked': rows.set('device:'+ownerId,{...owner,revoked:true});break;
    case 'owner generation changed': rows.set('device:'+ownerId,{...owner,owner_generation:1});break;
    case 'target revoked': rows.set('device:'+targetId,{...target,revoked:true});break;
