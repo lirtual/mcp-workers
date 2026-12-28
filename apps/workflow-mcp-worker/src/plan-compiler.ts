@@ -15,7 +15,7 @@ import {isDynamicMainAction} from './github-action-main.ts';
 import {isWellFormedWorkflowGitHubRepository} from './workflow-github-executor.ts';
 
 import {validateEmailDefinitions,emailSourceError,type EmailDefinitionOptions} from './email-address.ts';
-export {draftEmailTriggers,previewEmailTriggers,emailDefinitionSuggestion,type EmailDefinitionOptions} from './email-address.ts';
+export {previewEmailTriggers,emailDefinitionSuggestion,type EmailDefinitionOptions} from './email-address.ts';
 import {PlanError,PLAN_LIMITS,isSupportedStepUse,hasRetiredPollTrigger,isAuxiliarySessionBark,GITHUB_EVENT_PATTERNS,validateFiniteNumbers,canonicalJsonString,type Plan,type Step,type WorkflowTrigger,type PublicWorkflowOutput,type ReadonlyOperation,type WebhookTrigger,type GithubEventName,toolSchemaDigest} from './plan.ts';
 
 /** Narrow source-syntax check used by Draft writes without requiring a valid Plan. */

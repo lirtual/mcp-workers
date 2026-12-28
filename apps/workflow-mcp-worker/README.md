@@ -328,14 +328,12 @@ recipient of exactly one active Published Plan, not the message's To header.
 No active route or an ambiguous route rejects the delivery. Email Routing
 configuration remains a separately authorized deployment operation.
 
-During [#1506's migration](../../docs/manual-worker-release.md#workflow-email-routing-migration),
-an existing full `address` may be carried forward with its original source
-identity and address; arbitrary new addresses are rejected. An individual
-trigger cannot specify both `alias` and `address`. An inline definition
-cannot establish ownership of a legacy address; validate the existing
-Workflow Draft instead. New definitions use aliases. The final contract
-retires legacy authoring after all old consumers are migrated. Historical
-Plans and Runs remain readable.
+Public definitions must use an explicit `alias`; `address` is rejected
+on create, update, validate and publish, including pre-existing Drafts.
+A trigger cannot specify both fields. Get remains readable for historical
+Drafts (with `draft_email_issues` until corrected), Published Plans and Runs.
+Existing published routes remain immutable; only a new alias-based
+publication can change them.
 
 `inputs.email` is server-owned for an email Plan: `message_id` (nullable),
 `delivery_id`, SMTP `from` and `to`, `header_from` (nullable),

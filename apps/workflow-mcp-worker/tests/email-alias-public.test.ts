@@ -61,23 +61,40 @@ test('Validate pins actual email address; stale preview or missing domain cannot
   assert.equal((await s.publishReviewed(manual.workflow_id,1)).state,'active');
   assert.equal(db.prepare('SELECT COUNT(*) n FROM workflow_versions WHERE workflow_id=?').get(id)?.n,2);
 });
-test('one legacy source can be retained but its identity cannot be transferred or newly introduced',async t=>{
+test('retired address cannot be retained or reintroduced even on an existing historical source',async t=>{
  const {db,s}=setup(t);
  const legacy={type:'email',id:'old',address:'old@example.org'};
  const id=crypto.randomUUID(),version=crypto.randomUUID();
  const old=def([legacy]);
  db.prepare("INSERT INTO workflows(id,name,draft,draft_revision,active_version_id,state,created_at,updated_at) VALUES(?,?,?,1,?,'active',1,1)").run(id,'old',old,version);
  db.prepare('INSERT INTO workflow_versions(id,workflow_id,digest,plan,created_at) VALUES(?,?,?,?,1)').run(version,id,'historical',old);
- for(const bad of [{...legacy,id:'new'},{...legacy,address:'arbitrary@example.org'},{...legacy,alias:'also-new'}]){
-   await assert.rejects(()=>s.update(id,1,def([bad])));
+ const expected=(e:unknown)=>(e as any).code==='email_address_retired'&&(e as any).path==='/triggers/0/address';
+ for(const bad of [legacy,{...legacy,id:'new'},{...legacy,address:'arbitrary@example.org'}]){
+   await assert.rejects(()=>s.update(id,1,def([bad])),expected);
    assert.equal((await s.get(id)).draft_revision,1);
  }
- assert.equal((await s.validateDefinition(old)).valid,false);
- assert.equal((await s.validate(id,1)).valid,true);
+ const inline=await s.validateDefinition(old);
+ const existing=await s.validate(id,1);
+ for(const v of [inline,existing]){
+   assert.equal(v.valid,false);
+   assert.equal(v.issues[0]?.code,'email_address_retired');
+   assert.equal(v.issues[0]?.path,'/triggers/0/address');
+   assert.match(v.issues[0]?.suggestion??'',/address field is retired/);
+ }
+ await assert.rejects(()=>s.publishReviewed(id,1,{expected_digest:'historical'}),expected);
+ assert.equal(db.prepare('SELECT count(*) n FROM workflow_versions WHERE workflow_id=?').get(id)?.n,1);
+ const before=await s.get(id);
+ assert.equal(before.draft_revision,1);
+ assert.equal(before.published_version_id,version);
+ assert.equal(before.draft_email_issues?.[0]?.code,'email_address_retired');
+ assert.deepEqual(before.published_email_routes,[{source_id:'old',alias:null,address:legacy.address}]);
  await s.update(id,1,def([alias('future')]));
- // Restoring a still-published old source to the same workflow supports rollback.
- await s.update(id,2,def([legacy,alias('future')]));
- const v=await s.validate(id,3);assert.equal(v.valid,true);assert.equal(v.email_routes?.length,2);
+ await assert.rejects(()=>s.update(id,2,def([legacy,alias('future')])),expected);
+ const v=await s.validate(id,2);assert.equal(v.valid,true);
+ if(!('digest' in v)||!v.digest)throw Error('missing digest');
+ const migrated=await s.publishReviewed(id,2,{expected_digest:v.digest});
+ assert.deepEqual(migrated.email_routes,[{source_id:'incoming',alias:'future',address:'workflow+future@mail.example.org'}]);
+ assert.equal(db.prepare('SELECT plan FROM workflow_versions WHERE id=?').get(version)?.plan,old);
 });
 test('public MCP reports a fixable field error and consumes the validated digest on Publish',async t=>{
  const {env}=setup(t);

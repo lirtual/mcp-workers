@@ -222,7 +222,7 @@ test('durable terminal outcome confirms delivery even when native start ACK is u
  }
 });
 
-test('dual-format migration preserves legacy delivery identity and routes distinct sources to the pinned version',async t=>{
+test('historical dual-format Plan preserves delivery identity until alias-only publication',async t=>{
  const s=fixture(t),oldAddress='old-alerts@example.com';
  const legacy={...definition,triggers:[{type:'email',id:'old',address:oldAddress}]};
  const previous=await s.seedHistorical(legacy);
@@ -235,8 +235,13 @@ test('dual-format migration preserves legacy delivery identity and routes distin
  const transition={...legacy,triggers:[...legacy.triggers,{type:'email',id:'new',alias:'alerts'}],
   steps:[{id:'emit',uses:'result.emit',if:{eq:[{ref:'trigger.type'},'email']},
     with:{data:{source:{ref:'trigger.source_id'},recipient:{ref:'inputs.email.to'},subject:{ref:'inputs.email.subject'}}}}]};
- await s.service.update(previous.workflow_id,1,JSON.stringify(transition));
- const published=await s.publish(previous.workflow_id,2);
+ // Model the already-published dual-format Version, not a public authoring grant.
+ const {plan,digest}=await compilePlan(transition,false,{},{receivingDomain:domain});
+ const published={published_version_id:crypto.randomUUID()};
+ s.db.prepare('INSERT INTO workflow_versions(id,workflow_id,digest,plan,created_at) VALUES(?,?,?,?,?)')
+   .run(published.published_version_id,previous.workflow_id,digest,JSON.stringify(plan),Date.now());
+ s.db.prepare('UPDATE workflows SET draft=?,draft_revision=2,active_version_id=? WHERE id=?')
+   .run(JSON.stringify(transition),published.published_version_id,previous.workflow_id);
  await handleWorkflowEmail(message({...oldEnvelope,received:'retry'}),s.env);
  assert.equal(s.dispatches,1,'legacy re-delivery retains original Run across republish');
  for(const [to,source] of [[oldAddress,'old'],[address.toUpperCase(),'new']] as const){
@@ -265,6 +270,13 @@ test('dual-format migration preserves legacy delivery identity and routes distin
  await handleWorkflowEmail(message({id:'<after-retire-new@example.net>'}),s.env);
  assert.equal(s.dispatches,4);
  assert.equal(s.db.prepare('SELECT count(*) AS n FROM runs WHERE version_id=?').get(final.published_version_id)?.n,1);
+
+ // Previously admitted Runs remain readable through the public history and result paths.
+ const history=await s.service.get(previous.workflow_id,10);
+ assert.ok(history.recent_runs?.some(r=>r.run_id===original.id&&r.published_version_id===previous.published_version_id&&'trigger_type' in r&&r.trigger_type==='email'));
+ const historicalResult=await s.service.result(original.id);
+ assert.equal(historicalResult.published_version_id,previous.published_version_id);
+ assert.equal(historicalResult.status,'succeeded');
 
  // Domain configuration does not rewrite the immutable published address.
  s.env.WORKFLOW_EMAIL_DOMAIN='replacement.example.com';
