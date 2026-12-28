@@ -1004,13 +1004,13 @@ export function verifyNativeWorkflowBindings(version,sourceConfig,options={}){
   if(session)invariant(session.type==='plain_text'&&validSessionDomain(session.text),'Workflow Session domain binding invalid');
   return true;
 }
-export function nativeWorkflowVersionCandidate(version,modules,sourceSha,sourceConfig){
+export function nativeWorkflowVersionCandidate(version,modules,sourceSha,sourceConfig,emailDomain=""){
   invariant(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(version?.id??'')&&
     /^[a-f0-9]{40}$/.test(sourceSha),'Workflow exact active Version and reviewed source required');
   invariant(Array.isArray(modules)&&modules.some(m=>m.name==='index.js'&&
     m.content_type==='application/javascript+module'),'Workflow built main module missing');
   const config=workflowVersionConfig(version);
-  const sourceBindings=workflowSourceBindings(sourceConfig);
+  const sourceBindings=[...workflowSourceBindings(sourceConfig),{name:"WORKFLOW_EMAIL_DOMAIN",type:"plain_text",text:emailDomain}];
   const sourceNames=new Set(sourceBindings.map(b=>b.name));
   invariant(sourceNames.size===sourceBindings.length,'Duplicate Workflow source binding');
   const runtime=version.bindings.filter(b=>b.type==='plain_text'||b.type==='secret_text');
@@ -1025,7 +1025,9 @@ export function nativeWorkflowVersionCandidate(version,modules,sourceSha,sourceC
       'Required runtime Secret missing: '+name);
   }
   // Source variables and resource declarations win only within their own type.
-  // All other live runtime bindings, including newly added business names,
+  // The receiving domain is the one explicit repository-owned release value;
+  // an absent variable becomes empty instead of inheriting a stale domain.
+  // Other live runtime bindings, including newly added business names,
   // come from the active Version, not from latest or GitHub Repository settings.
   const retained=runtime.filter(b=>!sourceNames.has(b.name));
   const expectedBindings=[...sourceBindings,...retained.map(b=>
@@ -1367,7 +1369,7 @@ async function main() {
         content_base64:(await readFile(join(dir,name))).toString('base64')
       })));
       const candidateSource=sourceSha;
-      const {body,desiredWorkflowConfigDigest}=nativeWorkflowVersionCandidate(version,modules,sourceSha,sourceConfig);
+      const {body,desiredWorkflowConfigDigest}=nativeWorkflowVersionCandidate(version,modules,sourceSha,sourceConfig,process.env.WORKFLOW_EMAIL_DOMAIN);
       const desiredWorkflowModuleDigest=workflowModulesDigest(modules);
       // No live config or source activation until an exact candidate readback.
       await publicationProof();

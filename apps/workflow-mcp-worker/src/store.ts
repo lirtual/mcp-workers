@@ -27,7 +27,7 @@ import { reviewedGitHubAction, assertReviewedGitHubAction, assertReviewedGitHubA
 import { currentExecutorRepository } from './github-action-catalog.ts';
 import {hasHistoricalTaggedGitHubAction,isDynamicMainAction} from './github-action-main.ts';
 import {allowsManualStart, hasRetiredPollTrigger, PlanError, canonicalJsonString} from './plan.ts';
-import {compilePublicPlan, assertPublicActionSyntax, validateStaticOutputReferences} from './plan-compiler.ts';
+import {compilePublicPlan, assertPublicActionSyntax, draftEmailTriggers, previewEmailTriggers, emailDefinitionSuggestion, validateStaticOutputReferences} from './plan-compiler.ts';
 import {inspectPlanConfiguration} from './plan-configuration.ts';
 import {settleVerifiedAuxiliaryBusiness} from './auxiliary-bark-recovery.ts';
 import {observeInstance, recordNativeTerminalObservation, type InstanceObservation, shouldExpireUnconfirmedOutcome, unresolvedNativeTerminalError, OUTCOME_SETTLE_WINDOW_MS} from './instance-observation.ts';
@@ -49,11 +49,12 @@ function draftName(definition:string):string {
   }catch{}
   return 'Untitled Draft';
 }
-import type { Plan, Step, ReadonlyOperation } from './plan.ts';
+import type { Plan, Step, ReadonlyOperation, EmailTrigger } from './plan.ts';
 
 export type Env = {
   DB: D1Database;
   MCP_ACCESS_TOKEN: string;
+  WORKFLOW_EMAIL_DOMAIN?:string;
   WORKFLOW: {
     create(options:{id:string;params:{run_id:string}}):Promise<unknown>;
     get(id:string):Promise<{status():Promise<{status:string}>;terminate?(options?:{rollback?:boolean}):Promise<void>;sendEvent?(event:{type:string;payload:unknown}):Promise<void>}>;
@@ -174,11 +175,45 @@ type WorkflowRow={id:string;name:string;draft:string;draft_revision:number;activ
 type VersionRow={id:string;plan:string;digest:string};
 type RunRow={id:string;parent_run_id:string|null;workflow_id:string;version_id:string;instance_id:string;request_digest:string;start_state:string;outcome:string;result:string|null;error_code:string|null;inputs:string;trigger_context:string|null;created_at:number;updated_at:number;native_complete_seen_at:number|null;execution_terminal_proof:string|null};
 const SAFE_TRIGGER_ID=/^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
+/** Occupancy comes from the immutable current version, not from Drafts.
+ * Historical full-address routes reserve an alias only when they already use
+ * the native workflow+alias local part; ordinary addresses use exact matching.
+ * The same relation is used by preview and the atomic Publish admission. */
+function routeAlias(trigger:string):string {
+  const address=`json_extract(${trigger}.value,'$.address')`;
+  const suffix=`substr(${address},10,instr(${address},'@')-10)`;
+  return `COALESCE(json_extract(${trigger}.value,'$.alias'), CASE
+    WHEN substr(${address},1,9)='workflow+'
+      AND length(${suffix}) BETWEEN 1 AND 55
+      AND ${suffix} NOT GLOB '*[^a-z0-9-]*'
+      AND ${suffix} NOT LIKE '%--%'
+      AND substr(${suffix},1,1)!='-' AND substr(${suffix},-1)!='-'
+    THEN ${suffix} END)`;
+}
+const EMAIL_ROUTE_CONFLICTS_SQL=`FROM workflows ew
+  JOIN workflow_versions ev ON ev.id=ew.active_version_id AND ev.workflow_id=ew.id
+  JOIN json_each(ev.plan,'$.triggers') et
+  JOIN json_each(?) candidate
+  WHERE ew.deleted_at IS NULL AND ew.id IS NOT ?
+    AND json_extract(et.value,'$.type')='email'
+    AND (json_extract(et.value,'$.address')=json_extract(candidate.value,'$.address')
+      OR ${routeAlias('et')}=${routeAlias('candidate')})`;
+type EmailRouteConflict={
+  source_id:string|null;address:string;alias:string|null;workflow_id:string;published_version_id:string;state:string;
+};
+
 const workflowView=(row:WorkflowRow)=>({workflow_id:row.id,name:row.name,draft_revision:row.draft_revision,definition:row.draft,published_version_id:row.active_version_id,state:row.state});
 type RecentRunSnapshot={run_id:string;published_version_id:string;created_at:number;
   updated_at:number;start_state:string;recorded_outcome:string;error_code:string|null;
   cron_scheduled_at:number|null};
+function routeViews(triggers:readonly EmailTrigger[]){
+  return triggers.map(t=>({source_id:t.id??null,alias:t.alias??null,address:t.address}));
+}
+const planEmailTriggers=(plan:Plan)=>(plan.triggers??[]).filter((t):t is EmailTrigger=>t.type==='email');
 type WorkflowGetResponse=ReturnType<typeof workflowView>&{
+  draft_email_routes?:ReturnType<typeof routeViews>;
+  draft_email_issues?:Array<{code:string;path:string;suggestion?:string}>;
+  published_email_routes?:ReturnType<typeof routeViews>;
   published_run_interface:ReturnType<typeof publishedRunInterface>|null;
   recent_runs?:RecentRunSnapshot[];
   recent_failure_notifications?:Awaited<ReturnType<typeof recentFailureNotifications>>;
@@ -260,6 +295,7 @@ export class WorkflowService {
       try{plan=JSON.parse(version.plan) as Plan;}catch{throw new StateError('published_plan_invalid');}
       response={...workflowView(row),
         published_run_interface:publishedRunInterface(plan,row.active_version_id),
+        ...(planEmailTriggers(plan).length?{published_email_routes:routeViews(planEmailTriggers(plan))}:{}),
         ...(plan.failure_notification===true?{failure_notification:true as const}:{})};
       // Historical snapshots only; no source checks are scheduled or admitted.
       const polls=hasRetiredPollTrigger(plan)?(plan.triggers as unknown as Array<{type:string;id:string;source:{type:string};interval_minutes:number}>).filter(trigger=>trigger.type==='poll'):[];
@@ -273,6 +309,15 @@ export class WorkflowService {
           status:state?.last_status??'never_checked',error_code:state?.last_error??null,
         };});
       }
+    }
+    // Preview only routes, not Steps or external Actions. A configuration error
+    // must not hide the immutable published route or break historical inspection.
+    try{
+      const routes=previewEmailTriggers(row.draft,{receivingDomain:this.env.WORKFLOW_EMAIL_DOMAIN,legacyTriggers:draftEmailTriggers(row.draft)});
+      if(routes.length)response.draft_email_routes=routeViews(routes);
+    }catch(e){
+      if(!(e instanceof PlanError))throw e;
+      response.draft_email_issues=[{code:e.code,path:e.path,suggestion:emailDefinitionSuggestion(e.code)}];
     }
     if(recent_runs_limit===undefined)return response;
     const recentRuns=await this.db.prepare(`SELECT r.id,r.version_id,r.created_at,r.updated_at,
@@ -509,7 +554,7 @@ export class WorkflowService {
   }
   private async row(id:string){const row=await this.db.prepare('SELECT * FROM workflows WHERE id=? AND deleted_at IS NULL').bind(id).first<WorkflowRow>();if(!row)throw new StateError('workflow_not_found');return row;}
   async create(definition:string){
-    assertPublicActionSyntax(definition);
+    assertPublicActionSyntax(definition,{receivingDomain:this.env.WORKFLOW_EMAIL_DOMAIN});
     const name=draftName(definition);
     const id=crypto.randomUUID(),time=now();
     await this.db.prepare('INSERT INTO workflows(id,name,draft,draft_revision,state,created_at,updated_at) VALUES(?,?,?,1,\'draft\',?,?)').bind(id,name,definition,time,time).run();
@@ -517,7 +562,20 @@ export class WorkflowService {
   }
   async update(workflow_id:string,expected_revision:number,definition:string){
     assertId(workflow_id);if(!Number.isSafeInteger(expected_revision)||expected_revision<1)throw new StateError('invalid_revision');
-    assertPublicActionSyntax(definition);
+    // Only an existing legacy source/address pair can survive cutover. A new
+    // workflow or an inline definition cannot claim this migration exception.
+    const requested=draftEmailTriggers(definition);
+    if(requested.length){
+      const base=await this.row(workflow_id);
+      if(base.draft_revision!==expected_revision)throw new StateError('revision_conflict');
+      const prior=draftEmailTriggers(base.draft);
+      if(base.active_version_id&&requested.some(t=>!prior.some(p=>p.id===t.id&&p.address===t.address))){
+        const version=await this.db.prepare('SELECT plan FROM workflow_versions WHERE id=? AND workflow_id=?')
+          .bind(base.active_version_id,workflow_id).first<{plan:string}>();
+        if(version)prior.push(...planEmailTriggers(JSON.parse(version.plan) as Plan).filter(t=>t.alias===undefined));
+      }
+      assertPublicActionSyntax(definition,{receivingDomain:this.env.WORKFLOW_EMAIL_DOMAIN,legacyTriggers:prior});
+    }else assertPublicActionSyntax(definition,{receivingDomain:this.env.WORKFLOW_EMAIL_DOMAIN});
     const name=draftName(definition);
     const x=await this.db.prepare('UPDATE workflows SET draft=?,name=?,draft_revision=draft_revision+1,updated_at=? WHERE id=? AND draft_revision=? AND deleted_at IS NULL').bind(definition,name,now(),workflow_id,expected_revision).run();
     if(!x.meta.changes) {await this.row(workflow_id);throw new StateError('revision_conflict');}
@@ -669,14 +727,30 @@ export class WorkflowService {
   async validate(workflow_id:string,revision:number,sample?:StepSample){
     assertId(workflow_id);const row=await this.row(workflow_id);
     if(row.draft_revision!==revision)throw new StateError('revision_conflict');
-    return this.validateDefinition(row.draft,sample);
+    return this.checkDefinition(row.draft,sample,row);
   }
   /** Validate without creating a Draft or writing D1. Both entrypoints share
    * the exact compiler and reviewed GitHub Action contract. */
   async validateDefinition(definition:string,sample?:StepSample){
+    return this.checkDefinition(definition,sample);
+  }
+  private async checkDefinition(definition:string,sample?:StepSample,owner?:WorkflowRow){
     try {
       const resolved=await resolvePublicActionDefinition(definition,this.env);
-      const {digest,plan}=await compilePublicPlan(resolved.definition,resolved.manifests);
+      const {digest,plan}=await compilePublicPlan(resolved.definition,resolved.manifests,{
+        receivingDomain:this.env.WORKFLOW_EMAIL_DOMAIN,legacyTriggers:owner?draftEmailTriggers(owner.draft):[],
+      });
+      const emailRoutes=routeViews(planEmailTriggers(plan));
+      if(emailRoutes.length){
+        const conflicts=await this.emailRouteConflicts(plan,owner?.id);
+        if(conflicts.length)return {valid:false as const,digest,email_routes:emailRoutes,email_conflicts:conflicts,
+          issues:conflicts.map(c=>{
+            const index=plan.triggers!.findIndex(t=>t.type==='email'&&t.address===c.address);
+            return {code:'email_route_conflict',path:'/triggers/'+index+'/'+(c.alias?'alias':'address'),
+              message:'This email route is already held by another Published Workflow.',
+              suggestion:'Choose an unused alias (for example: daily-report) and validate again.'};
+          })};
+      }
       const reviewedGitHubActions=await this.checkedGitHubActions(plan);
       const configuration=inspectPlanConfiguration(plan,this.env);
       resolveWorkflowOutput(plan);
@@ -701,6 +775,7 @@ export class WorkflowService {
       })).values()];
       const hasHttp=plan.steps.some(s=>s.uses==='http.request');
       return limitConfigurationIssuesResult({valid:true,digest,steps:plan.steps.length,issues:[],
+        ...(emailRoutes.length?{email_routes:emailRoutes}:{}),
         configuration_issues:configuration.configuration_issues,...workflowOutputInterface(plan),
         ...(sample===undefined?{}:{sample:await evaluateStepSample(plan,sample,limitResult)}),
         ...(plan.failure_notification===true?{failure_notification:{provider:'bark',effect:'send_to_configured_owner_only'}}:{}),
@@ -728,7 +803,7 @@ export class WorkflowService {
          'approval_not_applicable','multiple_approval_gates_unsupported','invalid_runtime_approval',
          'invalid_step_arguments','invalid_dependencies','cyclic_dependencies',
          'excessive_parallelism','invalid_reference','invalid_step_reference'].includes(code)?'/steps':'/';
-      const suggestion=['invalid_foreach_limit','invalid_foreach_items','invalid_foreach_template',
+      const suggestion=emailDefinitionSuggestion(code)??(['invalid_foreach_limit','invalid_foreach_items','invalid_foreach_template',
         'unsupported_foreach_template','unsupported_foreach_action','unsupported_foreach_inputs'].includes(code)?
         'Use flow: foreach with max_items 1 to 8 and one result.emit, approved read-only mcp.call or reviewed github.run Task template. GitHub Task inputs may use exact current-item refs only when the reviewed provider contract is pinned and every value is type-checked before dispatch; Sessions and nesting remain unsupported.':
         ['invalid_repeat_count','invalid_repeat_template','unsupported_flow'].includes(code)?
@@ -759,7 +834,7 @@ export class WorkflowService {
         'Rediscover the released Action contract and inputs with workflow_action_list.':
         code==='github_action_repository_not_approved'?
         'Select a repository already authorized by the Workflow server.':
-        undefined;
+        undefined);
       return {valid:false,issues:[{code,path,
         message:'Workflow definition rejected: '+code,
         ...(suggestion?{suggestion}:{})}]};
@@ -768,10 +843,21 @@ export class WorkflowService {
   async portalConnectionStatus(){return portalAuthorization(this.db);}
   async portalConnectionRevoke(){return changePortalAuthorization(this.db,'revoke');}
   async portalConnectionEnable(){return changePortalAuthorization(this.db,'enable');}
+  async emailRouteConflicts(plan:Plan,workflow_id?:string):Promise<EmailRouteConflict[]>{
+    const triggers=plan.triggers?.filter(trigger=>trigger.type==='email')??[];
+    if(!triggers.length)return [];
+    const {results}=await this.db.prepare(`SELECT DISTINCT
+      json_extract(candidate.value,'$.id') AS source_id,
+      json_extract(candidate.value,'$.address') AS address,
+      ${routeAlias('candidate')} AS alias,
+      ew.id AS workflow_id,ev.id AS published_version_id,ew.state
+      ${EMAIL_ROUTE_CONFLICTS_SQL}`).bind(JSON.stringify(triggers),workflow_id??null).all<EmailRouteConflict>();
+    return results;
+  }
   /** Owner Publish authorizes HTTP. MCP and other reviewed Actions retain
    * their existing independent grants and contract checks. */
   async publishReviewed(workflow_id:string,expected_revision:number,options:{
-    approved_operations?:ReadonlyOperation[];accept_target_risks?:boolean;
+    expected_digest?:string;approved_operations?:ReadonlyOperation[];accept_target_risks?:boolean;
     approved_actions?:ActionApproval[];
     approve_mcp_write_execution?:boolean;approve_saga_compensation?:boolean;
   }={}){
@@ -791,16 +877,22 @@ export class WorkflowService {
     return this.publish(workflow_id,expected_revision,
       options.approved_operations??[],options.accept_target_risks===true,
       false,approvedGithub,[],approvedCloudflare,false,options.approve_mcp_write_execution===true,
-      options.approve_saga_compensation===true,true);
+      options.approve_saga_compensation===true,true,options.expected_digest);
   }
   async publish(workflow_id:string,expected_revision:number,approved_operations:ReadonlyOperation[]=[],accept_target_risks=false,approve_heavy_execution=false,approved_actions:ReviewedGitHubAction[]=[],approved_children:Array<{workflow_id:string;version_id:string;digest:string}>=[],
     approved_cloudflare_actions:Array<{executor:'cloudflare';provider:string;action:string;contract_digest:string;deployment_id:string}>=[],
     approve_cloudflare_execution=false,
-    approve_mcp_write_execution=false,approve_saga_compensation=false,selfApproved=false){
+    approve_mcp_write_execution=false,approve_saga_compensation=false,selfApproved=false,expected_digest?:string){
     assertId(workflow_id);const row=await this.row(workflow_id);
     if(row.draft_revision!==expected_revision)throw new StateError('revision_conflict');
     const resolved=await resolvePublicActionDefinition(row.draft,this.env);
-    const {plan,digest:plan_digest}=await compilePublicPlan(resolved.definition,resolved.manifests);
+    const {plan,digest:plan_digest}=await compilePublicPlan(resolved.definition,resolved.manifests,{
+      receivingDomain:this.env.WORKFLOW_EMAIL_DOMAIN,legacyTriggers:draftEmailTriggers(row.draft),
+    });
+    const emailRoutes=routeViews(planEmailTriggers(plan));
+    if(emailRoutes.length&&!expected_digest)throw new PlanError('expected_email_digest_required','/expected_digest');
+    if(expected_digest!==undefined&&expected_digest!==plan_digest)throw new PlanError('expected_digest_changed','/expected_digest');
+    const emailReceipt=emailRoutes.length?{email_routes:emailRoutes}:{};
     if(hasRetiredGitHubFileAction(plan))throw new StateError('github_file_action_retired');
     const reviewedActions=await this.checkedGitHubActions(plan);
     const configuration=inspectPlanConfiguration(plan,this.env);
@@ -884,13 +976,22 @@ if(required.length){
         .bind(row.active_version_id).first<{plan:string}>();
       const oldPlan=previous?JSON.parse(previous.plan) as Plan:null;
       if(current?.digest===plan_digest && oldPlan &&
-        canonicalJsonString(oldPlan)===canonicalJsonString(publishedPlan))
-        return limitConfigurationIssuesResult({workflow_id,published_version_id:row.active_version_id,digest:plan_digest,state:row.state,
+        canonicalJsonString(oldPlan)===canonicalJsonString(publishedPlan)){
+        if((await this.emailRouteConflicts(publishedPlan,workflow_id)).length)
+          throw new StateError('email_route_conflict');
+        return limitConfigurationIssuesResult({workflow_id,published_version_id:row.active_version_id,digest:plan_digest,state:row.state,...emailReceipt,
           configuration_issues:configuration.configuration_issues});
+      }
     }
     const version=crypto.randomUUID(),t=now();
+    const emailTriggers=publishedPlan.triggers?.filter(trigger=>trigger.type==='email')??[];
+    // A concurrent pause/resume must not make the response report the
+    // stale pre-Publish state. Reject that CAS without replacing the version.
+    const noConflicts=emailTriggers.length?` AND state=? AND NOT EXISTS (SELECT 1 ${EMAIL_ROUTE_CONFLICTS_SQL})`:'';
     const batch=await this.db.batch([
-      this.db.prepare('UPDATE workflows SET active_version_id=?,state=CASE WHEN state=\'paused\' THEN \'paused\' ELSE \'active\' END,updated_at=? WHERE id=? AND draft_revision=? AND active_version_id IS ? AND deleted_at IS NULL').bind(version,t,workflow_id,expected_revision,row.active_version_id),
+      this.db.prepare("UPDATE workflows SET active_version_id=?,state=CASE WHEN state='paused' THEN 'paused' ELSE 'active' END,updated_at=? WHERE id=? AND draft_revision=? AND active_version_id IS ? AND deleted_at IS NULL"+noConflicts)
+        .bind(version,t,workflow_id,expected_revision,row.active_version_id,
+          ...(emailTriggers.length?[row.state,JSON.stringify(emailTriggers),workflow_id]:[])),
       this.db.prepare('INSERT INTO workflow_versions(id,workflow_id,digest,plan,created_at) SELECT ?,id,?,?,? FROM workflows WHERE id=? AND active_version_id=? AND deleted_at IS NULL').bind(version,plan_digest,json(publishedPlan),t,workflow_id,version),
     ]);
     if(!batch[0].meta.changes||!batch[1].meta.changes){
@@ -902,13 +1003,18 @@ if(required.length){
           .bind(latest.active_version_id).first<{plan:string}>();
         const priorPlan=prior?JSON.parse(prior.plan) as Plan:null;
         if(current?.digest===plan_digest && priorPlan &&
-            canonicalJsonString(priorPlan)===canonicalJsonString(publishedPlan))
-          return limitConfigurationIssuesResult({workflow_id,published_version_id:latest.active_version_id,digest:plan_digest,state:latest.state,
+            canonicalJsonString(priorPlan)===canonicalJsonString(publishedPlan)){
+          if((await this.emailRouteConflicts(publishedPlan,workflow_id)).length)
+            throw new StateError('email_route_conflict');
+          return limitConfigurationIssuesResult({workflow_id,published_version_id:latest.active_version_id,digest:plan_digest,state:latest.state,...emailReceipt,
             configuration_issues:configuration.configuration_issues});
+        }
       }
+      if(latest.draft_revision===expected_revision&&(await this.emailRouteConflicts(publishedPlan,workflow_id)).length)
+        throw new StateError('email_route_conflict');
       throw new StateError('revision_conflict');
     }
-    return limitConfigurationIssuesResult({workflow_id,published_version_id:version,digest:plan_digest,state:row.state==='paused'?'paused':'active',
+    return limitConfigurationIssuesResult({workflow_id,published_version_id:version,digest:plan_digest,state:row.state==='paused'?'paused':'active',...emailReceipt,
       configuration_issues:configuration.configuration_issues});
   }
   /** The caller must explicitly record one decision; Publish cannot create it.

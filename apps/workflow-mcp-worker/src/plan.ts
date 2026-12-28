@@ -80,7 +80,7 @@ export const GITHUB_EVENT_PATTERNS=Object.freeze({
   workflow_ref:/^refs\/(?:heads|tags)\/(?!.*(?:\.\.|\/\/|\/$))[A-Za-z0-9][A-Za-z0-9._\/-]{0,119}$/,
   workflow_path:/^\.github\/workflows\/(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9_.-]{0,100}\.ya?ml$/,
 });
-export type EmailTrigger = {type:'email';id?:string;address:string};
+export type EmailTrigger = {type:'email';id?:string;address:string;alias?:string};
 export const emailAddressPattern=/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
 export type ManualTrigger = {type:'manual';id?:never};
 export type WorkflowTrigger = CronTrigger | WebhookTrigger | GithubEventTrigger | EmailTrigger | ManualTrigger;

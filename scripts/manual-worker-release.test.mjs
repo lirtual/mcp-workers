@@ -1092,9 +1092,10 @@ test('native Workflow candidate preserves active runtime values and applies revi
    {name:'DB',type:'d1',database_id:'new-db'},
    {name:'ACTIONS',type:'service',service:'actions',entrypoint:'Execute',environment:'production'},
    {name:'WORKFLOW',type:'workflow',workflow_name:'orchestrator',class_name:'Runner'},
+   {name:'WORKFLOW_EMAIL_DOMAIN',type:'plain_text',text:''},
    ...version.bindings.slice(0,3)
  ];
- assert.deepEqual(body.bindings,[...expectedBindings.slice(0,4),...expectedBindings.slice(4).map(({name})=>
+ assert.deepEqual(body.bindings,[...expectedBindings.slice(0,5),...expectedBindings.slice(5).map(({name})=>
    ({name,type:'inherit',version_id:activeId}))]);
  assert.ok(!('id' in body)&&!('env' in body));
  assert.equal(body.compatibility_date,source.compatibility_date);
@@ -1134,8 +1135,9 @@ test('Workflow release uses native active-version inheritance and exact candidat
  const script=readFileSync(new URL('./manual-worker-release.mjs',import.meta.url),'utf8');
  const publish=release.slice(release.indexOf('      - name: Publish exactly selected Worker'));
  assert.match(publish,/versions upload --dry-run/);
+ assert.ok(publish.includes('WORKFLOW_EMAIL_DOMAIN: ${{ vars.WORKFLOW_EMAIL_DOMAIN }}'));
  assert.ok(publish.indexOf('candidate-upload workflow-mcp-worker')<publish.indexOf('candidate-activate workflow-mcp-worker'));
- for(const marker of ['nativeWorkflowVersionCandidate(version,modules,sourceSha,sourceConfig)','readNativeVersion(account,token,id,previous.version_id)','readNewWorkflowVersion(account,token,id,candidate,true)'])
+ for(const marker of ['nativeWorkflowVersionCandidate(version,modules,sourceSha,sourceConfig,process.env.WORKFLOW_EMAIL_DOMAIN)','readNativeVersion(account,token,id,previous.version_id)','readNewWorkflowVersion(account,token,id,candidate,true)'])
    assert.ok(script.includes(marker),marker);
  assert.doesNotMatch(script,/pinnedWorkflowVersionBody|readWorkflowStagedVariables|configurationSync/);
  assert.doesNotMatch(release,/inputs.operation|RELEASE_OPERATION|WORKER_SECRETS_FILE|WORKER_VARIABLES_FILE|secrets.WORKFLOW_GITHUB_DISPATCH_TOKEN/);
@@ -1268,4 +1270,27 @@ test('the protected non-compatible drain rejects scheduled notification work out
  assert.equal(db.prepare(transition.open).run().changes,1);
  assert.equal(db.prepare("SELECT changed_at FROM cloudflare_action_gate WHERE id=1").get().changed_at,future+1);
  assert.equal(db.prepare("SELECT status FROM workflow_failure_notifications WHERE id='pending'").get().status,'pending');
+});
+
+test('Workflow receiving domain comes only from the reviewed release input, not the active version', async()=>{
+ const {nativeWorkflowVersionCandidate,configurationDigest,verifyWorkflowCandidate,workflowModulesDigest}=await import('./manual-worker-release.mjs');
+ const {bindings,sourceConfig}=workflowReadbackFixture();
+ const activeId='11111111-1111-4111-8111-111111111111';
+ const nextId='22222222-2222-4222-8222-222222222222';
+ const sha='a'.repeat(40);
+ const modules=[{name:'index.js',content_type:'application/javascript+module',content_base64:'YQ=='}];
+ const oldDomain={name:'WORKFLOW_EMAIL_DOMAIN',type:'plain_text',text:'old.example.test'};
+ const version={id:activeId,compatibility_date:'2026-09-10',compatibility_flags:['temporal'],bindings:[...bindings,oldDomain]};
+ const build=domain=>nativeWorkflowVersionCandidate(version,modules,sha,sourceConfig,domain);
+ for(const domain of ['new.example.test','','invalid domain']){
+  const {body,desiredWorkflowConfigDigest}=build(domain);
+  assert.deepEqual(body.bindings.filter(b=>b.name===oldDomain.name),[{...oldDomain,text:domain}]);
+  assert.deepEqual(body.bindings.find(b=>b.name==='GITHUB_DISPATCH_TOKEN'),{name:'GITHUB_DISPATCH_TOKEN',type:'inherit',version_id:activeId});
+  const candidate={...body,id:nextId,bindings:body.bindings.map(b=>b.type==='inherit'?bindings.find(a=>a.name===b.name):b)};
+  assert.equal(configurationDigest(candidate),desiredWorkflowConfigDigest);
+  const previous={desiredWorkflowConfigDigest,desiredWorkflowModuleDigest:workflowModulesDigest(modules)};
+  assert.equal(verifyWorkflowCandidate(previous,candidate,nextId,sha),true);
+  const stale={...candidate,bindings:candidate.bindings.map(b=>b.name===oldDomain.name?oldDomain:b)};
+  assert.throws(()=>verifyWorkflowCandidate(previous,stale,nextId,sha),/differs/);
+ }
 });

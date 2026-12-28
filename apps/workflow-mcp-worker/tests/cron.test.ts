@@ -21,6 +21,7 @@ function setup(t:test.TestContext){
     db.exec(readFileSync(new URL('../migrations/'+file,import.meta.url),'utf8'));
   let dispatches=0;
   const env={
+    WORKFLOW_EMAIL_DOMAIN:'example.com',
     DB:{
       prepare(sql:string){
         let args:any[]=[];
@@ -208,10 +209,13 @@ test('Owner inventory exposes safe automatic trigger summaries from the Publishe
     {type:'webhook',id:'hook',token_sha256:'a'.repeat(64)},
     {type:'github_event',id:'push',repository:'lirtual/mcp-workers',repository_id:123,event:'push',
       ref:'refs/heads/main',workflow_ref:'refs/heads/main',workflow_path:'.github/workflows/review.yml'},
-    {type:'email',id:'mail',address:'workflow@example.com'},
+    {type:'email',id:'mail',alias:'inventory'},
   ],steps:[{id:'out',uses:'result.emit',with:{data:'ok'}}]};
   const mixed=await s.service.create(JSON.stringify(definition));
-  const published=await s.service.publish(mixed.workflow_id,1);
+  const checked=await s.service.validate(mixed.workflow_id,1);
+  assert.equal(checked.valid,true,JSON.stringify(checked));
+  if(!('digest' in checked)||typeof checked.digest!=='string')throw Error('missing validated digest');
+  const published=await s.service.publishReviewed(mixed.workflow_id,1,{expected_digest:checked.digest});
   await s.service.update(mixed.workflow_id,1,JSON.stringify(emission('Manual draft')));
   const manual=await s.service.create(JSON.stringify(emission('Manual')));
   await s.service.publish(manual.workflow_id,1);
@@ -228,7 +232,7 @@ test('Owner inventory exposes safe automatic trigger summaries from the Publishe
   const expected=Math.min(nextUtcCronAt('0 9 * * *',nextCronAt-1)!,
     nextUtcCronAt('0 18 * * *',nextCronAt-1)!);
   assert.equal(nextCronAt,expected,'the earliest of all published Cron sources is projected');
-  assert.doesNotMatch(JSON.stringify(entry),/a{64}|workflow@example[.]com|lirtual[/]mcp-workers/,
+  assert.doesNotMatch(JSON.stringify(entry),/a{64}|workflow[+]inventory@example[.]com|lirtual[/]mcp-workers/,
     'trigger credentials and routing details never enter the Owner inventory');
   await s.service.pause(mixed.workflow_id);
   const pausedEntry=(await s.service.ownerUiInventory()).workflows.find(row=>row.workflow_id===mixed.workflow_id)!;
