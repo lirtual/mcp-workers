@@ -1529,7 +1529,8 @@ throw new StateError('reserved_idempotency_key');
     }
     // Reconcile only the bounded number of stale starts occupying the eight
     // Workflow admission slots. This is ingress repair, not a new scheduler.
-    const stale=await this.db.prepare("SELECT * FROM runs WHERE parent_run_id IS NULL AND outcome='queued' AND start_state IN ('reserved','start_unknown') AND created_at<=? ORDER BY created_at ASC LIMIT 8")
+    // Spell out the partial-index predicate: SQLite does not infer it from queued alone.
+    const stale=await this.db.prepare("SELECT * FROM runs WHERE parent_run_id IS NULL AND outcome='queued' AND outcome IN ('queued','running') AND start_state IN ('reserved','start_unknown') AND created_at<=? ORDER BY created_at ASC LIMIT 8")
       .bind(now()-START_RECONCILE_WINDOW_MS).all<RunRow>();
     for(const old of stale.results)await this.reconcileStart(old);
     // When all eight slots are occupied, bounded ingress repair also checks
