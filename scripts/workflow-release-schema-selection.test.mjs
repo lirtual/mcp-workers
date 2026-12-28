@@ -8,24 +8,25 @@ const files = readdirSync(new URL("../apps/workflow-mcp-worker/migrations/", imp
 const response = names => [{success:true,results:names.map(name=>({name}))}];
 
 test("source migrations cannot bypass the production D1 migration fence", () => {
-  assert.equal(files.length,29);
-  assert.equal(files.at(-5),"0025_trigger_context.sql");
-  assert.equal(files.at(-4),"0026_source_poll_state.sql");
-  assert.equal(files.at(-3),"0027_source_poll_lease_token.sql");
-  assert.equal(files.at(-2),"0028_source_poll_etag.sql");
-  assert.equal(files.at(-1),"0029_failure_notifications.sql");
+  assert.equal(files.length,30);
+  assert.equal(files.at(-6),"0025_trigger_context.sql");
+  assert.equal(files.at(-5),"0026_source_poll_state.sql");
+  assert.equal(files.at(-4),"0027_source_poll_lease_token.sql");
+  assert.equal(files.at(-3),"0028_source_poll_etag.sql");
+  assert.equal(files.at(-2),"0029_failure_notifications.sql");
+  assert.equal(files.at(-1),"0030_workflow_read_indexes.sql");
   assert.deepEqual(selectWorkflowSchemaRelease(response(files.slice(0,-1)),files),
-    {apply_required:true,applied:28,source:29});
+    {apply_required:true,applied:29,source:30});
   assert.deepEqual(selectWorkflowSchemaRelease(response(files),files),
-    {apply_required:false,applied:29,source:29});
+    {apply_required:false,applied:30,source:30});
 });
 test("pending migration keeps original strict schema migration gate", () => {
   assert.deepEqual(selectWorkflowSchemaRelease(response(files.slice(0,20)),files),
-    {apply_required:true,applied:20,source:29});
+    {apply_required:true,applied:20,source:30});
   assert.deepEqual(selectWorkflowSchemaRelease(response([]),files),
-    {apply_required:true,applied:0,source:29});
-  assert.deepEqual(selectWorkflowSchemaRelease(response(files),[...files,"0030_new.sql"]),
-    {apply_required:true,applied:29,source:30});
+    {apply_required:true,applied:0,source:30});
+  assert.deepEqual(selectWorkflowSchemaRelease(response(files),[...files,"0031_new.sql"]),
+    {apply_required:true,applied:30,source:31});
 });
 test("unknown, out of order, duplicate and malformed inventories fail closed", () => {
   for (const data of [
@@ -51,7 +52,7 @@ test("protected release verifies existing schema without a retired migration pat
  assert.match(candidate,/await workflowPublicationProof\(workflowReleaseIO\(\)\);/);
  assert.match(candidate,/await publicationProof\(\);\n\s+const created=await workflowVersionAPI\(/);
  assert.match(candidate,/await publicationProof\(\);\n\s+await workflowVersionAPI\(account,token,'scripts\/'\+worker\+'\/deployments'/);
- assert.match(release,/const selected=selectWorkflowSchemaRelease\([\s\S]*selected\.source===29&&selected\.applied===29/);
+ assert.match(release,/const selected=selectWorkflowSchemaRelease\([\s\S]*selected\.source===30&&selected\.applied===30/);
  assert.doesNotMatch(yaml,/workflow-prepare|workflow-backfill|workflow-cutover-recheck|wrangler d1 migrations apply workflow-mcp-db/);
  assert.doesNotMatch(yaml,/WORKFLOW_(?:[A-Z_]+_)?TERMINAL_RUN_ID|TERMINAL_PROOF_KIND|steps\.terminal/);
  const ci=readFileSync(new URL("../.github/workflows/ci.yml",import.meta.url),"utf8");

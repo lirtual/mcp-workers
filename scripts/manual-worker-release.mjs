@@ -475,7 +475,7 @@ function workflowTerminalProjectionSql(){
  return 'SELECT '+runProjection+',v.plan AS immutable_plan,r.execution_terminal_proof AS execution_terminal_proof,'+fields.join(',')+
    ' FROM runs r JOIN workflow_versions v ON v.id=r.version_id AND v.workflow_id=r.workflow_id WHERE r.id=?';
 }
-/** v29 facts are the only supported release contract. A malformed or conflicting
+/** Current v30 uses the existing durable terminal facts. A malformed or conflicting
  * persisted fact is never replaced by a guess. */
 export async function readWorkflowTerminalEvidence(query,id,{observe,observeRelated,depth=0}){
  invariant(typeof id==='string'&&id.length>0&&depth<=1,'Workflow terminal evidence projection invalid lineage');
@@ -619,7 +619,7 @@ function strictWorkflowReleaseInventorySql(){
 }
 
 // The one-time v22 migration is complete. All release paths require the exact
-// current v29 structure; future schema changes need a separately reviewed migration.
+// current v30 structure; future schema changes need a separately reviewed migration.
 async function verifyTerminalReleaseSchema(query){
  const tables=['workflows','workflow_versions','runs','run_steps','callback_receipts','step_attempts',
   'session_executions','github_action_cancellations','child_cancellations','wait_event_receipts',
@@ -640,9 +640,11 @@ async function verifyTerminalReleaseSchema(query){
   "(SELECT count(*) FROM sqlite_master WHERE type='index' AND name='runs_one_awaited_child_per_step')=1",
   "(SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name='runs_top_level_capacity_guard')=1",
   "(SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name='enqueue_workflow_failure_notification')=1",
-  "(SELECT count(*) FROM sqlite_master WHERE type='index' AND name='failure_notifications_pending')=1"];
+  "(SELECT count(*) FROM sqlite_master WHERE type='index' AND name='failure_notifications_pending')=1",
+  "(SELECT count(*) FROM sqlite_master WHERE type='index' AND name='workflows_cron_enabled' AND tbl_name='workflows')=1",
+  "(SELECT count(*) FROM sqlite_master WHERE type='index' AND name='runs_native_proof_pending' AND tbl_name='runs')=1"];
  const rows=await query('SELECT ('+checks.join(' AND ')+') AS schema_ok',[]);
- invariant(Array.isArray(rows)&&rows.length===1&&rows[0].schema_ok===1,'Workflow exact v29 schema structure drift');
+ invariant(Array.isArray(rows)&&rows.length===1&&rows[0].schema_ok===1,'Workflow exact v30 schema structure drift');
 }
 
 /** D1 half of the release gate. Strict callers additionally prove ingress
@@ -652,9 +654,9 @@ export async function verifyWorkflowReleaseInventory(query,{mode,sourceFiles,obs
  invariant(mode==='strict'||mode==='compatible','Unsupported Workflow release operation');
  const migrations=await query('SELECT name FROM d1_migrations ORDER BY name',[]);
  const selection=selectWorkflowSchemaRelease([{success:true,results:migrations}],sourceFiles);
- invariant(selection.source===29&&selection.applied===29,
-   'Workflow release requires exact v29 schema and complete migration inventory');
- const schema=29;
+ invariant(selection.source===30&&selection.applied===30,
+   'Workflow release requires exact v30 schema and complete migration inventory');
+ const schema=30;
  await verifyTerminalReleaseSchema(query);
  const rows=await query(mode==='strict'?strictWorkflowReleaseInventorySql():currentWorkflowExecutionSql(),[]);
  const row=rows?.[0];
@@ -1242,12 +1244,12 @@ export async function workflowReleaseProof(mode,io,env=process.env){
  }
  const schemaRows=await io.query('SELECT name FROM d1_migrations ORDER BY name',[]);
  const selected=selectWorkflowSchemaRelease([{success:true,results:schemaRows}],io.sourceFiles);
- invariant(selected.source===29&&selected.applied===29,
-   'Workflow release requires exact v29 schema and complete migration inventory');
+ invariant(selected.source===30&&selected.applied===30,
+   'Workflow release requires exact v30 schema and complete migration inventory');
  if(strict)await verifyFailureNotificationDrain(io.query,freezing);
  const result=await verifyWorkflowReleaseInventory(io.query,{mode:strict?'strict':'compatible',
    sourceFiles:io.sourceFiles,observe:io.observe,observeRelated:io.observeRelated});
- invariant(result.schema===29,'Workflow schema changed during proof');
+ invariant(result.schema===30,'Workflow schema changed during proof');
  if(strict){
    await io.maintenance(freezing?'maintenance':'frozen');
    await verifyFailureNotificationDrain(io.query,freezing);

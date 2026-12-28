@@ -906,7 +906,7 @@ test('#1175 compatible inventory selects execution risk, not ended business Unkn
   const query=async(sql,params=[])=>{seen.push({sql,params});return db.prepare(sql).all(...params);};
   const result=await verifyWorkflowReleaseInventory(query,{mode:'compatible',sourceFiles:files,
    observe:async()=>{throw Error('unexpected external observation');}});
-  assert.equal(result.schema,29);assert.equal(result.run_count,402);assert.equal(result.ready_sessions,1);
+  assert.equal(result.schema,30);assert.equal(result.run_count,402);assert.equal(result.ready_sessions,1);
   assert.deepEqual(Object.keys(result.proofs),[]);
   assert.equal(seen.filter(q=>q.params.includes(fact.instance_id)).length,0,
     'historical business Unknown alone does not trigger a physical proof read');
@@ -953,10 +953,22 @@ test('#1175 compatible inventory selects execution risk, not ended business Unkn
   db.exec("UPDATE runs SET outcome='running' WHERE id='litterbox-shape'; INSERT INTO cloudflare_action_cancellations(run_id,step_id,created_at) VALUES('litterbox-shape','session',20)");
   await assert.rejects(()=>workflowReleaseProof('workflow-check',io,{}),/terminal|unresolved|active/i);
   db.exec("UPDATE runs SET outcome='indeterminate' WHERE id='litterbox-shape'; DELETE FROM cloudflare_action_cancellations");
-  db.exec("DELETE FROM d1_migrations WHERE name='0029_failure_notifications.sql'");
+  // A v29 prefix cannot authorize ordinary publication or either maintenance
+  // mutation. Restoring a reviewed old Worker is separate from this gate.
+  db.exec("DELETE FROM d1_migrations WHERE name='0030_workflow_read_indexes.sql'");
   for(const mode of ['strict','compatible'])
-   await assert.rejects(()=>verifyWorkflowReleaseInventory(query,{mode,sourceFiles:files}),/exact v29/);
+   await assert.rejects(()=>verifyWorkflowReleaseInventory(query,{mode,sourceFiles:files}),/exact v30/);
+  for(const mode of ['workflow-check','workflow-freeze-check','workflow-maintenance-check'])
+   await assert.rejects(()=>workflowReleaseProof(mode,io,{ACTIONS_INGRESS_QUIESCED:'true'}),/exact v30/);
   db.prepare('INSERT INTO d1_migrations VALUES(?)').run(files.at(-1));
+  // A migration receipt by itself does not prove the actual indexes exist.
+  for(const index of ['workflows_cron_enabled','runs_native_proof_pending']){
+   const definition=db.prepare("SELECT sql FROM sqlite_master WHERE type='index' AND name=?").get(index).sql;
+   db.exec('DROP INDEX '+index);
+   for(const mode of ['strict','compatible'])
+    await assert.rejects(()=>verifyWorkflowReleaseInventory(query,{mode,sourceFiles:files}),/schema structure drift/);
+   db.exec(definition);
+  }
   db.exec("DELETE FROM d1_migrations WHERE name='0022_drop_claim_receipts.sql'");
   await assert.rejects(()=>verifyWorkflowReleaseInventory(query,{mode:'compatible',sourceFiles:files}),/inventory|prefix/);
  }finally{db.close();}
