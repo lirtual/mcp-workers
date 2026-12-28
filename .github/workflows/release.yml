@@ -197,6 +197,7 @@ jobs:
           EXPECTED_RELEASE_SHA: ${{ inputs.expected_release_sha }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          WORKFLOW_EMAIL_DOMAIN: ${{ vars.WORKFLOW_EMAIL_DOMAIN }}
         run: |
           set -euo pipefail
           [[ "$GITHUB_ACTOR" == 'lirtual' && "$GITHUB_REF" == 'refs/heads/main' ]]

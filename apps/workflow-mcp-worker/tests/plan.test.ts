@@ -716,13 +716,13 @@ test('manual does not alter identities, routes or limits of automatic triggers',
  const automatic=[
   {type:'cron',schedule:'0 8 * * *'},
   {type:'webhook',token_sha256:'a'.repeat(64)},
-  {type:'email',address:'owner@example.test'},
+  {type:'email',alias:'owner'},
   {type:'github_event',repository:'owner/repo',repository_id:1,event:'push',ref:'refs/heads/main',workflow_path:'.github/workflows/relay.yml'},
  ];
  for(const source of automatic) {
   const definition={...one,inputs:{github:{}},triggers:[source]};
-  const before=(await compilePublicPlan(definition)).plan;
-  const after=(await compilePublicPlan({...definition,triggers:[source,manual]})).plan;
+  const before=(await compilePublicPlan(definition,{},{receivingDomain:'example.test'})).plan;
+  const after=(await compilePublicPlan({...definition,triggers:[source,manual]},{},{receivingDomain:'example.test'})).plan;
   assert.deepEqual(after.triggers?.filter(trigger=>trigger.type!=='manual'),before.triggers);
   assert.equal(allowsManualStart(before),false);
   assert.equal(hasAutomaticTriggers(before),true);

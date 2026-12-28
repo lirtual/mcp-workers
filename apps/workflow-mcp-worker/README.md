@@ -268,14 +268,14 @@ Use the deployment's actual OIDC audience (production: `workflow-github-action`)
 
 ### Email trigger
 
-An Email Routing address directed to this Worker can admit a published Plan:
+Declare a stable alias for Cloudflare Email Routing to admit a published Plan:
 
 ```yaml
 version: 1
 name: mail-event
 triggers:
   - type: email
-    address: alerts@example.com
+    alias: mail-event
 steps:
   - id: received
     uses: result.emit
@@ -287,10 +287,55 @@ steps:
         received_at: {ref: inputs.email.received_at}
 ```
 
-The configured address is matched case-insensitively to the SMTP envelope
+An alias must contain 1–55 ASCII lowercase letters, digits or single
+hyphens; its first and last characters must be alphanumeric. Use e.g.
+`alerts-west`, not a full address, uppercase characters, spaces,
+underscores, or consecutive hyphens. Aliases are explicit and independent
+of Workflow names and trigger IDs. Multiple email triggers must have
+distinct aliases and stable source IDs. Create and Update check any
+declared email triggers before saving; a Draft without triggers may still
+be saved, but cannot be published.
+
+Workflow generates `workflow+{alias}@{WORKFLOW_EMAIL_DOMAIN}`. For example,
+with domain `example.com`, alias `alerts-west` becomes
+`workflow+alerts-west@example.com`. The receiving domain is owned by the
+Workflow [release configuration](../../docs/runtime-configuration.md), not
+by the outbound Email Action. Cloudflare native subaddress routing must be
+enabled and the base address `workflow@{domain}` directed to this Worker.
+Validate reports projected `email_routes` and `email_conflicts`; a conflict
+makes validation invalid. For an existing Workflow use its saved Draft
+identity and revision. An inline definition with no identity cannot assume
+ownership by name. Drafts do not reserve addresses. Publish an email Plan
+with its expected Draft revision and `expected_digest` from Validate's
+`digest`. The complete address participates in that digest: after a domain
+or definition change, revalidate before publishing. A missing or invalid
+domain prevents new email validation and publication, but does not disable
+existing published addresses or Workflows without email triggers.
+
+Every published alias is unique across non-deleted Workflows, even across
+different domains. Pause keeps the reservation without accepting email;
+republishing while paused does not resume the Workflow. A successful
+address change or deletion releases the prior reservation; a conflicting
+publication never overwrites the current version or partially reserves new
+addresses. Get distinguishes projected `draft_email_routes` from immutable
+`published_email_routes`; Publish reports actual `email_routes` and state.
+Routes identify the trigger source, generated/legacy address and alias
+(where applicable). Reconfiguration does not rewrite published versions.
+Generation, validation and publication do not prove real mail delivery.
+
+The published address is matched case-insensitively to the SMTP envelope
 recipient of exactly one active Published Plan, not the message's To header.
 No active route or an ambiguous route rejects the delivery. Email Routing
-configuration remains a separate deployment operation.
+configuration remains a separately authorized deployment operation.
+
+During [#1506's migration](../../docs/manual-worker-release.md#workflow-email-routing-migration),
+an existing full `address` may be carried forward with its original source
+identity and address; arbitrary new addresses are rejected. An individual
+trigger cannot specify both `alias` and `address`. An inline definition
+cannot establish ownership of a legacy address; validate the existing
+Workflow Draft instead. New definitions use aliases. The final contract
+retires legacy authoring after all old consumers are migrated. Historical
+Plans and Runs remain readable.
 
 `inputs.email` is server-owned for an email Plan: `message_id` (nullable),
 `delivery_id`, SMTP `from` and `to`, `header_from` (nullable),
@@ -330,7 +375,7 @@ version: 1
 name: mail-notification
 triggers:
   - type: email
-    address: alerts@example.com
+    alias: mail-notification
 steps:
   - id: notify
     uses: http.request

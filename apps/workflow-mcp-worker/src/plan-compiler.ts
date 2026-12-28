@@ -14,7 +14,9 @@ import {githubActionInputSchema,type DiscoveredAction} from './github-action-con
 import {isDynamicMainAction} from './github-action-main.ts';
 import {isWellFormedWorkflowGitHubRepository} from './workflow-github-executor.ts';
 
-import {PlanError,PLAN_LIMITS,isSupportedStepUse,hasRetiredPollTrigger,isAuxiliarySessionBark,GITHUB_EVENT_PATTERNS,emailAddressPattern,validateFiniteNumbers,canonicalJsonString,type Plan,type Step,type WorkflowTrigger,type PublicWorkflowOutput,type ReadonlyOperation,type WebhookTrigger,type GithubEventName,toolSchemaDigest} from './plan.ts';
+import {validateEmailDefinitions,emailSourceError,type EmailDefinitionOptions} from './email-address.ts';
+export {draftEmailTriggers,previewEmailTriggers,emailDefinitionSuggestion,type EmailDefinitionOptions} from './email-address.ts';
+import {PlanError,PLAN_LIMITS,isSupportedStepUse,hasRetiredPollTrigger,isAuxiliarySessionBark,GITHUB_EVENT_PATTERNS,validateFiniteNumbers,canonicalJsonString,type Plan,type Step,type WorkflowTrigger,type PublicWorkflowOutput,type ReadonlyOperation,type WebhookTrigger,type GithubEventName,toolSchemaDigest} from './plan.ts';
 
 /** Narrow source-syntax check used by Draft writes without requiring a valid Plan. */
 function rejectRetiredPublicActions(steps:unknown[]){
@@ -42,17 +44,23 @@ function rejectRetiredPublicActions(steps:unknown[]){
 
 }
 
-export function assertPublicActionSyntax(source:string){
+export function assertPublicActionSyntax(source:string,emailOptions:EmailDefinitionOptions={}){
   // Drafts may be incomplete or invalid while editing. Validation still owns
-  // full compilation; only obsolete executable syntax is rejected on write.
+  // full compilation; reject retired executable syntax and malformed declared
+  // email routes before writing, without requiring a complete definition.
   if(new TextEncoder().encode(source).byteLength>PLAN_LIMITS.definitionBytes)return;
   let raw:unknown;
   try{
     const doc=YAML.parseDocument(source,{uniqueKeys:true,strict:true});
-    if(doc.errors.length)return;
+    if(doc.errors.length){
+      const error=emailSourceError(doc);
+      if(error)throw error;
+      return;
+    }
     raw=doc.toJS({maxAliasCount:16});
-  }catch{return;}
+  }catch(error){if(error instanceof PlanError)throw error;return;}
   if(hasRetiredPollTrigger(raw))throw new PlanError('poll_trigger_retired','/triggers');
+  validateEmailDefinitions(raw,emailOptions,false,true);
   if(raw&&typeof raw==='object'&&!Array.isArray(raw)&&
      Array.isArray((raw as {steps?:unknown}).steps))
     rejectRetiredPublicActions((raw as {steps:unknown[]}).steps);
@@ -344,12 +352,12 @@ function httpExpression(value:unknown,step:Step,path:string,extended=false):void
   }
 }
 
-export async function compilePlan(source: string|unknown, publicDefinition=false, trustedManifests:Record<string,Record<string,unknown>>={}): Promise<{plan:Plan; digest:string}>{
+export async function compilePlan(source: string|unknown, publicDefinition=false, trustedManifests:Record<string,Record<string,unknown>>={},emailOptions:EmailDefinitionOptions={}): Promise<{plan:Plan; digest:string}>{
   let raw:unknown=source;
   if(typeof source==='string'){
     if(new TextEncoder().encode(source).byteLength>PLAN_LIMITS.definitionBytes)throw new PlanError('definition_too_large');
-    try{ const doc=YAML.parseDocument(source,{uniqueKeys:true,strict:true});if(doc.errors.length)throw Error('invalid_yaml');raw=doc.toJS({maxAliasCount:16}); }
-    catch{throw new PlanError('invalid_yaml_or_json');}
+    try{ const doc=YAML.parseDocument(source,{uniqueKeys:true,strict:true});if(doc.errors.length)throw emailSourceError(doc)??new PlanError('invalid_yaml_or_json');raw=doc.toJS({maxAliasCount:16}); }
+    catch(error){if(error instanceof PlanError)throw error;throw new PlanError('invalid_yaml_or_json');}
   }
   if(hasRetiredPollTrigger(raw))throw new PlanError('poll_trigger_retired','/triggers');
   validateFiniteNumbers(raw);
@@ -390,7 +398,7 @@ if(!Array.isArray(spec.on)||spec.on.length<1||spec.on.length>2||
     if(automaticCount>16)throw new PlanError('invalid_triggers','/triggers');
     let manualSeen=false;
     const ids=new Set<string>();
-    const emailAddresses=new Set<string>(),webhookTokens=new Set<string>();
+    const emailTriggers=validateEmailDefinitions(raw,emailOptions,true,publicDefinition),webhookTokens=new Set<string>();
     triggers=[];
     for(const [triggerIndex,rawTrigger] of o.triggers.entries()){
       const path='/triggers/'+triggerIndex;
@@ -439,16 +447,10 @@ if(!Array.isArray(spec.on)||spec.on.length<1||spec.on.length>2||
         }
         triggers.push({type:'webhook',token_sha256:item.token_sha256,...baseId,...(request===undefined?{}:{request})});
       }else if(item.type==='email'){
-        keys(item,['type','id','address'],path);
-        if(typeof item.address!=='string'||item.address.length>254||!emailAddressPattern.test(item.address))
-          throw new PlanError('invalid_email_address',path+'/address');
-        const address=item.address.toLowerCase();
-        if(emailAddresses.has(address))throw new PlanError('duplicate_email_route',path+'/address');
-        emailAddresses.add(address);
         if(parameters&&Object.values(parameters).some(rule=>rule.required))throw new PlanError('email_required_parameters','/parameters');
         if(parameters&&Object.hasOwn(parameters,'email'))throw new PlanError('invalid_parameter_name','/parameters/email');
         if(o.inputs&&Object.hasOwn(o.inputs,'email'))throw new PlanError('reserved_email_input','/inputs/email');
-        triggers.push({type:'email',address,...baseId});
+        triggers.push(emailTriggers.get(triggerIndex)!);
       }else if(item.type==='github_event'){
         keys(item,['type','id','repository','repository_id','event','ref','workflow_ref','workflow_path'],path);
         const repo=typeof item.repository==='string'&&GITHUB_EVENT_PATTERNS.repository.test(item.repository);
@@ -1180,4 +1182,4 @@ if(withData.executor!==manifest.executor||withData.provider!==manifest.provider|
 }
 
 /** Gate public Draft syntax while preserving historical internal Plan compilation. */
-export const compilePublicPlan=(source:string|unknown,manifests:Record<string,Record<string,unknown>>={})=>compilePlan(source,true,manifests);
+export const compilePublicPlan=(source:string|unknown,manifests:Record<string,Record<string,unknown>>={},emailOptions:EmailDefinitionOptions={})=>compilePlan(source,true,manifests,emailOptions);

@@ -8,9 +8,21 @@
 
 Release 不暂存运行 Variables/Secrets，不使用 sync 或 GitHub Environment。普通 Worker 使用 Wrangler keep_vars=true；发布前确认 latest=active、保存运行配置摘要和持久化资源身份，并在上传前复核基线与 main。Wrangler 仅上传审核源码及声明的稳定值/资源，发布后以返回的精确 Version ID、源码标记、运行配置摘要和实际资源核验。Secret 摘要只反映名称及类型，不能证明值一致。无已初始化 Worker 或必要基础 Secret 时明确失败，按初始化指南处理。
 
-Workflow 使用独立原生 Version 路径：Wrangler dry-run 构建模块，以实际活跃 Version ID 继承运行配置，应用目标源码的资源、稳定值及兼容参数；上传未激活候选后独立回读配置和模块，复核活跃基线、Provider、当前 main 和执行安全门禁，再激活确切候选。Source Map 按规范化语义比较；其他模块按字节核验。现有 D1 Schema、物理 Run/Attempt/Session 及不可变 Plan 证据检查仍生效。已结束的历史业务 Unknown 不自动重放或改写，不以其本身阻塞已确认的终止状态。
+Workflow 使用独立原生 Version 路径：Wrangler dry-run 构建模块，以实际活跃 Version ID 继承运行配置，应用目标源码的资源、稳定值及兼容参数，并从本仓库非秘密发布输入 WORKFLOW_EMAIL_DOMAIN 固化收件域名；上传未激活候选后独立回读配置和模块，复核活跃基线、Provider、当前 main 和执行安全门禁，再激活确切候选。Source Map 按规范化语义比较；其他模块按字节核验。现有 D1 Schema、物理 Run/Attempt/Session 及不可变 Plan 证据检查仍生效。已结束的历史业务 Unknown 不自动重放或改写，不以其本身阻塞已确认的终止状态。
 
 工程身份核验使用公开不可变 GitHub 仓库、CI Workflow ID 和物理 Run 元数据，不复用运行时 Dispatch Token。私有或无法确认的物理状态不得猜测为已结束。
+
+## Workflow email routing migration
+
+[#1506](https://github.com/lirtual/mcp-workers/issues/1506) 冻结的操作顺序适用于从完整收件地址切到 alias。以下为待授权的生产切换步骤，不代表当前生产已部署或验收。
+
+1. 回读所有 Draft、Active/Paused Published Plans、相关在途调用和外部邮件转发，核实旧地址消费者、目标域名及原生 Cloudflare Email Routing 的 subaddress 开关和基础地址 `workflow@{domain}`。另行核实 Catch-all 当前接收目标和旧专用路由移除后的实际去向。取得明确授权后设置 Repository Variable `WORKFLOW_EMAIL_DOMAIN`，按原生 Version Release 发布兼容运行时和调用方，核对活跃版本及实际绑定；不改外部邮件转发。
+2. 对 [Scrape Relay 告警](https://github.com/ray-workspace/scrape_relay/issues/1059) 回读最新生产 Draft/Published Version、修订、实际触发器 ID、筛选和 Webhook，协调在途所有权，不以历史快照覆盖新改动或未发布 Draft。按获准范围编辑原 Draft，保留旧地址 `scrape-relay-alert@lirtual.dpdns.org` 及原 ID，增加独立稳定 ID 的 alias `scrape-relay-alert`。按 [邮件契约](../apps/workflow-mcp-worker/README.md#email-trigger) 校验预计地址、冲突、旧业务行为及重新取得发布依据，再获准发布双路由的同一个 Workflow。
+3. 保持企业邮箱仍只转发旧目标。经授权以受控邮件确认新地址可收到且对应正确版本、来源、主题、Run 终态和实际业务效果；测试收件不能代替飞书送达。之后经授权只把企业邮箱转发目标切换一次至新地址 `workflow+scrape-relay-alert@{domain}`，回读确认不存在双转发。禁止并行转发到两地址，也不能依赖跨地址、跨来源 ID 去重。
+4. 核实真实目标告警完整链路：企业邮箱只转发一份，Run 的实际触发来源、目标 Published Version、业务筛选及飞书回执与真实送达一致。检查迁移引入的漏投和重复通知，不制造无关告警。未证实实际转发和飞书送达，验收保持未完成。
+5. 旧地址依赖与迟到邮件已清晰退出后，再经授权从 Plan 移除旧触发器并退役专用路由。确认 Catch-all 接管的实际去向可接受，不得无意将旧告警投入普通邮箱；证据不足保留必要兼容。确认无残留消费者后另行退役临时完整地址输入，保留已发布版本与历史 Run 查询。回读实际路由、配置、Published Version，以及 [Workflow Skill](../apps/workflow-mcp-worker/skills/workflow/SKILL.md)、工具说明和受影响业务手册，在原 Issue 分别记录源码、插件分发及真实宿主生效状态。
+
+切换异常时停止退役，先核实实际投递和未知副作用。确认旧路由及其有效 Published Version 可用后，经授权把企业邮箱恢复为唯一旧目标；不得盲目重发。旧地址如已退役，必须先证明恢复用运行时支持所需定义和不可变 Plan、路由有效且版本准入正确，再恢复单一转发。发布、生产配置、外部转发、真实外发及退役各自遵守明确授权；仅恢复源码或回退 Worker 不能证明收件和业务恢复。
 
 ## 验收与恢复
 

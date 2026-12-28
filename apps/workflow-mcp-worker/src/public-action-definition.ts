@@ -1,6 +1,7 @@
 import {allowsSessionProfileBinding} from './github-action-inputs.ts';
 import {cloudflareBusinessInput} from './cloudflare-public-inputs.ts';
 import YAML from 'yaml';
+import {emailSourceError} from './email-address.ts';
 import type {Env} from './store.ts';
 import {discoverCloudflareActionCatalog} from './action-catalog.ts';
 import {listAvailableGitHubActions} from './github-action-catalog.ts';
@@ -23,8 +24,8 @@ export async function resolvePublicActionDefinition(definition:string,env:Pick<E
    throw new PlanError('definition_too_large');
  let parsed:unknown;
  try{const doc=YAML.parseDocument(definition,{uniqueKeys:true,strict:true});
-   if(doc.errors.length)throw Error('invalid');parsed=doc.toJS({maxAliasCount:16});}
- catch{throw new PlanError('invalid_yaml_or_json');}
+   if(doc.errors.length)throw emailSourceError(doc)??new PlanError('invalid_yaml_or_json');parsed=doc.toJS({maxAliasCount:16});}
+ catch(error){if(error instanceof PlanError)throw error;throw new PlanError('invalid_yaml_or_json');}
  if(!record(parsed)||!Array.isArray(parsed.steps))return {definition,manifests:{},cloudflareContracts:[]};
  // Foreach keeps its existing GitHub Task-only compiler restrictions.
  // Resolve the same public action_id in its child before normal compilation;
