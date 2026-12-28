@@ -7,7 +7,6 @@ const origin = "https://rca.lirtual.dpdns.org";
 const env = {
   MCP_ACCESS_TOKEN: "synthetic-owner",
   CLERK_PUBLISHABLE_KEY: "pk_live_" + Buffer.from("clerk.lirtual.dpdns.org$").toString("base64"),
-  CLERK_OWNER_USER_ID: "user_fixture",
   DEVICE_COORDINATOR: { idFromName: () => "owner", get: () => ({}) },
 } as never;
 const inputPath = "/secure-input/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";

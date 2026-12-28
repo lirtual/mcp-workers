@@ -1114,13 +1114,11 @@ test('native Workflow candidate preserves active runtime values and applies revi
  assert.deepEqual(body.compatibility_flags,source.compatibility_flags);
  assert.ok(!body.bindings.some(b=>b.name==='CONFIGURATION'));
  assert.ok(body.bindings.filter(b=>b.type==='inherit').every(b=>!('text' in b)));
- // #1504 has no new Workflow dependency on a fixed person, but publishing
- // the code never deletes an existing operator-maintained variable.
- assert.ok(!body.bindings.some(b=>b.name==='CLERK_OWNER_USER_ID'));
- const legacyOwner={name:'CLERK_OWNER_USER_ID',type:'plain_text',text:'user_fixture'};
- const stagedOwner=nativeWorkflowVersionCandidate({...version,bindings:[...version.bindings,legacyOwner]},modules,sha,source);
- assert.deepEqual(stagedOwner.body.bindings.find(b=>b.name===legacyOwner.name),
-   {name:legacyOwner.name,type:'inherit',version_id:activeId});
+ // Publishing code never deletes an unrelated operator-maintained variable.
+ const operatorVar={name:'OPERATOR_NOTE',type:'plain_text',text:'note'};
+ const staged=nativeWorkflowVersionCandidate({...version,bindings:[...version.bindings,operatorVar]},modules,sha,source);
+ assert.deepEqual(staged.body.bindings.find(b=>b.name===operatorVar.name),
+   {name:operatorVar.name,type:'inherit',version_id:activeId});
 
  const candidate={...body,id:nextId,bindings:expectedBindings.map(b=>b.type==='d1'?{...b,id:b.database_id}:b)};
  assert.equal(desiredWorkflowConfigDigest,configurationDigest(candidate));

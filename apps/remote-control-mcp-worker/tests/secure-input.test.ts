@@ -59,7 +59,7 @@ async function historicalRecord(store: ReturnType<typeof makeStore>, now = 1_800
     purpose: base.purpose, target: base.target, execution: base.execution,
     is_production: base.is_production, provider_principal: base.provider_principal,
   });
-  const record: SecureInputRecord = { ...base, owner_user_id: "owner_user_1",
+  const record = { ...base, owner_user_id: "owner_user_1",
     target_binding: Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical))).toString("hex") };
   await store.put("secure-input:" + record.request_id, record);
   return record;
@@ -101,10 +101,10 @@ test("pending input remains usable beyond five minutes until its 30-minute deadl
   const store = makeStore(), now = 1_800_000_000_000;
   const record = await createPending(store, now);
   const later = now + 30 * MINUTE - 1;
-  const observed = await getSecureInputRecord(store as never, record.request_id, undefined, later);
+  const observed = await getSecureInputRecord(store as never, record.request_id, later);
   assert.equal((observed.body as SecureInputRecord).state, "pending");
-  assert.equal((await consumeSecureInputRecord(store as never, record.request_id, undefined, confirmed, later)).status, 200);
-  assert.equal((await consumeSecureInputRecord(store as never, record.request_id, undefined, confirmed, later)).status, 409);
+  assert.equal((await consumeSecureInputRecord(store as never, record.request_id, confirmed, later)).status, 200);
+  assert.equal((await consumeSecureInputRecord(store as never, record.request_id, confirmed, later)).status, 409);
 });
 
 test("a new request cannot outlive the target's earlier grant deadline", async () => {
@@ -115,7 +115,7 @@ test("a new request cannot outlive the target's earlier grant deadline", async (
   const record = await createSecureInputRecord(store as never, parsed,
     { ...execution, grant_type: "temporary", expires_at: expiresAt }, undefined, now);
   assert.equal(record.expires_at, expiresAt);
-  assert.equal((await consumeSecureInputRecord(store as never, record.request_id, "owner_user_1", confirmed, expiresAt)).status, 410);
+  assert.equal((await consumeSecureInputRecord(store as never, record.request_id, confirmed, expiresAt)).status, 410);
 });
 
 test("secret validation rejects empty, NUL and oversized values", () => {
@@ -130,8 +130,8 @@ test("secret validation rejects empty, NUL and oversized values", () => {
 test("consumption is atomic and a request can be submitted only once", async () => {
   const store = makeStore(), record = await createPending(store);
   const results = await Promise.all([
-    consumeSecureInputRecord(store as never, record.request_id, "owner_user_1", confirmed),
-    consumeSecureInputRecord(store as never, record.request_id, "owner_user_1", confirmed),
+    consumeSecureInputRecord(store as never, record.request_id, confirmed),
+    consumeSecureInputRecord(store as never, record.request_id, confirmed),
   ]);
   assert.equal(results.filter(result => result.status === 200).length, 1);
   assert.equal(results.filter(result => result.status === 409).length, 1);
@@ -144,27 +144,42 @@ test("consumption is atomic and a request can be submitted only once", async () 
   assert.equal((await startSecureInputDispatch(store as never, record.request_id, deviceId, "current-epoch")).status, 409);
 });
 
-test("legacy personal owner mismatch, expiry and cancellation cannot consume a request", async () => {
+test("retired personal and mixed-ownership records are inaccessible and prune only at the original retention deadline", async () => {
   const store = makeStore(), now = 1_800_000_000_000;
   const record = await historicalRecord(store, now);
-  assert.equal((await getSecureInputRecord(store as never, record.request_id, undefined, now)).status, 404);
-  assert.equal((await cancelSecureInputRecord(store as never, record.request_id, undefined, now)).status, 404);
-  assert.equal((await consumeSecureInputRecord(store as never, record.request_id, undefined, confirmed, now)).status, 404);
-  assert.equal(await secureInputTargetBinding(record), record.target_binding);
-  assert.equal((await getSecureInputRecord(store as never, record.request_id, "other-owner", now)).status, 404);
-  assert.equal((await consumeSecureInputRecord(store as never, record.request_id, "other-owner", confirmed, now)).status, 404);
-  assert.equal((await cancelSecureInputRecord(store as never, record.request_id, "owner_user_1", now)).status, 200);
-  assert.equal((await consumeSecureInputRecord(store as never, record.request_id, "owner_user_1", confirmed, now)).status, 409);
+  const key = "secure-input:" + record.request_id;
+  for (const old of [record, { ...record, owner_scope: "workspace" }]) {
+    await store.put(key, old);
+    assert.equal((await getSecureInputRecord(store as never, record.request_id, now)).status, 404);
+    assert.equal((await cancelSecureInputRecord(store as never, record.request_id, now)).status, 404);
+    assert.equal((await consumeSecureInputRecord(store as never, record.request_id, confirmed, now)).status, 404);
+    await assert.rejects(secureInputTargetBinding(old as unknown as SecureInputRecord), /invalid_secure_input_ownership/);
+    assert.deepEqual(store.rows.get(key), old);
+  }
+  await store.put(key, record);
+  const deadline = record.expires_at + 24 * 60 * MINUTE;
+  await pruneSecureInputRecords(store as never, record.expires_at);
+  assert.deepEqual(store.rows.get(key), { ...record, state: "expired", updated_at: record.expires_at });
+  await pruneSecureInputRecords(store as never, deadline - 1);
+  assert.equal(store.rows.has(key), true);
+  await pruneSecureInputRecords(store as never, deadline);
+  assert.equal(store.rows.has(key), false);
+});
 
-  const expired = await historicalRecord(store, now);
-  assert.equal((await consumeSecureInputRecord(store as never, expired.request_id, "owner_user_1", confirmed, expired.expires_at)).status, 410);
-  assert.equal((await getSecureInputRecord(store as never, expired.request_id, "owner_user_1", expired.expires_at)).status, 200);
+test("workspace cancellation and expiry never consume a request", async () => {
+  const store = makeStore(), now = 1_800_000_000_000;
+  const record = await createPending(store, now);
+  assert.equal((await cancelSecureInputRecord(store as never, record.request_id, now)).status, 200);
+  assert.equal((await consumeSecureInputRecord(store as never, record.request_id, confirmed, now)).status, 409);
+  const expired = await createPending(store, now);
+  assert.equal((await consumeSecureInputRecord(store as never, expired.request_id, confirmed, expired.expires_at)).status, 410);
+  assert.equal((await getSecureInputRecord(store as never, expired.request_id, expired.expires_at)).status, 200);
   assert.equal((store.rows.get("secure-input:" + expired.request_id) as SecureInputRecord).state, "expired");
 });
 
 test("Agent status updates are bound to the exact device epoch and monotonic state", async () => {
   const store = makeStore(), record = await createPending(store);
-  await consumeSecureInputRecord(store as never, record.request_id, "owner_user_1", confirmed);
+  await consumeSecureInputRecord(store as never, record.request_id, confirmed);
   await startSecureInputDispatch(store as never, record.request_id, deviceId, "current-epoch");
   assert.equal((await updateSecureInputStatus(store as never, record.request_id, randomUUID(), "current-epoch", "accepted")).status, 404);
   assert.equal((await updateSecureInputStatus(store as never, record.request_id, deviceId, "old-epoch", "accepted")).status, 404);
@@ -180,12 +195,12 @@ test("Agent status updates are bound to the exact device epoch and monotonic sta
 test("unknown preserves the Agent's safe failure classification until a confirmed result", async () => {
   const store = makeStore(), now = 1_800_000_000_000;
   const record = await createPending(store, now);
-  await consumeSecureInputRecord(store as never, record.request_id, "owner_user_1", confirmed, now);
+  await consumeSecureInputRecord(store as never, record.request_id, confirmed, now);
   await startSecureInputDispatch(store as never, record.request_id, deviceId, "current-epoch", now);
   await updateSecureInputStatus(store as never, record.request_id, deviceId, "current-epoch", "accepted", undefined, now + 1);
   const result = await updateSecureInputStatus(store as never, record.request_id, deviceId, "current-epoch", "unknown", "timed_out", now + 2);
   assert.deepEqual(result.body, { request_id: record.request_id, state: "unknown", error_code: "timed_out" });
-  const observed = await getSecureInputRecord(store as never, record.request_id, "owner_user_1", now + 3);
+  const observed = await getSecureInputRecord(store as never, record.request_id, now + 3);
   assert.equal((observed.body as SecureInputRecord).error_code, "timed_out");
   assert.equal(Reflect.get(publicSecureInputRecord(observed.body as SecureInputRecord), "error_code"), "timed_out");
   await markSecureInputUnknownForSocket(store as never, deviceId, "current-epoch", now + 4);
@@ -199,10 +214,10 @@ test("unknown preserves the Agent's safe failure classification until a confirme
 test("stale accepted/running requests become unknown, never replayed", async () => {
   const store = makeStore(), now = 1_800_000_000_000;
   const record = await createPending(store, now);
-  await consumeSecureInputRecord(store as never, record.request_id, "owner_user_1", confirmed, now);
+  await consumeSecureInputRecord(store as never, record.request_id, confirmed, now);
   await startSecureInputDispatch(store as never, record.request_id, deviceId, "current-epoch", now);
   await updateSecureInputStatus(store as never, record.request_id, deviceId, "current-epoch", "accepted", undefined, now + 1);
-  const result = await getSecureInputRecord(store as never, record.request_id, "owner_user_1", now + 3 * MINUTE);
+  const result = await getSecureInputRecord(store as never, record.request_id, now + 3 * MINUTE);
   assert.equal(result.status, 200);
   assert.equal((result.body as SecureInputRecord).state, "unknown");
 });
@@ -210,11 +225,11 @@ test("stale accepted/running requests become unknown, never replayed", async () 
 
 test("production delivery requires a separate explicit authorization before one-time consume", async () => {
   const store = makeStore(), record = await createPending(store);
-  const denied = await consumeSecureInputRecord(store as never, record.request_id, "owner_user_1",
+  const denied = await consumeSecureInputRecord(store as never, record.request_id,
     { target_confirmed: true, production_authorized: false });
   assert.equal(denied.status, 403);
   assert.equal((store.rows.get("secure-input:" + record.request_id) as SecureInputRecord).state, "pending");
-  const accepted = await consumeSecureInputRecord(store as never, record.request_id, "owner_user_1", confirmed);
+  const accepted = await consumeSecureInputRecord(store as never, record.request_id, confirmed);
   assert.equal(accepted.status, 200);
   assert.equal(typeof accepted.record?.production_authorized_at, "number");
 });
@@ -224,7 +239,7 @@ test("the retained-record limit admits exactly 64 even under concurrent creation
   const store = makeStore(), now = 1_800_000_000_000;
   for (let i = 0; i < 63; i++) {
     const record = await createPending(store, now);
-    assert.equal((await cancelSecureInputRecord(store as never, record.request_id, "owner_user_1", now)).status, 200);
+    assert.equal((await cancelSecureInputRecord(store as never, record.request_id, now)).status, 200);
   }
   const results = await Promise.allSettled([createPending(store, now), createPending(store, now)]);
   assert.equal(results.filter(result => result.status === "fulfilled").length, 1);
@@ -270,12 +285,12 @@ test("task form declaration and canonical input reject ambiguous or oversized va
     '{"USER":"x","USER":"y","PASS":"z"}', '{"USER":"x","PASS":"y","OTHER":"z"}',
     JSON.stringify({USER:"x".repeat(8192), PASS:"y"}), JSON.stringify({USER:"\ud800", PASS:"y"})]) {
     assert.equal(normalizeSecureInputValue(parsed.target, bad), null);
-    const refused = await consumeSecureInputRecord(store as never, record.request_id, "owner_user_1", confirmed, Date.now(),
+    const refused = await consumeSecureInputRecord(store as never, record.request_id, confirmed, Date.now(),
       r => normalizeSecureInputValue(r.target, bad) !== null);
     assert.equal(refused.status, 400);
     assert.equal((store.rows.get("secure-input:" + record.request_id) as SecureInputRecord).state, "pending");
   }
-  assert.equal((await consumeSecureInputRecord(store as never, record.request_id, "owner_user_1", confirmed, Date.now(),
+  assert.equal((await consumeSecureInputRecord(store as never, record.request_id, confirmed, Date.now(),
     r => normalizeSecureInputValue(r.target, value) !== null)).status, 200);
   assert.ok(!JSON.stringify([...store.rows]).includes(" synthetic-form-marker-1133 "));
 });
@@ -307,14 +322,23 @@ test("presentation metadata is optional, target-scoped, and preserves the old ta
   assert.notEqual(await secureInputTargetBinding({ ...record, presentation: { label: "Different" } }), record.target_binding);
 });
 
-test("pre-change requests retain the original binding calculation", async () => {
-  const record = await historicalRecord(makeStore());
+test("workspace records preserve the exact V119 signed digest and accept a retained unknown receipt", async () => {
+  const store = makeStore(), now = 1_800_000_000_000;
+  const record = await createPending(store, now);
+  // Independent V119 canonical shape, including property order.
   const canonical = JSON.stringify({
-    request_id: record.request_id, task_id: record.task_id, owner_user_id: record.owner_user_id,
+    request_id: record.request_id, task_id: record.task_id, owner_scope: "workspace",
     purpose: record.purpose, target: record.target, execution: record.execution,
     is_production: record.is_production, provider_principal: record.provider_principal,
   });
   const original = Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical))).toString("hex");
   assert.equal(await secureInputTargetBinding(record), original);
+  assert.equal(record.target_binding, original);
+  const prior = { ...record, target_binding: original, state: "unknown", consumed_at: now, dispatch_started_at: now };
+  await store.put("secure-input:" + record.request_id, prior);
+  assert.equal((await updateSecureInputStatus(store as never, record.request_id, deviceId, execution.epoch, "succeeded", undefined, now + 1)).status, 200);
+  const result = await getSecureInputRecord(store as never, record.request_id, now + 1);
+  assert.equal((result.body as SecureInputRecord).state, "succeeded");
+  assert.equal((result.body as SecureInputRecord).target_binding, original);
   assert.equal(Object.hasOwn(publicSecureInputRecord(record), "presentation"), false);
 });

@@ -1,5 +1,5 @@
 import { escapeHtml, renderPage } from "@mcp-workers/ui";
-import { clerkScriptSources, clerkConnectSources, clerkFrameSources, clerkWorkerSources, clerkBrowserSdk, clerkOwnerSignInUrl, clerkOwnerConfigured, clerkOwnerOrigin, verifyClerkOwnerSubject, type ClerkOwnerConfig } from "./clerk-owner-session.ts";
+import { clerkScriptSources, clerkConnectSources, clerkFrameSources, clerkWorkerSources, clerkBrowserSdk, clerkOwnerSignInUrl, clerkOwnerConfigured, clerkOwnerOrigin, verifyClerkOwner, type ClerkOwnerConfig } from "./clerk-owner-session.ts";
 import { validateSecureInputSecret, MAX_SECURE_INPUT_BYTES } from "./secure-input.ts";
 
 const ROUTE = /^\/secure-input\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})(?:\/(details|submit|cancel))?$/;
@@ -443,13 +443,9 @@ export async function handleSecureInput(
   }
   if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
   if (new URL(request.url).origin !== clerkOwnerOrigin || request.headers.get("origin") !== clerkOwnerOrigin) return json({ error: "invalid_origin" }, 403);
-  const subject = await verifyClerkOwnerSubject(request, config);
-  if (!subject) return json({ error: "unauthorized" }, 401);
+  if (!await verifyClerkOwner(request, config)) return json({ error: "unauthorized" }, 401);
   if (request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json")
     return json({ error: "unsupported_media_type" }, 415);
-  // Only the original personal Owner can exercise the legacy browser path.
-  // Do not pass any other authenticated subject to the coordinator.
-  const legacy = subject === config.CLERK_OWNER_USER_ID ? { owner_user_id: subject } : {};
   let body: unknown;
   try { body = await boundedJson(request); } catch { return json({ error: "bad_request" }, 400); }
   if (!isObject(body)) return json({ error: "bad_request" }, 400);
@@ -458,7 +454,7 @@ export async function handleSecureInput(
     try {
       const response = await owner.fetch("https://device.internal/secure-input/" + (action === "details" ? "status" : "cancel"), {
         method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ ...legacy, request_id: requestId }),
+        body: JSON.stringify({ request_id: requestId }),
       });
       const result = await response.json() as object;
       return json(result, response.status);
@@ -473,7 +469,7 @@ export async function handleSecureInput(
   try {
     const response = await owner.fetch("https://device.internal/secure-input/submit", {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ ...legacy, request_id: requestId, secret,
+      body: JSON.stringify({ request_id: requestId, secret,
         target_confirmed: body.target_confirmed, production_authorized: body.production_authorized }),
     });
     secret = "";

@@ -3,7 +3,7 @@ import test from "node:test";
 import vm from "node:vm";
 import {handleWebSessionBrowser} from "../src/web-session-browser.ts";
 const origin="https://rca.lirtual.dpdns.org";
-const config={CLERK_PUBLISHABLE_KEY:"pk_live_"+Buffer.from("clerk.lirtual.dpdns.org$").toString("base64"),CLERK_OWNER_USER_ID:"user_fixture",SESSION_DOMAIN:"sessions.example.invalid"};
+const config={CLERK_PUBLISHABLE_KEY:"pk_live_"+Buffer.from("clerk.lirtual.dpdns.org$").toString("base64"),SESSION_DOMAIN:"sessions.example.invalid"};
 const target="https://chrome.sessions.example.invalid";
 const state="s".repeat(43),challenge="c".repeat(43),code="a".repeat(43);
 const start={attempt_id:"123e4567-e89b-42d3-a456-426614174000",session_url:target,state,challenge};

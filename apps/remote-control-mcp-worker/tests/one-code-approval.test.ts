@@ -53,7 +53,7 @@ function fixture(browser=false) {
   } as unknown as DurableObjectNamespace;
   const env = {MCP_ACCESS_TOKEN:"owner-test-credential",DEVICE_COORDINATOR,
     REMOTE_CONTROL_DEVICE_TOKEN:"legacy-v1-fixture",
-    ...(browser?{CLERK_OWNER_USER_ID:"user_fixture",CLERK_PUBLISHABLE_KEY:"pk_live_"+Buffer.from("clerk.lirtual.dpdns.org$").toString("base64")}:{} )} as unknown as Env;
+    ...(browser?{CLERK_PUBLISHABLE_KEY:"pk_live_"+Buffer.from("clerk.lirtual.dpdns.org$").toString("base64")}:{} )} as unknown as Env;
   const origin=browser?"https://rca.lirtual.dpdns.org/":"https://pairing.test/";
   const send:typeof fetch=async(input,init)=>worker.fetch(
     input instanceof Request ? input : new Request(input,init),env);
@@ -536,13 +536,15 @@ test("#1018/#1039 actual Worker browser authorization preserves enrollment and c
     assert.equal((await post(legacyRoute+"/"+action,body,secondOwner)).status,404);
   }
   assert.deepEqual(f.rows.get("secure-input:"+legacyId),legacy);
-  assert.equal((await post(legacyRoute+"/details",{})).status,200);
-  assert.equal((await f.rpc("get_secure_input_status",{request_id:legacyId})).object.state,"pending");
-  assert.equal((await post(legacyRoute+"/cancel",{})).status,200);
-  const retained=f.rows.get("secure-input:"+legacyId) as typeof legacy;
-  assert.equal(retained.target_binding,legacy.target_binding);
-  assert.equal(retained.owner_user_id,"user_fixture");
-  assert.equal((await f.rpc("get_secure_input_status",{request_id:legacyId})).object.state,"cancelled");
+  for (const action of ["details","cancel","submit"]) {
+    const body=action==="submit"?{secret:"synthetic-marker",target_confirmed:true,production_authorized:false}:{};
+    assert.equal((await post(legacyRoute+"/"+action,body)).status,404);
+  }
+  for (const name of ["get_secure_input_status","cancel_secure_input"]) {
+    const result=await f.rpc(name,{request_id:legacyId});
+    assert.match(JSON.stringify(result),/not_found/);
+  }
+  assert.deepEqual(f.rows.get("secure-input:"+legacyId),legacy);
   assert.equal(keyRequests,1);
 
   // Exercise the real configured verifier and jose's existing JWKS cache

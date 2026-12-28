@@ -1,6 +1,6 @@
 import { deviceIsAuthorized, deviceStillGranted, type SessionCheck, type DeviceRecord } from "./session.ts";
 import {
-  cancelSecureInputRecord, consumeSecureInputRecord, createSecureInputRecord, isLegacyOwnerUserId,
+  cancelSecureInputRecord, consumeSecureInputRecord, createSecureInputRecord, isWorkspaceSecureInput,
   getSecureInputRecord, markSecureInputUnknownForSocket, parseSecureInputRequest,
   pruneSecureInputRecords, publicSecureInputRecord, hasSecureInputCapacity, SECURE_INPUT_MAX_RECORDS,
   startSecureInputDispatch, updateSecureInputStatus, validateSecureInputSecret, normalizeSecureInputValue,
@@ -183,10 +183,9 @@ export class SecureInputCoordinator {
   private async status(request: Request): Promise<Response> {
     let body: unknown;
     try { body = await boundedJson(request); } catch { return json({ error: "bad_request" }, 400); }
-    if (!isObject(body) || !(exact(body, ["request_id"]) ||
-        (exact(body, ["owner_user_id", "request_id"]) && isLegacyOwnerUserId(body.owner_user_id))) ||
+    if (!isObject(body) || !exact(body, ["request_id"]) ||
         typeof body.request_id !== "string" || !ID.test(body.request_id)) return json({ error: "bad_request" }, 400);
-    const result = await getSecureInputRecord(this.state.storage, body.request_id, typeof body.owner_user_id === "string" ? body.owner_user_id : undefined);
+    const result = await getSecureInputRecord(this.state.storage, body.request_id);
     if (result.status !== 200 || !("request_id" in result.body)) return json(result.body, result.status);
     const record = result.body as SecureInputRecord;
     const device = await this.state.storage.get<DeviceRecord>("device:" + record.execution.device_id);
@@ -197,16 +196,15 @@ export class SecureInputCoordinator {
   private async cancel(request: Request): Promise<Response> {
     let body: unknown;
     try { body = await boundedJson(request); } catch { return json({ error: "bad_request" }, 400); }
-    if (!isObject(body) || !(exact(body, ["request_id"]) ||
-        (exact(body, ["owner_user_id", "request_id"]) && isLegacyOwnerUserId(body.owner_user_id))) ||
+    if (!isObject(body) || !exact(body, ["request_id"]) ||
         typeof body.request_id !== "string" || !ID.test(body.request_id)) return json({ error: "bad_request" }, 400);
-    const result = await cancelSecureInputRecord(this.state.storage, body.request_id, typeof body.owner_user_id === "string" ? body.owner_user_id : undefined);
+    const result = await cancelSecureInputRecord(this.state.storage, body.request_id);
     return json(result.body, result.status);
   }
 
   async validateTarget(requestId: string): Promise<boolean> {
     const record = await this.state.storage.get<SecureInputRecord>("secure-input:" + requestId);
-    if (!record || record.state !== "pending" || record.expires_at <= Date.now()) return false;
+    if (!record || !isWorkspaceSecureInput(record) || record.state !== "pending" || record.expires_at <= Date.now()) return false;
     const current = await this.currentDevice(record.execution.device_id, record.execution.epoch);
     return Boolean(current && this.socketFor(record.execution.device_id, record.execution.epoch));
   }
@@ -247,14 +245,12 @@ export class SecureInputCoordinator {
   private async submit(request: Request): Promise<Response> {
     let body: unknown;
     try { body = await boundedJson(request); } catch { return json({ error: "bad_request" }, 400); }
-    if (!isObject(body) || !(exact(body, ["request_id", "secret", "target_confirmed", "production_authorized"]) ||
-        (exact(body, ["owner_user_id", "request_id", "secret", "target_confirmed", "production_authorized"]) &&
-          isLegacyOwnerUserId(body.owner_user_id))) ||
+    if (!isObject(body) || !exact(body, ["request_id", "secret", "target_confirmed", "production_authorized"]) ||
         typeof body.request_id !== "string" || !ID.test(body.request_id) ||
         !validateSecureInputSecret(body.secret) || typeof body.target_confirmed !== "boolean" ||
         typeof body.production_authorized !== "boolean") return json({ error: "bad_request" }, 400);
     let value = "";
-    const consumed = await consumeSecureInputRecord(this.state.storage, body.request_id, typeof body.owner_user_id === "string" ? body.owner_user_id : undefined, {
+    const consumed = await consumeSecureInputRecord(this.state.storage, body.request_id, {
       target_confirmed: body.target_confirmed, production_authorized: body.production_authorized,
     }, Date.now(), record => {
       const normalized = normalizeSecureInputValue(record.target, body.secret);

@@ -3,7 +3,7 @@ import {
   deviceIsAuthorized, deviceStillGranted, migratePermanentGrant, permanentDeadline,
   PERMANENT_IDLE_MS, type DeviceRecord,
 } from "./session.ts";
-import { secureInputTargetBinding, validateSecureInputSecret, normalizeSecureInputValue, secureInputFrameFits, secureInputOwnerChallengeBody, secureInputChallengeFits, type SecureInputRecord } from "./secure-input.ts";
+import { isWorkspaceSecureInput, secureInputTargetBinding, validateSecureInputSecret, normalizeSecureInputValue, secureInputFrameFits, secureInputOwnerChallengeBody, secureInputChallengeFits, type SecureInputRecord } from "./secure-input.ts";
 
 type Store = Pick<DurableObjectStorage, "get" | "put" | "delete" | "transaction">;
 type Action = "stop" | "resume" | "secure_input";
@@ -40,7 +40,7 @@ export async function issueOwnerIntentChallenge(store: Store, input: unknown, id
     const owner = await migratePermanentGrant(store, await store.get<DeviceRecord>("device:" + p.device_id), Date.now(), idleMs);
     const request = await store.get<SecureInputRecord>("secure-input:" + p.request_id);
     if (!owner || !permanent(owner) || !deviceIsAuthorized(owner) || !safe(gen(owner)) ||
-        !request || request.state !== "pending" || request.expires_at <= Date.now()) return reject(404, "not_found");
+        !request || !isWorkspaceSecureInput(request) || request.state !== "pending" || request.expires_at <= Date.now()) return reject(404, "not_found");
     const [target, epoch] = await Promise.all([
       store.get<DeviceRecord>("device:" + request.execution.device_id),
       store.get<string>("session:epoch:" + request.execution.device_id),
@@ -103,7 +103,7 @@ async function commitSecureInputOwnerIntent(store: Store, p: Record<string, unkn
   if (!device || !permanent(device) || !deviceIsAuthorized(device) || !challenge ||
       challenge.action !== "secure_input" || challenge.request_id !== p.request_id ||
       challenge.nonce !== p.nonce || challenge.generation !== p.generation ||
-      challenge.expires_at <= Date.now() || !request || request.state !== "pending" ||
+      challenge.expires_at <= Date.now() || !request || !isWorkspaceSecureInput(request) || request.state !== "pending" ||
       request.expires_at <= Date.now() || await secureInputTargetBinding(request) !== challenge.target_binding ||
       (request.is_production && p.production_authorized !== true) ||
       !await validSignature(device, { ...challenge, target_confirmed: p.target_confirmed,
@@ -121,7 +121,7 @@ async function commitSecureInputOwnerIntent(store: Store, p: Record<string, unkn
         current.public_key !== device.public_key || gen(current) !== challenge.generation ||
         !nonce || nonce.action !== "secure_input" || nonce.request_id !== p.request_id ||
         nonce.nonce !== challenge.nonce || nonce.target_binding !== challenge.target_binding ||
-        nonce.expires_at <= now || !currentRequest || currentRequest.state !== "pending" ||
+        nonce.expires_at <= now || !currentRequest || !isWorkspaceSecureInput(currentRequest) || currentRequest.state !== "pending" ||
         currentRequest.expires_at <= now || currentRequest.target_binding !== challenge.target_binding) {
       return reject(401, "unauthorized");
     }

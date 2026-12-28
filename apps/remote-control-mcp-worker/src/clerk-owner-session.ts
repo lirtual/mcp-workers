@@ -17,15 +17,10 @@ export function clerkOwnerSignInUrl(path: string): string {
   return CLERK_ACCOUNT_PORTAL + "/sign-in?redirect_url=" + encodeURIComponent(clerkOwnerOrigin + path);
 }
 export { clerkOwnerConfigured };
-/** The old fixed value is required only during the existing personal-record retention window. */
-export type ClerkOwnerConfig = SharedClerkOwnerConfig & { CLERK_OWNER_USER_ID?: string };
-
-export async function verifyClerkOwnerSubject(request: Request, config: ClerkOwnerConfig): Promise<string | null> {
-  if (!clerkOwnerConfigured(config)) return null;
-  return verifySharedClerkOwnerSubject(request, pairingOrigin);
-}
+export type ClerkOwnerConfig = SharedClerkOwnerConfig;
 
 /** Only the verified short-lived Clerk Owner browser session, not OAuth or Agent authority. */
 export async function verifyClerkOwner(request: Request, config: ClerkOwnerConfig): Promise<boolean> {
-  return (await verifyClerkOwnerSubject(request, config)) !== null;
+  if (!clerkOwnerConfigured(config)) return false;
+  return (await verifySharedClerkOwnerSubject(request, pairingOrigin)) !== null;
 }
